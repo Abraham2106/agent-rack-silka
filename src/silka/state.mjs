@@ -5,6 +5,7 @@ import path from 'node:path';
 import { graphHint } from './graph.mjs';
 import { withFileLock, writeAtomic } from './lock.mjs';
 import { readVigentDecisions } from './memory.mjs';
+import { automaticMemoryEnabled } from './tasks/recipe.mjs';
 import { recentInsertions } from './notes.mjs';
 import { originLabel } from './origin.mjs';
 
@@ -230,7 +231,9 @@ export function formatBlock(workspace, { excludeId, excludeTasks = false } = {})
     .filter((task) => task.id !== excludeId && task.finishedAt && task.finishedAt >= since)
     .sort((a, b) => String(b.finishedAt).localeCompare(String(a.finishedAt)));
   const active = tasks.filter((task) => task.status === 'running' && task.id !== excludeId);
-  const decisions = readDecisions(workspace).slice(-3).reverse();
+  const allDecisions = readDecisions(workspace);
+  const decisions = (automaticMemoryEnabled(workspace) ? allDecisions : allDecisions.filter((entry) => entry.type === 'decisión'))
+    .slice(-3).reverse();
   const inserts = recentInsertions(workspace).slice(-3);
   const graph = graphHint(workspace);
   const lines = [HEADER];

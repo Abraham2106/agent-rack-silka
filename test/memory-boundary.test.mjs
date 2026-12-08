@@ -142,3 +142,68 @@ test('an unavailable learning store does not hide a failed verification', async 
   assert.notEqual(mgr.card(row.id).gates, 'pass');
   ledger.restore();
 });
+
+test('automatic memory off and on preserve the ledger, skills, and explicit decisions', async (t) => {
+  const repo = repoFixture(t);
+  const recipe = path.join(repo, 'silka.json');
+  const ledger = path.join(repo, '.silka', 'decisions.jsonl');
+  const decision = 'KEEP-EXPLICIT-DECISION';
+  const learned = 'SCOPED-LEARNING-FIXTURE';
+  appendDecision({ workspace: repo, text: decision });
+  addMemory(repo, { type: 'aprendizaje', text: learned, tags: ['src/'] });
+  addMemory(repo, { type: 'aprendizaje', text: 'UNRELATED-LEARNING', tags: ['docs/'] });
+  const skillDir = path.join(repo, '.silka', 'skills', 'implementador');
+  fs.mkdirSync(skillDir, { recursive: true });
+  fs.writeFileSync(path.join(skillDir, 'fixture.md'), '---\nrol: implementador\nalcance: src/\n---\nKEEP-SCOPED-SKILL\n');
+  const configure = (automaticMemory, extra = {}) => fs.writeFileSync(recipe, JSON.stringify({ automaticMemory, ...extra }));
+  configure(false);
+  const original = fs.readFileSync(ledger);
+  const mgr = createTaskManager(repo);
+
+  async function run(id) {
+    let received;
+    const callHub = async (name, payload) => {
+      assert.equal(name, 'agent_session_create');
+      received = payload;
+      fs.mkdirSync(path.join(payload.workspace, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(payload.workspace, 'src', 'failure.txt'), 'fixture');
+      return { content: [{ type: 'text', text: JSON.stringify({ sessionId: 'session-' + id, status: 'running' }) }] };
+    };
+    await mgr.launch([{
+      id, title: 'paired fixture', scope: 'src/', role: 'implementar',
+      deliver: 'KEEP-DELIVERABLE', verify: 'node -e "process.exit(8)"', maxRepairs: 0,
+    }], { callHub, manual: false });
+    assert.ok(received?.prompt, 'the worker was launched');
+    assert.match(received.prompt, /KEEP-SCOPED-SKILL/);
+    assert.match(received.prompt, /KEEP-DELIVERABLE/);
+    assert.equal(mgr.list().find((task) => task.id === id).state, STATES.TRABAJANDO);
+    mgr.finishAgentTurn(id);
+    assert.equal(mgr.list().find((task) => task.id === id).state, STATES.VERIFICACION_FALLIDA);
+    return received.prompt;
+  }
+
+  const without = await run('tk-memory-off');
+  assert.doesNotMatch(without, /Memoria del proyecto|SCOPED-LEARNING-FIXTURE/);
+  assert.match(formatBlock(repo), /KEEP-EXPLICIT-DECISION/);
+  assert.doesNotMatch(formatBlock(repo), /SCOPED-LEARNING-FIXTURE|UNRELATED-LEARNING/);
+  assert.deepEqual(fs.readFileSync(ledger), original, 'no seed or automatic failure write');
+  const dispatch = createApiDispatcher({ workspace: repo });
+  assert.ok((await dispatch(['memory', 'list'], [{}])).some(({ text }) => text === learned));
+  await dispatch(['memory', 'add'], [{ type: 'preferencia', text: 'EXPLICIT-WRITE-WORKS' }]);
+  const saved = fs.readFileSync(ledger);
+  configure(true);
+  assert.deepEqual(fs.readFileSync(ledger), saved, 'switching on did not rewrite history');
+  const withMemory = await run('tk-memory-on');
+  assert.match(withMemory, /SCOPED-LEARNING-FIXTURE/);
+  assert.doesNotMatch(withMemory, /UNRELATED-LEARNING/);
+  assert.ok(fs.readFileSync(ledger).subarray(0, saved.length).equals(saved));
+  assert.ok(fs.readFileSync(ledger, 'utf8').includes('"op":"fallo"'));
+
+  configure(false, { setup: 'node -e "process.exit(5)"' });
+  const beforeSetup = fs.readFileSync(ledger);
+  await mgr.launch([{
+    id: 'tk-memory-off-setup', title: 'setup fails', scope: 'src/', deliver: 'fixture', verify: 'node -e "0"',
+  }], { callHub: () => assert.fail('failed setup must not launch a worker'), manual: false });
+  assert.equal(mgr.list().find(({ id }) => id === 'tk-memory-off-setup').state, STATES.VERIFICACION_FALLIDA);
+  assert.deepEqual(fs.readFileSync(ledger), beforeSetup, 'failed setup does not write memory in opt-out');
+});
