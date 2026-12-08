@@ -4,7 +4,7 @@ import { silkaError } from '../codemode/errors.mjs';
 import { registerTaskRepo } from './repo-registry.mjs';
 import { warnLiveWorktreeBudget } from './disk.mjs';
 import { diffSummary, currentCommit, findGitRoot, gitRun } from './git.mjs';
-import { RECIPE_FILE, commandsFor, readRecipe, workspaceEnv } from './recipe.mjs';
+import { RECIPE_FILE, automaticMemoryEnabled, commandsFor, readRecipe, workspaceEnv } from './recipe.mjs';
 import {
   copyWorkspaceFiles,
   listWorkspaceRuns,
@@ -300,7 +300,9 @@ export class TaskManager {
     const manual = opts.manual ?? !opts.callHub;
     this.preferManual = manual;
     // agent-memory: los aprendizajes conocidos entran una sola vez por workspace; no frena el lanzamiento.
-    try { seedMemory(this.repoRoot); } catch { /* la memoria es opcional */ }
+    if (automaticMemoryEnabled(this.repoRoot)) {
+      try { seedMemory(this.repoRoot); } catch { /* la memoria es opcional */ }
+    }
     const rows = this.registerPlan(specs, { cause: opts.cause || 'launch', replace: Boolean(opts.replaceDiscarded), manual });
     try { registerTaskRepo(this.repoRoot); } catch { /* el registro no frena el lanzamiento */ }
     this.schedule({ manual });
@@ -346,7 +348,7 @@ export class TaskManager {
       if (sessionLimitActive()) continue;
       // agent-memory: solo entradas vigentes del alcance de esta tarea, antes del encargo.
       // role-skills: skills del rol de la tarea y su alcance, con tope propio (nunca impiden lanzar).
-      const prompt = memoryPrefix(this.repoRoot, task.scope)
+      const prompt = (automaticMemoryEnabled(this.repoRoot) ? memoryPrefix(this.repoRoot, task.scope) : '')
         + skillsPrefix(this.repoRoot, { taskRole: task.role, scope: task.scope })
         + agentPrompt(task);
       if (!prompt.trim()) throw silkaError('E_POLICY', `La tarea ${task.id} no tiene prompt.`);
@@ -505,7 +507,7 @@ export class TaskManager {
     });
     recordDeliveryMetricIfClosed(this.repoRoot, taskId);
     // agent-memory: la ficha fallida registra su causa; el aprendizaje queda pendiente (no se inyecta).
-    noteTaskFailure(this.repoRoot, task, `setup falló: ${sr.items.find((i) => !i.ok)?.cmd || 'sin detalle'}`);
+    if (automaticMemoryEnabled(this.repoRoot)) noteTaskFailure(this.repoRoot, task, `setup falló: ${sr.items.find((i) => !i.ok)?.cmd || 'sin detalle'}`);
     return false;
   }
 
@@ -884,7 +886,7 @@ export class TaskManager {
     });
     recordDeliveryMetricIfClosed(this.repoRoot, taskId);
     // agent-memory: fuera de la escritura del store (mismo lock); nunca lanza.
-    if (agotadoCause) noteTaskFailure(this.repoRoot, task, `verificación agotada: ${agotadoCause}`);
+    if (agotadoCause && automaticMemoryEnabled(this.repoRoot)) noteTaskFailure(this.repoRoot, task, `verificación agotada: ${agotadoCause}`);
     return card;
   }
 

@@ -269,6 +269,7 @@ de cada tarea. Sin el archivo, Silka se comporta como antes.
 }
 ```
 
+- Con `"automaticMemory": false`, Silka no agrega recuerdos ni consejos al contexto ni propone aprendizajes por fallos. Podés seguir usando las decisiones, las notas y los comandos de memoria. El comportamiento por defecto no cambia.
 - `ports`: tamaño del rango contiguo de puertos de cada tarea (por defecto 10). `SILKA_PORT` es el primero.
 - `copy` y `.worktreeinclude`: archivos que git no versiona y que se copian al worktree. La lista de
   denegación de secretos (por defecto `.env*`, salvo `.env.example`) manda: sin una entrada explícita no se
