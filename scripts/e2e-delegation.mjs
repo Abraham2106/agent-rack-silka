@@ -10,8 +10,25 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { signalProcessTree } from '../src/silka/proc.mjs';
+import {
+  exitedFromRuntimeFileSync,
+  isRetryableHubProbeError,
+  probeAuthenticatedMcp,
+  waitForHubReady,
+} from './hub-ready.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+
+// Validated before anything is spawned: an invalid override fails immediately.
+function hubReadyTimeoutMs(envValue = process.env.SILKA_E2E_HUB_READY_TIMEOUT_MS) {
+  if (envValue === undefined) return 60_000;
+  const parsed = Number(envValue);
+  if (!Number.isInteger(parsed) || parsed < 1_000 || parsed > 180_000) {
+    throw new Error(`SILKA_E2E_HUB_READY_TIMEOUT_MS must be an integer between 1000 and 180000 (got ${JSON.stringify(envValue)})`);
+  }
+  return parsed;
+}
+const HUB_READY_TIMEOUT_MS = hubReadyTimeoutMs();
 const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'silka-delegation-e2e-'));
 const workspace = path.join(temp, 'sample-api');
 const secondWorkspace = path.join(temp, 'sample-web');
@@ -38,6 +55,7 @@ let hub;
 let client;
 let opener;
 let stderr = '';
+let latestHubToken = null;
 async function open(file = connector, name = 'silka-dot-e2e') {
   const next = new Client({ name, version: '0.0.0' });
   await next.connect(new StdioClientTransport({ command: process.execPath,
@@ -59,7 +77,6 @@ async function done(sessionId, projectSessionId) {
   }
   throw new Error('Synthetic session timed out');
 }
-
 try {
   await Promise.all([fs.mkdir(workspace), fs.mkdir(secondWorkspace), fs.mkdir(bin), fs.mkdir(home)]);
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
@@ -92,23 +109,58 @@ try {
   }));
   await fs.writeFile(connector, JSON.stringify({ workspaces: { api: workspace, web: secondWorkspace } }));
   await fs.writeFile(opencodeConnector, JSON.stringify({ workspaces: { catarina: workspace } }));
+  // Authenticated MCP probe: ready means the isolated hub published its
+  // runtime token (under the temp home, never the real one) and answers
+  // listTools over authenticated SSE — not merely that a port accepts TCP.
+  const hubRuntimeFile = path.join(home, '.config', 'agent-rack', 'runtime', `sse-${listen}.json`);
+  const probeHubReady = async ({ remainingMs } = {}) => {
+    let raw;
+    try {
+      raw = await fs.readFile(hubRuntimeFile, 'utf8');
+    } catch (err) {
+      const notReady = new Error(`runtime token not published yet (${err?.code ?? 'read failed'})`);
+      notReady.code = 'E_HUB_TOKEN_NOT_READY';
+      throw notReady;
+    }
+    let token = null;
+    try { token = JSON.parse(raw)?.token; } catch { token = null; }
+    if (typeof token !== 'string' || !token) {
+      const notReady = new Error('runtime token not published yet (unreadable token file)');
+      notReady.code = 'E_HUB_TOKEN_NOT_READY';
+      throw notReady;
+    }
+    latestHubToken = token;
+    if (remainingMs !== undefined && remainingMs <= 0) {
+      const exhausted = new Error('hub readiness deadline exhausted before MCP probe');
+      exhausted.code = 'E_HUB_READY_DEADLINE';
+      throw exhausted;
+    }
+    return probeAuthenticatedMcp({
+      url: `http://127.0.0.1:${listen}/sse`,
+      token,
+      remainingMs,
+      clientName: 'silka-e2e-hub-ready',
+    });
+  };
   hub = spawn(process.execPath, [cli, 'hub'], { cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
   hub.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-1800); });
-  for (let i = 0; i < 80; i += 1) {
-    if (hub.exitCode !== null) throw new Error('Isolated hub exited: ' + stderr);
-    try { await fs.access(path.join(configDir, 'agent-rack.effective-' + listen + '.json')); break; } catch { await delay(125); }
-  }
-  // Let the isolated hub publish its runtime marker before the bridge tries to start it.
-  for (let i = 0; i < 80; i += 1) {
-    const connected = await new Promise((resolve) => {
-      const socket = net.createConnection({ host: '127.0.0.1', port: listen });
-      socket.once('connect', () => { socket.destroy(); resolve(true); });
-      socket.once('error', () => resolve(false));
-    });
-    if (connected) break;
-    if (i === 79) throw new Error('Isolated hub did not listen: ' + stderr);
-    await delay(125);
-  }
+  const hubReady = await waitForHubReady({
+    probe: probeHubReady,
+    // Wrapper exit OR dead grandchild recorded in the runtime file (the
+    // wrapper can stay alive while its agent-rack child is gone).
+    isExited: () => {
+      if (hub.exitCode !== null || hub.signalCode !== null) {
+        return { code: hub.exitCode, signal: hub.signalCode };
+      }
+      return exitedFromRuntimeFileSync(hubRuntimeFile);
+    },
+    timeoutMs: HUB_READY_TIMEOUT_MS,
+    intervalMs: 250,
+    isRetryable: isRetryableHubProbeError,
+    secrets: () => (latestHubToken ? [latestHubToken] : []),
+    getStderr: () => stderr,
+  });
+  console.log(`OK: hub aislado listo por MCP autenticado (attempts=${hubReady.attempts}, elapsedMs=${hubReady.elapsedMs}).`);
   client = await open();
   assert.equal((await client.listTools()).tools.length, 6);
   const spec = { workspace: 'api', role: 'review', task: 'Revisá este ejemplo sintético.', access: 'read-only',

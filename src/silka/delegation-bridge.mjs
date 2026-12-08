@@ -8,37 +8,64 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { validateWorkspacePath } from 'agent-rack/dist/security/workspace.js';
 import { createDelegation } from './delegation.mjs';
 import { createProjectSessions, prepareProjectWorktree, projectChanges, projectWorktreeExists } from './project-sessions.mjs';
-import { createHubLink } from './hub-link.mjs';
+import { createHubLink, isNotSentError } from './hub-link.mjs';
 import { ensureHub, openHubClient, loadSilkaConfig, repoRoot, effectiveAgentRackConfig } from './hub.mjs';
 import { findInPath } from './agents/detect.mjs';
 import { loadRouting, resolveRouting } from './routing.mjs';
-import { silkaConfigDir } from './paths.mjs';
+import { pathsEqual, silkaConfigDir } from './paths.mjs';
 import { stampPrompt } from './mark.mjs';
+import { redactSecrets } from './redact.mjs';
 
 const schema = (name, description, properties, required = Object.keys(properties)) => ({ name, description, inputSchema: {
   type: 'object', properties, required, additionalProperties: false,
 } });
 const string = { type: 'string' };
+// Patterns/lengths mirror the server-side validation (fail-closed there;
+// e.g. review+workspace-write stays a server rule, not an allOf/if-then).
+const workspaceProp = { type: 'string', pattern: '^[a-z][a-z0-9-]{0,63}$' };
+const sessionIdProp = { type: 'string', pattern: '^[A-Za-z0-9_-]{8,128}$' };
+const projectSessionIdProp = { type: 'string', pattern: '^[0-9a-f-]{36}$' };
+const idempotencyKeyProp = { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,128}$' };
+const bounded = (minLength, maxLength) => ({ type: 'string', minLength, maxLength });
 const tools = [
   schema('silka_delegate', 'Inicia una tarea por rol en un workspace registrado y devuelve un ID persistente para el cliente.', {
-    workspace: string, role: { enum: ['plan', 'implement', 'review'] }, task: string,
-    access: { enum: ['read-only', 'workspace-write'] }, acceptance: string, idempotencyKey: string,
+    workspace: workspaceProp, role: { enum: ['plan', 'implement', 'review'] }, task: bounded(1, 12_000),
+    access: { enum: ['read-only', 'workspace-write'] }, acceptance: bounded(1, 3_000), idempotencyKey: idempotencyKeyProp,
   }),
-  schema('silka_delegation_status', 'Consulta el estado y el cierre breve de una sesión propia, sin transcript.', { sessionId: string }),
-  schema('silka_delegation_send', 'Envía un mensaje de seguimiento a una sesión propia después del turno actual.', { sessionId: string, text: string }),
+  schema('silka_delegation_status', 'Consulta el estado y el cierre breve de una sesión propia, sin transcript.', { sessionId: sessionIdProp }),
+  schema('silka_delegation_send', 'Envía un mensaje de seguimiento a una sesión propia después del turno actual.', { sessionId: sessionIdProp, text: bounded(1, 12_000) }),
 ];
 
 const projectTools = [
   schema('silka_project_open', 'Abre o recupera una sesión de proyecto y fija el HEAD actual.', {
-    workspace: string, name: string, sourceSessionId: string,
+    workspace: workspaceProp, name: bounded(1, 80), sourceSessionId: string,
   }, ['workspace', 'name']),
-  schema('silka_project_find', 'Busca sesiones compartidas por nombre dentro de los proyectos autorizados.', { name: string, origin: string }, []),
-  schema('silka_project_status', 'Consulta los IDs y estados de las tareas de una sesión compartida.', { projectSessionId: string }),
+  schema('silka_project_find', 'Busca sesiones compartidas por nombre dentro de los proyectos autorizados.', { name: bounded(1, 80), origin: string }, []),
+  schema('silka_project_status', 'Consulta los IDs y estados de las tareas de una sesión compartida.', { projectSessionId: projectSessionIdProp }),
 ];
 
 
 function error(code, message) {
   return Object.assign(new Error(message), { code });
+}
+
+/**
+ * Definitive not-sent for a create: only a connection refusal proves the
+ * hub never received it. Every other transport failure on create stays
+ * ambiguous (E_HUB → E_LAUNCH_UNKNOWN, never a duplicate launch).
+ */
+export function isDefinitiveNotSentCreateError(name, err) {
+  if (name !== 'agent_session_create' || !isNotSentError(err)) return false;
+  const texts = [err?.code, err?.message, err?.cause?.code, err?.cause?.message].filter(Boolean).join(' ');
+  return /ECONNREFUSED|connection refused/i.test(texts);
+}
+
+/** Stamps prompts as the connected MCP client (fallback 'dot'); stampPrompt sanitizes the label. */
+export function stampForServer(server, prompt, depth) {
+  let clientName;
+  try { clientName = server?.getClientVersion?.()?.name; } catch { clientName = undefined; }
+  const from = typeof clientName === 'string' && clientName.trim() ? clientName : 'dot';
+  return stampPrompt(prompt, depth, from);
 }
 
 
@@ -47,7 +74,7 @@ export function registerDelegationTools(server, delegation, projects) {
     [tools[0].name, delegation.delegate], [tools[1].name, delegation.status], [tools[2].name, delegation.send],
   ]);
   const exposed = projects ? [...tools.map((tool, index) => {
-    const properties = { ...tool.inputSchema.properties, projectSessionId: string };
+    const properties = { ...tool.inputSchema.properties, projectSessionId: projectSessionIdProp };
     if (index === 0) {
       return { ...tool, inputSchema: { ...tool.inputSchema, properties,
         required: tool.inputSchema.required.filter((key) => key !== 'workspace'),
@@ -84,7 +111,9 @@ export function registerDelegationTools(server, delegation, projects) {
     } catch (err) {
       isError = true;
       const code = typeof err?.code === 'string' && /^E_[A-Z_]+$/.test(err.code) ? err.code : 'E_RUNTIME';
-      result = { code, message: code === 'E_RUNTIME' ? 'Error interno del conector.' : err.message };
+      // Choke point: nothing reaches the MCP client unscrubbed, whatever
+      // surface (hub message, git stderr) produced the error text.
+      result = { code, message: code === 'E_RUNTIME' ? 'Error interno del conector.' : redactSecrets(err?.message ?? '') };
     }
     return { content: [{ type: 'text', text: JSON.stringify(result) }], ...(isError ? { isError } : {}) };
   });
@@ -132,7 +161,7 @@ export async function startDelegationBridge(configFile) {
   const sources = new Set(Object.keys(workspaces).map(resolveWorkspace));
   const shim = path.join(repoRoot(), 'shims', 'agent-shim.mjs');
   const selectAgent = (workspace, role, access) => {
-    if (!sources.has(workspace) || (access === 'workspace-write' && policy === 'read-only')) {
+    if (![...sources].some((source) => pathsEqual(source, workspace)) || (access === 'workspace-write' && policy === 'read-only')) {
       throw error('E_POLICY', 'El conector no autoriza ese acceso.');
     }
     const routed = resolveRouting({ role }, { routing: loadRouting(workspace) });
@@ -157,10 +186,15 @@ export async function startDelegationBridge(configFile) {
   });
 
   const connectorId = createHash('sha256').update(connectorFile).digest('hex');
+  const server = new Server({ name: 'silka-delegation', version: '0.1.0' }, { capabilities: { tools: {} } });
   const dependencies = {
     file: path.join(silkaConfigDir(), 'delegation', connectorId + '.json'),
+    // Cross-client launch registry for the plain route only: two connectors
+    // must not launch the same idempotency key twice. The project route
+    // overrides this with null (its per-project ledger is already shared).
+    sharedFile: path.join(silkaConfigDir(), 'delegation', 'shared.json'),
     resolveWorkspace, selectAgent,
-    stamp: (prompt) => stampPrompt(prompt, Math.max(1, Number(process.env.SILKA_MAX_DEPTH) || 1), 'dot'),
+    stamp: (prompt) => stampForServer(server, prompt, Math.max(1, Number(process.env.SILKA_MAX_DEPTH) || 1)),
     async callHub(name, args) {
       try {
         const result = await hub.callTool(name, args);
@@ -169,7 +203,15 @@ export async function startDelegationBridge(configFile) {
         if (name === 'agent_session_status' && /Session '[A-Za-z0-9_-]+' not found/i.test(e.message)) {
           throw error('E_EXPIRED', 'La sesión ya no está en el hub.');
         }
-        if (e.code === 'E_POLICY') throw e;
+        if (e.code === 'E_POLICY') {
+          throw error('E_POLICY', redactSecrets(e?.message || 'El hub local no confirmó la operación.'));
+        }
+        if (isDefinitiveNotSentCreateError(name, e)) {
+          // The request never reached the hub: definitively not sent, so the
+          // caller may retry without duplicating. Static message on purpose
+          // (no hub verbatim leaks into the delegation surface).
+          throw error('E_NOT_SENT', 'El hub local no confirmó el envío; no se envió ninguna tarea y puede reintentarse.');
+        }
         throw error('E_HUB', 'El hub local no confirmó la operación.');
       }
     },
@@ -187,6 +229,7 @@ export async function startDelegationBridge(configFile) {
     if (byProject.has(id)) return byProject.get(id);
     const api = createDelegation({
       ...dependencies,
+      sharedFile: null,
       file: path.join(projectDirectory, project.id + '.json'),
       resolveWorkspace: () => projects.requireProject(id).root,
       prepareTask: (key) => prepareProjectWorktree(project, key),
@@ -196,7 +239,7 @@ export async function startDelegationBridge(configFile) {
     const group = {
       ...api,
       delegateProject(args) {
-        if (Object.hasOwn(args, 'workspace') && resolveWorkspace(args.workspace) !== project.root) {
+        if (Object.hasOwn(args, 'workspace') && !pathsEqual(resolveWorkspace(args.workspace), project.root)) {
           throw error('E_SCOPE', 'El workspace no corresponde a esta sesión.');
         }
         return api.delegate({ ...args, workspace: 'shared-project' });
@@ -206,7 +249,6 @@ export async function startDelegationBridge(configFile) {
     return group;
   };
 
-  const server = new Server({ name: 'silka-delegation', version: '0.1.0' }, { capabilities: { tools: {} } });
   registerDelegationTools(server, delegation, projects);
   server.onclose = () => { void hub.close(); };
   await server.connect(new StdioServerTransport());

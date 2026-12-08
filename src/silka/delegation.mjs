@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { withFileLock, writeAtomic } from './lock.mjs';
 import { redactSecrets } from './redact.mjs';
+import { pathKey, pathsEqual } from './paths.mjs';
 
 const aliasPattern = /^[a-z][a-z0-9-]{0,63}$/;
 const idPattern = /^[A-Za-z0-9_-]{8,128}$/;
@@ -74,16 +75,51 @@ function parseResult(text) {
   };
 }
 
-export function createDelegation({ file, resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask }) {
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function metadataOf(entry) {
+  const { fingerprint, workspace, root, agent, model, status, sessionId, ...metadata } = entry;
+  return metadata;
+}
+
+export function createDelegation({ file, sharedFile = null, launchPollMs = 100, launchWaitMs = 10_000,
+  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask }) {
+  if (!Number.isFinite(launchPollMs) || launchPollMs <= 0) throw new RangeError('launchPollMs must be a finite positive number');
+  if (!Number.isFinite(launchWaitMs) || launchWaitMs < 0) throw new RangeError('launchWaitMs must be a finite non-negative number');
   const inflight = new Map();
-  const ledger = (change) => {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    return withFileLock(file + '.lock', () => {
-      const state = readLedger(file);
+  const ledgerFor = (targetFile) => (change) => {
+    fs.mkdirSync(path.dirname(targetFile), { recursive: true, mode: 0o700 });
+    return withFileLock(targetFile + '.lock', () => {
+      const state = readLedger(targetFile);
       const result = change(state.entries);
-      if (result.write) writeAtomic(file, JSON.stringify(state) + '\n');
+      if (result.write) writeAtomic(targetFile, JSON.stringify(state) + '\n');
       return result.value;
     });
+  };
+  const ledger = ledgerFor(file);
+  const sharedLedger = sharedFile ? ledgerFor(sharedFile) : null;
+
+  // A candidate whose agent was never positively confirmed carries
+  // launchUnverified until lookup reports the expected agent; then the
+  // flag is cleared in every registry that holds the session.
+  const clearLaunchUnverifiedFor = (targetEntry) => {
+    if (!targetEntry?.launchUnverified) return;
+    const clearIn = (targetFile) => {
+      ledgerFor(targetFile)((entries) => {
+        const foundKey = Object.keys(entries).find((entryKey) => entries[entryKey]?.sessionId === targetEntry.sessionId);
+        const current = foundKey ? entries[foundKey] : null;
+        if (current?.launchUnverified) {
+          const { launchUnverified: _dropped, ...rest } = current;
+          entries[foundKey] = rest;
+          return { write: true };
+        }
+        return {};
+      });
+    };
+    clearIn(file);
+    if (sharedFile) clearIn(sharedFile);
   };
 
   function sessionId(args, fields) {
@@ -92,7 +128,7 @@ export function createDelegation({ file, resolveWorkspace, selectAgent, callHub,
     if (typeof id !== 'string' || !idPattern.test(id)) throw fail('E_INPUT', 'sessionId completo requerido.');
     const entry = ledger((entries) => ({ value: Object.values(entries).find((item) => item.sessionId === id) }));
     if (!entry) throw fail('E_NOT_FOUND', 'La sesión no pertenece a este conector.');
-    if (resolveWorkspace(entry.workspace) !== entry.root) throw fail('E_SCOPE', 'El workspace de esta sesión cambió.');
+    if (!pathsEqual(resolveWorkspace(entry.workspace), entry.root)) throw fail('E_SCOPE', 'El workspace de esta sesión cambió.');
     return entry;
   }
 
@@ -100,6 +136,11 @@ export function createDelegation({ file, resolveWorkspace, selectAgent, callHub,
     try {
       const info = await callHub('agent_session_status', { sessionId: id });
       if (info?.sessionId !== id || typeof info.status !== 'string') throw fail('E_HUB', 'Respuesta de estado inesperada.');
+      // A non-zero exit over a completed claim is a failure, whatever the
+      // agent said in its summary.
+      if (typeof info.exitCode === 'number' && info.exitCode !== 0 && info.status === 'completed') {
+        return { ...info, status: 'failed' };
+      }
       return info;
     } catch (error) {
       if (error.code === 'E_EXPIRED') return { sessionId: id, status: 'unavailable' };
@@ -110,7 +151,17 @@ export function createDelegation({ file, resolveWorkspace, selectAgent, callHub,
   async function start(spec, key) {
     const root = resolveWorkspace(spec.workspace);
     const fingerprint = digest([spec, root]);
-    const reserved = ledger((entries) => {
+    // Cross-client registry (plain route only): keyed and fingerprinted
+    // without the workspace alias, which differs per client connector, and
+    // over the normalized root key so case-separator grafía cannot split it.
+    const sharedKey = sharedFile ? digest([spec.idempotencyKey, pathKey(root)]) : null;
+    const sharedFingerprint = sharedFile
+      ? digest([spec.role, spec.access, spec.task, spec.acceptance, pathKey(root)])
+      : null;
+    const conflict = () => fail('E_CONFLICT', 'La misma clave ya corresponde a otra tarea o workspace.');
+    const launchUnknown = () => fail('E_LAUNCH_UNKNOWN', 'No se pudo confirmar el lanzamiento. No se reenviará con esta clave.');
+
+    const reserveOwn = () => ledger((entries) => {
       if (entries[key]) return { value: { entry: entries[key], created: false } };
       const selected = selectAgent(root, roles[spec.role], spec.access);
       const entry = { fingerprint, workspace: spec.workspace, root, agent: selected.agent, model: selected.model,
@@ -118,43 +169,157 @@ export function createDelegation({ file, resolveWorkspace, selectAgent, callHub,
       entries[key] = entry;
       return { value: { entry, created: true }, write: true };
     });
-    if (reserved.entry.fingerprint !== fingerprint) throw fail('E_CONFLICT', 'La misma clave ya corresponde a otra tarea o workspace.');
-    if (!reserved.created) {
-      const { sessionId, agent } = reserved.entry;
-      if (!sessionId) throw fail('E_LAUNCH_UNKNOWN', 'El lanzamiento anterior no está confirmado. No se reenvió.');
-      const info = await lookup(sessionId);
-      return { sessionId, status: info.status, agent, reused: true };
-    }
+    const clearOwnReservation = () => ledger((entries) => {
+      if (entries[key] && !entries[key].sessionId) { delete entries[key]; return { write: true }; }
+      return {};
+    });
+    const clearSharedReservation = () => {
+      if (!sharedLedger) return;
+      sharedLedger((entries) => {
+        if (entries[sharedKey] && !entries[sharedKey].sessionId) { delete entries[sharedKey]; return { write: true }; }
+        return {};
+      });
+    };
+    const clearReservations = () => { clearOwnReservation(); clearSharedReservation(); };
 
-    let metadata = {};
-    if (prepareTask) {
-      try {
-        metadata = prepareTask(key);
-        if (validateTask && !validateTask(metadata)) throw new Error('Invalid worktree');
-        ledger((entries) => {
-          entries[key] = { ...reserved.entry, ...metadata };
-          return { write: true };
-        });
-      } catch {
-        throw fail('E_WORKTREE', 'No se pudo preparar el worktree. No se envió ninguna tarea al agente.');
+    const adoptEntry = async (entry) => {
+      const info = await lookup(entry.sessionId);
+      if (entry.launchUnverified) {
+        // Candidate adoption requires a positive agent match: silence from
+        // the hub does not confirm the launch was the one requested.
+        if (info.agentId !== entry.agent) throw launchUnknown();
+        clearLaunchUnverifiedFor(entry);
+      } else if (info.agentId !== undefined && info.agentId !== null && info.agentId !== entry.agent) {
+        throw launchUnknown();
       }
-    }
-    let info;
-    try {
-      info = await callHub('agent_session_create', {
-        agent: reserved.entry.agent, model: reserved.entry.model, mode: spec.access, workspace: metadata.worktreePath ?? root,
-        prompt: stamp('Tarea:\n' + spec.task + '\n\nCriterio de aceptación:\n' + spec.acceptance + '\n\n' + format),
+      return { sessionId: entry.sessionId, status: info.status, agent: entry.agent, reused: true };
+    };
+    const mirrorSharedEntry = (sharedEntry) => {
+      const entry = { ...metadataOf(sharedEntry), fingerprint, workspace: spec.workspace,
+        root: sharedEntry.root ?? root, agent: sharedEntry.agent, model: sharedEntry.model,
+        status: sharedEntry.status ?? 'launch-unknown', sessionId: sharedEntry.sessionId };
+      ledger((entries) => { entries[key] = entry; return { write: true }; });
+      return entry;
+    };
+    const ensureSharedMirrorsOwn = (ownEntry) => {
+      const verdict = sharedLedger((entries) => {
+        const existing = entries[sharedKey];
+        if (existing) {
+          if (existing.fingerprint !== sharedFingerprint) return { value: 'conflict' };
+          if (existing.sessionId && existing.sessionId !== ownEntry.sessionId) return { value: 'conflict' };
+          if (existing.sessionId) return { value: 'ok' };
+          // Placeholder without sessionId (crash between registries):
+          // backfill session/status/metadata from the owning ledger.
+          entries[sharedKey] = { ...existing, ...metadataOf(ownEntry), fingerprint: sharedFingerprint,
+            root: ownEntry.root ?? root, agent: ownEntry.agent, model: ownEntry.model,
+            status: ownEntry.status ?? 'launch-unknown', sessionId: ownEntry.sessionId };
+          return { value: 'ok', write: true };
+        }
+        entries[sharedKey] = { ...metadataOf(ownEntry), fingerprint: sharedFingerprint, root: ownEntry.root ?? root,
+          agent: ownEntry.agent, model: ownEntry.model, status: ownEntry.status ?? 'launch-unknown',
+          sessionId: ownEntry.sessionId };
+        return { value: 'ok', write: true };
       });
-      if (!idPattern.test(info?.sessionId ?? '') || info.agentId !== reserved.entry.agent) throw new Error('Invalid launch response');
-      ledger((entries) => {
-        entries[key] = { ...reserved.entry, ...metadata, sessionId: info.sessionId, status: info.status };
-        return { write: true };
-      });
-    } catch {
-      // The hub may already have accepted the call. Never auto-retry an ambiguous launch.
-      throw fail('E_LAUNCH_UNKNOWN', 'No se pudo confirmar el lanzamiento. No se reenviará con esta clave.');
+      if (verdict === 'conflict') throw conflict();
+    };
+    const waitForLaunch = async (targetFile, entryKey, expectedFingerprint) => {
+      const waitStartedAt = Date.now();
+      while (true) {
+        const entry = readLedger(targetFile).entries[entryKey];
+        if (!entry) return { kind: 'gone' };
+        if (entry.fingerprint !== expectedFingerprint) throw conflict();
+        if (entry.sessionId) return { kind: 'session', entry };
+        if (Date.now() - waitStartedAt >= launchWaitMs) return { kind: 'timeout' };
+        await sleepMs(launchPollMs);
+      }
+    };
+
+    const launch = async ({ ownEntry, sharedEntry }) => {
+      const persistBoth = (fields, metadata) => {
+        ledger((entries) => { entries[key] = { ...ownEntry, ...metadata, ...fields }; return { write: true }; });
+        if (sharedLedger) {
+          sharedLedger((entries) => { entries[sharedKey] = { ...sharedEntry, ...metadata, ...fields }; return { write: true }; });
+        }
+      };
+      let metadata = {};
+      if (prepareTask) {
+        try {
+          metadata = prepareTask(key);
+          if (validateTask && !validateTask(metadata)) throw new Error('Invalid worktree');
+          ledger((entries) => { entries[key] = { ...ownEntry, ...metadata }; return { write: true }; });
+          if (sharedLedger) {
+            sharedLedger((entries) => { entries[sharedKey] = { ...sharedEntry, ...metadata }; return { write: true }; });
+          }
+        } catch (err) {
+          clearReservations();
+          const cause = safeText(String(err?.message ?? err), 200);
+          throw fail('E_WORKTREE', `No se pudo preparar el worktree. No se envió ninguna tarea al agente.${cause ? ` Causa: ${cause}` : ''}`);
+        }
+      }
+      let info;
+      try {
+        info = await callHub('agent_session_create', {
+          agent: ownEntry.agent, model: ownEntry.model, mode: spec.access, workspace: metadata.worktreePath ?? root,
+          prompt: stamp('Tarea:\n' + spec.task + '\n\nCriterio de aceptación:\n' + spec.acceptance + '\n\n' + format),
+        });
+      } catch (err) {
+        if (err?.code === 'E_NOT_SENT') {
+          clearReservations();
+          throw fail('E_NOT_SENT', 'El hub local no confirmó el envío; no se envió ninguna tarea. Puede reintentarse con la misma clave.');
+        }
+        // The hub may already have accepted the call. Never auto-retry an ambiguous launch.
+        throw launchUnknown();
+      }
+      if (!idPattern.test(info?.sessionId ?? '')) throw launchUnknown();
+      if (info.agentId !== ownEntry.agent) {
+        // The hub created something under a different agent than requested:
+        // keep the candidate so status/retry can reconcile by lookup, and
+        // never create a second session under this key.
+        persistBoth({ sessionId: info.sessionId, status: 'launch-unknown', launchUnverified: true }, metadata);
+        throw launchUnknown();
+      }
+      persistBoth({ sessionId: info.sessionId, status: info.status }, metadata);
+      return { sessionId: info.sessionId, status: info.status || 'queued', agent: ownEntry.agent, reused: false };
+    };
+
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      const ownReserved = reserveOwn();
+      const ownEntry = ownReserved.entry;
+      if (ownEntry.fingerprint !== fingerprint) throw conflict();
+      if (ownEntry.sessionId) {
+        if (sharedLedger) ensureSharedMirrorsOwn(ownEntry);
+        return adoptEntry(ownEntry);
+      }
+      if (sharedLedger) {
+        const sharedReserved = sharedLedger((entries) => {
+          if (entries[sharedKey]) return { value: { entry: entries[sharedKey], created: false } };
+          const entry = { fingerprint: sharedFingerprint, root, agent: ownEntry.agent, model: ownEntry.model,
+            status: 'launch-unknown' };
+          entries[sharedKey] = entry;
+          return { value: { entry, created: true }, write: true };
+        });
+        if (sharedReserved.entry.fingerprint !== sharedFingerprint) {
+          if (ownReserved.created) clearOwnReservation();
+          throw conflict();
+        }
+        if (sharedReserved.entry.sessionId) return adoptEntry(mirrorSharedEntry(sharedReserved.entry));
+        if (!sharedReserved.created) {
+          const waited = await waitForLaunch(sharedFile, sharedKey, sharedFingerprint);
+          if (waited.kind === 'session') return adoptEntry(mirrorSharedEntry(waited.entry));
+          if (waited.kind === 'gone') continue;
+          throw fail('E_LAUNCH_UNKNOWN', 'El lanzamiento anterior no está confirmado. No se reenvió.');
+        }
+        return launch({ ownEntry, sharedEntry: sharedReserved.entry });
+      }
+      if (!ownReserved.created) {
+        const waited = await waitForLaunch(file, key, fingerprint);
+        if (waited.kind === 'session') return adoptEntry(waited.entry);
+        if (waited.kind === 'gone') continue;
+        throw fail('E_LAUNCH_UNKNOWN', 'El lanzamiento anterior no está confirmado. No se reenvió.');
+      }
+      return launch({ ownEntry, sharedEntry: null });
     }
-    return { sessionId: info.sessionId, status: info.status || 'queued', agent: reserved.entry.agent, reused: false };
+    throw launchUnknown();
   }
 
   return {
@@ -186,8 +351,15 @@ export function createDelegation({ file, resolveWorkspace, selectAgent, callHub,
       const entry = sessionId(args, ['sessionId']);
       const id = entry.sessionId;
       const info = await lookup(id);
+      const failedByExitCode = info.status === 'failed'
+        && typeof info.exitCode === 'number' && info.exitCode !== 0;
       return { sessionId: id, status: info.status, ...(info.turnCount ? { turn: info.turnCount } : {}),
-        ...(terminal.has(info.status) ? { result: parseResult(info.summary),
+        ...(typeof info.supportsFollowUp === 'boolean' ? { supportsFollowUp: info.supportsFollowUp } : {}),
+        ...(typeof info.followUpMode === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(info.followUpMode)
+          ? { followUpMode: info.followUpMode } : {}),
+        ...(terminal.has(info.status) ? { result: failedByExitCode
+          ? { summary: safeText(info.summary, 1200), files: [], tests: [], blockers: [], structured: false }
+          : parseResult(info.summary),
           ...(taskChanges ? { changes: taskChanges(entry) } : {}) } : {}) };
     },
     async send(args) {
@@ -196,6 +368,14 @@ export function createDelegation({ file, resolveWorkspace, selectAgent, callHub,
       if (validateTask && !validateTask(entry)) throw fail('E_WORKTREE', 'No se puede continuar: el worktree ya no está disponible.');
       const text = promptText(args.text, 12000);
       const info = await lookup(id);
+      if (entry.launchUnverified) {
+        if (info.agentId !== entry.agent) {
+          throw fail('E_LAUNCH_UNKNOWN', 'No se pudo confirmar el lanzamiento. No se reenviará con esta clave.');
+        }
+        clearLaunchUnverifiedFor(entry);
+      }
+      if (info.status === 'cancelled') throw fail('E_CANCELLED', 'La sesión fue cancelada; no se puede continuar.');
+      if (info.status === 'unavailable') throw fail('E_EXPIRED', 'La sesión ya no está en el hub.');
       if (!terminal.has(info.status) || !info.supportsFollowUp) throw fail('E_NOT_READY', 'La sesión todavía no admite otro turno.');
       await callHub('agent_session_send', { sessionId: id, message: stamp(text + '\n\n' + format) });
       return { sessionId: id, accepted: true };

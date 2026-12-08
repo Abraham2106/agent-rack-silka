@@ -3,8 +3,9 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { withFileLock, writeAtomic } from './lock.mjs';
 import { currentCommit, findGitRoot, diffSummary, gitRun } from './tasks/git.mjs';
-import { createTaskWorktree, isValidWorktree, worktreePath } from './tasks/worktree.mjs';
+import { branchName, createTaskWorktree, isValidWorktree, worktreePath } from './tasks/worktree.mjs';
 import { redactSecrets } from './redact.mjs';
+import { pathsEqual } from './paths.mjs';
 
 export const projectIdPattern = /^[0-9a-f-]{36}$/;
 const sourcePattern = /^[a-z0-9_.:-]{1,100}$/i;
@@ -28,7 +29,7 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
       return value;
     });
   };
-  const aliases = (root) => roots().filter((item) => item.root === root).map((item) => item.alias);
+  const aliases = (root) => roots().filter((item) => pathsEqual(item.root, root)).map((item) => item.alias);
   const view = (project, allowed = aliases(project.root)) => ({
     projectSessionId: project.id, name: project.name, workspace: allowed[0],
     origin: project.origin, baseCommit: project.baseCommit, openedAt: project.openedAt,
@@ -56,11 +57,14 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
       const origin = String(clientName || 'cliente-local').toLowerCase().replace(/[^a-z0-9_.-]/g, '-').slice(0, 60);
       const root = resolveWorkspace(workspace);
       if (findGitRoot(root) !== root) throw fail('E_SCOPE', 'Registrá la raíz del checkout Git, no una subcarpeta.');
+      // Fresh pin: read HEAD after ensureReady, which may have advanced it
+      // while waiting for the hub. Reopening still returns the original pin
+      // (an existing identity returns before a new row is created).
+      await ensureReady();
       const baseCommit = currentCommit(root);
       if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(baseCommit)) throw fail('E_STATE', 'No se pudo fijar un commit base.');
-      await ensureReady();
       return store((rows) => {
-        const existing = rows.find((item) => item.root === root && normalize(item.name) === normalize(name)
+        const existing = rows.find((item) => pathsEqual(item.root, root) && normalize(item.name) === normalize(name)
           && item.origin === origin && item.sourceSessionId === sourceSessionId);
         if (existing) return { value: view(existing, [workspace]) };
         const project = { id: randomUUID(), name, root, origin, sourceSessionId, baseCommit, openedAt: new Date().toISOString() };
@@ -79,7 +83,7 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
         const matches = rows.filter((row) => (!query || normalize(row.name) === query)
           && (!raw.origin || row.origin === raw.origin.toLowerCase())).reverse()
           .flatMap((row) => {
-            const rootAliases = allowed.filter((item) => item.root === row.root).map((item) => item.alias);
+            const rootAliases = allowed.filter((item) => pathsEqual(item.root, row.root)).map((item) => item.alias);
             return rootAliases.length ? [view(row, rootAliases)] : [];
           });
         return { value: { matches: matches.slice(0, 30), total: matches.length, ambiguous: matches.length > 1 } };
@@ -91,13 +95,33 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
 
 export function prepareProjectWorktree(project, key) {
   const taskId = 'shared-' + project.id.replaceAll('-', '').slice(0, 12) + '-' + key.slice(0, 24);
+  // Idempotent: a launch that failed definitively after preparing (e.g. the
+  // hub never received the create) cleared its reservation but left this
+  // worktree behind; the retry under the same key must reuse it, not die
+  // on "worktree already exists". Reuse additionally requires HEAD to still
+  // sit exactly on the pinned baseCommit — a branch that gained commits
+  // inside the worktree must not silently become a new task's base. (HEAD
+  // only, not a clean tree: the worktree's own .silka/ state may dirty it.)
+  // An existing-but-invalid path still falls through to createTaskWorktree's
+  // error — nothing is deleted here.
+  const expectedPath = worktreePath(project.root, taskId);
+  const branch = branchName(taskId);
+  let headMatchesBase = false;
+  if (fs.existsSync(expectedPath)) {
+    try { headMatchesBase = currentCommit(expectedPath) === project.baseCommit; } catch { headMatchesBase = false; }
+  }
+  if (headMatchesBase
+    && projectWorktreeExists(project, { taskId, worktreePath: expectedPath, branch })) {
+    return { taskId, worktreePath: expectedPath, branch };
+  }
   return { taskId, ...createTaskWorktree(project.root, taskId, project.baseCommit, { excludeState: false }) };
 }
 
 export function projectWorktreeExists(project, task) {
   try {
-    if (task.worktreePath !== worktreePath(project.root, task.taskId)
-      || fs.realpathSync(task.worktreePath) !== task.worktreePath
+    // Both sides realpath'd: a junctioned SILKA_DATA_DIR makes the stored
+    // grafía differ from the real path without the worktree being wrong.
+    if (fs.realpathSync(task.worktreePath) !== fs.realpathSync(worktreePath(project.root, task.taskId))
       || !isValidWorktree(task.worktreePath)) return false;
     const common = (cwd) => gitRun(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { repoRoot: project.root });
     const rootCommon = common(project.root);

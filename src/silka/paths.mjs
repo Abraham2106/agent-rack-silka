@@ -2,6 +2,33 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
+/**
+ * Igualdad de rutas para comparar raíces guardadas contra raíces resueltas
+ * por otro cliente: normaliza barras y separadores finales, y el case solo
+ * en win32 (en POSIX el case distingue). No usar contra la salida de git
+ * (findGitRoot): ahí el case es el del FS y debe compararse literal.
+ */
+/**
+ * Clave canónica de una ruta para derivar identidades (p. ej. la clave
+ * compartida de delegación): en win32 normaliza barras, separadores
+ * finales y case; en POSIX solo quita separadores finales (el case y las
+ * barras invertidas literales distinguen).
+ */
+export function pathKey(value) {
+  let out = String(value ?? '');
+  if (process.platform === 'win32') {
+    out = out.replaceAll('\\', '/');
+    while (out.length > 1 && out.endsWith('/')) out = out.slice(0, -1);
+    return out.toLowerCase();
+  }
+  while (out.length > 1 && out.endsWith('/')) out = out.slice(0, -1);
+  return out;
+}
+
+export function pathsEqual(a, b) {
+  return pathKey(a) === pathKey(b);
+}
+
 /** Config de Silka. Los tests pueden apuntar a un directorio temporal con SILKA_CONFIG_DIR. */
 export function silkaConfigDir() {
   return process.env.SILKA_CONFIG_DIR || path.join(os.homedir(), '.config', 'silka');

@@ -7,7 +7,12 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createDelegation } from '../src/silka/delegation.mjs';
-import { registerDelegationTools, supportsSandboxedCodex } from '../src/silka/delegation-bridge.mjs';
+import {
+  isDefinitiveNotSentCreateError,
+  registerDelegationTools,
+  stampForServer,
+  supportsSandboxedCodex,
+} from '../src/silka/delegation-bridge.mjs';
 
 const args = { workspace: 'sample-api', role: 'review', task: 'Revisar un catálogo sintético.',
   access: 'read-only', acceptance: 'Citar la prueba.', idempotencyKey: 'review-1' };
@@ -33,6 +38,11 @@ function fixture(t, { uncertain = false } = {}) {
       return { agent: 'codex' };
     },
     stamp: (prompt) => 'from-test ' + prompt,
+    // Short launch-wait defaults for tests: an unconfirmed launch now polls
+    // instead of failing instantly, and the ambiguous-launch test would
+    // otherwise sit out the production 10 s wait.
+    launchPollMs: 10,
+    launchWaitMs: 250,
     async callHub(name, payload) {
       calls.push([name, payload]);
       if (name === 'agent_session_create') {
@@ -120,4 +130,413 @@ test('no fallback to a policy supplied only in the prompt', () => {
   assert.equal(supportsSandboxedCodex({ ...codex, args: [...codex.args, '--sandbox=danger-full-access'] }, shim), false);
   assert.equal(supportsSandboxedCodex({ ...codex, args: [...codex.args, '-c', 'sandbox_mode="danger-full-access"'] }, shim), false);
   assert.equal(supportsSandboxedCodex({ ...codex, transport: 'claude_stream_json' }, shim), false);
+});
+
+// --- WP-B regressions: shared launches, candidates, definitive errors, states ---
+
+function fakeHub(t, {
+  create = async () => ({ status: 'running', sessionId, agentId: 'codex' }),
+  status = async () => ({ status: 'running', sessionId, agentId: 'codex', supportsFollowUp: true, turnCount: 1, summary: '' }),
+  send = async () => 'ok',
+} = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-delegation-wpb-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const root = path.join(dir, 'fixture');
+  const calls = [];
+  const optionsFor = (fileLeaf, { sharedFile = null, ...extra } = {}) => ({
+    file: path.join(dir, fileLeaf),
+    ...(sharedFile ? { sharedFile } : {}),
+    launchPollMs: 10,
+    launchWaitMs: 250,
+    resolveWorkspace(alias) {
+      if (alias !== 'sample-api') throw Object.assign(new Error('invalid alias'), { code: 'E_SCOPE' });
+      return root;
+    },
+    selectAgent: () => ({ agent: 'codex' }),
+    stamp: (prompt) => 'from-test ' + prompt,
+    ...extra,
+    async callHub(name, payload) {
+      calls.push([name, payload]);
+      if (name === 'agent_session_create') return create(payload);
+      if (name === 'agent_session_status') return status(payload);
+      if (name === 'agent_session_send') return send(payload);
+      throw new Error('unexpected tool');
+    },
+  });
+  return { dir, root, calls, optionsFor, creates: () => calls.filter(([name]) => name === 'agent_session_create').length };
+}
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test('shared registry: a second client mirrors and reuses the first launch', async (t) => {
+  const hub = fakeHub(t);
+  const sharedFile = path.join(hub.dir, 'shared.json');
+  const a = createDelegation(hub.optionsFor('a.json', { sharedFile }));
+  const b = createDelegation(hub.optionsFor('b.json', { sharedFile }));
+  const first = await a.delegate(args);
+  assert.equal(first.sessionId, sessionId);
+  assert.equal(first.reused, false);
+  const second = await b.delegate(args);
+  assert.equal(second.sessionId, sessionId);
+  assert.equal(second.reused, true);
+  assert.equal(hub.creates(), 1);
+  const fromB = await b.status({ sessionId });
+  assert.equal(fromB.sessionId, sessionId);
+  assert.equal(fromB.status, 'running');
+});
+
+test('shared registry: same key with a different spec conflicts without creating', async (t) => {
+  const hub = fakeHub(t);
+  const sharedFile = path.join(hub.dir, 'shared.json');
+  const a = createDelegation(hub.optionsFor('a.json', { sharedFile }));
+  const b = createDelegation(hub.optionsFor('b.json', { sharedFile }));
+  await a.delegate(args);
+  await assert.rejects(b.delegate({ ...args, task: 'Otra tarea distinta.' }), { code: 'E_CONFLICT' });
+  assert.equal(hub.creates(), 1);
+});
+
+test('concurrent launch through the shared registry: the second waits and reuses', async (t) => {
+  const hub = fakeHub(t, {
+    create: async () => { await delay(300); return { status: 'running', sessionId, agentId: 'codex' }; },
+  });
+  const sharedFile = path.join(hub.dir, 'shared.json');
+  const timing = { launchPollMs: 10, launchWaitMs: 3_000 };
+  const a = createDelegation(hub.optionsFor('a.json', { sharedFile, ...timing }));
+  const b = createDelegation(hub.optionsFor('b.json', { sharedFile, ...timing }));
+  const firstPromise = a.delegate(args);
+  const secondPromise = b.delegate(args);
+  const [first, second] = await Promise.all([firstPromise, secondPromise]);
+  assert.equal(first.sessionId, sessionId);
+  assert.equal(second.sessionId, sessionId);
+  assert.equal(first.reused, false);
+  assert.equal(second.reused, true);
+  assert.equal(hub.creates(), 1);
+});
+
+test('concurrent launch on the same ledger: the second instance waits and reuses', async (t) => {
+  const hub = fakeHub(t, {
+    create: async () => { await delay(300); return { status: 'running', sessionId, agentId: 'codex' }; },
+  });
+  const timing = { launchPollMs: 10, launchWaitMs: 3_000 };
+  const a = createDelegation(hub.optionsFor('ledger.json', timing));
+  const b = createDelegation(hub.optionsFor('ledger.json', timing));
+  const [first, second] = await Promise.all([a.delegate(args), b.delegate(args)]);
+  assert.equal(first.sessionId, sessionId);
+  assert.equal(second.sessionId, sessionId);
+  assert.equal(hub.creates(), 1);
+});
+
+test('candidate launch: mismatched agent persists the session and never re-creates', async (t) => {
+  let hubAgent = 'cursor';
+  const hub = fakeHub(t, {
+    create: async () => ({ status: 'queued', sessionId, agentId: 'cursor' }),
+    status: async () => ({ status: 'running', sessionId, agentId: hubAgent, supportsFollowUp: true, turnCount: 1, summary: '' }),
+  });
+  const api = createDelegation(hub.optionsFor('ledger.json'));
+  await assert.rejects(api.delegate(args), { code: 'E_LAUNCH_UNKNOWN' });
+  assert.equal(hub.creates(), 1);
+  const status = await api.status({ sessionId });
+  assert.equal(status.status, 'running');
+  await assert.rejects(api.delegate(args), { code: 'E_LAUNCH_UNKNOWN' });
+  assert.equal(hub.creates(), 1);
+  hubAgent = 'codex';
+  const adopted = await api.delegate(args);
+  assert.equal(adopted.sessionId, sessionId);
+  assert.equal(adopted.reused, true);
+  assert.equal(hub.creates(), 1);
+});
+
+test('not-sent create clears the reservation and a retry launches', async (t) => {
+  let attempts = 0;
+  const hub = fakeHub(t, {
+    create: async () => {
+      attempts += 1;
+      if (attempts === 1) throw Object.assign(new Error('fetch failed ECONNREFUSED with verbatim detail'), { code: 'E_NOT_SENT' });
+      return { status: 'running', sessionId, agentId: 'codex' };
+    },
+  });
+  const api = createDelegation(hub.optionsFor('ledger.json'));
+  await assert.rejects(api.delegate(args), (err) => {
+    assert.equal(err.code, 'E_NOT_SENT');
+    assert.doesNotMatch(err.message, /ECONNREFUSED|verbatim/);
+    return true;
+  });
+  const retried = await api.delegate(args);
+  assert.equal(retried.sessionId, sessionId);
+  assert.equal(retried.reused, false);
+  assert.equal(attempts, 2);
+});
+
+test('prepare failure clears the reservation with a brief scrubbed cause, retry launches', async (t) => {
+  let shouldFail = true;
+  const hub = fakeHub(t);
+  const api = createDelegation(hub.optionsFor('ledger.json', {
+    prepareTask: () => {
+      if (shouldFail) throw new Error('git worktree add failed token=supersecretvalue en /ruta/sensible');
+      return {};
+    },
+  }));
+  await assert.rejects(api.delegate(args), (err) => {
+    assert.equal(err.code, 'E_WORKTREE');
+    assert.match(err.message, /git worktree add failed/);
+    assert.doesNotMatch(err.message, /supersecretvalue/);
+    return true;
+  });
+  shouldFail = false;
+  const retried = await api.delegate(args);
+  assert.equal(retried.sessionId, sessionId);
+  assert.equal(hub.creates(), 1);
+});
+
+test('send on cancelled is E_CANCELLED and on expired is E_EXPIRED, without calling send', async (t) => {
+  let mode = 'cancelled';
+  let sendCalls = 0;
+  const hub = fakeHub(t, {
+    status: async () => {
+      if (mode === 'expired') throw Object.assign(new Error('gone'), { code: 'E_EXPIRED' });
+      return { status: mode, sessionId, supportsFollowUp: true, turnCount: 1, summary: '' };
+    },
+    send: async () => { sendCalls += 1; return 'ok'; },
+  });
+  const api = createDelegation(hub.optionsFor('ledger.json'));
+  await api.delegate(args);
+  await assert.rejects(api.send({ sessionId, text: 'Seguí.' }), { code: 'E_CANCELLED' });
+  mode = 'expired';
+  await assert.rejects(api.send({ sessionId, text: 'Seguí.' }), { code: 'E_EXPIRED' });
+  assert.equal(sendCalls, 0);
+});
+
+test('status exposes supportsFollowUp/followUpMode only when well-typed', async (t) => {
+  let info = { status: 'completed', sessionId, supportsFollowUp: false, followUpMode: 'queue', turnCount: 2, summary: 'listo' };
+  const hub = fakeHub(t, { status: async () => info });
+  const api = createDelegation(hub.optionsFor('ledger.json'));
+  await api.delegate(args);
+  const exposed = await api.status({ sessionId });
+  assert.equal(exposed.supportsFollowUp, false);
+  assert.equal(exposed.followUpMode, 'queue');
+  info = { status: 'completed', sessionId, supportsFollowUp: 'yes', followUpMode: '', turnCount: 2, summary: 'listo' };
+  const hidden = await api.status({ sessionId });
+  assert.equal('supportsFollowUp' in hidden, false);
+  assert.equal('followUpMode' in hidden, false);
+  info = { status: 'completed', sessionId, supportsFollowUp: true, followUpMode: 'Resume With Spaces', turnCount: 2, summary: 'listo' };
+  assert.equal('followUpMode' in await api.status({ sessionId }), false);
+  info = { status: 'completed', sessionId, supportsFollowUp: true, followUpMode: '../evil', turnCount: 2, summary: 'listo' };
+  assert.equal('followUpMode' in await api.status({ sessionId }), false);
+  info = { status: 'completed', sessionId, supportsFollowUp: true, followUpMode: 'resume', turnCount: 2, summary: 'listo' };
+  assert.equal((await api.status({ sessionId })).followUpMode, 'resume');
+});
+
+test('exitCode non-zero over a completed claim reports failed with an unparsed result', async (t) => {
+  const hub = fakeHub(t, {
+    status: async () => ({
+      status: 'completed', sessionId, exitCode: 1, supportsFollowUp: true, turnCount: 1,
+      summary: JSON.stringify({ summary: 'OK', files: ['a'], tests: ['t'], blockers: [] }),
+    }),
+  });
+  const api = createDelegation(hub.optionsFor('ledger.json'));
+  await api.delegate(args);
+  const result = await api.status({ sessionId });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.result.structured, false);
+  assert.deepEqual(result.result.tests, []);
+  assert.deepEqual(result.result.files, []);
+  assert.deepEqual(result.result.blockers, []);
+  assert.match(result.result.summary, /OK/);
+});
+
+test('session root comparison ignores root case on win32', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip('root grafía case only differs on win32');
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-delegation-case-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const proper = path.join(dir, 'RepoCase');
+  const lowered = path.join(dir, 'repocase');
+  const options = {
+    file: path.join(dir, 'ledger.json'),
+    resolveWorkspace: () => proper,
+    selectAgent: () => ({ agent: 'codex' }),
+    stamp: (prompt) => prompt,
+    async callHub(name) {
+      if (name === 'agent_session_create') return { status: 'running', sessionId, agentId: 'codex' };
+      if (name === 'agent_session_status') return { status: 'running', sessionId };
+      throw new Error('unexpected tool');
+    },
+  };
+  await createDelegation(options).delegate(args);
+  const loweredApi = createDelegation({ ...options, resolveWorkspace: () => lowered });
+  const result = await loweredApi.status({ sessionId });
+  assert.equal(result.status, 'running');
+});
+
+test('MCP client never receives hub secrets verbatim in error messages (F1)', async (t) => {
+  const f = fixture(t);
+  const options = {
+    ...f.options,
+    async callHub(name) {
+      if (name === 'agent_session_create') return { status: 'running', sessionId, agentId: 'codex' };
+      if (name === 'agent_session_status') {
+        throw Object.assign(
+          new Error('hub denied token=supersecretvalue Authorization: Bearer abcdefghij0123456789'),
+          { code: 'E_POLICY' },
+        );
+      }
+      throw new Error('unexpected tool');
+    },
+  };
+  const client = await connect(t, options);
+  const response = await client.callTool({ name: 'silka_delegate', arguments: args });
+  assert.equal(JSON.parse(response.content[0].text).sessionId, sessionId);
+  const statusResponse = await client.callTool({ name: 'silka_delegation_status', arguments: { sessionId } });
+  const text = statusResponse.content[0].text;
+  const result = JSON.parse(text);
+  assert.equal(result.code, 'E_POLICY');
+  assert.doesNotMatch(text, /supersecretvalue/);
+  assert.doesNotMatch(text, /abcdefghij0123456789/);
+  assert.match(result.message, /\[redactado\]/);
+});
+
+test('stampForServer stamps with the MCP client name, falling back to dot (F5)', () => {
+  const stamped = stampForServer({ getClientVersion: () => ({ name: 'opencode' }) }, 'hola', 1);
+  assert.match(stamped, /^\[silka depth=1 from=opencode nonce=[a-f0-9]{32}\] hola$/);
+  const anonymous = stampForServer({ getClientVersion: () => undefined }, 'hola', 2);
+  assert.match(anonymous, /^\[silka depth=2 from=dot nonce=[a-f0-9]{32}\] hola$/);
+  const noVersion = stampForServer({}, 'hola', 1);
+  assert.match(noVersion, /from=dot/);
+});
+
+test('project-mode schemas carry server patterns/lengths without breaking required/anyOf (F6)', async (t) => {
+  const f = fixture(t);
+  const fakeProjects = {
+    async open() { return {}; },
+    async find() { return { matches: [], total: 0, ambiguous: false }; },
+    describe() { return {}; },
+    delegation() { return { listTasks: async () => ({ tasks: [], total: 0 }) }; },
+  };
+  const server = new Server({ name: 'silka-test', version: '0.0.0' }, { capabilities: { tools: {} } });
+  registerDelegationTools(server, createDelegation(f.options), fakeProjects);
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'dot-test', version: '0.0.0' });
+  await server.connect(a);
+  await client.connect(b);
+  t.after(async () => { await client.close(); await server.close(); });
+  const listed = (await client.listTools()).tools;
+  assert.equal(listed.length, 6);
+  const byName = Object.fromEntries(listed.map((tool) => [tool.name, tool]));
+  const delegate = byName.silka_delegate;
+  assert.equal(delegate.inputSchema.required.includes('workspace'), false);
+  assert.deepEqual(delegate.inputSchema.anyOf, [{ required: ['workspace'] }, { required: ['projectSessionId'] }]);
+  for (const required of ['role', 'task', 'access', 'acceptance', 'idempotencyKey']) {
+    assert.equal(delegate.inputSchema.required.includes(required), true, required);
+  }
+  assert.equal(delegate.inputSchema.properties.workspace.pattern, '^[a-z][a-z0-9-]{0,63}$');
+  assert.equal(delegate.inputSchema.properties.idempotencyKey.pattern, '^[A-Za-z0-9_.:-]{1,128}$');
+  assert.equal(delegate.inputSchema.properties.task.minLength, 1);
+  assert.equal(delegate.inputSchema.properties.task.maxLength, 12000);
+  assert.equal(delegate.inputSchema.properties.acceptance.minLength, 1);
+  assert.equal(delegate.inputSchema.properties.acceptance.maxLength, 3000);
+  assert.equal(delegate.inputSchema.properties.projectSessionId.pattern, '^[0-9a-f-]{36}$');
+  const status = byName.silka_delegation_status;
+  assert.equal(status.inputSchema.properties.sessionId.pattern, '^[A-Za-z0-9_-]{8,128}$');
+  assert.equal(status.inputSchema.properties.projectSessionId.pattern, '^[0-9a-f-]{36}$');
+  const send = byName.silka_delegation_send;
+  assert.equal(send.inputSchema.properties.sessionId.pattern, '^[A-Za-z0-9_-]{8,128}$');
+  assert.equal(send.inputSchema.properties.text.minLength, 1);
+  assert.equal(send.inputSchema.properties.text.maxLength, 12000);
+  const open = byName.silka_project_open;
+  assert.deepEqual(open.inputSchema.required, ['workspace', 'name']);
+  assert.equal(open.inputSchema.properties.workspace.pattern, '^[a-z][a-z0-9-]{0,63}$');
+  assert.equal(open.inputSchema.properties.name.minLength, 1);
+  assert.equal(open.inputSchema.properties.name.maxLength, 80);
+  const find = byName.silka_project_find;
+  assert.equal(find.inputSchema.properties.name.minLength, 1);
+  assert.equal(find.inputSchema.properties.name.maxLength, 80);
+  assert.equal(byName.silka_project_status.inputSchema.properties.projectSessionId.pattern, '^[0-9a-f-]{36}$');
+});
+
+// --- WP-C2 regressions ---
+
+test('unverified candidate needs a positive agent match for delegate and send (item 2)', async (t) => {
+  let reportedAgent;
+  let sendCalls = 0;
+  const hub = fakeHub(t, {
+    create: async () => ({ status: 'queued', sessionId, agentId: 'cursor' }),
+    status: async () => ({
+      status: 'completed', sessionId, supportsFollowUp: true, turnCount: 1, summary: 'listo',
+      ...(reportedAgent !== undefined ? { agentId: reportedAgent } : {}),
+    }),
+    send: async () => { sendCalls += 1; return 'ok'; },
+  });
+  const api = createDelegation(hub.optionsFor('ledger.json'));
+  await assert.rejects(api.delegate(args), { code: 'E_LAUNCH_UNKNOWN' });
+  assert.equal(hub.creates(), 1);
+  // Hub omits agentId: neither delegate-retry nor send may adopt/send yet.
+  await assert.rejects(api.send({ sessionId, text: 'Seguí.' }), { code: 'E_LAUNCH_UNKNOWN' });
+  assert.equal(sendCalls, 0);
+  await assert.rejects(api.delegate(args), { code: 'E_LAUNCH_UNKNOWN' });
+  assert.equal(hub.creates(), 1);
+  // Positive match: adopts (reused) and send proceeds.
+  reportedAgent = 'codex';
+  const adopted = await api.delegate(args);
+  assert.equal(adopted.reused, true);
+  assert.equal(hub.creates(), 1);
+  assert.deepEqual(await api.send({ sessionId, text: 'Seguí.' }), { sessionId, accepted: true });
+  assert.equal(sendCalls, 1);
+});
+
+test('shared placeholder is repaired from the owning ledger session (item 3)', async (t) => {
+  const hub = fakeHub(t);
+  const sharedFile = path.join(hub.dir, 'shared.json');
+  const timing = { launchPollMs: 10, launchWaitMs: 250 };
+  const a = createDelegation(hub.optionsFor('a.json', { sharedFile, ...timing }));
+  await a.delegate(args);
+  assert.equal(hub.creates(), 1);
+  // Simulate a crash between own and shared persistence: the shared entry
+  // loses its sessionId (placeholder) while the owner ledger keeps it.
+  const shared = JSON.parse(fs.readFileSync(sharedFile, 'utf8'));
+  const sharedKey = Object.keys(shared.entries)[0];
+  delete shared.entries[sharedKey].sessionId;
+  fs.writeFileSync(sharedFile, JSON.stringify(shared) + '\n');
+  const again = await a.delegate(args);
+  assert.equal(again.reused, true);
+  const repaired = JSON.parse(fs.readFileSync(sharedFile, 'utf8'));
+  assert.equal(repaired.entries[sharedKey].sessionId, sessionId);
+  const c = createDelegation(hub.optionsFor('c.json', { sharedFile, ...timing }));
+  const third = await c.delegate(args);
+  assert.equal(third.sessionId, sessionId);
+  assert.equal(third.reused, true);
+  assert.equal(hub.creates(), 1);
+});
+
+test('isDefinitiveNotSentCreateError only accepts ECONNREFUSED on create (item 4)', () => {
+  const refused = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9'), {
+    cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+  });
+  assert.equal(isDefinitiveNotSentCreateError('agent_session_create', refused), true);
+  assert.equal(isDefinitiveNotSentCreateError('agent_session_create', new Error('SSE transport closed')), false);
+  assert.equal(isDefinitiveNotSentCreateError('agent_session_status', refused), false);
+  assert.equal(
+    isDefinitiveNotSentCreateError('agent_session_create', Object.assign(new Error('401 Unauthorized'), { code: 401 })),
+    false,
+  );
+});
+
+test('shared key ignores root case grafía on win32 (item 5)', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip('root grafía case only differs on win32');
+    return;
+  }
+  const hub = fakeHub(t);
+  const sharedFile = path.join(hub.dir, 'shared.json');
+  const proper = path.join(hub.dir, 'RepoCase');
+  const lowered = path.join(hub.dir, 'repocase');
+  const a = createDelegation(hub.optionsFor('a.json', { sharedFile, resolveWorkspace: () => proper }));
+  const b = createDelegation(hub.optionsFor('b.json', { sharedFile, resolveWorkspace: () => lowered }));
+  const first = await a.delegate(args);
+  const second = await b.delegate(args);
+  assert.equal(second.sessionId, first.sessionId);
+  assert.equal(second.reused, true);
+  assert.equal(hub.creates(), 1);
+  assert.equal((await b.status({ sessionId })).status, 'running');
 });

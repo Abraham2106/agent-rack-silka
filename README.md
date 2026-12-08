@@ -97,18 +97,24 @@ agent-rack y la selección de modelos de `.silka/routing.json`. El puente normal
 
 | Herramienta | Entrada | Resultado |
 |---|---|---|
-| `silka_delegate` | `workspace`, `role` (`plan`, `implement`, `review`), `task`, `access`, `acceptance`, `idempotencyKey` | ID completo, estado y agente elegido. |
-| `silka_delegation_status` | `sessionId` | Estado, turno y, al cerrar, resumen, archivos, pruebas y bloqueos reportados por el agente. No es verificación independiente. |
-| `silka_delegation_send` | `sessionId`, `text` | Continúa la misma conversación cuando el turno anterior terminó. |
+| `silka_delegate` | `workspace` o `projectSessionId` (opcional), `role` (`plan`, `implement`, `review`), `task`, `access`, `acceptance`, `idempotencyKey` | ID completo, estado y agente elegido. |
+| `silka_delegation_status` | `sessionId`, `projectSessionId` (opcional) | Estado, turno y, al cerrar, resumen, archivos, pruebas y bloqueos reportados por el agente. No es verificación independiente. `result` solo aparece en estados terminales: `result.structured` es `true` solo si el agente devolvió JSON con `summary`, `files`, `tests` y `blockers` (`false` = el summary es prosa o error del agente, no evidencia estructurada) y `changes` (solo tareas de proyecto) se lee de Git. Si el CLI terminó con error (`exit≠0`), el estado es `failed` y el result no se parsea como éxito. |
+| `silka_delegation_send` | `sessionId`, `projectSessionId` (opcional), `text` | Continúa la misma conversación cuando el turno anterior terminó. |
 
 Para una tarea repetida tras una desconexión, reenviá **la misma clave y la misma entrada**.
 Si cambian los datos, Silka rechaza la clave; si el hub no confirmó el primer lanzamiento,
-devuelve `E_LAUNCH_UNKNOWN` y no lo repite. Antes de usar otra clave verificá en el hub si
+devuelve `E_LAUNCH_UNKNOWN` y no lo repite. El registro compartido de lanzamientos hace que
+el mismo encargo y la misma clave desde otro conector devuelva la misma sesión, espejada en
+su registro local, sin relanzar nada. `E_NOT_SENT` (nunca llegó al hub) sí permite reintentar
+la misma clave; conocer un `sessionId` ajeno no lo adopta: sigue haciendo falta una entrada
+propia o la ruta de proyecto. La clave actúa como una capacidad dentro del mismo root (quien
+conoce clave y encargo puede espejar la sesión en su registro); no uses claves triviales fuera
+de ensayos. Antes de usar otra clave verificá en el hub si
 el intento original arrancó. El registro local conserva la relación clave/sesión, no el prompt.
 Reabrir el cliente no mata la sesión. Si el hub la pierde o la expira, el estado es `unavailable`;
 el conector no reconstruye conversaciones ni cambia de agente automáticamente.
 
-La primera versión solo admite configuraciones de Codex compatibles con el sandbox nativo.
+La primera versión solo admite configuraciones de Codex elegibles por la forma del comando (ver abajo).
 `review` exige `read-only`; `workspace-write` debe pedirse explícitamente y no puede superar
 la política del hub. Para escritura registrá un worktree dedicado; el conector usa la raíz que registraste. Si el rol apunta a un agente sin sandbox, el conector prueba Codex o
 rechaza. No ejecuta mezcla, push ni apertura de PR automáticamente. El proceso MCP es local
@@ -158,13 +164,18 @@ Ejemplo de [configuración local de MCP en OpenCode](https://opencode.ai/docs/mc
    Cada tarea sale del commit fijado a un worktree y una rama propios. No copia archivos sin
    versionar ni corre automáticamente el setup del repo. El checkout abierto en OpenCode
    puede seguir cambiando sin contaminar la base. La creación usa los metadatos Git compartidos.
+   `silka_delegate({projectSessionId:"<id>", role:"implement", task:"...", access:"workspace-write", acceptance:"...", idempotencyKey:"..."})`.
 4. `silka_project_status({projectSessionId})` lista las tareas de la sesión.
    Para consultar o continuar una tarea desde otro cliente autorizado, incluí tanto
    `projectSessionId` como `sessionId` en `silka_delegation_status` o `silka_delegation_send`.
    Al cerrar, el estado incluye el resumen del agente y la rama, archivos y conteo de cambios
-   leídos de Git. Conservá el worktree mientras quieras inspeccionar el diff o continuar el trabajo.
+   leídos de Git. `added`/`removed` cuentan líneas de archivos trackeados contra la base fijada
+   (`git diff --numstat`); los archivos nuevos no trackeados aparecen en `files`/`fileCount` sin
+   sumar líneas. Conservá el worktree mientras quieras inspeccionar el diff o continuar el trabajo.
 
-El conector sigue limitado a trabajadores Codex con sandbox nativo. **OpenCode puede abrir
+El conector sigue limitado a trabajadores Codex con una configuración elegible verificada por
+la forma del comando; el modo llega en `argv` (y en `resume` como `-c sandbox_mode`), probado
+con el CLI sintético; el enforcement lo realiza Codex y Silka no lo atestigua. **OpenCode puede abrir
 y coordinar**; no se sube automáticamente un trabajador OpenCode sin aislamiento verificable.
 El flujo no publica el hub, no mezcla ramas y no abre PRs por su cuenta. Las pruebas no
 dan por conectado un cliente de Dot en la nube: prueban el transporte local que usaría
