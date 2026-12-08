@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { signalProcessTree } from '../src/silka/proc.mjs';
+import { criterionDigest } from '../src/silka/evidence.mjs';
+import { worktreeArtifactIdentity } from '../src/silka/project-evidence.mjs';
 import {
   exitedFromRuntimeFileSync,
   isRetryableHubProbeError,
@@ -215,7 +217,33 @@ try {
     assert.equal(receipt.changes.baseCommit, project.baseCommit);
     assert.deepEqual(receipt.changes.files, ['worker-result.txt']);
     assert.deepEqual(receipt.result.tests, ['pinned-base checked']);
+    assert.deepEqual(receipt.evidence.reported, { source: 'worker', ref: 'result' });
+    assert.deepEqual(receipt.evidence.observed, { hubStatus: 'completed', exitCode: null, changes: 'changes' });
+    assert.equal(receipt.evidence.verification.outcome, 'not_verified');
   }
+  // A verifier outside the worker checks the actual artifact, then writes a local
+  // provenance record. An edit after verification must make the receipt stale.
+  const receipt = receipts[0];
+  const repoEntries = git(workspace, 'worktree', 'list', '--porcelain', '-z').split('\0\0');
+  const worktree = repoEntries.find((row) => row.split('\0').includes('branch refs/heads/' + receipt.changes.branch))
+    ?.split('\0').find((line) => line.startsWith('worktree '))?.slice(9);
+  assert.ok(worktree);
+  const artifactFile = path.join(worktree, 'worker-result.txt');
+  assert.equal(await fs.readFile(artifactFile, 'utf8'), 'only in isolated worktree');
+  process.env.SILKA_CONFIG_DIR = configDir;
+  const artifact = worktreeArtifactIdentity(worktree, project.baseCommit);
+  assert.match(artifact, /^[a-f0-9]{64}$/);
+  const proofs = path.join(configDir, 'delegation', 'shared', project.projectSessionId, 'verification');
+  await fs.mkdir(proofs, { recursive: true });
+  await fs.writeFile(path.join(proofs, receipt.sessionId + '.json'), JSON.stringify({
+    version: 1, sessionId: receipt.sessionId, turn: receipt.turn, criterionDigest: criterionDigest(workers.acceptance),
+    artifact, outcome: 'passed', source: 'verifier', ref: 'fixture-content-check',
+  }));
+  const args = { sessionId: receipt.sessionId, projectSessionId: project.projectSessionId };
+  assert.equal((await call('silka_delegation_status', args)).evidence.verification.outcome, 'passed');
+  await fs.writeFile(artifactFile, 'changed after verification');
+  assert.equal((await call('silka_delegation_status', args)).evidence.verification.outcome, 'not_verified');
+  console.log('OK: evidencia externa aceptada y revocada tras cambiar el artefacto (fixture sintético).');
   const overview = await call('silka_project_status', { projectSessionId: project.projectSessionId });
   assert.equal(overview.total, 2);
   assert.deepEqual(new Set(overview.tasks.map((task) => task.status)), new Set(['completed']));
