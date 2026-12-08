@@ -7,7 +7,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { validateWorkspacePath } from 'agent-rack/dist/security/workspace.js';
 import { createDelegation } from './delegation.mjs';
-import { createProjectSessions, prepareProjectWorktree, projectChanges, projectWorktreeExists } from './project-sessions.mjs';
+import { createProjectSessions, prepareProjectWorktree, projectArtifactIdentity, projectChanges, projectWorktreeExists } from './project-sessions.mjs';
 import { createHubLink, isNotSentError } from './hub-link.mjs';
 import { ensureHub, openHubClient, loadSilkaConfig, repoRoot, effectiveAgentRackConfig } from './hub.mjs';
 import { findInPath } from './agents/detect.mjs';
@@ -15,6 +15,7 @@ import { loadRouting, resolveRouting } from './routing.mjs';
 import { pathsEqual, silkaConfigDir } from './paths.mjs';
 import { stampPrompt } from './mark.mjs';
 import { redactSecrets } from './redact.mjs';
+import { readTrustedVerification } from './evidence.mjs';
 
 const schema = (name, description, properties, required = Object.keys(properties)) => ({ name, description, inputSchema: {
   type: 'object', properties, required, additionalProperties: false,
@@ -234,6 +235,8 @@ export async function startDelegationBridge(configFile) {
       resolveWorkspace: () => projects.requireProject(id).root,
       prepareTask: (key) => prepareProjectWorktree(project, key),
       taskChanges: (entry) => projectChanges(project, entry),
+      readVerification: (sessionId) => readTrustedVerification(path.join(projectDirectory, project.id, 'verification'), sessionId),
+      artifactIdentity: (entry) => projectArtifactIdentity(project, entry),
       validateTask: (entry) => projectWorktreeExists(project, entry),
     });
     const group = {

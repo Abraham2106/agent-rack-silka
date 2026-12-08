@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { withFileLock, writeAtomic } from './lock.mjs';
-import { currentCommit, findGitRoot, diffSummary, gitRun } from './tasks/git.mjs';
+import { currentCommit, findGitRoot, gitRun } from './tasks/git.mjs';
 import { branchName, createTaskWorktree, isValidWorktree, worktreePath } from './tasks/worktree.mjs';
 import { redactSecrets } from './redact.mjs';
 import { pathsEqual } from './paths.mjs';
+import { observedDiff, worktreeArtifactIdentity } from './project-evidence.mjs';
 
 export const projectIdPattern = /^[0-9a-f-]{36}$/;
 const sourcePattern = /^[a-z0-9_.:-]{1,100}$/i;
@@ -134,11 +135,15 @@ export function projectWorktreeExists(project, task) {
 
 export function projectChanges(project, task) {
   if (!projectWorktreeExists(project, task)) return { available: false };
-  const diff = diffSummary(task.worktreePath, project.baseCommit, { repoRoot: project.root,
-    ignoreUntracked: (file) => file === ".silka/tasks.json" });
+  const diff = observedDiff(task.worktreePath, project.baseCommit);
+  if (!diff) return { available: false };
   return {
     available: true, branch: task.branch, baseCommit: project.baseCommit,
     files: diff.files.slice(0, 30).map((file) => redactSecrets(file).slice(0, 180)),
     fileCount: diff.files.length, added: diff.added, removed: diff.removed,
   };
+}
+
+export function projectArtifactIdentity(project, task) {
+  return projectWorktreeExists(project, task) ? worktreeArtifactIdentity(task.worktreePath, project.baseCommit) : null;
 }
