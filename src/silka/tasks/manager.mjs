@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { silkaError } from '../codemode/errors.mjs';
+import { isSessionLimitError, noteSessionCapacity, noteSessionLimit, sessionLimitActive } from './session-capacity.mjs';
 import { registerTaskRepo } from './repo-registry.mjs';
 import { warnLiveWorktreeBudget } from './disk.mjs';
 import { diffSummary, currentCommit, findGitRoot, gitRun } from './git.mjs';
@@ -36,6 +37,8 @@ import { recordDeliveryMetricIfClosed } from '../metrics/task-close.mjs';
 import { deleteSessionNotes } from '../notes.mjs';
 import { memoryPrefix, noteTaskFailure, seedMemory } from '../memory.mjs';
 import { skillsPrefix } from '../skills.mjs';
+
+export { isSessionLimitError, resetSessionLimitBackoff, SESSION_LIMIT_BACKOFF_MS, sessionLimit } from './session-capacity.mjs';
 
 function nowIso() {
   return new Date().toISOString();
@@ -156,41 +159,6 @@ function diffEvidence(diff, task) {
     ref: null,
   };
 }
-
-/**
- * BUG-10: agent-rack tiene un tope de sesiones simultáneas (5 por defecto) que Silka no conoce:
- * lo descubre al fallar. Antes cada tarea pendiente reintentaba cada ~2 s y llenaba hub.log con la
- * misma línea. Ahora, al toparse con él, nadie pide sesión durante 30 s, y se avisa una sola vez
- * hasta que vuelva a haber cupo. Es del proceso (el hub), no de un repo: el tope es de agent-rack.
- */
-export const SESSION_LIMIT_BACKOFF_MS = 30_000;
-/** Estado de la espera (exportado para pruebas). */
-export const sessionLimit = { until: 0, logged: false };
-
-export function isSessionLimitError(msg) {
-  return /Maximum concurrent sessions/i.test(String(msg || ''));
-}
-
-/** Solo para pruebas: olvida la espera por tope de sesiones. */
-export function resetSessionLimitBackoff() {
-  sessionLimit.until = 0;
-  sessionLimit.logged = false;
-}
-
-function noteSessionLimit(log, msg) {
-  sessionLimit.until = Date.now() + SESSION_LIMIT_BACKOFF_MS;
-  if (sessionLimit.logged) return;
-  sessionLimit.logged = true;
-  log(`[silka] agent-rack no da más sesiones (${msg.replace(/^.*?(Maximum)/i, '$1')}); las tareas pendientes esperan y se reintenta cada ${SESSION_LIMIT_BACKOFF_MS / 1000} s.`);
-}
-
-function noteSessionCapacity(log) {
-  if (!sessionLimit.logged) return;
-  sessionLimit.logged = false;
-  log('[silka] agent-rack vuelve a tener cupo de sesiones.');
-}
-
-const sessionLimitActive = () => Date.now() < sessionLimit.until;
 
 /** Un reclamo de arranque vence a los 10 min aunque su proceso siga vivo (p. ej. un bridge colgado). */
 const START_CLAIM_TTL_MS = 10 * 60_000;
