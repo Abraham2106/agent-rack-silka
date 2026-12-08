@@ -355,6 +355,13 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       inflight.set(key, { signature, promise });
       try { return await promise; } finally { inflight.delete(key); }
     },
+    // A wake confirms execution only. The public status still computes evidence.
+    async observeRuntime(args) {
+      const { sessionId: id } = sessionId(args, ['sessionId']);
+      const { status, turnCount, exitCode } = await lookup(id);
+      return { sessionId: id, status, turn: turnCount || undefined,
+        ...(terminal.has(status) ? { evidence: { observed: { exitCode } } } : {}) };
+    },
     async status(args) {
       const entry = sessionId(args, ['sessionId']);
       const id = entry.sessionId;

@@ -13,7 +13,7 @@ export function createRunTools({ settings, projects, connectorId, schema, projec
   const runs = createPersistentRuns({
     directory: path.join(silkaConfigDir(), 'persistent-runs'),
     authorize: projects.requireProject,
-    observe: (projectId, sessionId) => projects.delegation(projectId).status({ sessionId }),
+    observe: (projectId, sessionId) => projects.delegation(projectId).observeRuntime({ sessionId }),
     observeOpenCode: openCode && ((id, sid, mid) => openCode(projects.requireProject(id).root, sid, mid)),
     completionTarget: destination,
     findRackSession: (id, key, followupId) => projects.delegation(id).confirmedSession(key, followupId),
