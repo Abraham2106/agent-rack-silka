@@ -22,3 +22,9 @@ The judge sees normalized diffs and verifier results under opaque IDs, without a
 Report counts of verified successes, original-checkout invariants, expected diff scope, time from accepted launch to verification, and tokens when available. List setup/provider errors, missing telemetry, and retries separately. Present per-task and paired outcomes; this small pilot cannot establish a universal model behavior.
 
 Before running, adopt this default: keep A unless B yields at least two additional verified successes across the six task runs per arm, with no loss on either individual task and no regression in the agreed scope checks. If fewer than four comparable pairs remain, report inconclusive and repeat failed infrastructure pairs using the same frozen inputs. Time and tokens explain the tradeoff; they are not a substitute for verified success or permission boundaries. Record the freeze commit, actual sample, and decision, including a negative result.
+
+## Offline evidence from this implementation
+
+Run `node --test test/task-envelope.test.mjs`. This measures the exact UTF-8 bytes for two frozen dispatch messages before any hub or model framing. The legacy launch is 377 bytes and the new launch is 329 (−12.7%); the follow-up is 244 vs. 196 bytes (−19.7%). In both cases Silka-owned text is 48 bytes shorter. The same file independently checks tracked-file scope, unchanged original checkout, pinned base, and single-launch idempotence against a mocked hub and real local Git. The repository-wide synthetic MCP fixture also runs without model inference.
+
+These are envelope measurements and behavior checks, not model token use, speed, quality, or the guided comparison above. A 100× improvement is a research target, not established by this result. No real-model trial was run.

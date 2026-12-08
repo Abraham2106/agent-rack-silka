@@ -24,3 +24,7 @@ Known baseline: real local discovery from Dot was demonstrated. Do not infer a c
 ## Non-goals
 
 This specification does not redesign authorization, worker integration, reconnection UX, or task receipts. It does not impose a new verification ritual on the worker.
+
+## Repeatable offline check
+
+`node --test test/task-envelope.test.mjs` exercises the real delegation and worktree API against a synthetic hub, checks the exact dispatched acceptance and follow-up envelopes, and verifies the expected tracked-file change and original checkout with Git. `node scripts/e2e-delegation.mjs` exercises the existing full synthetic MCP path against the isolated local hub. Neither command should invoke a live model.
