@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 
 function sleepMs(ms) {
   try {
@@ -189,13 +190,6 @@ export function withFileLock(lockPath, fn, { timeoutMs = 20_000 } = {}) {
 export function readJsonRetry(file, { retries = 1, fallback = null, parse = JSON.parse } = {}) {
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     try {
-      if (!fs.existsSync(file)) {
-        if (attempt < retries) {
-          sleepMs(12);
-          continue;
-        }
-        return fallback;
-      }
       return parse(fs.readFileSync(file, 'utf8'));
     } catch {
       if (attempt < retries) {
@@ -233,4 +227,14 @@ export function writeAtomic(file, body) {
   } catch (err) {
     throw last || err;
   }
+}
+// Crash-safe replacement for receipts: private, synced, no non-atomic copy fallback.
+export function writeDurableJson(file, data) {
+  const tmp = file + '.' + randomUUID() + '.tmp';
+  try {
+    const fd = fs.openSync(tmp, 'wx', 0o600);
+    try { fs.writeFileSync(fd, JSON.stringify(data)); fs.fsyncSync(fd); }
+    finally { fs.closeSync(fd); }
+    fs.renameSync(tmp, file);
+  } finally { fs.rmSync(tmp, { force: true }); }
 }
