@@ -30,6 +30,7 @@ function initTempRepo() {
 test('BUG-10: con el tope de agent-rack lleno se espera 30 s y se avisa una sola vez', async () => {
   resetSessionLimitBackoff();
   const repo = initTempRepo();
+  const otherRepo = initTempRepo();
   let full = true;
   let creates = 0;
   const sessions = new Map();
@@ -48,6 +49,8 @@ test('BUG-10: con el tope de agent-rack lleno se espera 30 s y se avisa una sola
   const mgr = createTaskManager(repo, { preferManual: false, maxConcurrentTasks: 4 });
   const ids = ['tk-l1', 'tk-l2', 'tk-l3'];
   await mgr.launch(ids.map((id) => ({ id, title: id, scope: 'x', deliver: 'x', verify: 'node -e "0"' })), { manual: false });
+  const otherMgr = createTaskManager(otherRepo, { preferManual: false });
+  await otherMgr.launch([{ id: 'tk-l4', title: 'otra tarea', scope: 'x', deliver: 'x', verify: 'node --version' }], { manual: false });
   const logs = [];
   // Cota sin depender de la carga: la espera se fija al rechazar (entre `before` y ahora), así que
   // el plazo restante cae en [30 s, 30 s + lo que tarden los ciclos]. Medir contra Date.now() al
@@ -55,27 +58,27 @@ test('BUG-10: con el tope de agent-rack lleno se espera 30 s y se avisa una sola
   const before = Date.now();
   for (let i = 0; i < 10; i += 1) {
     // eslint-disable-next-line no-await-in-loop
-    await superviseTasksOnce(client, { repoRoots: [repo], log: (m) => logs.push(m) });
+    await superviseTasksOnce(client, { repoRoots: [repo, otherRepo], log: (m) => logs.push(m) });
   }
-  assert.equal(creates, 1, 'tras el primer rechazo nadie pide sesión durante la espera');
+  assert.equal(creates, 1, 'el primer rechazo pausa también el segundo workspace');
   const limitLines = logs.filter((m) => /Maximum concurrent sessions|no da más sesiones/.test(m));
   assert.equal(limitLines.length, 1, logs.join('\n'));
   assert.match(limitLines[0], /30 s/);
   assert.ok(sessionLimit.until >= before + SESSION_LIMIT_BACKOFF_MS, 'la espera dura al menos 30 s');
   assert.ok(sessionLimit.until <= Date.now() + SESSION_LIMIT_BACKOFF_MS, 'y no más de 30 s desde que se fijó');
-  assert.ok(mgr.list().every((t) => t.state === STATES.PLANIFICADA));
+  assert.ok([...mgr.list(), ...otherMgr.list()].every((t) => t.state === STATES.PLANIFICADA));
 
   // Pasan los 30 s (se simula) y sigue lleno: se reintenta una vez y no se vuelve a avisar.
   sessionLimit.until = 0;
-  await superviseTasksOnce(client, { repoRoots: [repo], log: (m) => logs.push(m) });
+  await superviseTasksOnce(client, { repoRoots: [repo, otherRepo], log: (m) => logs.push(m) });
   assert.equal(creates, 2);
   assert.equal(logs.filter((m) => /no da más sesiones/.test(m)).length, 1);
 
   // Hay cupo: arrancan todas y se avisa que volvió.
   full = false;
   sessionLimit.until = 0;
-  await superviseTasksOnce(client, { repoRoots: [repo], log: (m) => logs.push(m) });
-  assert.ok(mgr.list().every((t) => t.state === STATES.TRABAJANDO));
+  await superviseTasksOnce(client, { repoRoots: [repo, otherRepo], log: (m) => logs.push(m) });
+  assert.ok([...mgr.list(), ...otherMgr.list()].every((t) => t.state === STATES.TRABAJANDO));
   assert.equal(logs.filter((m) => /vuelve a tener cupo/.test(m)).length, 1);
   resetSessionLimitBackoff();
 });
