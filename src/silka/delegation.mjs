@@ -149,7 +149,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
     }
   }
 
-  async function start(spec, key) {
+  async function start(spec, key, followupId) {
     const root = resolveWorkspace(spec.workspace);
     const fingerprint = digest([spec, root]);
     // Cross-client registry (plain route only): keyed and fingerprinted
@@ -166,7 +166,8 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       if (entries[key]) return { value: { entry: entries[key], created: false } };
       const selected = selectAgent(root, roles[spec.role], spec.access);
       const entry = { fingerprint, workspace: spec.workspace, root, agent: selected.agent, model: selected.model,
-        status: 'launch-unknown', criterionDigest: criterionDigest(spec.acceptance) };
+        status: 'launch-unknown', criterionDigest: criterionDigest(spec.acceptance),
+        ...(followupId ? { followupId } : {}) };
       entries[key] = entry;
       return { value: { entry, created: true }, write: true };
     });
@@ -324,6 +325,11 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
   }
 
   return {
+    confirmedSession(key, followupId) {
+      if (typeof key !== 'string' || !keyPattern.test(key)) return null;
+      const entry = ledger((entries) => ({ value: entries[digest(key)] }));
+      return entry?.sessionId && !entry.launchUnverified && entry.followupId === followupId ? entry.sessionId : null;
+    },
     async listTasks() {
       const rows = ledger((entries) => ({ value: Object.values(entries).reverse() }));
       const tasks = await Promise.all(rows.slice(0, 30).map(async (row) => {
@@ -335,8 +341,9 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       }));
       return { tasks, total: rows.length };
     },
-    async delegate(raw) {
+    async delegate(raw, beforeLaunch) {
       const spec = request(raw);
+      const followupId = beforeLaunch?.()?.followupId;
       const key = digest(spec.idempotencyKey);
       const signature = digest(spec);
       const current = inflight.get(key);
@@ -344,7 +351,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         if (current.signature !== signature) throw fail('E_CONFLICT', 'La misma clave ya corresponde a otra tarea.');
         return { ...await current.promise, reused: true };
       }
-      const promise = start(spec, key);
+      const promise = start(spec, key, followupId);
       inflight.set(key, { signature, promise });
       try { return await promise; } finally { inflight.delete(key); }
     },

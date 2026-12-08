@@ -23,6 +23,7 @@ function printHelp() {
   silka bridge
   silka delegation-mcp <config-local.json>
   silka project reconnect <projectSessionId> --config <config-local.json>
+  silka project watch-runs --config <file> [--once]
   silka project watch-completion <projectSessionId> <sessionId> --config <file> --repo <owner/name> --pr <n> --state <file> [--run <runId>] [--turn <n> | --message <msg_id>]
   silka connect <claude|codex|cursor|opencode|all> [--dry-run] [--with-graph]
   silka disconnect <claude|codex|cursor|opencode|all> [--dry-run]
@@ -71,6 +72,14 @@ async function main() {
     return 'stay';
   }
   if (cmd === 'project') {
+    if (argv[1] === 'watch-runs') {
+      if (argv[2] !== '--config' || !argv[3] || (argv[4] && argv[4] !== '--once') || argv.length > 5) {
+        throw new Error('Uso: silka project watch-runs --config <file> [--once]');
+      }
+      const { watchRunFollowups } = await import('./run-followup.mjs');
+      await watchRunFollowups(argv[3], { once: argv[4] === '--once' });
+      return;
+    }
     if (argv[1] === 'watch-completion') {
       const { parseCompletionArgs, watchCompletion } = await import('./project-completion.mjs');
       const { status, eventId, commentId } = await watchCompletion(parseCompletionArgs(argv.slice(2)));

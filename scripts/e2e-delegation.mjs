@@ -13,6 +13,7 @@ import { signalProcessTree } from '../src/silka/proc.mjs';
 import { criterionDigest } from '../src/silka/evidence.mjs';
 import { worktreeArtifactIdentity } from '../src/silka/project-evidence.mjs';
 import { connectProjectClient } from '../src/silka/project-reconnect.mjs';
+import { runFollowupPass } from '../src/silka/run-followup.mjs';
 import { watchCompletion, githubCompletionPublisher } from '../src/silka/project-completion.mjs';
 import {
   exitedFromRuntimeFileSync,
@@ -214,6 +215,10 @@ try {
   const excludesBefore = await fs.readFile(excludes, 'utf8');
   const workers = { projectSessionId: project.projectSessionId, role: 'implement', access: 'workspace-write',
     task: 'Crear el artefacto sintético.', acceptance: 'El archivo queda solo en el worktree.' };
+  const followTarget = { projectSessionId: project.projectSessionId, repo: 'fixture/silka', pr: 7 };
+  await fs.writeFile(runsConnector, JSON.stringify({
+    workspaces: { api: workspace }, persistentRuns: true, runCompletion: followTarget,
+  }));
   const coordinator = await open(runsConnector);
   const toolsV2 = (await coordinator.listTools()).tools;
   assert.ok(toolsV2.some((x) => x.name === 'silka_run_evidence'));
@@ -232,9 +237,12 @@ try {
   assert.deepEqual(await runCall('silka_run_send', note, 'msg-live-1'), sent);
   const page = await runCall('silka_run_inbox', { runId });
   assert.equal(page.items[0].text, note.text);
+  const secondResponse = await coordinator.callTool({ name: 'silka_delegate',
+    arguments: { ...workers, runId, idempotencyKey: 'worker-two' } });
+  assert.ok(!secondResponse.isError, secondResponse.content[0]?.text);
+  const secondWorker = JSON.parse(secondResponse.content[0].text);
   await coordinator.close();
   const firstWorker = await call('silka_delegate', { ...workers, idempotencyKey: 'worker-one' });
-  const secondWorker = await call('silka_delegate', { ...workers, idempotencyKey: 'worker-two' });
   const completion = await connectProjectClient(runsConnector, { env });
   const liveTarget = process.env.SILKA_E2E_COMPLETION_PR;
   let target = { repo: 'fixture/silka', pr: 7 };
@@ -272,6 +280,21 @@ try {
     await completion.close();
   }
   const receipts = await Promise.all([done(firstWorker.sessionId, project.projectSessionId), done(secondWorker.sessionId, project.projectSessionId)]);
+  const recoveredConnector = await connectProjectClient(runsConnector, { env });
+  try {
+    const emitted = [];
+    const tick = () => runFollowupPass({ target: followTarget, directory: path.join(temp, 'followup'),
+      call: recoveredConnector.call,
+      publisher: { publish: async (body) => { emitted.push(body); return 47; } },
+    });
+    const recovered = await tick();
+    assert.deepEqual(recovered.map((row) => row.state), ['sent']);
+    assert.deepEqual(await tick(), recovered);
+    assert.deepEqual(emitted, ['silka:completed ' + recovered[0].eventId]);
+    const proof = await recoveredConnector.call('silka_run_evidence', { eventId: recovered[0].eventId });
+    assert.equal(proof.execution.binding.sessionId, secondWorker.sessionId);
+    console.log('OK: seguimiento Rack recuperado tras reconectar, un solo marcador (CLI sintético).');
+  } finally { await recoveredConnector.close(); }
   assert.notEqual(receipts[0].changes.branch, receipts[1].changes.branch);
   for (const receipt of receipts) {
     assert.equal(receipt.changes.baseCommit, project.baseCommit);

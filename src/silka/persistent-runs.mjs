@@ -46,7 +46,7 @@ function position(after, id, count) {
   return n;
 }
 
-export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, actor, now = () => new Date().toISOString() }) {
+export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, actor, now = () => new Date().toISOString() }) {
   const file = path.join(directory, 'runs.json');
   function tx(fn) {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -60,6 +60,10 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (db?.version !== 1 || ['runs', 'events', 'attempts', 'operations'].some((key) =>
         !db[key] || typeof db[key] !== 'object' || Array.isArray(db[key]))) {
         throw fail('E_STATE', 'El registro de corridas es inválido.');
+      }
+      if (!Object.hasOwn(db, 'followups')) db.followups = {};
+      if (!db.followups || typeof db.followups !== 'object' || Array.isArray(db.followups)) {
+        throw fail('E_STATE', 'Seguimiento de corridas inválido.');
       }
       const { value, changed } = fn(db);
       if (changed) save(file, db);
@@ -92,7 +96,50 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     db.operations[key] = { fingerprint, value: result.value };
     return result;
   }
+  function registerFollowup(runId, target) {
+    if (!completionTarget) throw fail('E_POLICY', 'El perfil local no tiene destino de seguimiento.');
+    const { projectSessionId, repo, pr } = completionTarget;
+    return tx((db) => {
+      const run = runOf(db, runId);
+      if (run.projectId !== projectSessionId) throw unavailable();
+      const id = hash([projectSessionId, target]);
+      const row = recordOf(db.followups, id);
+      if (row && (row.runId !== runId || row.repo !== repo || row.pr !== pr)) {
+        throw fail('E_CONFLICT', 'El seguimiento ya está ligado a otra corrida o destino.');
+      }
+      if (row) return { value: { followupId: id } };
+      db.followups[id] = { id, runId, projectSessionId, repo, pr, ...target };
+      return { value: { followupId: id }, changed: true };
+    });
+  }
   return {
+    reserveDelegation(runId, projectSessionId, idempotencyKey) {
+      if (projectSessionId !== completionTarget?.projectSessionId) throw unavailable();
+      if (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(idempotencyKey)) throw input();
+      return registerFollowup(runId, { idempotencyKey });
+    },
+    follow(args) {
+      fields(args, ['runId', 'sessionId', 'messageId']);
+      if (!observeOpenCode) throw fail('E_POLICY', 'La observación de OpenCode no está configurada.');
+      const { runId, sessionId, messageId } = args;
+      if (typeof sessionId !== 'string' || !openCodeSessionId.test(sessionId)
+        || typeof messageId !== 'string' || !openCodeMessageId.test(messageId)) throw input();
+      return registerFollowup(runId, { sessionId, messageId });
+    },
+    followups(args = {}) {
+      fields(args, []);
+      if (!completionTarget) throw fail('E_POLICY', 'El perfil local no tiene destino de seguimiento.');
+      const { projectSessionId, repo, pr } = completionTarget;
+      authorize(projectSessionId);
+      const rows = tx((db) => ({ value: Object.values(db.followups).filter((row) =>
+        row.projectSessionId === projectSessionId && row.repo === repo && row.pr === pr) }));
+      const targets = rows.map(({ id, runId, idempotencyKey, sessionId, messageId }) => {
+        const resolved = idempotencyKey ? findRackSession(projectSessionId, idempotencyKey, id) : sessionId;
+        return { id, runId, projectSessionId, sessionId: resolved ?? null,
+          ...(messageId ? { messageId } : { turn: 1 }) };
+      });
+      return { target: completionTarget, targets };
+    },
     open(args, operation) {
       fields(args, ['projectSessionId']);
       const { projectSessionId } = args;
