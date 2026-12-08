@@ -1,31 +1,48 @@
 <p align="center">
-  <img src="docs/assets/logo.png" alt="agent-rack-silka" width="220">
+  <img src="docs/assets/logo.png" alt="Silka" width="180">
 </p>
 
-<h1 align="center">agent-rack-silka</h1>
+<h1 align="center">Silka</h1>
 
-<p align="center"><strong>Claude manda, Codex / OpenCode / Cursor trabajan.</strong></p>
+<p align="center"><strong>Delegá el trabajo. Retomá la sesión. Revisá qué cambió.</strong></p>
 
-Claude Code delega tareas de código a otros agentes CLI con **un solo tool call MCP** y recibe
-solo la respuesta final (pocas líneas), sin el transcript. Es como un "CLI-anything" para
-agentes: Claude dice qué hacer, cuál es el alcance, qué entregar y cómo probarlo, y sigue con lo suyo.
+<p align="center">
+  Un coordinador local para agentes de código. Armado sobre <a href="https://github.com/lakpriya1s/agent-rack">agent-rack</a>.
+</p>
 
-Se construye sobre [agent-rack](https://github.com/lakpriya1s/agent-rack) (MIT) y agrega:
+<p align="center">
+  <a href="#instalación">Empezar</a> ·
+  <a href="#compartir-una-sesión-de-proyecto-entre-clientes">Compartir un proyecto</a> ·
+  <a href="#tui-silka">Ver la terminal</a> ·
+  <a href="#pruebas">Correr las pruebas</a>
+</p>
 
-- **Soporte real para Windows.** agent-rack no se instala ahí por defecto y rechaza prompts multilínea con CLIs `.cmd`.
-- **Cursor** como sub-agente, porque agent-rack no lo trae.
-- **OpenCode** con salida JSON limpia en vez de texto de terminal, y que sobrevive a sus auto-actualizaciones.
-- **Setup de un comando**: detecta tus agentes, genera la config, registra el MCP en Claude Code e instala el skill `delegar`.
+## Un proyecto, varias sesiones
 
+Imaginá que abrís **Catarina** desde OpenCode. Otra persona o cliente conectado a tu computadora encuentra la sesión en Silka y delega dos tareas: una para la API y otra para la web. Ambas parten del mismo commit, cada una trabaja en su propia rama y el checkout que tenías abierto sigue intacto.
+
+```mermaid
+flowchart LR
+    A["OpenCode abre Catarina"] --> B["Silka fija el commit base"]
+    C["Otro cliente encuentra Catarina"] --> B
+    B --> D["Tarea API · worktree propio"]
+    B --> E["Tarea web · worktree propio"]
+    D --> F["Estado, archivos y pruebas reportadas"]
+    E --> F
 ```
-Claude ──codex_run / agent_session_create──▶ agent-rack (MCP) ──▶ shims/agent-shim.mjs ──▶ codex | opencode | cursor-agent
-   ▲                                                                                               │
-   └───────────────────────────── respuesta final (JSON corto) ◀───────────────────────────────────┘
-```
+
+| Si querés… | Usá… |
+|---|---|
+| Dar un encargo y seguir con lo tuyo | El [puente de agentes](#puente-entre-agentes) para Claude Code, Codex, OpenCode o Cursor. |
+| Encontrar un proyecto que ya abrió otro cliente y retomar su trabajo | El [conector local de proyectos](#compartir-una-sesión-de-proyecto-entre-clientes). Reenviar el mismo encargo con la misma clave no crea otra sesión. |
+| Ver quién está trabajando, qué está en cola y dónde quedó cada conversación | La [terminal interactiva de Silka](#tui-silka). |
+| Pasar reglas de arranque, verificación o entorno a un worktree | La [receta del workspace](#receta-del-workspace-silkajson). |
+
+**Dos puentes, dos alcances.** El puente general conecta varios CLIs. En las sesiones de proyecto compartidas, OpenCode puede abrir y coordinar; el trabajador que edita es Codex con sandbox. Un cliente como Dot requiere acceso a ese equipo y su propio conector configurado. Silka no publica el hub ni instala una conexión en la nube por sí sola.
 
 ## Instalación
 
-Requisitos: **Node.js 20+**, [Claude Code](https://claude.com/claude-code) y al menos uno de:
+Requisitos: **Node.js** (recomendado 22) y al menos un CLI de la tabla. Si vas a usar Claude como coordinador, instalá también [Claude Code](https://claude.com/claude-code).
 
 | Agente | Instalar | Login |
 |---|---|---|
@@ -39,13 +56,13 @@ cd agent-rack-silka
 npm run setup
 ```
 
-Luego **reinicia Claude Code** y prueba con:
+El setup instala dependencias si faltan, detecta los CLIs y genera la configuración local. Si usás Claude Code, reinicialo después del setup. Para abrir la terminal de Silka:
 
 ```bash
-npm run smoke
+npm run silka -- ui
 ```
 
-`smoke` le pide a cada agente que cree un archivo en `sandbox/` y muestra el tiempo, la respuesta y el resultado.
+Para verificar sin inferencia, empezá por las [pruebas locales](#pruebas). `npm run smoke` es distinto: le pide a cada agente configurado que cree un archivo en `sandbox/` y muestra el resultado.
 
 ### Opciones del setup
 
@@ -65,8 +82,7 @@ Conserva las carpetas y modelos que no pases por flag.
 
 ## Uso desde Claude
 
-Solo pídelo, por ejemplo: *"delega a Codex agregar paginación a /users, con tests"*. El skill
-`delegar` le enseña a Claude cuándo delegar y cómo escribir un prompt corto. Las herramientas son:
+Podés pedir algo como esto: «Delegá a Codex la paginación de `/users`. No cambiés el contrato; corré las pruebas de integración y contame qué archivos tocaste». El skill `delegar` le enseña a Claude cuándo delegar y cómo acotar el encargo.
 
 | Herramienta | Qué hace |
 |---|---|
@@ -110,8 +126,7 @@ el conector no reconstruye conversaciones ni cambia de agente automáticamente.
 
 La primera versión solo admite configuraciones de Codex compatibles con el sandbox nativo.
 `review` exige `read-only`; `workspace-write` debe pedirse explícitamente y no puede superar
-la política del hub. Para escritura registrá un worktree dedicado; el conector usa la raíz que registraste. Si el rol apunta a un agente sin sandbox, el conector prueba Codex o
-rechaza. No ejecuta mezcla, push ni apertura de PR automáticamente. El proceso MCP es local
+la política del hub. Para escribir con una delegación directa, registrá un worktree dedicado: el conector usa la raíz que registraste. Si delegás dentro de una sesión de proyecto, Silka crea el worktree por tarea. Si el rol apunta a un agente sin sandbox, el conector prueba Codex o rechaza la solicitud. No ejecuta mezcla, push ni apertura de PR automáticamente. El proceso MCP es local
 y los clientes que comparten el mismo archivo local comparten las sesiones del conector:
 usá un archivo separado por cliente. El aislamiento no reemplaza la confianza en el CLI
 instalado ni en la política de red y acceso a archivos del equipo.
@@ -121,14 +136,12 @@ El diseño aplica tres criterios de [P-Stack de Lauren Tan](https://github.com/c
 Para verificar el transporte sin un modelo ni tocar el hub activo:
 `node scripts/e2e-delegation.mjs`. Arranca agent-rack real en loopback con un CLI sintético.
 
-
 ### Compartir una sesión de proyecto entre clientes
 
 OpenCode y Dot pueden usar el mismo hub en la computadora sin compartir el chat interno.
 Registrá el mismo checkout Git en ambos archivos de configuración local del conector.
 Los alias pueden ser distintos. En OpenCode, usá un MCP local con el comando
 `silka delegation-mcp /ruta/al/archivo-local.json` (o el comando `node` de arriba).
-
 
 Ejemplo de [configuración local de MCP en OpenCode](https://opencode.ai/docs/mcp-servers/#local):
 
@@ -143,7 +156,6 @@ Ejemplo de [configuración local de MCP en OpenCode](https://opencode.ai/docs/mc
   }
 }
 ```
-
 
 1. En OpenCode pedí: «Abrí Catarina en Silka». La llamada sería
    `silka_project_open({workspace:"catarina", name:"Catarina"})`.
@@ -321,8 +333,7 @@ npm run -s silka -- doctor --json   # JSON para el manager; sale con código 1 s
 
 ## Configuración, modelos, skills y revisión
 
-Silka prepara el entorno y decide qué agente y qué contexto recibe cada tarea. Todo vive en el repo y se versiona;
-nada toca tu configuración global.
+Las reglas de enrutamiento y las skills viven en el repo. El registro de clientes, la configuración local y los logs se guardan aparte.
 
 | Qué | Comando | Archivo |
 |---|---|---|
@@ -339,7 +350,17 @@ termine la revisión.
 Los agentes que lanza Silka no pueden crear otros agentes, no ven las demás tareas y no reciben `.env`, llaves ni
 `~/.ssh` (ver [Seguridad](#seguridad)).
 
-## Evals
+## Pruebas
+
+```bash
+npm test                       # suite de Silka
+node scripts/e2e-delegation.mjs # hub local real, CLI sintético, sin inferencia
+npm run evals:smoke            # evaluación corta con modelo falso
+```
+
+El ensayo de delegación verifica el transporte, la reanudación y los worktrees. No sustituye una corrida con un CLI real ni demuestra por sí solo que el sandbox del sistema impida escrituras fuera del worktree. `npm run e2e:worktree` prueba el ciclo con un agente real y requiere un CLI configurado.
+
+### Evals
 
 `evals/` contiene una suite pequeña de calidad con un piso de precisión que sale con código 1 si no se alcanza, de
 modo que sirve como puerta de merge. Por defecto usa un modelo falso y no necesita red ni gasta nada.
@@ -365,7 +386,7 @@ benchmark de tokens del manager es otra cosa: [docs/benchmarks/README.md](docs/b
 
 ## Seguridad
 
-- Por defecto la política es `workspace-write`. Codex la aplica con su sandbox. Cursor y OpenCode no tienen sandbox de archivos, así que ahí se aplica por instrucciones.
+- Por defecto la política es `workspace-write`. Codex la aplica con su sandbox. Un worktree separa ramas y cambios en Git, pero no es un sandbox. La protección efectiva de los demás CLIs depende del cliente y la plataforma; la tabla de Cursor detalla la diferencia.
 
 ### Qué implica cada política para Cursor
 
