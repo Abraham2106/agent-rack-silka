@@ -27,6 +27,7 @@ function makeState(file, binding, statuses = terminal, expectedEventId) {
   }
 
   return {
+    file,
     readSent() {
       // An exact sent receipt is terminal; its writer only uses atomic rename.
       try {
@@ -150,15 +151,46 @@ export async function publishRunMessage(opts, publisher = githubCompletionPublis
   return deliverSignal(state, current, post, publisher, 'silka:message ');
 }
 
+// A pending record with an mtime older than this has no live claimant: its
+// publisher stopped refreshing it (see the heartbeat in deliverSignal).
+const CLAIM_STALE_MS = 2000;
+
 async function deliverSignal(state, current, post, publisher, prefix) {
   const signal = prefix + current.eventId;
-  const commentId = post ? await publisher.publish(signal) : await publisher.find(signal);
-  if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
-  return state.mutate((value) => {
+  const markSent = (commentId) => state.mutate((value) => {
     if (value?.eventId !== current.eventId || (value.phase === 'sent' && value.commentId !== commentId)) {
       throw fail('E_STATE: the receipt does not match the reserved event.');
     }
     const next = { ...current, phase: 'sent', commentId };
     return { value: next, next: value.phase === 'sent' ? undefined : next };
   });
+  if (post) {
+    // The pending record is the claim, made atomic by the locked mutate in the
+    // caller. Refresh its mtime while the POST is in flight so a concurrent
+    // reconciler can tell a live claimant (wait for its sent record) from a
+    // crashed one (reconcile by exact marker; never publish again blindly).
+    const beat = setInterval(() => {
+      try { fs.utimesSync(state.file, new Date(), new Date()); } catch { /* replaced by the sent record */ }
+    }, 200);
+    beat.unref?.();
+    try {
+      const commentId = await publisher.publish(signal);
+      if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
+      return markSent(commentId);
+    } finally { clearInterval(beat); }
+  }
+  for (;;) {
+    const sent = state.readSent();
+    if (sent) return sent;
+    let stale = true;
+    try { stale = Date.now() - fs.statSync(state.file).mtimeMs > CLAIM_STALE_MS; } catch { /* no live claimant heartbeat */ }
+    if (stale) {
+      const commentId = await publisher.find(signal);
+      if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
+      return markSent(commentId);
+    }
+    // Pace with a real timer, not the caller's polling sleep: an instant
+    // injected sleep would spin on microtasks and starve the claimant's POST.
+    await delay(25);
+  }
 }

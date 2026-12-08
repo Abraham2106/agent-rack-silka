@@ -79,6 +79,51 @@ test('runtime receipt binds once to an authenticated exact project, session and 
   await assert.rejects(a.observe({ ...bind, turn: 3 }), check('E_STATUS'));
 });
 
+test('a nonzero exit code over a completed Rack claim is receipted as failed, preserving the Rack claim', async (t) => {
+  const { make, set } = fixture(t);
+  const a = make();
+  const { runId } = a.open({ projectSessionId });
+  const bind = { runId, projectSessionId, sessionId, turn: 1 };
+  set({ turn: 1, status: 'completed', evidence: { observed: { exitCode: 1 } } });
+  const result = await a.observe(bind);
+  assert.equal(result.status, 'failed');
+  assert.deepEqual(await make().observe(bind), result); // Replay sees the same normalized status.
+  const { execution } = a.evidence({ eventId: result.eventId });
+  assert.equal(execution.status, 'failed');
+  assert.equal(execution.rackStatus, 'completed');
+  assert.equal(execution.execution, 'exited');
+  assert.equal(execution.exitCode, 1);
+  assert.equal(execution.binding.adapter, 'agent-rack');
+  assert.equal(execution.binding.sessionId, sessionId);
+  const [item] = a.inbox({ runId }).items;
+  assert.deepEqual(item.receipt, { execution: 'exited', exitCode: 1, verification: 'not_verified' });
+  assert.match(item.text, /failed/);
+});
+
+test('completed Rack claims keep their meaning with a zero or unknown exit code', async (t) => {
+  const { make, set } = fixture(t);
+  const a = make();
+  const { runId } = a.open({ projectSessionId });
+  set({ turn: 1, status: 'completed', evidence: { observed: { exitCode: 0 } } });
+  const ok = await a.observe({ runId, projectSessionId, sessionId, turn: 1 });
+  assert.equal(ok.status, 'completed');
+  const exited = a.evidence({ eventId: ok.eventId }).execution;
+  assert.equal(exited.status, 'completed');
+  assert.equal(exited.rackStatus, 'completed');
+  assert.equal(exited.execution, 'exited');
+  assert.equal(exited.exitCode, 0);
+  // agent-rack may expose no exit code at all: Silka cannot invent one, so the
+  // receipt stays honest as terminal_unknown instead of claiming an exit.
+  set({ turn: 2, status: 'completed' });
+  const unknown = await a.observe({ runId, projectSessionId, sessionId, turn: 2 });
+  assert.equal(unknown.status, 'completed');
+  const unconfirmed = a.evidence({ eventId: unknown.eventId }).execution;
+  assert.equal(unconfirmed.status, 'completed');
+  assert.equal(unconfirmed.rackStatus, 'completed');
+  assert.equal(unconfirmed.execution, 'terminal_unknown');
+  assert.equal(unconfirmed.exitCode, null);
+});
+
 test('optional activator uses the persisted event ID; it never publishes state or worker text', async (t) => {
   const { make, set, directory } = fixture(t);
   const r = make(), { runId } = r.open({ projectSessionId });
