@@ -9,9 +9,10 @@ validation stay in the path. The public status still computes Git changes
 and verifies operator-provided evidence. Receipt IDs, operation binding,
 GitHub signal and delivery retries are unchanged. No cached state is returned.
 
-The E2E prepares its two independent Git fixtures concurrently. It waits
-for both to settle before failing and cleaning up. The rest of the E2E and
-its assertions are unchanged.
+Parallel preparation of the independent E2E fixtures was tried and dropped.
+In ABBA order the base took 43.485 and 41.465 s; the experimental arm
+with faster observation and parallel fixtures took 42.148 and 42.775 s.
+That is indistinguishable here; retain the simpler fixture setup.
 
 ## Protocol
 

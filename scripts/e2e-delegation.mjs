@@ -1,7 +1,6 @@
 // End-to-end: desktop stdio -> authenticated agent-rack -> deterministic synthetic CLI.
 import assert from 'node:assert/strict';
-import { spawn, execFile, execFileSync } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -96,16 +95,12 @@ async function done(sessionId, projectSessionId) {
 try {
   await Promise.all([fs.mkdir(workspace), fs.mkdir(secondWorkspace), fs.mkdir(bin), fs.mkdir(home)]);
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
-  const gitAsync = promisify(execFile);
-  const fixtureGit = (cwd, ...args) => gitAsync('git', args, { cwd, windowsHide: true });
-  await Promise.allSettled([workspace, secondWorkspace].map(async (repo) => {
-    await fixtureGit(repo, 'init', '-q');
+  for (const repo of [workspace, secondWorkspace]) {
+    git(repo, 'init', '-q');
     await fs.writeFile(path.join(repo, 'base.txt'), 'pinned-base');
-    await fixtureGit(repo, 'add', 'base.txt');
-    await fixtureGit(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'initial');
-  })).then((results) => {
-    for (const result of results) if (result.status === 'rejected') throw result.reason;
-  });
+    git(repo, 'add', 'base.txt');
+    git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'initial');
+  }
   await fs.writeFile(fake, [
     'import fs from "node:fs";',
     'const args = process.argv.slice(2);',
