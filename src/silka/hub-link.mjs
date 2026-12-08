@@ -56,7 +56,12 @@ export function createHubLink(open, { onState } = {}) {
     if (!opening) {
       opening = (async () => {
         try {
-          client = await open();
+          const connected = await open();
+          if (closed) {
+            await connected.close?.().catch(() => {});
+            throw new Error('El enlace con el hub está cerrado.');
+          }
+          client = connected;
           onState?.({ ok: true });
           return client;
         } finally {

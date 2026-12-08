@@ -271,6 +271,15 @@ export async function startDelegationBridge(configFile) {
     runTools = createRunTools({ settings, projects, connectorId, schema, projectSessionIdProp, sessionIdProp });
   }
   registerDelegationTools(server, delegation, projects, runTools);
-  server.onclose = () => { void hub.close(); };
+  // MCP stdio does not report stdin EOF as a transport close. Once the
+  // client leaves, close our SSE link instead of waiting for a forced kill.
+  const close = () => { void server.close().catch(() => {}); };
+  server.onclose = () => {
+    process.stdin.off('end', close);
+    process.stdin.off('close', close);
+    void hub.close();
+  };
+  process.stdin.once('end', close);
+  process.stdin.once('close', close);
   await server.connect(new StdioServerTransport());
 }
