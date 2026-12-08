@@ -41,6 +41,7 @@ const fake = path.join(bin, 'codex.mjs');
 const agentConfig = path.join(temp, 'agent-rack.json');
 const connector = path.join(temp, 'connector.json');
 const opencodeConnector = path.join(temp, 'opencode-connector.json');
+const runsConnector = path.join(temp, 'runs-connector.json');
 const configDir = path.join(temp, 'config');
 const home = path.join(temp, 'home');
 const cli = path.join(root, 'src', 'silka', 'cli.mjs');
@@ -69,7 +70,7 @@ async function open(file = connector, name = 'silka-dot-e2e') {
 }
 async function call(name, args) {
   const response = await client.callTool({ name, arguments: args });
-  const result = JSON.parse(response.content[0].text);
+  const result = response.structuredContent ?? JSON.parse(response.content[0].text);
   assert.ok(!response.isError, JSON.stringify(result));
   return result;
 }
@@ -114,6 +115,7 @@ try {
   }));
   await fs.writeFile(connector, JSON.stringify({ workspaces: { api: workspace, web: secondWorkspace } }));
   await fs.writeFile(opencodeConnector, JSON.stringify({ workspaces: { catarina: workspace } }));
+  await fs.writeFile(runsConnector, JSON.stringify({ workspaces: { api: workspace }, persistentRuns: true }));
   // Authenticated MCP probe: ready means the isolated hub published its
   // runtime token (under the temp home, never the real one) and answers
   // listTools over authenticated SSE — not merely that a port accepts TCP.
@@ -212,9 +214,28 @@ try {
   const excludesBefore = await fs.readFile(excludes, 'utf8');
   const workers = { projectSessionId: project.projectSessionId, role: 'implement', access: 'workspace-write',
     task: 'Crear el artefacto sintético.', acceptance: 'El archivo queda solo en el worktree.' };
+  const coordinator = await open(runsConnector);
+  const toolsV2 = (await coordinator.listTools()).tools;
+  assert.ok(toolsV2.some((x) => x.name === 'silka_run_evidence'));
+  const runCall = async (name, args, operation) => {
+    const response = await coordinator.callTool({ name, arguments: args,
+      ...(operation ? { _meta: { 'silka/operation-id': operation } } : {}),
+    });
+    assert.ok(!response.isError, response.content[0]?.text);
+    assert.deepEqual(response.content, []); // No duplicate JSON text to the model.
+    return response.structuredContent;
+  };
+  const projectArgs = { projectSessionId: project.projectSessionId };
+  const { runId } = await runCall('silka_run_open', projectArgs, 'open-live-run');
+  const note = { runId, text: 'Acordemos el alcance sin un formato obligatorio.' };
+  const sent = await runCall('silka_run_send', note, 'msg-live-1');
+  assert.deepEqual(await runCall('silka_run_send', note, 'msg-live-1'), sent);
+  const page = await runCall('silka_run_inbox', { runId });
+  assert.equal(page.items[0].text, note.text);
+  await coordinator.close();
   const firstWorker = await call('silka_delegate', { ...workers, idempotencyKey: 'worker-one' });
   const secondWorker = await call('silka_delegate', { ...workers, idempotencyKey: 'worker-two' });
-  const completion = await connectProjectClient(connector, { env });
+  const completion = await connectProjectClient(runsConnector, { env });
   const liveTarget = process.env.SILKA_E2E_COMPLETION_PR;
   let target = { repo: 'fixture/silka', pr: 7 };
   if (liveTarget) {
@@ -227,14 +248,22 @@ try {
   const publisher = liveTarget ? githubCompletionPublisher(target) : {
     publish: async (signal) => { published.push(signal); return 42; },
   };
-  const opts = { ...target, projectSessionId: project.projectSessionId, sessionId: firstWorker.sessionId,
+  const opts = { ...target, runId, projectSessionId: project.projectSessionId, sessionId: firstWorker.sessionId,
     turn: 1, stateFile: path.join(temp, 'completion-state.json'), timeoutMs: 25_000 };
-  const ports = { publisher, status: () => completion.call('silka_delegation_status', {
-    projectSessionId: opts.projectSessionId, sessionId: opts.sessionId,
+  const ports = { publisher, status: () => completion.call('silka_run_observe', {
+    runId, projectSessionId: opts.projectSessionId, sessionId: opts.sessionId, turn: 1,
   }) };
   try {
     const receipt = await watchCompletion(opts, ports);
     assert.equal(receipt.status, 'completed');
+    const resumed = await completion.call('silka_run_inbox', { runId, after: page.nextCursor });
+    assert.equal(resumed.items.length, 1);
+    assert.equal(resumed.items[0].eventId, receipt.eventId);
+    assert.equal(resumed.items[0].receipt.exitCode, null);
+    assert.equal(resumed.items[0].receipt.verification, 'not_verified');
+    const evidence = await completion.call('silka_run_evidence', { eventId: receipt.eventId });
+    assert.equal(evidence.execution.binding.sessionId, firstWorker.sessionId);
+    assert.equal(evidence.execution.binding.turn, 1);
     assert.deepEqual(await watchCompletion(opts, ports), receipt);
     if (!liveTarget) assert.deepEqual(published, ['silka:completed ' + receipt.eventId]);
     console.log(liveTarget ? 'OK: Silka posted completion comment ' + receipt.commentId

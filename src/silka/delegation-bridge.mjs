@@ -16,6 +16,7 @@ import { pathsEqual, silkaConfigDir } from './paths.mjs';
 import { stampPrompt } from './mark.mjs';
 import { redactSecrets } from './redact.mjs';
 import { readTrustedVerification } from './evidence.mjs';
+import { createPersistentRuns } from './persistent-runs.mjs';
 
 const schema = (name, description, properties, required = Object.keys(properties)) => ({ name, description, inputSchema: {
   type: 'object', properties, required, additionalProperties: false,
@@ -70,7 +71,7 @@ export function stampForServer(server, prompt, depth) {
 }
 
 
-export function registerDelegationTools(server, delegation, projects) {
+export function registerDelegationTools(server, delegation, projects, runs) {
   const actions = new Map([
     [tools[0].name, delegation.delegate], [tools[1].name, delegation.status], [tools[2].name, delegation.send],
   ]);
@@ -101,6 +102,22 @@ export function registerDelegationTools(server, delegation, projects) {
       });
     }
   }
+  const runActions = new Map();
+  if (projects && runs) {
+    const contract = JSON.parse(fs.readFileSync(new URL('./run-tools-v2.json', import.meta.url), 'utf8'));
+    exposed.push(...contract.tools,
+      schema('silka_run_open', 'Abre una corrida en un proyecto autorizado.', { projectSessionId: projectSessionIdProp }),
+      schema('silka_run_observe', 'Registra un final confirmado por Rack.', {
+        runId: projectSessionIdProp, projectSessionId: projectSessionIdProp, sessionId: sessionIdProp,
+        turn: { type: 'integer', minimum: 1 },
+      }));
+    runActions.set('silka_run_open', runs.open);
+    runActions.set('silka_run_inbox', runs.inbox);
+    runActions.set('silka_run_send', runs.send);
+    runActions.set('silka_run_evidence', runs.evidence);
+    runActions.set('silka_run_observe', runs.observe);
+    for (const [name, fn] of runActions) actions.set(name, fn);
+  }
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: exposed }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     let result;
@@ -108,7 +125,7 @@ export function registerDelegationTools(server, delegation, projects) {
     try {
       const fn = actions.get(params.name);
       if (!fn) throw error('E_POLICY', 'Herramienta no habilitada en este conector.');
-      result = await fn(params.arguments);
+      result = await fn(params.arguments, runActions.has(params.name) ? params._meta?.['silka/operation-id'] : undefined);
     } catch (err) {
       isError = true;
       const code = typeof err?.code === 'string' && /^E_[A-Z_]+$/.test(err.code) ? err.code : 'E_RUNTIME';
@@ -116,6 +133,7 @@ export function registerDelegationTools(server, delegation, projects) {
       // surface (hub message, git stderr) produced the error text.
       result = { code, message: code === 'E_RUNTIME' ? 'Error interno del conector.' : redactSecrets(err?.message ?? '') };
     }
+    if (!isError && runActions.has(params.name)) return { content: [], structuredContent: result };
     return { content: [{ type: 'text', text: JSON.stringify(result) }], ...(isError ? { isError } : {}) };
   });
 }
@@ -252,7 +270,13 @@ export async function startDelegationBridge(configFile) {
     return group;
   };
 
-  registerDelegationTools(server, delegation, projects);
+  const runs = settings.persistentRuns === true ? createPersistentRuns({
+    directory: path.join(silkaConfigDir(), 'persistent-runs'),
+    authorize: projects.requireProject,
+    observe: (projectId, sessionId) => projects.delegation(projectId).status({ sessionId }),
+    actor: connectorId,
+  }) : undefined;
+  registerDelegationTools(server, delegation, projects, runs);
   server.onclose = () => { void hub.close(); };
   await server.connect(new StdioServerTransport());
 }
