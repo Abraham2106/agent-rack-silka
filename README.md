@@ -150,6 +150,26 @@ Adjust the paths, then open Claude Code and use `/mcp` to check the connection. 
 
 Claude Code coordinates and workers run in their own worktrees using Codex's native sandbox. This flow does not publish the hub, merge branches, or open PRs. The tests exercise the local transport a connected computer would use. They do not establish a live connection to a cloud Dot client.
 
+### Let your agent set up Silka + Persistent Runs + Dot
+
+**Once per project:** tell your coding agent where Silka should **publish** and tell Dot where to **listen**. Use the same open GitHub PR for both. It can be a dedicated notification PR, separate from the code under review, and reused across runs. Connecting the local MCP does not activate Dot's listener.
+
+Paste this into the coding agent already working in your project:
+
+```text
+Set up Silka, Persistent Runs, and Dot notifications for this project. Do the setup rather than sending me a tutorial.
+
+1. Find the current Git root and the Silka version used by your MCP client. Reuse the existing hub, authorized workspace, and Silka project session. Inspect the installed CLI and MCP tools before configuring anything. Preserve local changes.
+2. Enable Persistent Runs in the private connector profile. Verify that the same run and its inbox survive reconnecting. Keep IDs and cursors yourself; don't ask me to copy them.
+3. Use the notification PR already chosen for this project, or ask me for owner/repo#PR once if there isn't one. Configure that destination in Silka's private profile and reuse or start one local watcher for it. Do not create a PR per task. Keep secrets out of Git.
+4. Track the exact session and turn using the supported connector. For an existing OpenCode session, bind its exact user message; don't substitute a new agent. If your harness can't identify the turn, tell me what's missing instead of guessing. Only Silka should publish the event marker, not the task text or receipt. Verify that the run recovers after reconnecting; do not send a test notification without my approval.
+5. Tell me what is connected, what you verified, and whether I still need to turn on Dot's listener. Don't claim you can activate it from this coding session.
+```
+
+If the listener is not active, send this **once to Dot**: “Listen for Silka notifications on `owner/repo#PR` and keep listening for future runs.” Use the same PR as above. After Dot confirms, your day-to-day prompt goes **only to your coding agent**: “Do this task and let Dot know when the turn ends.” Silka tracks delivery per run; completion is not proof that the work passed verification.
+
+The local watcher must be running to publish; Dot's listener does not start it. For manual setup and supported turn bindings, see [recoverable follow-up](docs/adr/ADR-07-recoverable-run-followup.md#setup).
+
 ## Three ways to use Silka
 
 ### Claude as coordinator

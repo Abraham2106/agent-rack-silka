@@ -195,6 +195,26 @@ El flujo no publica el hub, no mezcla ramas y no abre PRs por su cuenta. Las pru
 dan por conectado un cliente de Dot en la nube: prueban el transporte local que usaría
 desde una computadora adjunta.
 
+### Dejá que tu agente configure Silka + Persistent Runs + Dot
+
+**Una vez por proyecto:** decile a tu agente de código **dónde publica Silka** y a Dot **dónde escucha**. Usá el mismo PR abierto de GitHub para ambos. Puede ser un PR dedicado a avisos, separado del PR del código, y se reutiliza para varias corridas. Conectar el MCP local no activa la escucha de Dot.
+
+Pegale esto al agente de código que ya trabaja en tu proyecto:
+
+```text
+Configurá Silka, Persistent Runs y los avisos a Dot para este proyecto. Hacé el setup en vez de mandarme un tutorial.
+
+1. Detectá la raíz Git actual y la versión de Silka que usa tu MCP. Reutilizá el hub, el workspace autorizado y la sesión de proyecto existentes. Revisá el CLI instalado y su catálogo MCP antes de configurar nada. Preservá los cambios locales.
+2. Habilitá Persistent Runs en el perfil privado del conector. Verificá que la misma corrida y su bandeja sobrevivan a una reconexión. Guardá vos los IDs y cursores; no me pidas copiarlos.
+3. Usá el PR de avisos ya elegido para este proyecto. Si no hay uno, pedime owner/repo#PR una sola vez. Configurá ese destino en el perfil privado de Silka y reutilizá o iniciá un único observador local para ese destino. No abras un PR por tarea. No guardés secretos en Git.
+4. Seguí la sesión y el turno exactos con el conector compatible. Si OpenCode ya tiene una sesión abierta, vinculá su mensaje de usuario exacto; no la sustituyás por otro agente. Si el harness no puede identificar el turno, decime qué falta en vez de adivinar. Solo Silka publica el marcador del evento, no el texto de la tarea ni el recibo. Verificá la recuperación al reconectar; no emitas un aviso de prueba sin mi permiso.
+5. Decime qué quedó conectado, qué verificaste y si todavía tengo que activar la escucha de Dot. No digás que podés activarla desde esta sesión de código.
+```
+
+Si la escucha no está activa, decile **una vez a Dot**: «Escuchá los avisos de Silka en `owner/repo#PR` y dejá la escucha activa para las próximas corridas». Usá el mismo PR. Cuando Dot confirme, la frase de uso diario va **solo al agente de código**: «Hacé esta tarea y avisale a Dot cuando termine el turno». Silka lleva el control de cada aviso; que el turno termine no demuestra que el trabajo pasó las verificaciones.
+
+El observador local debe estar corriendo para publicar; la escucha de Dot no lo arranca. Para el setup manual y los turnos compatibles, consultá el [seguimiento recuperable](docs/adr/ADR-07-recoverable-run-followup.md#setup).
+
 ## Tres modos
 
 ### Claude manager
