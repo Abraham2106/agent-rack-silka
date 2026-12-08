@@ -21,6 +21,7 @@ function printHelp() {
   silka models filter <agente> [patrón...]   (sin patrones: quita el filtro; --all ignora filtros)
   silka mcp
   silka bridge
+  silka delegation-mcp <config-local.json>
   silka connect <claude|codex|cursor|opencode|all> [--dry-run] [--with-graph]
   silka disconnect <claude|codex|cursor|opencode|all> [--dry-run]
   silka graph status [workspace]
@@ -60,6 +61,11 @@ async function main() {
   if (cmd === 'mcp') {
     const { startMcp } = await import('./mcp.mjs');
     await startMcp();
+    return 'stay';
+  }
+  if (cmd === 'delegation-mcp') {
+    const { startDelegationBridge } = await import('./delegation-bridge.mjs');
+    await startDelegationBridge(argv[1]);
     return 'stay';
   }
   if (cmd === 'bridge') {
