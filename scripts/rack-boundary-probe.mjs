@@ -17,19 +17,14 @@ export function initialize(data) {
   config = data;
 }
 
-// Observed legacy debt in the disabled delegation bridge. The next cut can
-// empty this inventory without weakening the direct Rack guarantee.
-const bridgeBaseline = new Set([
-  'opencode-observer.mjs', 'persistent-runs.mjs', 'project-completion.mjs', 'run-followup.mjs',
-]);
-const isRuns = (file) => bridgeBaseline.has(file) || file === 'run-tools-v2.json'
-  || /^(?:run-followup|persistent-runs|runs)[./-]/.test(file);
+export const isRuns = (file) => ['opencode-observer.mjs', 'project-completion.mjs', 'run-tools-v2.json'].includes(file)
+  || /^(?:run-connector|run-followup|persistent-runs|runs)[./-]/.test(file);
 const isTui = (file) => file === 'ui.mjs' || file.startsWith('ui/');
 
 export async function load(url, context, nextLoad) {
   if (!url.startsWith(source)) return nextLoad(url, context);
   const file = decodeURIComponent(url.slice(source.length).split(/[?#]/, 1)[0]);
-  if (isTui(file) || (isRuns(file) && !(config.lane === 'bridge' && bridgeBaseline.has(file)))) {
+  if (isTui(file) || isRuns(file)) {
     throw Object.assign(new Error('E_RACK_BOUNDARY: forbidden module in ' + config.lane + ': ' + file),
       { code: 'E_RACK_BOUNDARY' });
   }

@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import { pathsEqual } from './paths.mjs';
 
-export const openCodeSessionId = /^ses_[A-Za-z0-9]{8,120}$/;
-export const openCodeMessageId = /^msg_[A-Za-z0-9]{8,120}$/;
+import { openCodeSessionId, openCodeMessageId } from './opencode-ids.mjs';
+
+export { openCodeSessionId, openCodeMessageId };
 const failure = (code, message) => Object.assign(new Error(message), { code });
 const v2Outcome = new Map([['succeeded', 'completed'], ['failed', 'failed'], ['interrupted', 'cancelled']]);
 
