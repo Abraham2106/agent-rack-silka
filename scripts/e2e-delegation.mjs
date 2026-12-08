@@ -118,7 +118,7 @@ try {
     'emit({type:"turn.completed", usage:{input_tokens:1,output_tokens:1}});',
   ].join('\n'));
   // An explicit JS fixture is used on every platform, never the installed Codex.
-  const openCodeFixture = "import fs from 'node:fs';\nconst args = process.argv.slice(2);\nif (args.includes('--resume') || fs.readFileSync('base.txt', 'utf8') !== 'pinned-base') process.exit(21);\nconst result = JSON.stringify({ summary: 'OpenCode fixture read the pinned worktree', files: [], tests: ['pinned-base checked'], blockers: [] });\nconsole.log(JSON.stringify({ type: 'result', is_error: false, result, session_id: 'ses_fixture_opencode' }));\n";
+  const openCodeFixture = "import fs from 'node:fs';\nconst args = process.argv.slice(2);\nif (args.some((a) => a.includes('force-fixture-exit-7'))) process.exit(7);\nif (args.includes('--resume') || fs.readFileSync('base.txt', 'utf8') !== 'pinned-base') process.exit(21);\nconst result = JSON.stringify({ summary: 'OpenCode fixture read the pinned worktree', files: [], tests: ['pinned-base checked'], blockers: [] });\nconsole.log(JSON.stringify({ type: 'result', is_error: false, result, session_id: 'ses_fixture_opencode' }));\n";
   await fs.writeFile(fakeOpenCode, openCodeFixture);
   const openCodeWorker = { launcher: fakeOpenCode, sha256: (await import('node:crypto')).createHash('sha256').update(openCodeFixture).digest('hex') };
   const listen = await port();
@@ -305,7 +305,7 @@ try {
     const resumed = await completion.call('silka_run_inbox', { runId, after: page.nextCursor });
     assert.equal(resumed.items.length, 1);
     assert.equal(resumed.items[0].eventId, receipt.eventId);
-    assert.equal(resumed.items[0].receipt.exitCode, null);
+    assert.equal(resumed.items[0].receipt.exitCode, 0);
     assert.equal(resumed.items[0].receipt.verification, 'not_verified');
     const evidence = await completion.call('silka_run_evidence', { eventId: receipt.eventId });
     assert.equal(evidence.execution.binding.sessionId, firstWorker.sessionId);
@@ -348,7 +348,7 @@ try {
     assert.deepEqual(receipt.changes.files, ['worker-result.txt']);
     assert.deepEqual(receipt.result.tests, ['pinned-base checked']);
     assert.deepEqual(receipt.evidence.reported, { source: 'worker', ref: 'result' });
-    assert.deepEqual(receipt.evidence.observed, { hubStatus: 'completed', exitCode: null, changes: 'changes' });
+    assert.deepEqual(receipt.evidence.observed, { hubStatus: 'completed', exitCode: 0, changes: 'changes' });
     assert.equal(receipt.evidence.verification.outcome, 'not_verified');
   }
   // A verifier outside the worker checks the actual artifact, then writes a local
@@ -416,6 +416,20 @@ try {
     const proof = await reconnect.call('silka_run_evidence', { eventId });
     assert.equal(proof.execution.binding.sessionId, launched.sessionId);
     assert.equal(proof.execution.binding.turn, 1);
+    const failed = await reconnect.call('silka_delegate', {
+      ...ocRequest, task: 'force-fixture-exit-7', idempotencyKey: 'opencode-worker-nonzero',
+    });
+    let failure;
+    for (let i = 0; i < 80; i++) {
+      failure = await reconnect.call('silka_run_observe', {
+        runId, projectSessionId: project.projectSessionId, sessionId: failed.sessionId, turn: 1,
+      });
+      if (failure.state === 'terminal') break;
+      await delay(100);
+    }
+    assert.equal(failure.status, 'failed', 'Rack must not classify a nonzero process exit as success');
+    const failedProof = await reconnect.call('silka_run_evidence', { eventId: failure.eventId });
+    assert.equal(failedProof.execution.exitCode, 7);
   } finally { await reconnect.close(); }
   console.log('OK: explicit OpenCode worker, pinned worktree and one terminal wake after reconnect (synthetic launcher).');
   await call('silka_project_open', { name: 'Catarina', workspace: 'web' });

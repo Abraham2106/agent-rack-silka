@@ -344,7 +344,8 @@ export async function startHub() {
     console.log(`Arrancando hub en http://127.0.0.1:${status.port}/sse`);
     const agentRackConfig = writeEffectiveAgentRackConfig(status.config, status.port);
     hubLog(`agent-rack with worktrees allowed in ${silkaWorktreesRoot()}`);
-    const child = spawn(process.execPath, [bin, 'start', '-t', 'sse', '-c', agentRackConfig], {
+    const child = spawn(process.execPath, ['--import', new URL('./rack-receipt-preload.mjs', import.meta.url).href,
+      bin, 'start', '-t', 'sse', '-c', agentRackConfig], {
       cwd: status.root,
       stdio: 'inherit',
       env: process.env,
