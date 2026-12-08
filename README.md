@@ -19,11 +19,11 @@
 
 ## Un proyecto, varias sesiones
 
-Imaginá que abrís un proyecto desde OpenCode. Otro cliente autorizado en esa computadora encuentra la sesión en Silka y delega dos tareas: una para la API y otra para la web. Ambas parten del mismo commit, cada una trabaja en su propia rama y el checkout que tenías abierto sigue intacto.
+Imaginá que abrís un proyecto desde Claude Code. Otro cliente autorizado en esa computadora encuentra la sesión en Silka y delega dos tareas: una para la API y otra para la web. Ambas parten del mismo commit, cada una trabaja en su propia rama y el checkout que tenías abierto sigue intacto.
 
 ```mermaid
 flowchart LR
-    A["OpenCode abre el proyecto"] --> B["Silka fija el commit base"]
+    A["Claude Code abre el proyecto"] --> B["Silka fija el commit base"]
     C["Otro cliente encuentra la sesión"] --> B
     B --> D["Tarea API · worktree propio"]
     B --> E["Tarea web · worktree propio"]
@@ -38,7 +38,7 @@ flowchart LR
 | Ver quién está trabajando, qué está en cola y dónde quedó cada conversación | La [terminal interactiva de Silka](#tui-silka). |
 | Pasar reglas de arranque, verificación o entorno a un worktree | La [receta del workspace](#receta-del-workspace-silkajson). |
 
-**Dos puentes, dos alcances.** El puente general conecta varios CLIs. En las sesiones de proyecto compartidas, OpenCode puede abrir y coordinar; el trabajador que edita es Codex con sandbox. Un cliente como Dot requiere acceso a ese equipo y su propio conector configurado. Silka no publica el hub ni instala una conexión en la nube por sí sola.
+**Dos puentes, dos alcances.** El puente general conecta varios CLIs. En las sesiones de proyecto compartidas, un cliente como Claude Code abre y coordina; el trabajador que edita es Codex con sandbox. Un cliente como Dot requiere acceso a ese equipo y su propio conector configurado. Silka no publica el hub ni instala una conexión en la nube por sí sola.
 
 ## Instalación
 
@@ -138,37 +138,34 @@ Para verificar el transporte sin un modelo ni tocar el hub activo:
 
 ### Compartir una sesión de proyecto entre clientes
 
-OpenCode y Dot pueden usar el mismo hub en la computadora sin compartir el chat interno.
-Registrá el mismo checkout Git en ambos archivos de configuración local del conector.
-Los alias pueden ser distintos. En OpenCode, usá un MCP local con el comando
-`silka delegation-mcp /ruta/al/archivo-local.json` (o el comando `node` de arriba).
+Claude Code y otro cliente conectado a la misma computadora pueden trabajar sobre un proyecto de Silka sin compartir el chat. Registrá la misma raíz Git en el archivo local de cada conector; los alias pueden ser distintos. La raíz debe estar en `allowedWorkspaces` del hub.
 
-Ejemplo de [configuración local de MCP en OpenCode](https://opencode.ai/docs/mcp-servers/#local):
+Por ejemplo, guardá esto **fuera de Git** como `C:/tools/config/silka-claude.json`:
 
 ```json
-{
-  "mcp": {
-    "silka_proyectos": {
-      "type": "local",
-      "command": ["node", "C:/tools/silka/src/silka/cli.mjs", "delegation-mcp", "C:/tools/config/silka-opencode.json"],
-      "enabled": true
-    }
-  }
-}
+{"workspaces":{"demo":"C:/proyectos/demo"}}
 ```
 
-1. En OpenCode pedí: «Abrí Proyecto demo en Silka». La llamada sería
+Desde la carpeta del proyecto, registrá el conector para ese checkout. Este servidor complementa al puente general y tiene su propio nombre:
+
+```bash
+claude mcp add --transport stdio --scope local silka-proyectos -- node "C:/tools/silka/src/silka/cli.mjs" delegation-mcp "C:/tools/config/silka-claude.json"
+```
+
+Ajustá las rutas a tu equipo y abrí Claude Code. Podés revisar la conexión con `/mcp`. Mirá la [guía de configuración MCP de Claude Code](https://code.claude.com/docs/en/mcp) si usás otro alcance.
+
+1. En Claude Code pedí: «Abrí Proyecto demo en Silka». La llamada sería
    `silka_project_open({workspace:"demo", name:"Proyecto demo"})`.
    Levanta el hub si hace falta, registra el cliente MCP como origen y fija el commit actual.
    Si el cliente ya conoce el ID de su sesión, puede pasar `sourceSessionId` para distinguir dos
    sesiones del mismo origen y nombre. Reabrir con la misma identidad conserva el commit inicial.
 2. En Dot, con acceso a la computadora y el conector configurado, buscá
-   `silka_project_find({name:"Proyecto demo", origin:"opencode"})`. Los nombres no son IDs:
+   `silka_project_find({name:"Proyecto demo"})`. Los nombres no son IDs:
    si hay varios resultados, elegí el correcto por origen y commit. Un cliente no puede
    descubrir ni consultar una sesión cuyo checkout no tenga autorizado.
 3. Pasá el `projectSessionId` a `silka_delegate` en vez de pasar el alias de workspace.
    Cada tarea sale del commit fijado a un worktree y una rama propios. No copia archivos sin
-   versionar ni corre automáticamente el setup del repo. El checkout abierto en OpenCode
+   versionar ni corre automáticamente el setup del repo. El checkout abierto en Claude Code
    puede seguir cambiando sin contaminar la base. La creación usa los metadatos Git compartidos.
 4. `silka_project_status({projectSessionId})` lista las tareas de la sesión.
    Para consultar o continuar una tarea desde otro cliente autorizado, incluí tanto
@@ -176,8 +173,7 @@ Ejemplo de [configuración local de MCP en OpenCode](https://opencode.ai/docs/mc
    Al cerrar, el estado incluye el resumen del agente y la rama, archivos y conteo de cambios
    leídos de Git. Conservá el worktree mientras quieras inspeccionar el diff o continuar el trabajo.
 
-El conector sigue limitado a trabajadores Codex con sandbox nativo. **OpenCode puede abrir
-y coordinar**; no se sube automáticamente un trabajador OpenCode sin aislamiento verificable.
+El conector sigue limitado a trabajadores Codex con sandbox nativo. Claude Code coordina y Codex ejecuta cada tarea en su worktree.
 El flujo no publica el hub, no mezcla ramas y no abre PRs por su cuenta. Las pruebas no
 dan por conectado un cliente de Dot en la nube: prueban el transporte local que usaría
 desde una computadora adjunta.
