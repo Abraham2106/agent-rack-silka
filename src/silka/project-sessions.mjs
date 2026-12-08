@@ -124,12 +124,14 @@ export function projectWorktreeExists(project, task) {
     // grafía differ from the real path without the worktree being wrong.
     if (fs.realpathSync(task.worktreePath) !== fs.realpathSync(worktreePath(project.root, task.taskId))
       || !isValidWorktree(task.worktreePath)) return false;
-    const common = (cwd) => gitRun(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { repoRoot: project.root });
-    const rootCommon = common(project.root);
-    const taskCommon = common(task.worktreePath);
-    const branch = gitRun(task.worktreePath, ['symbolic-ref', '--short', 'HEAD'], { repoRoot: project.root });
-    return rootCommon.ok && taskCommon.ok && branch.ok && branch.stdout.trim() === task.branch
-      && fs.realpathSync(rootCommon.stdout.trim()) === fs.realpathSync(taskCommon.stdout.trim());
+    const args = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
+    const rootCommon = gitRun(project.root, args, { repoRoot: project.root });
+    const info = gitRun(task.worktreePath, [...args, '--symbolic-full-name', 'HEAD'], { repoRoot: project.root });
+    const output = info.stdout.trimEnd();
+    const separator = output.lastIndexOf('\n');
+    return rootCommon.ok && info.ok && separator > 0
+      && output.slice(separator + 1) === 'refs/heads/' + task.branch
+      && fs.realpathSync(rootCommon.stdout.trim()) === fs.realpathSync(output.slice(0, separator).trim());
   } catch { return false; }
 }
 

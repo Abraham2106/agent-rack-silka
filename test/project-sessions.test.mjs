@@ -135,6 +135,8 @@ test('switching branch inside the worktree makes projectWorktreeExists false', a
     git(repo, 'branch', 'other-branch');
     git(task.worktreePath, 'checkout', 'other-branch');
     assert.equal(projectWorktreeExists(project, task), false);
+    git(task.worktreePath, 'checkout', '--detach');
+    assert.equal(projectWorktreeExists(project, task), false);
   } finally {
     try { removeTaskWorktree(project.root, task.taskId, task.worktreePath); } catch { /* temp cleanup handles it */ }
   }
