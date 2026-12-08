@@ -27,6 +27,7 @@ async function server(t) {
       '/session/status': state.status,
       ['/session/' + sessionId + '/message']: state.messages,
     }[url.pathname];
+    if (value === undefined) { res.writeHead(404).end(); return; }
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify(value));
   });
@@ -102,4 +103,43 @@ test('only a privately configured loopback origin is accepted', () => {
     'http://127.0.0.1:8080/api', 'http://user:pass@127.0.0.1:8080', 'http://example.com:8080']) {
     assert.throws(() => createOpenCodeObserver(url), { code: 'E_INPUT' });
   }
+});
+
+test('desktop V2 binds an exact user message to the durable idle marker, not a model step', async () => {
+  const root = fs.realpathSync(os.tmpdir());
+  const base = '/api/session/' + sessionId;
+  const calls = [];
+  const row = (id, type, created, extra) => ({ id, type, time: { created }, ...extra });
+  const historicalIdle = row('msg_oldidle123', 'idle', 1, { outcome: 'succeeded' });
+  const prompt = row(messageId, 'user', 2);
+  const step = row('msg_step123456', 'assistant', 3, { finish: 'stop' });
+  const steered = row('msg_steer12345', 'user', 4);
+  const idle = (outcome) => row('msg_newidle123', 'idle', 5, { outcome });
+  let messages = [steered, step, prompt, historicalIdle];
+  let directory = root;
+  const observe = createOpenCodeObserver('http://127.0.0.1:12345', { env: {}, async fetchImpl(url) {
+    calls.push(url.pathname);
+    if (url.pathname === base) return Response.json({ data: { id: sessionId, location: { directory } } });
+    assert.equal(url.pathname, base + '/message');
+    return Response.json({ data: messages, cursor: { previous: null, next: null } });
+  }});
+  assert.deepEqual(await observe(root, sessionId, messageId), { state: 'pending' });
+  for (const [outcome, status] of [['succeeded','completed'], ['failed','failed'], ['interrupted','cancelled']]) {
+    messages = [idle(outcome), steered, step, prompt, historicalIdle];
+    assert.deepEqual(await observe(root, sessionId, messageId), { state: 'terminal', status });
+  }
+  await assert.rejects(observe(root, sessionId, 'msg_missing12345'), { code: 'E_NOT_FOUND' });
+  directory = path.dirname(root);
+  await assert.rejects(observe(root, sessionId, messageId), { code: 'E_NOT_FOUND' });
+  assert.equal(calls.at(-1), base);
+});
+
+test('V2 authentication failure does not silently downgrade to legacy paths', async () => {
+  const calls = [];
+  const observe = createOpenCodeObserver('http://127.0.0.1:12345', { env: {}, async fetchImpl(url) {
+    calls.push(url.pathname);
+    return Response.json({}, { status: 401 });
+  }});
+  await assert.rejects(observe(os.tmpdir(), sessionId, messageId), { code: 'E_OPENCODE' });
+  assert.deepEqual(calls, ['/api/session/' + sessionId]);
 });

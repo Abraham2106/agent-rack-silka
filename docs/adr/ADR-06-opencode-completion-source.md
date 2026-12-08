@@ -4,13 +4,13 @@
 
 ## Context and decision
 
-Opening a Silka project from OpenCode does not register an execution in Rack. A project, a run and a runtime session are separate identities. Observe the OpenCode V1 runtime through its private loopback API, behind the existing Runs observer, rather than minting a Rack task, reading an internal SQLite database, or accepting a participant's self-reported completion.
+Opening a Silka project from OpenCode does not register an execution in Rack. A project, a run and a runtime session are separate identities. Observe the OpenCode desktop V2 or legacy V1 runtime through its private loopback API, behind the existing Runs observer, rather than minting a Rack task, reading an internal SQLite database, or accepting a participant's self-reported completion.
 
-The turn key is (project ID, OpenCode session ID, exact user message ID). Match the runtime session's canonical working directory to the authorized project root. Never infer completion from idle status alone: require a persisted terminal assistant reply to that exact user message. A tool step is not a terminal reply. Only runtime metadata enters the receipt; exit code stays null and verification stays not_verified. Delivery reuses the same opaque event and state file, independent of the runtime.
+The turn key is (project ID, OpenCode session ID, exact user message ID). Match the runtime session's canonical working directory to the authorized project root. Never infer completion from idle status alone: require a persisted end-of-execution marker after the exact V2 user message, or a terminal assistant reply to the exact V1 user message. A tool step is not a terminal reply. Only runtime metadata enters the receipt; exit code stays null and verification stays not_verified. Delivery reuses the same opaque event and state file, independent of the runtime.
 
 ## Critique and limits
 
-If a session does not expose a reachable OpenCode V1 API, Silka does not guess ports, start another agent, or claim it observed anything. Resume the same session ID on a loopback-enabled OpenCode server if needed. Keep that server authenticated when supported. The adapter uses a bounded recent history window and rejects unsupported responses rather than guessing. Long tool chains still work as long as the user message remains in that window. This is observed execution, not a quality check or a claim that background child jobs are done.
+If a session does not expose a reachable OpenCode API, Silka does not guess ports, start another agent, or claim it observed anything. Resume the same session ID on a loopback-enabled OpenCode server if needed. Keep that server authenticated when supported. The adapter uses a bounded recent history window and rejects unsupported responses rather than guessing. Long tool chains still work as long as the user message remains in that window. This is observed execution, not a quality check or a claim that background child jobs are done.
 
 No new scheduling protocol, prompt template or worker permission. The runtime owner opts in locally; Rack-only clients retain the original schema. If the bounded read is costly in practice, prefer runtime execution events with durable cursors when supported rather than accumulating special cases in the agent prompt.
 

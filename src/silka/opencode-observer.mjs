@@ -4,6 +4,26 @@ import { pathsEqual } from './paths.mjs';
 export const openCodeSessionId = /^ses_[A-Za-z0-9]{8,120}$/;
 export const openCodeMessageId = /^msg_[A-Za-z0-9]{8,120}$/;
 const failure = (code, message) => Object.assign(new Error(message), { code });
+const v2Outcome = new Map([['succeeded', 'completed'], ['failed', 'failed'], ['interrupted', 'cancelled']]);
+
+function observeV2(page, messageId) {
+  const messages = page?.data;
+  if (!Array.isArray(messages) || messages.some((m) => typeof m?.id !== 'string'
+    || !openCodeMessageId.test(m.id) || typeof m.type !== 'string' || !Number.isFinite(m.time?.created))) {
+    throw failure('E_OPENCODE', 'Historial V2 de OpenCode no reconocido.');
+  }
+  // V2 stores an idle record at the end of an execution, including prompts
+  // steered into the same execution. A later user message is not a boundary.
+  // The V2 page is newest-first (including messages in the same millisecond).
+  const ordered = [...messages].reverse();
+  const index = ordered.findIndex((m) => m.id === messageId && m.type === 'user');
+  if (index === -1) throw failure('E_NOT_FOUND', 'El mensaje de usuario no está en el historial reciente de esta sesión.');
+  const boundary = ordered.slice(index + 1).find((m) => m.type === 'idle');
+  if (!boundary) return { state: 'pending' };
+  const status = v2Outcome.get(boundary.outcome);
+  if (!status) throw failure('E_OPENCODE', 'Cierre V2 de OpenCode no reconocido.');
+  return { state: 'terminal', status };
+}
 
 export function createOpenCodeObserver(origin, { fetchImpl = fetch, env = process.env } = {}) {
   let endpoint;
@@ -20,18 +40,23 @@ export function createOpenCodeObserver(origin, { fetchImpl = fetch, env = proces
     ).toString('base64');
   }
 
-  async function get(route) {
+  async function get(route, { optionalRoute = false } = {}) {
     try {
       const response = await fetchImpl(new URL(route, endpoint), {
         method: 'GET', redirect: 'error', headers, signal: AbortSignal.timeout(4500),
       });
       if (!response.ok) {
         await response.body?.cancel();
+        if (response.status === 404 && optionalRoute) return undefined;
         if (response.status === 404) throw failure('E_NOT_FOUND', 'OpenCode no confirmó la sesión solicitada.');
+        if (response.status === 401 || response.status === 403) {
+          throw failure('E_OPENCODE', 'OpenCode rechazó la autenticación del observador local.');
+        }
         throw failure('E_OPENCODE', 'El servidor local de OpenCode no confirmó la consulta.');
       }
       if (!/^application\/json\b/i.test(response.headers.get('content-type') ?? '')) {
         await response.body?.cancel();
+        if (optionalRoute) return undefined;
         throw failure('E_OPENCODE', 'Respuesta inesperada del servidor local de OpenCode.');
       }
       const chunks = [];
@@ -54,11 +79,16 @@ export function createOpenCodeObserver(origin, { fetchImpl = fetch, env = proces
     }
     const sessionPath = '/session/' + sessionId;
     const scope = '?directory=' + encodeURIComponent(root);
-    const info = await get(sessionPath + scope);
+    const v2 = await get('/api' + sessionPath, { optionalRoute: true });
+    const info = v2 === undefined ? await get(sessionPath + scope) : v2?.data;
+    const directory = v2 === undefined ? info?.directory : info?.location?.directory;
     let canonical;
-    try { canonical = fs.realpathSync(info.directory); } catch { /* checked below */ }
+    try { canonical = fs.realpathSync(directory); } catch { /* checked below */ }
     if (info?.id !== sessionId || !canonical || !pathsEqual(root, canonical)) {
       throw failure('E_NOT_FOUND', 'La sesión de OpenCode no corresponde al workspace autorizado.');
+    }
+    if (v2 !== undefined) {
+      return observeV2(await get('/api' + sessionPath + '/message?limit=128'), messageId);
     }
     const status = await get('/session/status' + scope);
     if (!status || typeof status !== 'object' || Array.isArray(status)) {
