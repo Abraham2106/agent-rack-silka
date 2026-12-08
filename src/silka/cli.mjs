@@ -23,6 +23,7 @@ function printHelp() {
   silka bridge
   silka delegation-mcp <config-local.json>
   silka project reconnect <projectSessionId> --config <config-local.json>
+  silka project watch-completion <projectSessionId> <sessionId> --config <file> --repo <owner/name> --pr <n> --state <file>
   silka connect <claude|codex|cursor|opencode|all> [--dry-run] [--with-graph]
   silka disconnect <claude|codex|cursor|opencode|all> [--dry-run]
   silka graph status [workspace]
@@ -70,6 +71,12 @@ async function main() {
     return 'stay';
   }
   if (cmd === 'project') {
+    if (argv[1] === 'watch-completion') {
+      const { parseCompletionArgs, watchCompletion } = await import('./project-completion.mjs');
+      const { status, eventId, commentId } = await watchCompletion(parseCompletionArgs(argv.slice(2)));
+      console.log(JSON.stringify({ status, eventId, commentId }));
+      return;
+    }
     const [verb, projectSessionId, flag, profile, ...extra] = argv.slice(1);
     if (verb !== 'reconnect' || flag !== '--config' || !profile || extra.length) {
       throw new Error('Uso: silka project reconnect <projectSessionId> --config <config-local.json>');
