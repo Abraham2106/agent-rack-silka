@@ -22,6 +22,7 @@ function printHelp() {
   silka mcp
   silka bridge
   silka delegation-mcp <config-local.json>
+  silka project reconnect <projectSessionId> --config <config-local.json>
   silka connect <claude|codex|cursor|opencode|all> [--dry-run] [--with-graph]
   silka disconnect <claude|codex|cursor|opencode|all> [--dry-run]
   silka graph status [workspace]
@@ -67,6 +68,15 @@ async function main() {
     const { startDelegationBridge } = await import('./delegation-bridge.mjs');
     await startDelegationBridge(argv[1]);
     return 'stay';
+  }
+  if (cmd === 'project') {
+    const [verb, projectSessionId, flag, profile, ...extra] = argv.slice(1);
+    if (verb !== 'reconnect' || flag !== '--config' || !profile || extra.length) {
+      throw new Error('Uso: silka project reconnect <projectSessionId> --config <config-local.json>');
+    }
+    const { reconnectProject } = await import('./project-reconnect.mjs');
+    console.log(JSON.stringify(await reconnectProject(profile, projectSessionId)));
+    return;
   }
   if (cmd === 'bridge') {
     const { startBridge } = await import('./bridge.mjs');

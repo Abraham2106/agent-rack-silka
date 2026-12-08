@@ -1,6 +1,6 @@
 # Protocol: Project reconnect and worker continuity
 
-**Status:** Proposed protocol, not results. Related: [ADR-03](../adr/ADR-03-project-reconnect-and-worker-identity.md) and [spec](../specs/adr-03-project-reconnect.md).
+**Status:** Proposed acceptance protocol with an offline transport pilot below. Related: [ADR-03](../adr/ADR-03-project-reconnect-and-worker-identity.md) and [spec](../specs/adr-03-project-reconnect.md).
 
 ## Phase 0: prove the baseline
 
@@ -19,3 +19,21 @@ After the read-only adapter and containment checks exist, compare a follow-up re
 Strip arm, run and adapter labels before judging the final answers against the frozen fixture key (correctness and whether the requested follow-up was answered); separately check that resumed turns retain native identity, terminal turn state, and the assigned worktree. Require zero duplicate launches or boundary failures, all ten valid paired results, and no loss in verified answers. A latency claim additionally requires at least 15% lower paired median in the relevant timing segment; otherwise record no demonstrated speedup. Include stale and unauthorized cases as deterministic negative checks, outside the timed comparison.
 
 Do not pool Experiments A and B. Freeze pairing, rubric and thresholds before the first run. Record outages and missing results separately, with no substitution of models or cherry-picked retries. Keep runtime identifiers and raw transcripts local; publish only redacted aggregate results and reproducible fixture instructions.
+
+
+## Offline transport pilot (not the real-client baseline)
+
+```sh
+SILKA_RUN_RECONNECT_BENCHMARK=1 node --test test/project-reconnect.test.mjs
+```
+
+The fixture seeds the project registry in a temporary directory, then exercises real stdio connector processes and the CLI with no hub or worker. For reuse with an already configured disposable zero-task project, run `node scripts/benchmark/project-reconnect.mjs <profile> <project-id> <name> <origin>`. It rejects the wrong identity, changing base, ambiguous baseline and nonempty task sets; it emits paired timings, ready time, and calls. The integration test separately exercises a blocking profile with an unauthorized root and checks that the blocking profile gets indistinguishable missing/inaccessible errors.
+
+One Linux x64 / Node 24.22.3 pilot (10 pairs each), observed search + status versus direct status:
+
+| Condition | Median find → direct | Paired median improvement | Calls |
+|---|---:|---:|---:|
+| Cold connector | 244.18 → 221.70 ms | 4.3% | 2 → 1 |
+| Warm connector | 1.25 → 0.71 ms | 44.7% | 2 → 1 |
+
+Cold startup dominated. The warm pilot saves less than 1 ms in absolute terms; this does not establish 100× or any worker/inference speedup. It does not satisfy the real-client Phase 0 gate. Experiment B was not run.
