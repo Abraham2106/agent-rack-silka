@@ -1,6 +1,6 @@
 // End-to-end: desktop stdio -> authenticated agent-rack -> deterministic synthetic CLI.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -19,6 +19,7 @@ const bin = path.join(temp, 'bin');
 const fake = path.join(bin, 'codex.mjs');
 const agentConfig = path.join(temp, 'agent-rack.json');
 const connector = path.join(temp, 'connector.json');
+const opencodeConnector = path.join(temp, 'opencode-connector.json');
 const configDir = path.join(temp, 'config');
 const home = path.join(temp, 'home');
 const cli = path.join(root, 'src', 'silka', 'cli.mjs');
@@ -35,11 +36,12 @@ const env = { ...process.env, SILKA_CONFIG: agentConfig, SILKA_CONFIG_DIR: confi
 for (const key of ['SILKA_DEPTH', 'SILKA_AGENT', 'SILKA_TASK_ID', 'SILKA_HUB_OWNER_TOKEN']) delete env[key];
 let hub;
 let client;
+let opener;
 let stderr = '';
-async function open() {
-  const next = new Client({ name: 'silka-dot-e2e', version: '0.0.0' });
+async function open(file = connector, name = 'silka-dot-e2e') {
+  const next = new Client({ name, version: '0.0.0' });
   await next.connect(new StdioClientTransport({ command: process.execPath,
-    args: [cli, 'delegation-mcp', connector], env, cwd: root, stderr: 'pipe' }));
+    args: [cli, 'delegation-mcp', file], env, cwd: root, stderr: 'pipe' }));
   return next;
 }
 async function call(name, args) {
@@ -48,9 +50,9 @@ async function call(name, args) {
   assert.ok(!response.isError, JSON.stringify(result));
   return result;
 }
-async function done(sessionId) {
+async function done(sessionId, projectSessionId) {
   for (let i = 0; i < 100; i += 1) {
-    const result = await call('silka_delegation_status', { sessionId });
+    const result = await call('silka_delegation_status', { sessionId, ...(projectSessionId ? {projectSessionId} : {}) });
     if (result.status === 'completed') return result;
     assert.notEqual(result.status, 'failed', JSON.stringify(result));
     await delay(150);
@@ -60,14 +62,24 @@ async function done(sessionId) {
 
 try {
   await Promise.all([fs.mkdir(workspace), fs.mkdir(secondWorkspace), fs.mkdir(bin), fs.mkdir(home)]);
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
+  for (const repo of [workspace, secondWorkspace]) {
+    git(repo, 'init', '-q');
+    await fs.writeFile(path.join(repo, 'base.txt'), 'pinned-base');
+    git(repo, 'add', 'base.txt');
+    git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'initial');
+  }
   await fs.writeFile(fake, [
+    'import fs from "node:fs";',
     'const args = process.argv.slice(2);',
     'const resume = args.includes("resume");',
-    'if (!args.includes(resume ? \'sandbox_mode="read-only"\' : "read-only")) process.exit(18);',
+    'const writable = args.includes("workspace-write");',
+    'if (!writable && !args.includes(resume ? \'sandbox_mode="read-only"\' : "read-only")) process.exit(18);',
+    'if (writable) { if (fs.readFileSync("base.txt","utf8")!=="pinned-base") process.exit(20); fs.writeFileSync("worker-result.txt","only in isolated worktree"); }',
     'if (resume && !args.includes("fixture-codex-thread")) process.exit(19);',
     'const emit = (event) => console.log(JSON.stringify(event));',
     'emit({type:"thread.started", thread_id:"fixture-codex-thread"});',
-    'emit({type:"item.completed", item:{type:"agent_message",text:JSON.stringify({summary: resume?"turn two":"turn one",files:[],tests:[process.cwd().split(/[\\\\/]/).at(-1)],blockers:[]})}});',
+    'emit({type:"item.completed", item:{type:"agent_message",text:JSON.stringify({summary: resume?"turn two":"turn one",files:[],tests:[writable?"pinned-base checked":process.cwd().split(/[\\\\/]/).at(-1)],blockers:[]})}});',
     'emit({type:"turn.completed", usage:{input_tokens:1,output_tokens:1}});',
   ].join('\n'));
   // An explicit JS fixture is used on every platform, never the installed Codex.
@@ -76,9 +88,10 @@ try {
     transport: 'sse', port: listen, allowedWorkspaces: [workspace, secondWorkspace],
     agents: { codex: { name: 'Synthetic Codex', command: 'node',
       args: [path.join(root, 'shims', 'agent-shim.mjs'), 'codex', 'exec', '--json'], transport: 'codex_exec_json' } },
-    security: { executionPolicy: 'read-only', sanitizeEnv: true, requireSseAuth: true },
+    security: { executionPolicy: 'workspace-write', sanitizeEnv: true, requireSseAuth: true },
   }));
   await fs.writeFile(connector, JSON.stringify({ workspaces: { api: workspace, web: secondWorkspace } }));
+  await fs.writeFile(opencodeConnector, JSON.stringify({ workspaces: { catarina: workspace } }));
   hub = spawn(process.execPath, [cli, 'hub'], { cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
   hub.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-1800); });
   for (let i = 0; i < 80; i += 1) {
@@ -97,7 +110,7 @@ try {
     await delay(125);
   }
   client = await open();
-  assert.equal((await client.listTools()).tools.length, 3);
+  assert.equal((await client.listTools()).tools.length, 6);
   const spec = { workspace: 'api', role: 'review', task: 'Revisá este ejemplo sintético.', access: 'read-only',
     acceptance: 'Devolvé la tarjeta.', idempotencyKey: 'synthetic-brief' };
   const first = await call('silka_delegate', spec);
@@ -117,7 +130,50 @@ try {
   assert.notEqual(other.sessionId, replay.sessionId);
   assert.deepEqual((await done(other.sessionId)).result.tests, ['sample-web']);
   console.log('OK: stdio, hub autenticado, sandbox en argv, reconexión sin duplicados, dos turnos y dos proyectos (CLI sintético).');
+  opener = await open(opencodeConnector, 'OpenCode');
+  const openResponse = await opener.callTool({
+    name: 'silka_project_open', arguments: { workspace: 'catarina', name: 'Catarina', sourceSessionId: 'example-chat' },
+  });
+  assert.ok(!openResponse.isError, openResponse.content[0].text);
+  const project = JSON.parse(openResponse.content[0].text);
+  assert.equal(project.origin, 'opencode');
+  assert.equal(project.baseCommit, git(workspace, 'rev-parse', 'HEAD'));
+  const found = await call('silka_project_find', { name: 'catarina', origin: 'opencode' });
+  assert.deepEqual(found.matches.map((item) => [item.projectSessionId, item.workspace]), [[project.projectSessionId, 'api']]);
+  // The coordinator advances the primary checkout after opening. Workers must still see the pinned fixture.
+  await fs.writeFile(path.join(workspace, 'base.txt'), 'new-main');
+  git(workspace, 'add', 'base.txt');
+  git(workspace, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'new main');
+  const mainBefore = git(workspace, 'status', '--porcelain');
+  const excludes = path.join(workspace, '.git', 'info', 'exclude');
+  const excludesBefore = await fs.readFile(excludes, 'utf8');
+  const workers = { projectSessionId: project.projectSessionId, role: 'implement', access: 'workspace-write',
+    task: 'Crear el artefacto sintético.', acceptance: 'El archivo queda solo en el worktree.' };
+  const firstWorker = await call('silka_delegate', { ...workers, idempotencyKey: 'worker-one' });
+  const secondWorker = await call('silka_delegate', { ...workers, idempotencyKey: 'worker-two' });
+  const receipts = await Promise.all([done(firstWorker.sessionId, project.projectSessionId), done(secondWorker.sessionId, project.projectSessionId)]);
+  assert.notEqual(receipts[0].changes.branch, receipts[1].changes.branch);
+  for (const receipt of receipts) {
+    assert.equal(receipt.changes.baseCommit, project.baseCommit);
+    assert.deepEqual(receipt.changes.files, ['worker-result.txt']);
+    assert.deepEqual(receipt.result.tests, ['pinned-base checked']);
+  }
+  const overview = await call('silka_project_status', { projectSessionId: project.projectSessionId });
+  assert.equal(overview.total, 2);
+  assert.deepEqual(new Set(overview.tasks.map((task) => task.status)), new Set(['completed']));
+  const replayWorker = await call('silka_delegate', { ...workers, idempotencyKey: 'worker-one' });
+  assert.equal(replayWorker.sessionId, firstWorker.sessionId);
+  assert.equal(git(workspace, 'status', '--porcelain'), mainBefore);
+  assert.equal(await fs.readFile(excludes, 'utf8'), excludesBefore);
+  assert.equal(await fs.readFile(path.join(workspace, 'base.txt'), 'utf8'), 'new-main');
+  await assert.rejects(fs.access(path.join(workspace, 'worker-result.txt')), { code: 'ENOENT' });
+  await call('silka_project_open', { name: 'Catarina', workspace: 'web' });
+  assert.equal((await call('silka_project_find', { name: 'Catarina' })).ambiguous, true);
+  const privateFind = await opener.callTool({ name: 'silka_project_find', arguments: { name: 'Catarina' } });
+  assert.equal(JSON.parse(privateFind.content[0].text).total, 1);
+  console.log('OK: OpenCode abre, Dot encuentra, dos worktrees fijados al mismo commit, checkout intacto (clientes MCP de prueba).');
 } finally {
+  await opener?.close().catch(() => {});
   await client?.close().catch(() => {});
   if (hub?.pid && hub.exitCode === null) signalProcessTree(hub.pid, { force: true });
   await delay(300);

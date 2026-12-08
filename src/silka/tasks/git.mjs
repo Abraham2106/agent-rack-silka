@@ -52,7 +52,7 @@ export function currentCommit(repoRoot) {
   return r.stdout.trim();
 }
 
-export function diffSummary(cwd, baseCommit, { repoRoot } = {}) {
+export function diffSummary(cwd, baseCommit, { repoRoot, ignoreUntracked = () => false } = {}) {
   const root = repoRoot || findGitRoot(cwd) || cwd;
   const stat = gitRun(cwd, ['diff', '--stat', baseCommit], { repoRoot: root });
   const numstat = gitRun(cwd, ['diff', '--numstat', baseCommit], { repoRoot: root });
@@ -60,7 +60,7 @@ export function diffSummary(cwd, baseCommit, { repoRoot } = {}) {
   const untracked = gitRun(cwd, ['ls-files', '--others', '--exclude-standard'], { repoRoot: root });
   const files = [...new Set([
     ...nameOnly.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
-    ...untracked.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
+    ...untracked.stdout.split(/\r?\n/).map((l) => l.trim()).filter((file) => file && !ignoreUntracked(file)),
   ])];
   let added = 0;
   let removed = 0;

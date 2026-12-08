@@ -7,6 +7,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { validateWorkspacePath } from 'agent-rack/dist/security/workspace.js';
 import { createDelegation } from './delegation.mjs';
+import { createProjectSessions, prepareProjectWorktree, projectChanges, projectWorktreeExists } from './project-sessions.mjs';
 import { createHubLink } from './hub-link.mjs';
 import { ensureHub, openHubClient, loadSilkaConfig, repoRoot, effectiveAgentRackConfig } from './hub.mjs';
 import { findInPath } from './agents/detect.mjs';
@@ -14,8 +15,8 @@ import { loadRouting, resolveRouting } from './routing.mjs';
 import { silkaConfigDir } from './paths.mjs';
 import { stampPrompt } from './mark.mjs';
 
-const schema = (name, description, properties) => ({ name, description, inputSchema: {
-  type: 'object', properties, required: Object.keys(properties), additionalProperties: false,
+const schema = (name, description, properties, required = Object.keys(properties)) => ({ name, description, inputSchema: {
+  type: 'object', properties, required, additionalProperties: false,
 } });
 const string = { type: 'string' };
 const tools = [
@@ -27,15 +28,52 @@ const tools = [
   schema('silka_delegation_send', 'Envía un mensaje de seguimiento a una sesión propia después del turno actual.', { sessionId: string, text: string }),
 ];
 
+const projectTools = [
+  schema('silka_project_open', 'Abre o recupera una sesión de proyecto y fija el HEAD actual.', {
+    workspace: string, name: string, sourceSessionId: string,
+  }, ['workspace', 'name']),
+  schema('silka_project_find', 'Busca sesiones compartidas por nombre dentro de los proyectos autorizados.', { name: string, origin: string }, []),
+  schema('silka_project_status', 'Consulta los IDs y estados de las tareas de una sesión compartida.', { projectSessionId: string }),
+];
+
+
 function error(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
-export function registerDelegationTools(server, delegation) {
+
+export function registerDelegationTools(server, delegation, projects) {
   const actions = new Map([
     [tools[0].name, delegation.delegate], [tools[1].name, delegation.status], [tools[2].name, delegation.send],
   ]);
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
+  const exposed = projects ? [...tools.map((tool, index) => {
+    const properties = { ...tool.inputSchema.properties, projectSessionId: string };
+    if (index === 0) {
+      return { ...tool, inputSchema: { ...tool.inputSchema, properties,
+        required: tool.inputSchema.required.filter((key) => key !== 'workspace'),
+        anyOf: [{ required: ['workspace'] }, { required: ['projectSessionId'] }],
+      } };
+    }
+    return { ...tool, inputSchema: { ...tool.inputSchema, properties } };
+  }), ...projectTools] : tools;
+  if (projects) {
+    actions.set('silka_project_open', (args) => projects.open(args, server.getClientVersion()?.name));
+    actions.set('silka_project_find', projects.find);
+    actions.set('silka_project_status', async (args) => {
+      if (!args || Object.keys(args).some((key) => key !== 'projectSessionId')) throw error('E_INPUT', 'Usá projectSessionId.');
+      return { ...projects.describe(args.projectSessionId), ...await projects.delegation(args.projectSessionId).listTasks() };
+    });
+    for (const [index, method] of ['delegate', 'status', 'send'].entries()) {
+      const original = actions.get(tools[index].name);
+      actions.set(tools[index].name, (args) => {
+        if (!args || !Object.hasOwn(args, 'projectSessionId')) return original(args);
+        const { projectSessionId, ...rest } = args;
+        const group = projects.delegation(projectSessionId);
+        return method === 'delegate' ? group.delegateProject(rest) : group[method](rest);
+      });
+    }
+  }
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: exposed }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     let result;
     let isError = false;
@@ -119,7 +157,7 @@ export async function startDelegationBridge(configFile) {
   });
 
   const connectorId = createHash('sha256').update(connectorFile).digest('hex');
-  const delegation = createDelegation({
+  const dependencies = {
     file: path.join(silkaConfigDir(), 'delegation', connectorId + '.json'),
     resolveWorkspace, selectAgent,
     stamp: (prompt) => stampPrompt(prompt, Math.max(1, Number(process.env.SILKA_MAX_DEPTH) || 1), 'dot'),
@@ -135,9 +173,41 @@ export async function startDelegationBridge(configFile) {
         throw error('E_HUB', 'El hub local no confirmó la operación.');
       }
     },
+  };
+  const delegation = createDelegation(dependencies);
+
+  const roots = () => Object.keys(workspaces).flatMap((alias) => {
+    try { return [{ alias, root: resolveWorkspace(alias) }]; } catch { return []; }
   });
+  const projectDirectory = path.join(silkaConfigDir(), 'delegation', 'shared');
+  const projects = createProjectSessions({ directory: projectDirectory, roots, resolveWorkspace, ensureReady: () => hub.connect() });
+  const byProject = new Map();
+  projects.delegation = (id) => {
+    const project = projects.requireProject(id);
+    if (byProject.has(id)) return byProject.get(id);
+    const api = createDelegation({
+      ...dependencies,
+      file: path.join(projectDirectory, project.id + '.json'),
+      resolveWorkspace: () => projects.requireProject(id).root,
+      prepareTask: (key) => prepareProjectWorktree(project, key),
+      taskChanges: (entry) => projectChanges(project, entry),
+      validateTask: (entry) => projectWorktreeExists(project, entry),
+    });
+    const group = {
+      ...api,
+      delegateProject(args) {
+        if (Object.hasOwn(args, 'workspace') && resolveWorkspace(args.workspace) !== project.root) {
+          throw error('E_SCOPE', 'El workspace no corresponde a esta sesión.');
+        }
+        return api.delegate({ ...args, workspace: 'shared-project' });
+      },
+    };
+    byProject.set(id, group);
+    return group;
+  };
+
   const server = new Server({ name: 'silka-delegation', version: '0.1.0' }, { capabilities: { tools: {} } });
-  registerDelegationTools(server, delegation);
+  registerDelegationTools(server, delegation, projects);
   server.onclose = () => { void hub.close(); };
   await server.connect(new StdioServerTransport());
 }
