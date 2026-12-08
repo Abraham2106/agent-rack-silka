@@ -260,12 +260,16 @@ try {
     return response.structuredContent;
   };
   const projectArgs = { projectSessionId: project.projectSessionId };
-  const { runId } = await runCall('silka_run_open', projectArgs, 'open-live-run');
+  assert.deepEqual(await runCall('silka_run_find_setup', projectArgs), { setup: null });
+  const setup = await runCall('silka_run_setup', projectArgs);
+  const { runId } = setup;
+  assert.deepEqual(await runCall('silka_run_setup', projectArgs), setup);
   const note = { runId, to: 'dot', text: '¿Cuál es el alcance de esta entrega?' };
   const sent = await runCall('silka_run_send', note, 'msg-live-1');
   assert.deepEqual(await runCall('silka_run_send', note, 'msg-live-1'), sent);
   const page = await runCall('silka_run_inbox', { runId });
-  assert.equal(page.items[0].text, note.text);
+  assert.equal(page.items[0].kind, 'project-ready');
+  assert.equal(page.items[1].text, note.text);
   const secondResponse = await coordinator.callTool({ name: 'silka_delegate',
     arguments: { ...workers, runId, idempotencyKey: 'worker-two' } });
   assert.ok(!secondResponse.isError, secondResponse.content[0]?.text);
@@ -311,13 +315,14 @@ try {
   const receipts = await Promise.all([done(firstWorker.sessionId, project.projectSessionId), done(secondWorker.sessionId, project.projectSessionId)]);
   const recoveredConnector = await connectProjectClient(runsConnector, { env });
   try {
+    assert.deepEqual(await recoveredConnector.call('silka_run_find_setup', projectArgs), { setup });
     const emitted = [];
     const tick = () => runFollowupPass({ target: followTarget, directory: path.join(temp, 'followup'),
       call: recoveredConnector.call,
       publisher: { publish: async (body) => { emitted.push(body); return 46 + emitted.length; } },
     });
     const recovered = await tick();
-    assert.deepEqual(recovered.map((row) => row.state), ['sent', 'sent']);
+    assert.deepEqual(recovered.map((row) => row.state), ['sent', 'sent', 'sent']);
     const question = await recoveredConnector.call('silka_run_inbox', { runId });
     assert.equal(question.items.find((item) => item.eventId === sent.eventId).text, note.text);
     const reply = await recoveredConnector.call('silka_run_send', {
@@ -326,10 +331,11 @@ try {
     const answered = await recoveredConnector.call('silka_run_inbox', { runId });
     assert.equal(answered.items.find((item) => item.eventId === reply.eventId).replyTo, sent.eventId);
     assert.deepEqual(await tick(), recovered);
-    assert.deepEqual(emitted, ['silka:message ' + sent.eventId, 'silka:completed ' + recovered[1].eventId]);
-    const proof = await recoveredConnector.call('silka_run_evidence', { eventId: recovered[1].eventId });
+    assert.deepEqual(emitted, ['silka:message ' + setup.eventId, 'silka:message ' + sent.eventId,
+      'silka:completed ' + recovered[2].eventId]);
+    const proof = await recoveredConnector.call('silka_run_evidence', { eventId: recovered[2].eventId });
     assert.equal(proof.execution.binding.sessionId, secondWorker.sessionId);
-    console.log('OK: question, answer and receive recovered; one marker per event (synthetic CLI).');
+    console.log('OK: setup, question and completion recover after reconnect; one marker per event (synthetic CLI).');
   } finally { await recoveredConnector.close(); }
   assert.notEqual(receipts[0].changes.branch, receipts[1].changes.branch);
   for (const receipt of receipts) {

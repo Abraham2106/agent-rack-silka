@@ -197,23 +197,20 @@ desde una computadora adjunta.
 
 ### Dejá que tu agente configure Silka + Persistent Runs + Dot
 
-**Una vez por proyecto:** decile a tu agente de código **dónde publica Silka** y a Dot **dónde escucha**. Usá el mismo PR abierto de GitHub para ambos. Puede ser un PR dedicado a avisos, separado del PR del código, y se reutiliza para varias corridas. Conectar el MCP local no activa la escucha de Dot.
+¿Querés un aviso? Decile a Dot **una vez**: «Escuchá los mensajes de Silka en `owner/repo#PR`». Usá un PR abierto que controlés y esperá a que Dot confirme la escucha. Si solo querés corridas locales, no hace falta GitHub.
 
-Pegale esto al agente de código que ya trabaja en tu proyecto:
+Pegá esto en el agente que ya trabaja en tu proyecto:
 
 ```text
-Configurá Silka, Persistent Runs y los avisos a Dot para este proyecto. Hacé el setup en vez de mandarme un tutorial.
-
-1. Detectá la raíz Git actual y la versión de Silka que usa tu MCP. Reutilizá el hub, el workspace autorizado y la sesión de proyecto existentes. Revisá el CLI instalado y su catálogo MCP antes de configurar nada. Preservá los cambios locales.
-2. Habilitá Persistent Runs en el perfil privado del conector. Verificá que la misma corrida y su bandeja sobrevivan a una reconexión. Guardá vos los IDs y cursores; no me pidas copiarlos.
-3. Usá el PR de avisos ya elegido para este proyecto. Si no hay uno, pedime owner/repo#PR una sola vez. Configurá ese destino en el perfil privado de Silka y reutilizá o iniciá un único observador local para ese destino. No abras un PR por tarea. No guardés secretos en Git.
-4. Seguí la sesión y el turno exactos con el conector compatible. Si OpenCode ya tiene una sesión abierta, vinculá su mensaje de usuario exacto; no la sustituyás por otro agente. Si el harness no puede identificar el turno, decime qué falta en vez de adivinar. Solo Silka publica el marcador del evento, no el texto de la tarea ni el recibo. Verificá la recuperación al reconectar; no emitas un aviso de prueba sin mi permiso.
-5. Decime qué quedó conectado, qué verificaste y si todavía tengo que activar la escucha de Dot. No digás que podés activarla desde esta sesión de código.
+Configurá Silka y Persistent Runs para este proyecto. Conservá mis cambios locales.
+Usá owner/repo#PR para avisarle a Dot. Si no te di un PR, omití los avisos.
+Reutilizá el hub y el proyecto existentes. Dejá Silka corriendo y decime qué quedó listo.
+No arranqués un worker ni me pidás copiar IDs.
 ```
 
-Si la escucha no está activa, decile **una vez a Dot**: «Escuchá los avisos de Silka en `owner/repo#PR` y dejá la escucha activa para las próximas corridas». Usá el mismo PR. Cuando Dot confirme, la frase de uso diario va **solo al agente de código**: «Hacé esta tarea y avisale a Dot cuando termine el turno». Silka lleva el control de cada aviso; que el turno termine no demuestra que el trabajo pasó las verificaciones.
+Para el agente de setup: habilitá Persistent Runs en el perfil privado y abrí o encontrá el proyecto autorizado. Si hay PR, configurá el mismo proyecto y PR en `runCompletion` con `wakeOnMessages: true`, reconectá el MCP y asegurate de que corra un solo `silka project watch-runs --config <profile>`. Llamá a `silka_run_setup({projectSessionId})`. Silka guarda la corrida y pone el aviso en cola; no redactés un mensaje ni publiques por tu cuenta.
 
-El observador local debe estar corriendo para publicar; la escucha de Dot no lo arranca. Para el setup manual y los turnos compatibles, consultá el [seguimiento recuperable](docs/adr/ADR-07-recoverable-run-followup.md#setup).
+Después decile a **Dot**: «Usá Silka para trabajar en este proyecto». Dot puede encontrar el proyecto y la corrida sin repetir el aviso, si tiene acceso al conector autorizado del equipo. El comentario en el PR puede despertarlo, pero no concede acceso ni arranca trabajo. El chat de setup no es una sesión de worker. [Configuración y recuperación](docs/adr/ADR-07-recoverable-run-followup.md#setup).
 
 ## Tres modos
 

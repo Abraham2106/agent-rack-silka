@@ -5,7 +5,7 @@ import { completionTarget } from './run-followup.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 import { silkaConfigDir } from './paths.mjs';
 
-export function createRunTools({ settings, projects, connectorId, schema, projectSessionIdProp, sessionIdProp }) {
+export function createRunTools({ settings, projects, ensureReady, connectorId, schema, projectSessionIdProp, sessionIdProp }) {
   const openCode = settings.openCodeUrl !== undefined
     ? createOpenCodeObserver(settings.openCodeUrl) : undefined;
   const destination = settings.runCompletion !== undefined
@@ -25,12 +25,27 @@ export function createRunTools({ settings, projects, connectorId, schema, projec
   const contract = JSON.parse(fs.readFileSync(new URL('./run-tools-v2.json', import.meta.url), 'utf8'));
   const exposed = [...contract.tools,
     schema('silka_run_open', 'Open a run in an authorized project.', { projectSessionId: projectSessionIdProp }),
+    schema('silka_run_setup', 'Verify the local hub and create or recover the project setup run. Queues an optional ready notice to the locally configured destination.', {
+      projectSessionId: projectSessionIdProp,
+    }),
+    schema('silka_run_find_setup', 'Find the existing project setup run without creating anything or sending a notice.', {
+      projectSessionId: projectSessionIdProp,
+    }),
     schema('silka_run_observe', openCodeEnabled ? 'Observe a Rack turn or an OpenCode user message.' : 'Record a completion confirmed by Rack.', {
       runId: projectSessionIdProp, projectSessionId: projectSessionIdProp, sessionId: sessionIdProp,
       turn: { type: 'integer', minimum: 1 },
       ...(openCodeEnabled ? { messageId: { type: 'string', pattern: openCodeMessageId.source } } : {}),
     }, openCodeEnabled ? ['runId', 'projectSessionId', 'sessionId'] : undefined)];
   runActions.set('silka_run_open', runs.open);
+  runActions.set('silka_run_setup', async (args) => {
+    if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, 'projectSessionId')) {
+      throw Object.assign(new Error('Use projectSessionId.'), { code: 'E_INPUT' });
+    }
+    projects.requireProject(args.projectSessionId);
+    await ensureReady();
+    return runs.setup(args);
+  });
+  runActions.set('silka_run_find_setup', (args) => ({ setup: runs.findSetup(args) }));
   runActions.set('silka_run_inbox', runs.inbox);
   runActions.set('silka_run_send', runs.send);
   runActions.set('silka_run_evidence', runs.evidence);
