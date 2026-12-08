@@ -1,52 +1,54 @@
 <p align="center">
   <a href="https://github.com/Abraham2106/agent-rack-silka">
-    <img src="docs/assets/logo-silka.png" alt="Silka — One project session across tools, one Git worktree per task" width="100%" />
+    <img src="docs/assets/logo-silka.png" alt="Silka: One project session across tools, one Git worktree per task" width="100%" />
   </a>
 </p>
 
 <h1 align="center">Silka</h1>
 
-<p align="center"><strong>Delegá el trabajo. Retomá la sesión. Revisá qué cambió.</strong></p>
+<p align="center">English · <a href="README.es.md">Español</a></p>
+
+<p align="center"><strong>Share a project session across coding tools while keeping each task in its own Git worktree.</strong></p>
 
 <p align="center">
-  Un coordinador local para agentes de código. Armado sobre <a href="https://github.com/lakpriya1s/agent-rack">agent-rack</a>.
+  A local coordinator for coding agents, built on <a href="https://github.com/lakpriya1s/agent-rack">agent-rack</a>.
 </p>
 
 <p align="center">
-  <a href="#instalación">Empezar</a> ·
-  <a href="#compartir-una-sesión-de-proyecto-entre-clientes">Compartir un proyecto</a> ·
-  <a href="#tui-silka">Ver la terminal</a> ·
-  <a href="#pruebas">Correr las pruebas</a>
+  <a href="#installation">Get started</a> ·
+  <a href="#share-a-project-session-across-clients">Share a project</a> ·
+  <a href="#terminal-ui">Open the terminal UI</a> ·
+  <a href="#tests">Run the tests</a>
 </p>
 
-## Un proyecto, varias sesiones
+## One project, multiple sessions
 
-Imaginá que abrís un proyecto desde Claude Code. Otro cliente autorizado en esa computadora encuentra la sesión en Silka y delega dos tareas: una para la API y otra para la web. Ambas parten del mismo commit, cada una trabaja en su propia rama y el checkout que tenías abierto sigue intacto.
+Open a project from Claude Code. Another authorized client on the same computer can find it in Silka and delegate two tasks, one for the API and one for the web. Both tasks start from the same commit, each gets its own branch and worktree, and your original checkout stays untouched.
 
 ```mermaid
 flowchart LR
-    A["Claude Code abre el proyecto"] --> B["Silka fija el commit base"]
-    C["Otro cliente encuentra la sesión"] --> B
-    B --> D["Tarea API · worktree propio"]
-    B --> E["Tarea web · worktree propio"]
-    D --> F["Estado, archivos y pruebas reportadas"]
+    A["Claude Code opens the project"] --> B["Silka pins the base commit"]
+    C["Another client finds the session"] --> B
+    B --> D["API task in its own worktree"]
+    B --> E["Web task in its own worktree"]
+    D --> F["Status, changed files, and reported tests"]
     E --> F
 ```
 
-| Si querés… | Usá… |
+| If you want to… | Use… |
 |---|---|
-| Dar un encargo y seguir con lo tuyo | El [puente de agentes](#puente-entre-agentes) para Claude Code, Codex, OpenCode o Cursor. |
-| Encontrar un proyecto que ya abrió otro cliente y retomar su trabajo | El [conector local de proyectos](#compartir-una-sesión-de-proyecto-entre-clientes). Reenviar el mismo encargo con la misma clave no crea otra sesión. |
-| Ver quién está trabajando, qué está en cola y dónde quedó cada conversación | La [terminal interactiva de Silka](#tui-silka). |
-| Pasar reglas de arranque, verificación o entorno a un worktree | La [receta del workspace](#receta-del-workspace-silkajson). |
+| Hand off a task and keep working | The [agent bridge](#agent-to-agent-bridge) for Claude Code, Codex, OpenCode, or Cursor. |
+| Pick up a project another client opened | The [local project connector](#share-a-project-session-across-clients). Resending the same task with the same key does not create another session. |
+| See who's working, what's queued, and where each conversation left off | Silka's [terminal UI](#terminal-ui). |
+| Set up, run, or configure isolated worktrees | The [workspace recipe](#workspace-recipe-silkajson). |
 
-**Dos puentes, dos alcances.** El puente general conecta varios CLIs. En las sesiones de proyecto compartidas, un cliente como Claude Code abre y coordina; el trabajador que edita es Codex con sandbox. Un cliente como Dot requiere acceso a ese equipo y su propio conector configurado. Silka no publica el hub ni instala una conexión en la nube por sí sola.
+**Two bridges, two scopes.** The general bridge connects several CLIs. In shared project sessions, a client such as Claude Code opens and coordinates the project, and sandboxed Codex workers make the edits. A client such as Dot needs access to that computer and its own configured connector. Silka does not expose the hub publicly or set up a cloud connection for you.
 
-## Instalación
+## Installation
 
-Requisitos: **Node.js** (recomendado 22) y al menos un CLI de la tabla. Si vas a usar Claude como coordinador, instalá también [Claude Code](https://claude.com/claude-code).
+You need **Node.js** (22 recommended) and at least one CLI from the table. To use Claude as the coordinator, install [Claude Code](https://claude.com/claude-code) too.
 
-| Agente | Instalar | Login |
+| Agent | Install | Sign in |
 |---|---|---|
 | Codex | `npm i -g @openai/codex` | `codex login` |
 | OpenCode | `npm i -g opencode-ai` | `opencode auth login` |
@@ -58,189 +60,154 @@ cd agent-rack-silka
 npm run setup
 ```
 
-El setup instala dependencias si faltan, detecta los CLIs y genera la configuración local. Si usás Claude Code, reinicialo después del setup. Para abrir la terminal de Silka:
+Setup installs missing dependencies, detects the CLIs, and writes the local configuration. Restart Claude Code after setup if you use it. To open Silka's terminal UI:
 
 ```bash
 npm run silka -- ui
 ```
 
-Para verificar sin inferencia, empezá por las [pruebas locales](#pruebas). `npm run smoke` es distinto: le pide a cada agente configurado que cree un archivo en `sandbox/` y muestra el resultado.
+To check your setup without running a model, start with the [local tests](#tests). `npm run smoke` is different: it asks each configured agent to create a file under `sandbox/` and shows the result.
 
-### Opciones del setup
+### Setup options
 
 ```bash
-npm run setup -- --workspace ~/code --workspace ~/work   # dónde pueden trabajar los agentes (defecto: carpeta padre del repo)
-npm run setup -- --codex-model gpt-5.1-codex             # modelo de Codex (defecto: el de ~/.codex/config.toml)
+npm run setup -- --workspace ~/code --workspace ~/work   # allowed folders (default: the repo's parent directory)
+npm run setup -- --codex-model gpt-5.1-codex              # defaults to the model in ~/.codex/config.toml
 npm run setup -- --opencode-model openrouter/qwen/qwen3-coder
-npm run setup -- --policy read-only                      # read-only | workspace-write (defecto) | danger-full-access
-npm run setup -- --scope project                         # user (defecto) | project | local
+npm run setup -- --policy read-only                      # read-only | workspace-write (default) | danger-full-access
+npm run setup -- --scope project                         # user (default) | project | local
 npm run setup -- --no-register --no-skill
-npm run setup -- --no-bridge          # MCP stdio directo, sin puente
-npm run setup -- --connect all        # puente en Claude, Codex, Cursor y OpenCode
+npm run setup -- --no-bridge                             # direct stdio MCP, no bridge
+npm run setup -- --connect all                           # bridge for Claude, Codex, Cursor, and OpenCode
 ```
 
-El setup es idempotente: vuelve a correrlo cuando instales otro agente o quieras cambiar algo.
-Conserva las carpetas y modelos que no pases por flag.
+You can rerun setup when you add an agent or want to change something. It preserves the folders and models you don't override with flags.
 
-## Uso desde Claude
+## Use from Claude Code
 
-Podés pedir algo como esto: «Delegá a Codex la paginación de `/users`. No cambiés el contrato; corré las pruebas de integración y contame qué archivos tocaste». El skill `delegar` le enseña a Claude cuándo delegar y cómo acotar el encargo.
+Try: “Delegate pagination for `/users` to Codex. Keep the API contract unchanged, run the integration tests, and tell me which files you changed.” The `delegar` skill teaches Claude when to delegate and how to scope a task.
 
-| Herramienta | Qué hace |
+| Tool | What it does |
 |---|---|
-| `codex_run` · `opencode_run` · `cursor_run` | Corre la tarea y espera a que termine. Parámetros: `prompt`, `workspace`, `timeoutSeconds`, `model`. |
-| `agent_session_create` | Lanza en segundo plano y devuelve un `sessionId` al instante (hasta 5 en paralelo). |
-| `agent_session_status` · `agent_session_logs` | Estado, y las últimas líneas del log (`tail`) solo si algo falla. |
-| `agent_session_send` | Seguimiento en la misma conversación, por ejemplo "corre los tests y confirma". |
-| `agent_review` | Revisión de solo lectura que devuelve `verdict` y `findings`, para que un agente revise a otro. |
+| `codex_run` · `opencode_run` · `cursor_run` | Runs the task and waits for it to finish. Parameters: `prompt`, `workspace`, `timeoutSeconds`, `model`. |
+| `agent_session_create` | Starts in the background and returns a `sessionId` immediately (up to five in parallel). |
+| `agent_session_status` · `agent_session_logs` | Check status and, if something fails, read the log tail. |
+| `agent_session_send` | Follows up in the same conversation, for example “run the tests and confirm.” |
+| `agent_review` | Runs a read-only review and returns a `verdict` and `findings`. |
 
-Un buen prompt de delegación tiene cuatro cosas: **tarea, alcance, entrega y prueba**.
+Give the worker four things: the **task, scope, deliverable, and a way to verify it**.
 
-Para ver los agentes en vivo desde otra terminal: `npx agent-rack watch`.
+To watch agents live from another terminal, run `npx agent-rack watch`.
 
-## Delegación abstracta desde otro cliente
+## Delegate by project alias and role
 
-El puente restringido recibe tareas por alias y rol, sin publicar el hub ni ofrecer acceso a
-transcripts, ejecución arbitraria, Shell o herramientas de mezcla. Reutiliza las sesiones de
-agent-rack y la selección de modelos de `.silka/routing.json`. El puente normal no cambia. Está pensado para cualquier proyecto registrado.
+The restricted bridge accepts tasks by alias and role without exposing the hub, transcripts, arbitrary execution, shell tools, or merge tools. It reuses agent-rack sessions and the model routing in `.silka/routing.json`. The general bridge is unchanged. This works with any registered project.
 
-1. Configurá Silka como siempre en el equipo que ejecuta los agentes. Conservá el hub en loopback.
-2. Creá un archivo **local**, fuera de Git, por cliente. Por ejemplo:
-   `{"workspaces":{"api":"C:/proyectos/api","web":"C:/proyectos/web"}}`. Cada raíz debe existir y estar autorizada
-   en `allowedWorkspaces` del hub. No pongás claves en ese archivo.
-3. En el cliente que puede lanzar procesos en ese equipo, registrá un MCP **stdio** con comando
-   `node` y argumentos `["/ruta/a/silka/src/silka/cli.mjs","delegation-mcp","/ruta/al/archivo-local.json"]`.
-   Ejecutalo con tu cuenta local o a través de un host conectado y autenticado. No publica
-   un MCP remoto ni instala un conector de ChatGPT en la nube.
+1. Set up Silka on the computer that runs the agents and keep the hub on loopback.
+2. Create one **local** file outside Git per client, for example `{"workspaces":{"api":"C:/projects/api","web":"C:/projects/web"}}`. Each root must exist and be listed in the hub's `allowedWorkspaces`. Do not put keys in this file.
+3. In a client that can launch processes on that computer, register a **stdio** MCP server with command `node` and arguments `["/path/to/silka/src/silka/cli.mjs","delegation-mcp","/path/to/local-config.json"]`. Run it under your local account or through a connected, authenticated host. This does not publish a remote MCP server or install a ChatGPT cloud connector.
 
-| Herramienta | Entrada | Resultado |
+| Tool | Input | Result |
 |---|---|---|
-| `silka_delegate` | `workspace`, `role` (`plan`, `implement`, `review`), `task`, `access`, `acceptance`, `idempotencyKey` | ID completo, estado y agente elegido. |
-| `silka_delegation_status` | `sessionId` | Estado, turno y, al cerrar, resumen, archivos, pruebas y bloqueos reportados por el agente. No es verificación independiente. |
-| `silka_delegation_send` | `sessionId`, `text` | Continúa la misma conversación cuando el turno anterior terminó. |
+| `silka_delegate` | `workspace`, `role` (`plan`, `implement`, `review`), `task`, `access`, `acceptance`, `idempotencyKey` | Full ID, status, and selected agent. |
+| `silka_delegation_status` | `sessionId` | Status, turn, and, on completion, the worker's summary, files, tests, and blockers. This is not independent verification. |
+| `silka_delegation_send` | `sessionId`, `text` | Continues the same conversation after the previous turn ends. |
 
-Para una tarea repetida tras una desconexión, reenviá **la misma clave y la misma entrada**.
-Si cambian los datos, Silka rechaza la clave; si el hub no confirmó el primer lanzamiento,
-devuelve `E_LAUNCH_UNKNOWN` y no lo repite. Antes de usar otra clave verificá en el hub si
-el intento original arrancó. El registro local conserva la relación clave/sesión, no el prompt.
-Reabrir el cliente no mata la sesión. Si el hub la pierde o la expira, el estado es `unavailable`;
-el conector no reconstruye conversaciones ni cambia de agente automáticamente.
+After a disconnect, retry with **the same key and the same input**. Silka rejects the key if the input changes. If the hub did not confirm the first launch, Silka returns `E_LAUNCH_UNKNOWN` without retrying it. Before using a different key, check whether the original attempt launched. The local registry stores the key-to-session mapping, not the prompt. Reopening the client does not stop the session. If the hub loses it or it expires, its status is `unavailable`; the connector does not reconstruct the conversation or switch agents automatically.
 
-La primera versión solo admite configuraciones de Codex compatibles con el sandbox nativo.
-`review` exige `read-only`; `workspace-write` debe pedirse explícitamente y no puede superar
-la política del hub. Para escribir con una delegación directa, registrá un worktree dedicado: el conector usa la raíz que registraste. Si delegás dentro de una sesión de proyecto, Silka crea el worktree por tarea. Si el rol apunta a un agente sin sandbox, el conector prueba Codex o rechaza la solicitud. No ejecuta mezcla, push ni apertura de PR automáticamente. El proceso MCP es local
-y los clientes que comparten el mismo archivo local comparten las sesiones del conector:
-usá un archivo separado por cliente. El aislamiento no reemplaza la confianza en el CLI
-instalado ni en la política de red y acceso a archivos del equipo.
+The connector supports Codex configurations compatible with its native sandbox. The `review` role requires `read-only`. Request `workspace-write` explicitly, and only within the hub's policy. For direct write delegation, register a dedicated worktree, because the connector uses the registered root. Within a project session, Silka creates a worktree for each task. If the role routes to a worker without a sandbox, the connector tries Codex or rejects the request. It does not merge, push, or open PRs automatically. The MCP process is local, and clients using the same local file share the connector's sessions, so give each client its own file. Isolation does not replace trust in the installed CLI or the host's network and file access policies.
 
-El diseño aplica tres criterios de [P-Stack de Lauren Tan](https://github.com/cursor/plugins/blob/main/pstack/skills/poteto-mode/SKILL.md): el encargo incluye un criterio comprobable, los detalles voluminosos quedan en la sesión y repetir una petición no repite el trabajo. La prueba cruza el transporte real; el resumen del agente no sustituye una prueba independiente.
+The design follows three ideas from [Lauren Tan's P-Stack](https://github.com/cursor/plugins/blob/main/pstack/skills/poteto-mode/SKILL.md): give each task a verifiable acceptance criterion, keep bulky details in the session, and make retries safe. The test exercises the real transport. A worker's summary does not replace an independent check.
 
-Para verificar el transporte sin un modelo ni tocar el hub activo:
-`node scripts/e2e-delegation.mjs`. Arranca agent-rack real en loopback con un CLI sintético.
+To verify the transport without a model or touching a running hub, use `node scripts/e2e-delegation.mjs`. It starts agent-rack on loopback with a synthetic CLI.
 
-### Compartir una sesión de proyecto entre clientes
+### Share a project session across clients
 
-Claude Code y otro cliente conectado a la misma computadora pueden trabajar sobre un proyecto de Silka sin compartir el chat. Registrá la misma raíz Git en el archivo local de cada conector; los alias pueden ser distintos. La raíz debe estar en `allowedWorkspaces` del hub.
+Claude Code and another client connected to the same computer can work on a Silka project without sharing a chat. Register the same Git root in each connector's local file. The aliases can differ. The root must be listed in the hub's `allowedWorkspaces`.
 
-Por ejemplo, guardá esto **fuera de Git** como `C:/tools/config/silka-claude.json`:
+For example, save this **outside Git** as `C:/tools/config/silka-claude.json`:
 
 ```json
 {"workspaces":{"demo":"C:/proyectos/demo"}}
 ```
 
-Desde la carpeta del proyecto, registrá el conector para ese checkout. Este servidor complementa al puente general y tiene su propio nombre:
+From the project directory, register the connector for that checkout. This is separate from the general bridge and has its own name:
 
 ```bash
 claude mcp add --transport stdio --scope local silka-proyectos -- node "C:/tools/silka/src/silka/cli.mjs" delegation-mcp "C:/tools/config/silka-claude.json"
 ```
 
-Ajustá las rutas a tu equipo y abrí Claude Code. Podés revisar la conexión con `/mcp`. Mirá la [guía de configuración MCP de Claude Code](https://code.claude.com/docs/en/mcp) si usás otro alcance.
+Adjust the paths, then open Claude Code and use `/mcp` to check the connection. For a different scope, see the [Claude Code MCP configuration guide](https://code.claude.com/docs/en/mcp).
 
-1. En Claude Code pedí: «Abrí Proyecto demo en Silka». La llamada sería
-   `silka_project_open({workspace:"demo", name:"Proyecto demo"})`.
-   Levanta el hub si hace falta, registra el cliente MCP como origen y fija el commit actual.
-   Si el cliente ya conoce el ID de su sesión, puede pasar `sourceSessionId` para distinguir dos
-   sesiones del mismo origen y nombre. Reabrir con la misma identidad conserva el commit inicial.
-2. En Dot, con acceso a la computadora y el conector configurado, buscá
-   `silka_project_find({name:"Proyecto demo"})`. Los nombres no son IDs:
-   si hay varios resultados, elegí el correcto por origen y commit. Un cliente no puede
-   descubrir ni consultar una sesión cuyo checkout no tenga autorizado.
-3. Pasá el `projectSessionId` a `silka_delegate` en vez de pasar el alias de workspace.
-   Cada tarea sale del commit fijado a un worktree y una rama propios. No copia archivos sin
-   versionar ni corre automáticamente el setup del repo. El checkout abierto en Claude Code
-   puede seguir cambiando sin contaminar la base. La creación usa los metadatos Git compartidos.
-4. `silka_project_status({projectSessionId})` lista las tareas de la sesión.
-   Para consultar o continuar una tarea desde otro cliente autorizado, incluí tanto
-   `projectSessionId` como `sessionId` en `silka_delegation_status` o `silka_delegation_send`.
-   Al cerrar, el estado incluye el resumen del agente y la rama, archivos y conteo de cambios
-   leídos de Git. Conservá el worktree mientras quieras inspeccionar el diff o continuar el trabajo.
+1. In Claude Code, ask “Open the demo project in Silka.” The call is `silka_project_open({workspace:"demo", name:"Demo Project"})`. Silka starts the hub if needed, records the originating MCP client, and pins the current commit. If the client knows its session ID, it can pass `sourceSessionId` to distinguish sessions with the same origin and name. Reopening the same identity keeps the original commit.
+2. In Dot, with access to the host and the connector configured, look up `silka_project_find({name:"Demo Project"})`. Names are not IDs. If several results come back, use the origin and commit to pick the right one. Clients cannot discover or inspect sessions for checkouts they are not authorized to access.
+3. Pass `projectSessionId` to `silka_delegate` instead of the workspace alias. Each task branches from the pinned commit into its own worktree. Silka does not copy untracked files or run the repository setup automatically. The original checkout can keep changing without affecting the pinned base. Worktree creation uses Git's shared metadata.
+4. Use `silka_project_status({projectSessionId})` to list tasks. To check or continue a task from another authorized client, include both `projectSessionId` and `sessionId` in `silka_delegation_status` or `silka_delegation_send`. At completion, the status includes the agent summary alongside the branch, files, and change counts read from Git. Keep the worktree while you still need to inspect the diff or continue the task.
 
-El conector sigue limitado a trabajadores Codex con sandbox nativo. Claude Code coordina y Codex ejecuta cada tarea en su worktree.
-El flujo no publica el hub, no mezcla ramas y no abre PRs por su cuenta. Las pruebas no
-dan por conectado un cliente de Dot en la nube: prueban el transporte local que usaría
-desde una computadora adjunta.
+Claude Code coordinates and workers run in their own worktrees using Codex's native sandbox. This flow does not publish the hub, merge branches, or open PRs. The tests exercise the local transport a connected computer would use. They do not establish a live connection to a cloud Dot client.
 
-## Tres modos
+## Three ways to use Silka
 
-### Claude manager
+### Claude as coordinator
 
-Claude Code tiene el MCP `agent-rack` apuntando a `silka bridge`. Pides una delegación y la sesión corre en el hub compartido:
+Claude Code points its `agent-rack` MCP server at `silka bridge`. Ask Claude to delegate a task and the session runs on the shared hub:
 
 ```text
-delega a OpenCode, en este repo: responde solo ok
+Delegate this to OpenCode in the current repo: reply with just "ok".
 ```
 
-### TUI
+### Terminal UI mode
 
-Otra terminal maneja las mismas sesiones y muestra quién las lanzó:
+Open a separate terminal to manage the same sessions and see who started them:
 
 ```bash
 npm run silka -- ui
 ```
 
-### Puente entre agentes
+### Agent-to-agent bridge
 
-Codex, Cursor y OpenCode pueden usar el mismo hub. Un agente lanza a otro y el TUI anida la sesión hija bajo quien la abrió. `SILKA_MAX_DEPTH` (por defecto 1, SEC-15) corta la cadena: un agente que Silka lanzó no lanza otros. Con 2, el agente de primer nivel puede delegar una vez y el hijo ya no.
+Codex, Cursor, and OpenCode can use the same hub. When an agent starts another agent, the UI nests the child session below its parent. `SILKA_MAX_DEPTH` (default 1, SEC-15) limits the chain. At 1, an agent started by Silka cannot launch another agent. At 2, the first-level worker can delegate once, but its child cannot.
 
 ```bash
 npm run silka -- connect all
 npm run silka -- disconnect codex
 ```
 
-`connect claude` reemplaza el registro stdio suelto de agent-rack. El setup lo hace solo; `--no-bridge` lo omite y `--connect all` registra los cuatro.
+`connect claude` replaces agent-rack's standalone stdio registration. Setup does this by default; `--no-bridge` skips it and `--connect all` registers all four clients.
 
-## TUI (silka)
+## Terminal UI
 
-`silka` arranca el hub SSE de agent-rack y maneja varias sesiones desde la terminal.
+Silka starts the agent-rack SSE hub and lets you manage several sessions from the terminal.
 
 ```bash
 npm run silka -- hub
 npm run silka -- ls
-npm run silka -- run opencode "responde solo: ok" --model opencode/hy4-flash-free --workspace .
-npm run silka -- send <id> "responde solo: dos"
-npm run silka -- send <id> "no toques README.md" --now
-npm run silka -- steer <id> "no toques README.md"
-npm run silka -- note <id> "revisa el diff antes de aceptar"
+npm run silka -- run opencode "reply with only: ok" --model opencode/hy4-flash-free --workspace .
+npm run silka -- send <id> "reply with only: two"
+npm run silka -- send <id> "leave README.md unchanged" --now
+npm run silka -- steer <id> "leave README.md unchanged"
+npm run silka -- note <id> "review the diff before accepting"
 npm run silka -- ui
 npm run silka -- mcp
 npm run silka -- bridge
 npm run silka -- connect codex
 ```
 
-`hub` usa `agent-rack.config.json` y escucha en `http://127.0.0.1:8987/sse` (o el `port` de la config). Si ya hay un hub con token y pid válidos, lo dice y sale sin error.
+`hub` reads `agent-rack.config.json` and listens on `http://127.0.0.1:8987/sse` unless the config specifies another `port`. If a hub already has a valid token and PID, the command reports that and exits without error.
 
-`send` encola. `send --now` (y `steer`, que es el mismo comando) interrumpe el turno y retoma la misma conversación: el agente suelta la herramienta en curso, como máximo a los 10 s, y recibe tu mensaje junto con lo que ya estaba en cola. `note` guarda una nota en `~/.config/silka/notes.jsonl`. `mcp` expone `silka_notes` para que el manager las lea.
+`send` queues a message. `send --now` (also called `steer`) interrupts the turn and resumes the same conversation. The agent releases the current tool within 10 seconds and receives your message along with anything already queued. `note` saves a note in `~/.config/silka/notes.jsonl`. The `mcp` command exposes `silka_notes` so the coordinator can read it.
 
-En `ui`, el encabezado muestra el puerto del hub (vivo o caído) y cuántas sesiones hay. El TUI se dibuja en la pantalla alternativa y se restaura al salir (`SILKA_NO_FULLSCREEN=1` lo deja en el scrollback). ↑/↓ elige. Cada fila tiene ícono y color según el estado, el agente, el origen (`tú`, `claude-code`, `codex`…), el tiempo y una marca si hay mensajes en cola (`Q`) o notas (`N`). Si una sesión la lanzó otra, queda anidada debajo. A la derecha va el chat: Enter encola (⏳), Ctrl+Enter o Alt+Enter envían ya (⚡). ↑ elige un mensaje en cola y Esc lo borra. PgUp/PgDn, Inicio/Fin y la rueda mueven el chat. El encabezado del chat cuenta las interrupciones. `n` crea una sesión (agente con flechas, modelo opcional, prompt multilínea: Enter es otra línea y Ctrl+S envía). `m` deja una nota, `c` cancela con confirmación, `?` abre la ayuda y `q` sale. Sin hub, el error dice `corre: silka hub`.
+The UI header shows the hub port, whether the hub is up, and the session count. The UI uses the alternate screen and restores the terminal on exit; set `SILKA_NO_FULLSCREEN=1` to keep it in scrollback. Use ↑/↓ to select a session. Each row shows the status, agent, origin, elapsed time, and whether it has queued messages (`Q`) or notes (`N`). Child sessions appear below their parent.
 
-`bridge` es el servidor MCP por stdio que reexpone las herramientas del hub (y `silka_notes`, `silka_state`, `silka_changes`, `silka_decide`, `silka_decisions`). Si el hub no está, lo arranca aparte y espera. `connect` / `disconnect` registran ese puente con el nombre `agent-rack`.
+In the chat pane, Enter queues a message and Ctrl+Enter or Alt+Enter sends it now. Select a queued message with ↑ and remove it with Esc. Use PgUp/PgDn, Home/End, or the mouse wheel to scroll; the header counts interruptions. Press `n` to create a session (arrow keys to select an agent, optional model, Enter for a new line in the prompt, Ctrl+S to submit), `m` to add a note, `c` to cancel with confirmation, `?` for help, or `q` to quit. If the hub is down, the UI tells you to run `silka hub`.
 
-En `ui`, `e` abre la vista Estado del workspace de la sesión elegida: rama, HEAD, tareas, archivos, conflictos y decisiones. Si dos tareas en curso tocan el mismo archivo, la fila lleva `!` y queda una nota para el manager.
+`bridge` is the stdio MCP server that exposes the hub's tools plus `silka_notes`, `silka_state`, `silka_changes`, `silka_decide`, and `silka_decisions`. If the hub is not running, the bridge starts it separately and waits. `connect` and `disconnect` manage the bridge registration under the name `agent-rack`.
 
-## Receta del workspace (`silka.json`)
+Press `e` to open the selected session's workspace state: branch, HEAD, tasks, files, conflicts, and decisions. When two active tasks touch the same file, the UI flags the row with `!` and leaves a note for the coordinator.
 
-Un `silka.json` en la raíz del repo (versionado) dice cómo se prepara, se levanta y se cierra el worktree
-de cada tarea. Sin el archivo, Silka se comporta como antes.
+## Workspace recipe (`silka.json`)
+
+Commit a `silka.json` at the repository root to define how each task's worktree is set up, run, and archived. Without it, Silka uses its default behavior.
 
 ```json
 {
@@ -254,48 +221,41 @@ de cada tarea. Sin el archivo, Silka se comporta como antes.
 }
 ```
 
-- `ports`: tamaño del rango contiguo de puertos de cada tarea (por defecto 10). `SILKA_PORT` es el primero.
-- `copy` y `.worktreeinclude`: archivos que git no versiona y que se copian al worktree. La lista de
-  denegación de secretos (por defecto `.env*`, salvo `.env.example`) manda: sin una entrada explícita no se
-  copia ningún `.env*`. Para llevar un `.env.local`, decláralo por su nombre (`"copy": [".env.local"]` o una
-  línea en `.worktreeinclude`); esa entrada explícita gana sobre el patrón `.env*`, pero nunca sobre
-  `.env.production`, `.env.*.production`, `*.pem`, `*.key`, `id_*`, `~/.ssh` ni rutas fuera del repo. Un
-  comodín como `.env*` en `copy` no cuenta como entrada explícita y no abre secretos.
-- Variables `SILKA_PORT`, `SILKA_WORKSPACE_PATH`, `SILKA_ROOT_PATH`, `SILKA_WORKSPACE_NAME`, `SILKA_TASK_ID`
-  y `SILKA_DEFAULT_BRANCH` llegan a setup, run, verify, archive y al agente.
-- `runMode: "exclusive"`: como máximo un `run` vivo por repo.
-- `shell`: `pwsh`, `cmd` o `bash` (Git Bash). `${NAME}` se sustituye antes de lanzar el shell.
+- `ports` sets the size of each task's contiguous port range (default 10). `SILKA_PORT` is the first port.
+- `copy` and `.worktreeinclude` list untracked files to copy into the worktree. The secret denylist blocks `.env*` by default except for `.env.example`. To copy `.env.local`, list that exact name in `"copy": [".env.local"]` or on its own line in `.worktreeinclude`. An exact entry can override the `.env*` pattern, but never `.env.production`, `.env.*.production`, `*.pem`, `*.key`, `id_*`, `~/.ssh`, or paths outside the repository. A glob such as `.env*` is not an exact entry.
+- Silka passes `SILKA_PORT`, `SILKA_WORKSPACE_PATH`, `SILKA_ROOT_PATH`, `SILKA_WORKSPACE_NAME`, `SILKA_TASK_ID`, and `SILKA_DEFAULT_BRANCH` to the setup, run, verify, and archive hooks and to the agent.
+- `runMode: "exclusive"` allows at most one active run per repository.
+- `shell` accepts `pwsh`, `cmd`, or `bash` (Git Bash). Silka substitutes `${NAME}` before launching the shell.
 
-```
-silka workspace run <tarea> dev      # lanza el run "dev" en el worktree
-silka workspace ls <tarea>           # runs de la tarea y si siguen vivos
-silka workspace stop <tarea> [dev]   # detiene el árbol de procesos
-silka workspace archive <tarea>      # detiene, corre archive, quita el worktree
+```bash
+silka workspace run <task> dev      # start the "dev" run in the worktree
+silka workspace ls <task>           # list the task's runs and whether they are active
+silka workspace stop <task> [dev]   # stop the process tree
+silka workspace archive <task>      # stop runs, execute the archive hook, and remove the worktree
 ```
 
-En Code Mode: `silka.workspace.run(taskId, name)`, `.stop(taskId, name?)`, `.runs(taskId)` y
-`.archive(taskId)`. Una tarea solo puede usarlos sobre sí misma (SEC-16).
+In Code Mode, use `silka.workspace.run(taskId, name)`, `.stop(taskId, name?)`, `.runs(taskId)`, and `.archive(taskId)`. A task can call these only for itself (SEC-16).
 
-## Estado compartido
+## Shared state
 
-Cada turno que pasa por el shim anota en `<workspace>/.silka/` qué agente trabajó, desde qué commit y qué archivos tocó. `tasks.json` guarda la sesión, el origen, la rama, el commit base, el inicio, el fin, el estado y un resumen de una línea. Los archivos salen de comparar `git status --porcelain` y el hash de cada uno al empezar y al terminar. Si otro agente estaba en el mismo árbol, el archivo queda marcado como ambiguo. `decisions.jsonl` guarda decisiones con autor, fecha, sesión y texto.
+For each turn that passes through the shim, Silka records which agent worked, its starting commit, and which files it touched in `<workspace>/.silka/`. `tasks.json` stores the session, origin, branch, base commit, start and end times, status, and a one-line summary. The file list comes from comparing `git status --porcelain` and file hashes at the start and end. If another agent was working in the same tree, affected files are marked as ambiguous. `decisions.jsonl` stores decisions with their author, date, session, and text.
 
-Al empezar el turno, el shim antepone siempre como máximo 15 líneas, "Estado del proyecto (silka)": rama y HEAD, lo que cambiaron otros agentes en las últimas 2 horas, las tareas en curso y las últimas 3 decisiones. Si el prompt trae ese encabezado, se escapa y no sustituye al bloque real. Una tarea sin archivos dice "sin cambios". Sin repo git, el bloque es mínimo. No vuelca archivos.
+At the start of a turn, the shim prepends up to 15 lines of project state: the branch and HEAD, other agents' changes over the past two hours, active tasks, and the last three decisions. If the prompt contains the same heading, the shim escapes it so it cannot replace the real block. It marks tasks without changed files as unchanged and shows a minimal block outside Git. The block does not include file contents.
 
-Esas mismas líneas están en el bridge:
+The bridge exposes the same state:
 
-| Herramienta | Qué hace |
+| Tool | What it does |
 |---|---|
-| `silka_state({workspace})` | El resumen compacto. |
-| `silka_changes({workspace, since?})` | Cambios desde una fecha ISO (por defecto, 2 horas). |
-| `silka_decide({workspace, text})` | Anota una decisión. |
-| `silka_decisions({workspace, limit})` | Lee las últimas. |
+| `silka_state({workspace})` | Returns a compact summary. |
+| `silka_changes({workspace, since?})` | Returns changes since an ISO timestamp (defaults to two hours ago). |
+| `silka_decide({workspace, text})` | Records a decision. |
+| `silka_decisions({workspace, limit})` | Reads the latest decisions. |
 
-Codex puede reenviar `SILKA_DEPTH` y `SILKA_AGENT` a sus servidores MCP con `env_vars` en `~/.codex/config.toml`. `silka connect codex` lo anota si falta. Cursor y OpenCode solo aceptan variables fijas (`--env` / `env`), no el valor del proceso padre. Si la variable no llega, el bridge toma la sesión en curso del mismo agente y workspace, guarda `parentSessionId` y `depth = profundidad del padre + 1`, y el TUI anida esa sesión debajo.
+Codex can forward `SILKA_DEPTH` and `SILKA_AGENT` to MCP servers through `env_vars` in `~/.codex/config.toml`. `silka connect codex` adds that setting if it is missing. Cursor and OpenCode only accept fixed variables (`--env` / `env`), not values inherited from the parent process. If the variable does not arrive, the bridge uses the active session for the same agent and workspace, records `parentSessionId` and `depth = parent depth + 1`, and nests the session in the UI.
 
-## Graphify (opcional)
+## Graphify (optional)
 
-[Graphify](https://github.com/graphify-labs/graphify) (`pip install graphifyy`) arma un grafo del repo. Silka no lo necesita: sin él, el estado, el bridge y el TUI siguen igual. `silka graph status` lo dice si no está instalado.
+[Graphify](https://github.com/graphify-labs/graphify) (`pip install graphifyy`) builds a graph of the repository. Silka's state tracking, bridge, and UI work without it. `silka graph status` reports whether it is installed.
 
 ```bash
 pip install --user graphifyy
@@ -304,100 +264,92 @@ npm run silka -- graph build .
 npm run silka -- connect claude --with-graph
 ```
 
-`graph build` corre `graphify extract <workspace> --code-only` (el AST, sin API) y deja `graphify-out/graph.json`. Si ese archivo existe, el bloque de estado agrega una línea con la ruta y las herramientas `query_graph`, `get_node` y `get_neighbors`. `--with-graph` registra el MCP (`graphify-mcp <graph.json>`) en ese harness.
+`graph build` runs `graphify extract <workspace> --code-only` (AST extraction, no API call) and writes `graphify-out/graph.json`. If that file exists, the state block adds its path and lists the `query_graph`, `get_node`, and `get_neighbors` tools. `--with-graph` registers `graphify-mcp <graph.json>` with that client.
 
-## Cómo funciona
+## How it works
 
-- [`shims/agent-shim.mjs`](shims/agent-shim.mjs) es el puente:
-  - **Codex**: `codex exec --json`. El shim deja en stdout el hilo y el mensaje final, y manda el resto a stderr como pasos (`→ mcp agent-rack.opencode_run`, `→ $ cmd`), para que el resumen no arrastre el JSON.
-  - **OpenCode**: `opencode run --format json`, leído línea por línea y traducido al formato JSON de Claude Code. Le indica el directorio de trabajo, porque OpenCode resuelve rutas relativas contra la raíz del repo git.
-  - **Cursor**: `cursor-agent -p --output-format stream-json --stream-partial-output --trust`, leído línea por línea. `--permission-mode plan` se traduce a `--mode plan`. Con `workspace-write`: en macOS/Linux `--sandbox enabled --force` (sandbox real); en Windows Cursor no tiene sandbox, así que usa `--force` (desactívalo con `SILKA_CURSOR_FORCE=0` y Cursor solo correrá lo que permita `~/.cursor/cli-config.json`).
-  - **Actividad en vivo**: cada paso de Cursor y OpenCode sale al momento por stderr (`→ read src/x.ts`, `→ $ npm test`, `✎ texto`). stdout queda en la línea final `{"type":"result",...}`, así el resumen del manager sigue corto.
-  - En Windows lee el `.cmd` de npm en el PATH para encontrar el `.exe` o `.js` real. Así el prompt llega intacto (saltos de línea, comillas, `&`, `%`) y sigue funcionando aunque el CLI se actualice y cambie de ruta.
-  - La salida cruda de la última corrida queda en `~/.config/silka/logs/last-<agente>.log` (y la anterior en `.1`), con tokens redactados. No se escribe dentro del repo.
-- `agent-rack.config.json` lo genera el setup con rutas absolutas locales (está en `.gitignore`). Hay un ejemplo en [`agent-rack.config.example.json`](agent-rack.config.example.json).
-- `.npmrc` trae `ignore-scripts=true` porque el postinstall de agent-rack es solo para Unix. `node-pty` ya incluye binarios precompilados.
+- [`shims/agent-shim.mjs`](shims/agent-shim.mjs) adapts the agent CLIs:
+  - **Codex:** Runs `codex exec --json`. The shim writes the thread and final message to stdout and sends progress to stderr (for example, `→ mcp agent-rack.opencode_run` and `→ $ cmd`), keeping raw JSON out of the summary.
+  - **OpenCode:** Reads `opencode run --format json` line by line and translates it to Claude Code's JSON format. It passes the working directory because OpenCode resolves relative paths against the Git repository root.
+  - **Cursor:** Reads `cursor-agent -p --output-format stream-json --stream-partial-output --trust` line by line. It translates `--permission-mode plan` to `--mode plan`. For `workspace-write`, macOS and Linux use `--sandbox enabled --force`. On Windows, Cursor has no sandbox and uses `--force`; set `SILKA_CURSOR_FORCE=0` to restrict Cursor to what `~/.cursor/cli-config.json` allows.
+  - **Live progress:** Cursor and OpenCode write each step to stderr as it happens. Stdout contains the final `{"type":"result",...}` line so the coordinator receives a short summary.
+  - On Windows, the shim reads npm's `.cmd` launcher on PATH to find the real `.exe` or `.js`. This preserves prompts with newlines, quotes, `&`, and `%`, even if an update moves the CLI.
+  - The last run's raw output is stored in `~/.config/silka/logs/last-<agent>.log` (the preceding run in `.1`), with tokens redacted. The logs stay outside the repository.
+- Setup generates `agent-rack.config.json` with absolute local paths. Git ignores it; see [`agent-rack.config.example.json`](agent-rack.config.example.json) for an example.
+- `.npmrc` sets `ignore-scripts=true` because agent-rack's postinstall script is Unix-only. `node-pty` already ships prebuilt binaries.
 
-## Diagnóstico: `silka doctor`
+## Diagnostics: `silka doctor`
 
-`silka doctor` revisa el entorno (Node, agent-rack y su config, carpeta de worktrees permitida, hubs y bridges
-vivos, CLIs de los agentes, worktrees huérfanos, registro de repos, tamaño de notas y logs). Por cada punto dice
-si está bien, qué falla y cómo arreglarlo. Solo lee: no arregla nada por su cuenta.
+`silka doctor` checks Node, agent-rack and its config, the allowed worktree directory, running hubs and bridges, agent CLIs, orphaned worktrees, registered repositories, and the size of notes and logs. It explains what's wrong and how to fix it without making changes itself.
 
 ```bash
-npm run -s silka -- doctor          # texto para la terminal
-npm run -s silka -- doctor --json   # JSON para el manager; sale con código 1 si hay alguna falla
+npm run -s silka -- doctor          # terminal output
+npm run -s silka -- doctor --json   # JSON for the coordinator; exits with code 1 if any check fails
 ```
 
-## Configuración, modelos, skills y revisión
+## Configuration, models, skills, and review
 
-Las reglas de enrutamiento y las skills viven en el repo. El registro de clientes, la configuración local y los logs se guardan aparte.
+Routing rules and skills live in the repository. Client registration, machine-local config, and logs are stored separately.
 
-| Qué | Comando | Archivo |
+| Purpose | Command | File |
 |---|---|---|
-| Preparar la config de Silka (vista previa; `--apply` escribe solo en la carpeta de Silka) | `silka setup [--apply]` | `~/.config/silka/` |
-| Enrutar modelos por rol (planificar, implementar, revisar) y tamaño de tarea | `silka routing show` | `.silka/routing.json` |
-| Skills por rol (implementador, revisor, verificador) inyectadas con tope de tamaño | `silka skills ls` | `.silka/skills/<rol>/*.md` |
-| Memoria del proyecto: decisiones, aprendizajes y preferencias que se inyectan por alcance | `silka memory add\|ls` | `.silka/decisions.jsonl` |
-| Revisión automática acotada antes de la bandeja (desactivada por defecto) | `silka review ls` | `.silka/review.json` con `"enabled": true` |
+| Preview Silka config (`--apply` writes only to Silka's config directory) | `silka setup [--apply]` | `~/.config/silka/` |
+| Route models by role (planning, implementation, review) and task size | `silka routing show` | `.silka/routing.json` |
+| List size-capped skills injected by role (implementer, reviewer, verifier) | `silka skills ls` | `.silka/skills/<role>/*.md` |
+| Record and read scoped project decisions, lessons, and preferences | `silka memory add\|ls` | `.silka/decisions.jsonl` |
+| List bounded automatic reviews before items reach the inbox (off by default) | `silka review ls` | `.silka/review.json` with `"enabled": true` |
 
-La revisión automática la hace un agente distinto del implementador, que solo lee el diff y la spec de la tarea y
-no puede escribir en el worktree. Un hallazgo grave sube el riesgo de la ficha a alto y la aprobación espera a que
-termine la revisión.
+Automatic review uses a separate agent that sees the diff and task spec but cannot write to the worktree. A serious finding marks the item as high risk; approval waits for the review to finish.
 
-Los agentes que lanza Silka no pueden crear otros agentes, no ven las demás tareas y no reciben `.env`, llaves ni
-`~/.ssh` (ver [Seguridad](#seguridad)).
+By default, Silka-launched agents cannot launch other agents or see other tasks, and they do not receive `.env` files, keys, or `~/.ssh` (see [Security](#security)).
 
-## Pruebas
+## Tests
 
 ```bash
-npm test                       # suite de Silka
-node scripts/e2e-delegation.mjs # hub local real, CLI sintético, sin inferencia
-npm run evals:smoke            # evaluación corta con modelo falso
+npm test                       # Silka test suite
+node scripts/e2e-delegation.mjs # real local hub and synthetic CLI, no inference
+npm run evals:smoke            # short evaluation with a fake model
 ```
 
-El ensayo de delegación verifica el transporte, la reanudación y los worktrees. No sustituye una corrida con un CLI real ni demuestra por sí solo que el sandbox del sistema impida escrituras fuera del worktree. `npm run e2e:worktree` prueba el ciclo con un agente real y requiere un CLI configurado.
+The delegation test covers transport, resume, and worktrees. It does not replace a run with a real CLI or establish that the OS sandbox prevents writes outside the worktree. `npm run e2e:worktree` tests the workflow with a real agent and requires a configured CLI.
 
 ### Evals
 
-`evals/` contiene una suite pequeña de calidad con un piso de precisión que sale con código 1 si no se alcanza, de
-modo que sirve como puerta de merge. Por defecto usa un modelo falso y no necesita red ni gasta nada.
+`evals/` contains a small quality suite that exits with code 1 if it falls below a minimum accuracy threshold, so it can serve as a merge gate. By default it uses a fake model, needs no network, and incurs no inference cost.
 
 ```bash
-npm run evals           # suite completa
-npm run evals:smoke     # subconjunto que bloquea un pull request
+npm run evals           # full suite
+npm run evals:smoke     # subset used to gate pull requests
 ```
 
-Cómo se aplican y qué está implementado hoy frente a lo que viene después: [docs/evals.md](docs/evals.md). El
-benchmark de tokens del manager es otra cosa: [docs/benchmarks/README.md](docs/benchmarks/README.md).
+See [the eval docs](docs/evals.md) for what's implemented and what's planned. For the separate coordinator token benchmark, see [the benchmark docs](docs/benchmarks/README.md).
 
-## Problemas comunes
+## Troubleshooting
 
-| Síntoma | Solución |
+| Symptom | Fix |
 |---|---|
-| `The 'X' model is not supported when using Codex with a ChatGPT account` | `npm run setup -- --codex-model <modelo válido>` (por ejemplo `gpt-6.1-sol`). |
-| OpenCode: `API key has expired` o `requires more credits` | `opencode auth login`, o usa otro modelo con `--opencode-model`. |
-| OpenCode: `OpenCode X or newer is required to use the free tier` | `npm i -g opencode-ai@latest` |
-| Cursor: `Authentication required` | `cursor-agent login` |
-| La tarea se queda colgada (modelo con rate limit) | Baja `timeoutSeconds` o cambia de modelo. Revisa `~/.config/silka/logs/`. |
-| `workspace ... not allowed` | Agrega la carpeta con `npm run setup -- --workspace <dir>`. |
+| `The 'X' model is not supported when using Codex with a ChatGPT account` | `npm run setup -- --codex-model <supported model>` (for example, `gpt-6.1-sol`). |
+| OpenCode: `API key has expired` or `requires more credits` | Run `opencode auth login` or choose a different model with `--opencode-model`. |
+| OpenCode: `OpenCode X or newer is required to use the free tier` | Run `npm i -g opencode-ai@latest`. |
+| Cursor: `Authentication required` | Run `cursor-agent login`. |
+| A task stalls because the model is rate-limited | Lower `timeoutSeconds` or switch models. Check `~/.config/silka/logs/`. |
+| `workspace ... not allowed` | Add the folder with `npm run setup -- --workspace <dir>`. |
 
-## Seguridad
+## Security
 
-- Por defecto la política es `workspace-write`. Codex la aplica con su sandbox. Un worktree separa ramas y cambios en Git, pero no es un sandbox. La protección efectiva de los demás CLIs depende del cliente y la plataforma; la tabla de Cursor detalla la diferencia.
+The default policy is `workspace-write`. Codex applies it through its sandbox. A Git worktree separates branches and changes, but is not a sandbox. Effective protection for the other CLIs depends on the client and platform.
 
-### Qué implica cada política para Cursor
+### Cursor policies
 
-| Política | Cursor |
+| Policy | Cursor behavior |
 |---|---|
-| `read-only` | `--mode plan`. No escribe. Sin `--force`. |
-| `workspace-write` | macOS/Linux: `--sandbox enabled --force` (sandbox real de Cursor). Windows: `--force` sin sandbox, porque en headless Cursor rechaza todo comando fuera de su allowlist (por defecto solo `ls`). `SILKA_CURSOR_FORCE=0` lo desactiva. |
-| `danger-full-access` | Añade `--force` (aprueba solo). Si el turno pide `--permission-mode plan`, gana `--mode plan` y no se usa `--force`. |
+| `read-only` | Uses `--mode plan`, with no writes and no `--force`. |
+| `workspace-write` | macOS/Linux: `--sandbox enabled --force` (Cursor's sandbox). Windows: `--force` without a sandbox, because headless Cursor rejects commands outside its allowlist (by default, only `ls`). Set `SILKA_CURSOR_FORCE=0` to disable it. |
+| `danger-full-access` | Adds `--force` (auto-approval). If the turn requests `--permission-mode plan`, `--mode plan` takes precedence and `--force` is not used. |
 
-- Los agentes solo pueden trabajar dentro de `allowedWorkspaces`. El bridge rechaza un workspace con `..` o fuera de esa lista.
-- agent-rack quita del entorno las variables que parecen secretos antes de lanzar cada agente. Cada CLI usa su propio login.
+- Agents can only work inside `allowedWorkspaces`. The bridge rejects workspaces that contain `..` or are outside the allowlist.
+- agent-rack removes environment variables that look like secrets before launching an agent. Each CLI uses its own login.
 
-## Licencia
+## License
 
-MIT. Incluye [agent-rack](https://github.com/lakpriya1s/agent-rack) como dependencia (MIT).
-El diseño original de la idea está en [`docs/PLANTEAMIENTO.md`](docs/PLANTEAMIENTO.md).
+MIT. [agent-rack](https://github.com/lakpriya1s/agent-rack), a dependency, is also MIT-licensed. The original design proposal is in [`docs/PLANTEAMIENTO.md`](docs/PLANTEAMIENTO.md).
