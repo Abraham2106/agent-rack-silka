@@ -1,0 +1,319 @@
+{
+  "contractVersion": 2,
+  "title": "Silka Persistent Runs: interfaz MCP ligera",
+  "tools": [
+    {
+      "name": "silka_run_inbox",
+      "description": "Leé novedades y estado comprobado de una corrida.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+          },
+          "after": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "eventId": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+                },
+                "source": {
+                  "enum": [
+                    "participant",
+                    "runtime"
+                  ]
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "receipt": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "execution": {
+                      "enum": [
+                        "not_observed",
+                        "exited",
+                        "signaled",
+                        "blocked",
+                        "terminal_unknown"
+                      ]
+                    },
+                    "exitCode": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "verification": {
+                      "enum": [
+                        "not_verified",
+                        "passed",
+                        "failed",
+                        "stale"
+                      ]
+                    },
+                    "scope": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "execution",
+                    "exitCode",
+                    "verification"
+                  ],
+                  "allOf": [
+                    {
+                      "if": {
+                        "properties": {
+                          "execution": {
+                            "enum": [
+                              "not_observed",
+                              "signaled",
+                              "blocked",
+                              "terminal_unknown"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "exitCode": {
+                            "type": "null"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "verification": {
+                            "enum": [
+                              "passed",
+                              "failed",
+                              "stale"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "required": [
+                          "scope"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "to": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+                },
+                "replyTo": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+                }
+              },
+              "required": [
+                "eventId",
+                "source",
+                "text"
+              ],
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "source": {
+                        "const": "participant"
+                      }
+                    }
+                  },
+                  "then": {
+                    "not": {
+                      "required": [
+                        "receipt"
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "nextCursor",
+          "hasMore"
+        ]
+      }
+    },
+    {
+      "name": "silka_run_send",
+      "description": "Enviá texto a la corrida o respondé a un evento.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "to": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+          },
+          "replyTo": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          }
+        },
+        "required": [
+          "runId",
+          "text"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "eventId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          }
+        },
+        "required": [
+          "eventId"
+        ]
+      }
+    },
+    {
+      "name": "silka_run_evidence",
+      "description": "Pedí evidencia detallada de un evento si la necesitás.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "eventId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          },
+          "detail": {
+            "enum": [
+              "execution",
+              "verification",
+              "both"
+            ]
+          }
+        },
+        "required": [
+          "eventId"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "enum": [
+              "found",
+              "pending",
+              "unavailable"
+            ]
+          },
+          "eventId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          },
+          "execution": {
+            "type": "object"
+          },
+          "verification": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "state",
+          "eventId"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "found"
+                }
+              }
+            },
+            "then": {
+              "anyOf": [
+                {
+                  "required": [
+                    "execution"
+                  ]
+                },
+                {
+                  "required": [
+                    "verification"
+                  ]
+                }
+              ]
+            },
+            "else": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "execution"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "verification"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

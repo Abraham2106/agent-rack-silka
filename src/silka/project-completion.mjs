@@ -16,19 +16,20 @@ export function parseCompletionArgs([projectSessionId, sessionId, ...args]) {
   const fields = new Map();
   for (let i = 0; i < args.length; i += 2) {
     const [key, value] = [args[i], args[i + 1]];
-    if (!['--config', '--repo', '--pr', '--state', '--timeout-ms', '--turn'].includes(key)
+    if (!['--config', '--repo', '--pr', '--state', '--timeout-ms', '--turn', '--run'].includes(key)
         || !value || value.startsWith('--') || fields.has(key)) throw fail('E_INPUT: opciones de activación inválidas.');
     fields.set(key, value);
   }
   const profile = fields.get('--config'), repo = fields.get('--repo'), stateFile = fields.get('--state');
   const pr = Number(fields.get('--pr')), timeoutMs = Number(fields.get('--timeout-ms') ?? '1800000');
   const turn = Number(fields.get('--turn') ?? '1');
+  const runId = fields.get('--run');
   if (!uuid.test(projectSessionId ?? '') || !uuid.test(sessionId ?? '') || !profile || !stateFile
       || !repoPattern.test(repo ?? '') || ['.', '..'].includes(repo.split('/')[1])
-      || !positive(pr) || !positive(turn) || !positive(timeoutMs) || timeoutMs > 86_400_000) {
+      || (runId !== undefined && !uuid.test(runId)) || !positive(pr) || !positive(turn) || !positive(timeoutMs) || timeoutMs > 86_400_000) {
     throw fail('E_INPUT: IDs completos, --config, --repo, --pr y --state válidos son requeridos.');
   }
-  return { projectSessionId, sessionId, turn, profile, repo: repo.toLowerCase(), pr, stateFile: path.resolve(stateFile), timeoutMs };
+  return { projectSessionId, sessionId, turn, profile, ...(runId ? { runId } : {}), repo: repo.toLowerCase(), pr, stateFile: path.resolve(stateFile), timeoutMs };
 }
 
 function makeState(file, binding) {
@@ -94,8 +95,8 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
 }
 
 export async function watchCompletion(opts, { status, publisher, now = Date.now, sleep = delay } = {}) {
-  const { projectSessionId, sessionId, turn, repo, pr, stateFile, timeoutMs } = opts;
-  const binding = JSON.stringify([projectSessionId, sessionId, turn, repo, pr]);
+  const { projectSessionId, sessionId, turn, repo, pr, stateFile, timeoutMs, runId } = opts;
+  const binding = JSON.stringify([projectSessionId, sessionId, turn, repo, pr, ...(runId ? [runId] : [])]);
   const state = makeState(stateFile, binding);
   const existing = state.mutate((value) => ({ value }));
   if (existing?.phase === 'sent') return existing;
@@ -108,13 +109,21 @@ export async function watchCompletion(opts, { status, publisher, now = Date.now,
       .filter(([key]) => !/^(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN$/i.test(key)));
     connection = await connectProjectClient(opts.profile, { env });
   }
-  const readStatus = status ?? (() => connection.call('silka_delegation_status', { projectSessionId, sessionId }));
+  const readStatus = status ?? (() => runId
+    ? connection.call('silka_run_observe', { runId, projectSessionId, sessionId, turn })
+    : connection.call('silka_delegation_status', { projectSessionId, sessionId }));
+
   let current = existing;
   let post = false;
   try {
     const deadline = now() + timeoutMs;
     while (!current) {
-      const receipt = await readStatus();
+      const observed = await readStatus();
+      if (runId && observed?.state !== 'pending'
+          && (observed?.state !== 'terminal' || !uuid.test(observed.eventId ?? '') || !terminal.has(observed.status))) {
+        throw fail('E_STATUS: evento de corrida no verificable.');
+      }
+      const receipt = runId ? { ...observed, sessionId, turn } : observed;
       if (receipt?.sessionId !== sessionId || (receipt.turn != null && !positive(receipt.turn))
         || (receipt.turn ?? 1) > turn || ['unavailable', 'launch-unknown'].includes(receipt.status)) {
         throw fail('E_STATUS: sesión o turno no verificable.');
@@ -122,7 +131,7 @@ export async function watchCompletion(opts, { status, publisher, now = Date.now,
       if (receipt.turn === turn && terminal.has(receipt.status)) {
         const decision = state.mutate((value) => {
           if (value) return { value: { current: value, post: false } };
-          const next = { version: 1, binding, phase: 'pending', eventId: randomUUID(), status: receipt.status };
+          const next = { version: 1, binding, phase: 'pending', eventId: runId ? receipt.eventId : randomUUID(), status: receipt.status };
           return { value: { current: next, post: true }, next };
         });
         ({ current, post } = decision);

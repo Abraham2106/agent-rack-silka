@@ -23,7 +23,7 @@ function printHelp() {
   silka bridge
   silka delegation-mcp <config-local.json>
   silka project reconnect <projectSessionId> --config <config-local.json>
-  silka project watch-completion <projectSessionId> <sessionId> --config <file> --repo <owner/name> --pr <n> --state <file>
+  silka project watch-completion <projectSessionId> <sessionId> --config <file> --repo <owner/name> --pr <n> --state <file> [--run <runId>]
   silka connect <claude|codex|cursor|opencode|all> [--dry-run] [--with-graph]
   silka disconnect <claude|codex|cursor|opencode|all> [--dry-run]
   silka graph status [workspace]

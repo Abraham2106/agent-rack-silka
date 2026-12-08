@@ -37,7 +37,7 @@ export async function connectProjectClient(profile, { env = process.env } = {}) 
       }
       let result;
       try {
-        result = JSON.parse(raw.content?.find((part) => part.type === 'text')?.text);
+        result = raw.structuredContent ?? JSON.parse(raw.content?.find((part) => part.type === 'text')?.text);
         if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error();
       } catch {
         throw makeError('E_RESPONSE', 'Respuesta inválida del conector.');
