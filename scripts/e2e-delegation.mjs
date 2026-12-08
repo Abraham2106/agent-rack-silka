@@ -6,6 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -46,6 +47,10 @@ const runsConnector = path.join(temp, 'runs-connector.json');
 const configDir = path.join(temp, 'config');
 const home = path.join(temp, 'home');
 const cli = path.join(root, 'src', 'silka', 'cli.mjs');
+const preload = ['--import', new URL('./rack-boundary-probe.mjs', import.meta.url).href];
+const traceFor = (lane) => path.join(temp, 'loaded-' + lane + '.txt');
+const tracedEnv = (lane) => ({ ...env, SILKA_BOUNDARY_LANE: lane, SILKA_BOUNDARY_TRACE: traceFor(lane) });
+const loaded = async (lane) => new Set((await fs.readFile(traceFor(lane), 'utf8')).trim().split('\n'));
 
 async function port() {
   const server = net.createServer();
@@ -64,9 +69,11 @@ let opener;
 let stderr = '';
 let latestHubToken = null;
 async function open(file = connector, name = 'silka-dot-e2e') {
+  const disabled = file !== runsConnector;
   const next = new Client({ name, version: '0.0.0' });
   await next.connect(new StdioClientTransport({ command: process.execPath,
-    args: [cli, 'delegation-mcp', file], env, cwd: root, stderr: 'pipe' }));
+    args: [...(disabled ? preload : []), cli, 'delegation-mcp', file],
+    env: disabled ? tracedEnv('bridge') : env, cwd: root, stderr: 'pipe' }));
   return next;
 }
 async function call(name, args) {
@@ -153,8 +160,8 @@ try {
   // On POSIX the teardown kills the hub's process group, not the test
   // runner's group. Without a new group, agent-rack survives the wrapper
   // and keeps its inherited stderr pipe open after the assertions passed.
-  hub = spawn(process.execPath, [cli, 'hub'], {
-    cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true,
+  hub = spawn(process.execPath, [...preload, cli, 'hub'], {
+    cwd: root, env: tracedEnv('rack'), stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true,
     detached: process.platform !== 'win32',
   });
   hub.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-1800); });
@@ -175,8 +182,12 @@ try {
     getStderr: () => stderr,
   });
   console.log(`OK: hub aislado listo por MCP autenticado (attempts=${hubReady.attempts}, elapsedMs=${hubReady.elapsedMs}).`);
+  const bridgeStart = performance.now();
   client = await open();
-  assert.equal((await client.listTools()).tools.length, 6);
+  const coreTools = (await client.listTools()).tools.map(({ name }) => name).sort();
+  const bridgeReadyMs = Math.round(performance.now() - bridgeStart);
+  assert.deepEqual(coreTools, ['silka_delegate', 'silka_delegation_send', 'silka_delegation_status',
+    'silka_project_find', 'silka_project_open', 'silka_project_status']);
   const spec = { workspace: 'api', role: 'review', task: 'Revisá este ejemplo sintético.', access: 'read-only',
     acceptance: 'Devolvé la tarjeta.', idempotencyKey: 'synthetic-brief' };
   const first = await call('silka_delegate', spec);
@@ -196,6 +207,20 @@ try {
   assert.notEqual(other.sessionId, replay.sessionId);
   assert.deepEqual((await done(other.sessionId)).result.tests, ['sample-web']);
   console.log('OK: stdio, hub autenticado, sandbox en argv, reconexión sin duplicados, dos turnos y dos proyectos (CLI sintético).');
+  const listed = execFileSync(process.execPath, [...preload, cli, 'ls'], {
+    cwd: workspace, env: tracedEnv('rack'), encoding: 'utf8', windowsHide: true, timeout: 15_000,
+  });
+  assert.ok(listed.includes(replay.sessionId.slice(0, 8)), 'direct Rack CLI lists the same session');
+  const rackFiles = await loaded('rack'), bridgeFiles = await loaded('bridge');
+  assert.ok(rackFiles.has('hub.mjs') && rackFiles.has('commands.mjs') && bridgeFiles.has('delegation-bridge.mjs'),
+    'load guard must have observed the real entries');
+  await assert.rejects(fs.access(path.join(configDir, 'persistent-runs')), { code: 'ENOENT' });
+  console.log('Rack baseline: ' + JSON.stringify({
+    node: process.version, platform: process.platform, hubReadyMs: hubReady.elapsedMs, bridgeReadyMs,
+    rackModules: rackFiles.size, bridgeModules: bridgeFiles.size,
+    bridgeOptionalLoads: [...bridgeFiles].filter((file) =>
+      /^(?:opencode-observer|persistent-runs|project-completion|run-followup)\.mjs$/.test(file)).sort(),
+  }));
   opener = await open(opencodeConnector, 'OpenCode');
   const openResponse = await opener.callTool({
     name: 'silka_project_open', arguments: { workspace: 'catarina', name: 'Catarina', sourceSessionId: 'example-chat' },
