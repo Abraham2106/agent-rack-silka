@@ -68,7 +68,6 @@ export async function superviseTasksOnce(client, { repoRoots, defaultAgent = 'co
       // tarea que pasaba a revisión liberaba cupo y nadie lo aprovechaba. schedule() no hace nada
       // si no hay cupo o no hay tareas en espera.
       mgr.schedule({ manual: false });
-      mgr.warnDiskIfNeeded();
       // eslint-disable-next-line no-await-in-loop
       const started = await mgr.startPendingSessions({ callHub, defaultAgent, defaultModel, log, jobs });
       n += started.length;

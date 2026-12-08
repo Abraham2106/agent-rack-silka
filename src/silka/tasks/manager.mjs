@@ -26,6 +26,8 @@ import {
   mutateTaskStore,
   newTaskId,
   readTaskStore,
+  withTaskStore,
+  writeTaskStore,
 } from './store.mjs';
 import { activeWorkStates, canTransition, STATES } from './states.mjs';
 import { createTaskWorktree, isValidWorktree, removeTaskWorktree } from './worktree.mjs';
@@ -70,10 +72,6 @@ function depsDiscarded(store, task) {
     const dep = store.tasks.find((t) => t.id === depId);
     return dep && (dep.state === STATES.DESCARTADA || dep.state === STATES.BLOQUEADA);
   });
-}
-
-function countActive(store) {
-  return store.tasks.filter((t) => activeWorkStates().has(t.state)).length;
 }
 
 function launchPayload(task) {
@@ -274,7 +272,6 @@ export class TaskManager {
     const rows = this.registerPlan(specs, { cause: opts.cause || 'launch', replace: Boolean(opts.replaceDiscarded), manual });
     try { registerTaskRepo(this.repoRoot); } catch { /* el registro no frena el lanzamiento */ }
     this.schedule({ manual });
-    this.warnDiskIfNeeded();
     // BUG-05: con `deferStart` (el bridge y `silka task run`, que hablan con un hub vivo) el launch
     // solo registra y crea los worktrees; el setup y la sesión del agente los hace el supervisor del
     // hub (en proceso aparte). Antes el bridge los hacía aquí, síncronos y entre llamadas al hub: con
@@ -490,11 +487,13 @@ export class TaskManager {
   }
 
   setSessionAlive(taskId, alive) {
-    mutateTaskStore(this.repoRoot, (store) => {
+    withTaskStore(this.repoRoot, (store) => {
       const task = store.tasks.find((t) => t.id === taskId);
       if (!task) throw silkaError('E_NOT_FOUND', `Tarea no encontrada: ${taskId}`);
-      task.sessionAlive = Boolean(alive);
-      return store;
+      const next = Boolean(alive);
+      if (task.sessionAlive === next) return;
+      task.sessionAlive = next;
+      writeTaskStore(this.repoRoot, store);
     });
   }
 
@@ -516,22 +515,29 @@ export class TaskManager {
   schedule({ manual = false } = {}) {
     const started = [];
     const pickList = [];
-    mutateTaskStore(this.repoRoot, (store) => {
+    withTaskStore(this.repoRoot, (store) => {
       const limit = this.maxConcurrent ?? store.maxConcurrentTasks ?? 5;
+      const activeStates = activeWorkStates();
+      let active = store.tasks.filter((task) => activeStates.has(task.state)).length;
+      let changed = false;
+      const block = (task, reason, cause) => {
+        if (activeStates.has(task.state)) active -= 1;
+        task.blockedReason = reason;
+        recordTransition(task, STATES.BLOQUEADA, cause);
+        changed = true;
+      };
       for (const task of store.tasks) {
-        if (countActive(store) + pickList.length >= limit) break;
+        if (active + pickList.length >= limit) break;
         if (task.state === STATES.BLOQUEADA || task.state === STATES.DESCARTADA) continue;
         if (task.worktreePath) continue;
         if (depsDiscarded(store, task)) {
-          task.blockedReason = 'Una dependencia fue descartada';
-          recordTransition(task, STATES.BLOQUEADA, 'dependencia_descartada');
+          block(task, 'Una dependencia fue descartada', 'dependencia_descartada');
           continue;
         }
         const waveBlock = integrationBlockedReason(this.repoRoot, task);
         if (waveBlock) {
           if (task.state !== STATES.BLOQUEADA) {
-            task.blockedReason = waveBlock;
-            recordTransition(task, STATES.BLOQUEADA, 'oleada_integración');
+            block(task, waveBlock, 'oleada_integración');
           }
           continue;
         }
@@ -540,7 +546,7 @@ export class TaskManager {
         if ((task.dependsOn || []).length && !depsMerged(store, task)) continue;
         pickList.push({ id: task.id, ports: task.ports, manual: task.startMode ? task.startMode === 'manual' : manual });
       }
-      return store;
+      if (changed) writeTaskStore(this.repoRoot, store);
     });
 
     for (const pick of pickList) {
