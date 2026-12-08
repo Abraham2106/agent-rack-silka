@@ -102,6 +102,17 @@ test('WR-01: la receta válida se normaliza y el esquema rechaza lo que no encaj
   assert.equal(bad.recipe, null);
 });
 
+test('automaticMemory is a strict optional boolean and preserves the existing default', () => {
+  assert.equal(validateRecipe({}).recipe.automaticMemory, true);
+  assert.equal(validateRecipe({ automaticMemory: false }).recipe.automaticMemory, false);
+  assert.equal(validateRecipe({ automaticMemory: true }).recipe.automaticMemory, true);
+  for (const value of ['false', 0, null]) {
+    const result = validateRecipe({ automaticMemory: value });
+    assert.equal(result.recipe, null);
+    assert.match(result.errors.join(' '), /automaticMemory/);
+  }
+});
+
 test('WR-01: un silka.json que no parsea no se ignora en silencio', () => {
   const repo = initRepo();
   fs.writeFileSync(path.join(repo, 'silka.json'), '{ no es json');

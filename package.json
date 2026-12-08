@@ -32,7 +32,8 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "agent-rack": "0.12.1",
     "ink": "^8.0.0",
-    "react": "^19.3.1"
+    "react": "^19.3.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@fission-ai/openspec": "^2.1.1"
