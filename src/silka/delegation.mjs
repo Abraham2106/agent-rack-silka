@@ -74,7 +74,7 @@ function parseResult(text) {
   };
 }
 
-export function createDelegation({ file, resolveWorkspace, selectAgent, callHub, stamp }) {
+export function createDelegation({ file, resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask }) {
   const inflight = new Map();
   const ledger = (change) => {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -93,7 +93,7 @@ export function createDelegation({ file, resolveWorkspace, selectAgent, callHub,
     const entry = ledger((entries) => ({ value: Object.values(entries).find((item) => item.sessionId === id) }));
     if (!entry) throw fail('E_NOT_FOUND', 'La sesión no pertenece a este conector.');
     if (resolveWorkspace(entry.workspace) !== entry.root) throw fail('E_SCOPE', 'El workspace de esta sesión cambió.');
-    return id;
+    return entry;
   }
 
   async function lookup(id) {
@@ -126,15 +126,28 @@ export function createDelegation({ file, resolveWorkspace, selectAgent, callHub,
       return { sessionId, status: info.status, agent, reused: true };
     }
 
+    let metadata = {};
+    if (prepareTask) {
+      try {
+        metadata = prepareTask(key);
+        if (validateTask && !validateTask(metadata)) throw new Error('Invalid worktree');
+        ledger((entries) => {
+          entries[key] = { ...reserved.entry, ...metadata };
+          return { write: true };
+        });
+      } catch {
+        throw fail('E_WORKTREE', 'No se pudo preparar el worktree. No se envió ninguna tarea al agente.');
+      }
+    }
     let info;
     try {
       info = await callHub('agent_session_create', {
-        agent: reserved.entry.agent, model: reserved.entry.model, mode: spec.access, workspace: root,
+        agent: reserved.entry.agent, model: reserved.entry.model, mode: spec.access, workspace: metadata.worktreePath ?? root,
         prompt: stamp('Tarea:\n' + spec.task + '\n\nCriterio de aceptación:\n' + spec.acceptance + '\n\n' + format),
       });
       if (!idPattern.test(info?.sessionId ?? '') || info.agentId !== reserved.entry.agent) throw new Error('Invalid launch response');
       ledger((entries) => {
-        entries[key] = { ...reserved.entry, sessionId: info.sessionId, status: info.status };
+        entries[key] = { ...reserved.entry, ...metadata, sessionId: info.sessionId, status: info.status };
         return { write: true };
       });
     } catch {
@@ -145,6 +158,17 @@ export function createDelegation({ file, resolveWorkspace, selectAgent, callHub,
   }
 
   return {
+    async listTasks() {
+      const rows = ledger((entries) => ({ value: Object.values(entries).reverse() }));
+      const tasks = await Promise.all(rows.slice(0, 30).map(async (row) => {
+        let status = row.sessionId ? 'unknown' : 'launch-unknown';
+        if (row.sessionId) {
+          try { status = (await lookup(row.sessionId)).status; } catch { /* el hub no dio estado */ }
+        }
+        return { taskId: row.taskId ?? null, sessionId: row.sessionId ?? null, agent: row.agent, status };
+      }));
+      return { tasks, total: rows.length };
+    },
     async delegate(raw) {
       const spec = request(raw);
       const key = digest(spec.idempotencyKey);
@@ -159,13 +183,17 @@ export function createDelegation({ file, resolveWorkspace, selectAgent, callHub,
       try { return await promise; } finally { inflight.delete(key); }
     },
     async status(args) {
-      const id = sessionId(args, ['sessionId']);
+      const entry = sessionId(args, ['sessionId']);
+      const id = entry.sessionId;
       const info = await lookup(id);
       return { sessionId: id, status: info.status, ...(info.turnCount ? { turn: info.turnCount } : {}),
-        ...(terminal.has(info.status) ? { result: parseResult(info.summary) } : {}) };
+        ...(terminal.has(info.status) ? { result: parseResult(info.summary),
+          ...(taskChanges ? { changes: taskChanges(entry) } : {}) } : {}) };
     },
     async send(args) {
-      const id = sessionId(args, ['sessionId', 'text']);
+      const entry = sessionId(args, ['sessionId', 'text']);
+      const id = entry.sessionId;
+      if (validateTask && !validateTask(entry)) throw fail('E_WORKTREE', 'No se puede continuar: el worktree ya no está disponible.');
       const text = promptText(args.text, 12000);
       const info = await lookup(id);
       if (!terminal.has(info.status) || !info.supportsFollowUp) throw fail('E_NOT_READY', 'La sesión todavía no admite otro turno.');

@@ -74,7 +74,7 @@ export function hideDeniedFiles(wt, patterns = DEFAULT_SECRET_DENYLIST) {
   return hidden;
 }
 
-export function createTaskWorktree(repoRoot, taskId, baseCommit, { denylist = DEFAULT_SECRET_DENYLIST } = {}) {
+export function createTaskWorktree(repoRoot, taskId, baseCommit, { denylist = DEFAULT_SECRET_DENYLIST, excludeState = true } = {}) {
   const wt = worktreePath(repoRoot, taskId);
   const branch = branchName(taskId);
   fs.mkdirSync(path.dirname(wt), { recursive: true });
@@ -83,7 +83,7 @@ export function createTaskWorktree(repoRoot, taskId, baseCommit, { denylist = DE
   }
   const r = gitRun(repoRoot, ['worktree', 'add', '-b', branch, wt, baseCommit], { repoRoot });
   if (!r.ok) throw new Error(r.stderr || r.stdout || 'git worktree add falló');
-  excludeSilkaDir(repoRoot);
+  if (excludeState) excludeSilkaDir(repoRoot);
   const hiddenSecrets = hideDeniedFiles(wt, denylist);
   return { worktreePath: wt, branch, baseCommit, hiddenSecrets };
 }

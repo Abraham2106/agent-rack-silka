@@ -122,6 +122,54 @@ Para verificar el transporte sin un modelo ni tocar el hub activo:
 `node scripts/e2e-delegation.mjs`. Arranca agent-rack real en loopback con un CLI sintético.
 
 
+### Compartir una sesión de proyecto entre clientes
+
+OpenCode y Dot pueden usar el mismo hub en la computadora sin compartir el chat interno.
+Registrá el mismo checkout Git en ambos archivos de configuración local del conector.
+Los alias pueden ser distintos. En OpenCode, usá un MCP local con el comando
+`silka delegation-mcp /ruta/al/archivo-local.json` (o el comando `node` de arriba).
+
+
+Ejemplo de [configuración local de MCP en OpenCode](https://opencode.ai/docs/mcp-servers/#local):
+
+```json
+{
+  "mcp": {
+    "silka_proyectos": {
+      "type": "local",
+      "command": ["node", "C:/tools/silka/src/silka/cli.mjs", "delegation-mcp", "C:/tools/config/silka-opencode.json"],
+      "enabled": true
+    }
+  }
+}
+```
+
+
+1. En OpenCode pedí: «Abrí Catarina en Silka». La llamada sería
+   `silka_project_open({workspace:"catarina", name:"Catarina"})`.
+   Levanta el hub si hace falta, registra el cliente MCP como origen y fija el commit actual.
+   Si el cliente ya conoce el ID de su sesión, puede pasar `sourceSessionId` para distinguir dos
+   sesiones del mismo origen y nombre. Reabrir con la misma identidad conserva el commit inicial.
+2. En Dot, con acceso a la computadora y el conector configurado, buscá
+   `silka_project_find({name:"Catarina", origin:"opencode"})`. Los nombres no son IDs:
+   si hay varios resultados, elegí el correcto por origen y commit. Un cliente no puede
+   descubrir ni consultar una sesión cuyo checkout no tenga autorizado.
+3. Pasá el `projectSessionId` a `silka_delegate` en vez de pasar el alias de workspace.
+   Cada tarea sale del commit fijado a un worktree y una rama propios. No copia archivos sin
+   versionar ni corre automáticamente el setup del repo. El checkout abierto en OpenCode
+   puede seguir cambiando sin contaminar la base. La creación usa los metadatos Git compartidos.
+4. `silka_project_status({projectSessionId})` lista las tareas de la sesión.
+   Para consultar o continuar una tarea desde otro cliente autorizado, incluí tanto
+   `projectSessionId` como `sessionId` en `silka_delegation_status` o `silka_delegation_send`.
+   Al cerrar, el estado incluye el resumen del agente y la rama, archivos y conteo de cambios
+   leídos de Git. Conservá el worktree mientras quieras inspeccionar el diff o continuar el trabajo.
+
+El conector sigue limitado a trabajadores Codex con sandbox nativo. **OpenCode puede abrir
+y coordinar**; no se sube automáticamente un trabajador OpenCode sin aislamiento verificable.
+El flujo no publica el hub, no mezcla ramas y no abre PRs por su cuenta. Las pruebas no
+dan por conectado un cliente de Dot en la nube: prueban el transporte local que usaría
+desde una computadora adjunta.
+
 ## Tres modos
 
 ### Claude manager
