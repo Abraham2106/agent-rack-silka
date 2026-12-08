@@ -1,8 +1,8 @@
-// Memoria mínima de Silka (openspec: agent-memory). Vive en `.silka/decisions.jsonl`, el mismo
-// registro que ya guarda las decisiones: las filas viejas (sin `kind`) siguen siendo decisiones.
-// Reglas: las entradas no se borran, se marcan (vencida o reemplazada); las propuestas de fichas
-// fallidas quedan pendientes hasta confirmarlas; solo las vigentes con etiqueta de alcance se
-// inyectan en el encargo de una tarea, dentro de un tope de tamaño.
+// Minimum Silka memory (openspec: agent-memory). Lives in `.silka/decisions.jsonl`, the same
+// record that already keeps decisions: the old rows (without `kind`) remain decisions.
+// Rules: the entries are not deleted, marked (expired or replaced); the fact sheet proposals
+// The results are pending until confirmed; only those in force with a range label are
+// they inject into the charge of a task, within a size cap.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,21 +13,21 @@ export const MEMORY_TYPES = ['decisión', 'aprendizaje', 'preferencia'];
 export const MEMORY_STATUS = ['vigente', 'pendiente', 'vencida', 'reemplazada'];
 export const MEMORY_BUDGET_BYTES = 2048;
 
-// Aprendizajes ya conocidos del proyecto. `seedMemory` los carga una vez por workspace.
+// Already known project learning. `seedMemory` loads them once by workspace.
 const KNOWN_LEARNINGS = [
   {
     key: 'soltar-junction-antes-de-borrar',
     type: 'aprendizaje',
     tags: ['src/silka/tasks/'],
-    text: 'Antes de borrar un worktree en Windows, soltar primero el enlace de node_modules con '
-      + '`cmd /c rmdir node_modules` (sin /s) y comprobar que el node_modules del repo sigue intacto.',
+    text: 'Before deleting a worktree on Windows, unlink its node_modules junction with '
+      + '`cmd /c rmdir node_modules` (without /s), then verify that node_modules in the main checkout is intact.',
   },
   {
     key: 'un-solo-hub',
     type: 'aprendizaje',
     tags: ['src/silka/tasks/', 'src/silka/bridge.mjs'],
-    text: 'Antes de lanzar tareas, comprobar que hay un solo hub y que no corre código viejo: el bridge MCP '
-      + 'de una sesión anterior puede llevar código de antes de los últimos cambios.',
+    text: 'Before launching tasks, check that exactly one hub is running and that its code is current: an MCP bridge '
+      + 'from a previous session may still be running an older version.',
   },
 ];
 
@@ -57,13 +57,13 @@ function normalizeTags(tags) {
 function appendRow(workspace, row) {
   const dir = memoryDir(workspace);
   fs.mkdirSync(dir, { recursive: true });
-  // Mismo lock que usa state.mjs para .silka/tasks.json y decisions.jsonl.
+  // Same lock that state.mjs uses for .silka/tasks.json and decisions.jsonl.
   withFileLock(path.join(dir, '.lock'), () => {
     fs.appendFileSync(memoryFile(workspace), `${JSON.stringify(row)}\n`);
   });
 }
 
-/** Filas crudas del archivo, con su id estable (las viejas no lo tienen: se usa su línea). */
+/** Raw rows of the file, with its stable id (old ones don't have it: their line is used). */
 function readRaw(workspace) {
   let text;
   try {
@@ -77,12 +77,12 @@ function readRaw(workspace) {
     try {
       const row = JSON.parse(line);
       if (row && typeof row === 'object') out.push({ row, id: row.id ? String(row.id) : `l${index}` });
-    } catch { /* línea corrupta: se ignora, como antes */ }
+    } catch { /* corrupt line: is ignored, as before */ }
   });
   return out;
 }
 
-/** Todas las entradas de memoria con su estado vigente (las marcas se aplican por id). */
+/** All memory entries with their current status (the marks are applied by id). */
 export function readMemory(workspace) {
   const entries = [];
   const byId = new Map();
@@ -95,7 +95,7 @@ export function readMemory(workspace) {
       }
       continue;
     }
-    if (row.op) continue; // registro de fallos u otras filas internas
+    if (row.op) continue; // registration of failures or other internal rows
     const text = String(row.text ?? '').trim();
     if (!text) continue;
     const entry = {
@@ -117,7 +117,7 @@ export function readMemory(workspace) {
   return entries;
 }
 
-/** Solo decisiones vigentes: forma que ya usa el estado del proyecto (state.mjs). */
+/** Only current decisions: form that already uses the project status (state.mjs). */
 export function readVigentDecisions(workspace) {
   return readMemory(workspace).filter((entry) => entry.status === 'vigente');
 }
@@ -126,10 +126,10 @@ export function addMemory(workspace, {
   type = 'decisión', text, tags = [], author = 'tú', sessionId = '', source = '', status = 'vigente', replaces = '', causeKey = '',
 } = {}) {
   if (!MEMORY_TYPES.includes(type)) {
-    throw new Error(`Tipo de memoria no válido: ${type}. Usa ${MEMORY_TYPES.join(', ')}.`);
+    throw new Error(`Invalid memory type: ${type}. Use ${MEMORY_TYPES.join(', ')}.`);
   }
   const clean = String(text ?? '').trim();
-  if (!clean) throw new Error('La entrada de memoria está vacía.');
+  if (!clean) throw new Error('The memory input is empty.');
   const row = {
     id: crypto.randomUUID().slice(0, 8),
     at: new Date().toISOString(),
@@ -148,11 +148,11 @@ export function addMemory(workspace, {
   return { ...rest, type: kind };
 }
 
-/** Marca una entrada (vencida o reemplazada); la fila original no se toca. */
+/** Mark an entry (defeated or replaced); the original row is not touched. */
 export function setMemoryStatus(workspace, id, status, { by = 'tú', replacedBy = '' } = {}) {
-  if (!MEMORY_STATUS.includes(status)) throw new Error(`Estado de memoria no válido: ${status}.`);
+  if (!MEMORY_STATUS.includes(status)) throw new Error(`Invalid memory status: ${status}.`);
   const entry = readMemory(workspace).find((item) => item.id === String(id));
-  if (!entry) throw new Error(`Entrada de memoria no encontrada: ${id}`);
+  if (!entry) throw new Error(`Memory entry not found: ${id}`);
   if (entry.status === status) return entry;
   const mark = { op: 'mark', id: entry.id, status, at: new Date().toISOString(), author: originLabel(by || 'tú') };
   if (replacedBy) mark.replacedBy = String(replacedBy);
@@ -160,11 +160,11 @@ export function setMemoryStatus(workspace, id, status, { by = 'tú', replacedBy 
   return { ...entry, status, replacedBy: replacedBy || entry.replacedBy };
 }
 
-/** Una propuesta pendiente pasa a vigente: solo el humano o el manager la confirman. */
+/** A pending proposal is in effect: only the human or the manager confirms it. */
 export function confirmMemory(workspace, id, { by = 'tú' } = {}) {
   const entry = readMemory(workspace).find((item) => item.id === String(id));
-  if (!entry) throw new Error(`Entrada de memoria no encontrada: ${id}`);
-  if (entry.status !== 'pendiente') throw new Error(`La entrada ${id} no está pendiente (estado: ${entry.status}).`);
+  if (!entry) throw new Error(`Memory entry not found: ${id}`);
+  if (entry.status !== 'pendiente') throw new Error(`The entry ${id} is not pending (status: ${entry.status}).`);
   return setMemoryStatus(workspace, id, 'vigente', { by });
 }
 
@@ -172,10 +172,10 @@ export function expireMemory(workspace, id, { by = 'tú' } = {}) {
   return setMemoryStatus(workspace, id, 'vencida', { by });
 }
 
-/** Sustituye una entrada: la nueva queda vigente y la vieja marcada como reemplazada. */
+/** It replaces one entry: the new one is in effect and the old one is marked as replaced. */
 export function replaceMemory(workspace, id, text, { by = 'tú' } = {}) {
   const old = readMemory(workspace).find((item) => item.id === String(id));
-  if (!old) throw new Error(`Entrada de memoria no encontrada: ${id}`);
+  if (!old) throw new Error(`Memory entry not found: ${id}`);
   const row = addMemory(workspace, {
     type: old.type, text, tags: old.tags, author: by, source: old.source, replaces: old.id,
   });
@@ -183,7 +183,7 @@ export function replaceMemory(workspace, id, text, { by = 'tú' } = {}) {
   return row;
 }
 
-/** Peso de una etiqueta frente al alcance de la tarea; 0 si no aplica. */
+/** Weight of a label against the scope of the task; 0 if not applied. */
 function tagScore(tag, scope) {
   if (tag === '*') return 0.5;
   const t = normTag(tag).toLowerCase().replace(/\/$/, '');
@@ -202,8 +202,8 @@ export function relevanceScore(tags, scopes) {
 }
 
 /**
- * Entradas vigentes para un alcance, por relevancia y luego por fecha. Lo que no cabe en el tope
- * (por defecto 2 KB) queda en `rest` y se cita por referencia, no como texto.
+ * Entry into force for a range, by relevance and then by date.
+ * (default 2 KB) is left in `rest` and is quoted by reference, not as text.
  */
 export function selectMemory(workspace, scope = [], { budget = MEMORY_BUDGET_BYTES } = {}) {
   return selectByScope(readVigentDecisions(workspace), scope, {
@@ -213,9 +213,9 @@ export function selectMemory(workspace, scope = [], { budget = MEMORY_BUDGET_BYT
 }
 
 /**
- * Selección acotada por alcance, compartida con role-skills (src/silka/skills.mjs). `entries` llevan
- * `tags` y `at`; `lineOf` da el texto que ocupa cada entrada dentro del tope. Devuelve las que caben
- * (`picked`) y el resto (`rest`), por relevancia y luego por fecha descendente.
+ * Selected by range, shared with role-skills (src/silka/skills.mjs). `entries` carry
+ * `tags` and `at`; `lineOf` gives the text that occupies each input within the cap. Returns the ones that fit.
+ * (`picked`) y el resto (`rest`), by relevance and then by descending date.
  */
 export function selectByScope(entries, scope = [], { budget = MEMORY_BUDGET_BYTES, lineOf } = {}) {
   const scopes = [scope].flat().map(String).filter(Boolean);
@@ -238,20 +238,20 @@ export function selectByScope(entries, scope = [], { budget = MEMORY_BUDGET_BYTE
   return { picked, rest };
 }
 
-/** Bloque que se antepone al encargo de una tarea. Vacío si no hay nada relevante. */
+/** Block that previews the task of a task. Empty if there is nothing relevant. */
 export function memoryPrefix(workspace, scope = []) {
   let selected;
   try {
     selected = selectMemory(workspace, scope);
   } catch {
-    return ''; // la memoria nunca debe impedir lanzar una tarea
+    return ''; // memory should never prevent you from launching a task
   }
   if (!selected.picked.length && !selected.rest.length) return '';
   const scopeLabel = [scope].flat().filter(Boolean).join(', ') || '.';
-  const lines = ['Memoria del proyecto (silka), vigente para este alcance:'];
+  const lines = ['Project memory (Silka), active for this scope:'];
   for (const entry of selected.picked) lines.push(`- [${entry.type}] ${oneLine(entry.text, 600)}`);
   if (selected.rest.length) {
-    lines.push(`Otras ${selected.rest.length} entradas no caben en el tope: .silka/decisions.jsonl `
+    lines.push(`Additional entries beyond the context limit (${selected.rest.length}): .silka/decisions.jsonl `
       + `(silka memory ls --scope ${scopeLabel}).`);
   }
   return `${lines.join('\n')}\n\n`;
@@ -268,8 +268,8 @@ function causeKeyOf(reason) {
 }
 
 /**
- * Registra el fallo de una ficha. Si otra tarea falló ya por la misma causa, propone un aprendizaje
- * PENDIENTE: no se inyecta hasta que el humano o el manager lo confirmen.
+ * It records the failure of a tab. If another task has already failed for the same cause, it proposes a learning
+ * PURSUANT: do not inject until the human or manager confirms it.
  */
 export function recordFailure(workspace, { taskId, scope = [], reason = '' }) {
   const key = causeKeyOf(reason);
@@ -283,7 +283,7 @@ export function recordFailure(workspace, { taskId, scope = [], reason = '' }) {
   if (already) return null;
   return addMemory(workspace, {
     type: 'aprendizaje',
-    text: `Fallo repetido en ${prior.length + 1} tareas: ${oneLine(reason, 160)}. Revisar esa causa antes de repetir el encargo.`,
+    text: `Repeated failure in ${prior.length + 1} tasks: ${oneLine(reason, 160)}. Review that cause before repeating the order.`,
     tags: normalizeTags(scope),
     author: 'silka',
     source: `ficha:${taskId}`,
@@ -292,7 +292,7 @@ export function recordFailure(workspace, { taskId, scope = [], reason = '' }) {
   });
 }
 
-/** Igual que recordFailure, pero nunca lanza: un fallo de memoria no debe frenar al manager. */
+/** Just like recordFailure, but never launches: a memory failure should not stop the manager. */
 export function noteTaskFailure(workspace, task, reason) {
   try {
     return recordFailure(workspace, { taskId: task.id, scope: task.scope, reason });
@@ -301,7 +301,7 @@ export function noteTaskFailure(workspace, task, reason) {
   }
 }
 
-/** Carga los aprendizajes conocidos una sola vez por workspace (idempotente). */
+/** Load the learned ones known only once by workspace (idempotent). */
 export function seedMemory(workspace) {
   const have = new Set(readRaw(workspace).map(({ row }) => row.source).filter(Boolean));
   const added = [];
@@ -339,7 +339,7 @@ function formatRow(entry) {
   return [entry.id, entry.status, entry.type, entry.tags.join(',') || '-', oneLine(entry.text, 120)].join('\t');
 }
 
-/** Entradas para listar: por defecto vigentes y pendientes; con `all`, también vencidas y reemplazadas. */
+/** Listing entries: by default in force and pending; with `all`, also defeated and replaced. */
 export function listMemory(workspace, { all = false, scope = '' } = {}) {
   let entries = readMemory(workspace).filter((entry) => all || entry.status === 'vigente' || entry.status === 'pendiente');
   if (scope) entries = entries.filter((entry) => relevanceScore(entry.tags, [scope]) > 0);
@@ -354,30 +354,30 @@ export function memoryCommand(argv, cwd = process.cwd()) {
   if (sub === 'add') {
     const [type, ...words] = positional;
     const row = addMemory(ws, { type, text: words.join(' '), tags: flags.tag, author: flags.by || 'tú' });
-    console.log(`memoria ${row.id} (${row.type}) guardada`);
+    console.log(`Saved memory ${row.id} (${row.type})`);
     return row;
   }
   if (sub === 'ls') {
     const entries = listMemory(ws, { all: Boolean(flags.all), scope: flags.scope || '' });
-    if (!entries.length) console.log('sin entradas de memoria');
+    if (!entries.length) console.log('No memory entries');
     for (const entry of entries) console.log(formatRow(entry));
     return entries;
   }
   if (sub === 'confirm') {
     const row = confirmMemory(ws, positional[0], { by: flags.by || 'tú' });
-    console.log(`memoria ${row.id} confirmada (vigente)`);
+    console.log(`Confirmed memory ${row.id} (active)`);
     return row;
   }
   if (sub === 'expire') {
     const row = expireMemory(ws, positional[0], { by: flags.by || 'tú' });
-    console.log(`memoria ${row.id} marcada como vencida`);
+    console.log(`Expired memory ${row.id}`);
     return row;
   }
   if (sub === 'replace') {
     const [id, ...words] = positional;
     const row = replaceMemory(ws, id, words.join(' '), { by: flags.by || 'tú' });
-    console.log(`memoria ${id} reemplazada por ${row.id}`);
+    console.log(`Replaced memory ${id} with ${row.id}`);
     return row;
   }
-  throw new Error('Uso: silka memory add <decisión|aprendizaje|preferencia> "<texto>" [--tag ruta]... | ls [--all] [--scope ruta] | confirm <id> | expire <id> | replace <id> "<texto>"');
+  throw new Error('Usage: silka memory add <decisión|aprendizaje|preferencia> "<text>" [--tag path]... | ls [--all] [--scope path] | confirm <id> | expire <id> | replace <id> "<text>"');
 }

@@ -5,7 +5,7 @@ export function reviewList(workspace = process.cwd()) {
   const svc = createReviewService(path.resolve(workspace), { actor: 'human' });
   const items = svc.inbox();
   if (!items.length) {
-    console.log('Bandeja vacía.');
+    console.log('Review inbox is empty.');
     return [];
   }
   for (const row of items) {

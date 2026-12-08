@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process';
 
 /**
- * Windows: `start /b` y similares desprenden procesos que dejan de colgar del árbol en
- * cuanto su padre muere, y `taskkill /T` ya no los alcanza. Mientras el agente corre,
- * anotamos cada descendiente que aparece (sondeo cada `intervalMs`); al terminar se
- * matan también los que quedaron huérfanos. En macOS/Linux basta el grupo de procesos.
+ * Windows: `start /b` and similar processes that stop hanging from the tree in
+ * as long as his father dies, and `taskkill /T` no longer reaches them, while the agent runs,
+ * we write down each descendant that appears (I survey each `intervalMs`); at the end of the
+ * They also kill those who were orphaned. In macOS/Linux the group of processes is enough.
  */
 export function trackDescendants(rootPid, { intervalMs = 2500 } = {}) {
   const seen = new Set();
@@ -21,7 +21,7 @@ export function trackDescendants(rootPid, { intervalMs = 2500 } = {}) {
         if (!children.has(ppid)) children.set(ppid, []);
         children.get(ppid).push(pid);
       }
-      // Desde la raíz y desde cada pid ya visto (sus hijos siguen siendo nuestros aunque el padre muera).
+      // From the root and from every pid already seen (their children remain ours even if the father dies).
       const queue = [Number(rootPid), ...seen];
       while (queue.length) {
         for (const kid of children.get(queue.shift()) ?? []) {
@@ -45,7 +45,7 @@ export function killTracked(tracker) {
   }
 }
 
-/** Mata el proceso y sus hijos. En Windows, taskkill /T; con force, también /F. */
+/** Kill the process and its children. In Windows, taskkill / T; with force, also / F. */
 export function signalProcessTree(pid, { force = false } = {}) {
   const id = Number(pid);
   if (!Number.isInteger(id) || id <= 0) return;
@@ -59,6 +59,6 @@ export function signalProcessTree(pid, { force = false } = {}) {
   try {
     process.kill(-id, signal);
   } catch {
-    try { process.kill(id, signal); } catch { /* ya terminó */ }
+    try { process.kill(id, signal); } catch { /* It's over. */ }
   }
 }

@@ -1,6 +1,6 @@
-// Pruebas de conformidad con openspec/specs/integration-waves/spec.md
-// Cubre los escenarios I-WV-01..05, incluida la preservación de la historia
-// (los SHA previos de la rama destino siguen siendo ancestros, I-WV-05).
+// openspec/specs/integration-waves/spec.md conformity tests
+// Cover the scenarios I-WV-01.. 05, including the preservation of history
+// (the previous SHA of the target branch remain ancestors, I-WV-05).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -76,7 +76,7 @@ async function finishAndApprove(repo, id, turnFn, overrides = {}) {
   }
   await mgr.runAgentTurn(id, turnFn);
   const task = mgr.list().find((t) => t.id === id);
-  assert.equal(task.state, STATES.LISTA);
+  assert.equal(task.state, STATES.READY_FOR_REVIEW);
   const svc = createReviewService(repo, { actor: 'human' });
   svc.approve(id, { version: task.version });
   return getTask(repo, id);
@@ -103,7 +103,7 @@ async function mergeAll(repo) {
   }
 }
 
-test('I-WV-01 la integración corre al completar cada oleada mezclada', async () => {
+test('I-WV-01 integration runs when you complete each mixed wave', async () => {
   const repo = initTempRepo();
   const doc = parsePlanDocument({
     planId: 'pl-spec-two-waves',
@@ -138,7 +138,7 @@ test('I-WV-01 la integración corre al completar cada oleada mezclada', async ()
   assert.ok(end.waves[1].passedAtCommit);
 });
 
-test('I-WV-02 culpable identificado, reparación encolada y oleada siguiente bloqueada', async () => {
+test('I-WV-02 guilty identified, glued repair and wave next blocked', async () => {
   const repo = initTempRepo();
   const doc = parsePlanDocument({
     planId: 'pl-spec-culprit',
@@ -170,11 +170,11 @@ test('I-WV-02 culpable identificado, reparación encolada y oleada siguiente blo
   assert.equal(repair.integrationRepairFor, 'sc-b');
 
   const next = getTask(repo, 'sc-next');
-  assert.equal(next.state, STATES.BLOQUEADA);
-  assert.ok(next.blockedReason?.includes('oleada 0'));
+  assert.equal(next.state, STATES.BLOCKED);
+  assert.ok(next.blockedReason?.includes('wave 0'));
 });
 
-test('I-WV-03 fallo solo por combinación genera ficha de oleada con riesgo alto', async () => {
+test('I-WV-03 failure only by combination generates high risk wave sheet', async () => {
   const repo = initTempRepo();
   fs.writeFileSync(path.join(repo, 'integration-check.mjs'), 'process.exit(1);\n');
   gitRun(repo, ['add', 'integration-check.mjs']);
@@ -203,7 +203,7 @@ test('I-WV-03 fallo solo por combinación genera ficha de oleada con riesgo alto
   assert.equal(card.risk, 'alto');
 });
 
-test('I-WV-04 el reinicio a mitad retoma sin duplicar pasos del diario', async () => {
+test('I-WV-04 the half-reboot takes without doubling the daily steps', async () => {
   const repo = initTempRepo();
   const doc = parsePlanDocument({
     planId: 'pl-spec-resume',
@@ -249,7 +249,7 @@ test('I-WV-04 el reinicio a mitad retoma sin duplicar pasos del diario', async (
   assert.equal(journalEnd.filter((e) => e.kind === 'run_done' && e.ok).length, 1);
 });
 
-test('I-WV-05 los SHA previos de la rama destino siguen siendo ancestros', async () => {
+test('I-WV-05 the previous SHA of the target branch remain ancestors', async () => {
   const repo = initTempRepo();
   const doc = parsePlanDocument({
     planId: 'pl-spec-ancestors',

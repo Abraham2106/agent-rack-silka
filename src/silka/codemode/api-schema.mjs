@@ -3,7 +3,7 @@ import { MAX_IPC_MESSAGE_BYTES } from './limits.mjs';
 
 function assertString(value, name) {
   if (typeof value !== 'string' || !value.trim()) {
-    throw silkaError('E_POLICY', `Argumento '${name}' debe ser un string no vacío.`);
+    throw silkaError('E_POLICY', `Argument '${name}' must be a non-empty string.`);
   }
   return value.trim();
 }
@@ -15,11 +15,11 @@ function assertOptionalString(value, name) {
 
 function assertReviewOpts(value) {
   if (value == null || typeof value !== 'object') {
-    throw silkaError('E_POLICY', 'Se requiere { version } con el número de versión visto.');
+    throw silkaError('E_POLICY', 'Provide the version number from the task card as { version }.');
   }
   const version = Number(value.version);
   if (!Number.isFinite(version) || version < 1) {
-    throw silkaError('E_POLICY', 'Se requiere { version } con el número de versión visto.');
+    throw silkaError('E_POLICY', 'Provide the version number from the task card as { version }.');
   }
   return { ...value, version };
 }
@@ -27,7 +27,7 @@ function assertReviewOpts(value) {
 export function validateIpcPayload(payload) {
   const raw = JSON.stringify(payload ?? {});
   if (Buffer.byteLength(raw, 'utf8') > MAX_IPC_MESSAGE_BYTES) {
-    throw silkaError('E_LIMIT', 'Mensaje IPC demasiado grande.', { limit: 'ipcMessageBytes', max: MAX_IPC_MESSAGE_BYTES });
+    throw silkaError('E_LIMIT', 'IPC message is too large.', { limit: 'ipcMessageBytes', max: MAX_IPC_MESSAGE_BYTES });
   }
   if (!payload || typeof payload !== 'object' || !Array.isArray(payload.path)) {
     throw silkaError('E_POLICY', 'Llamada IPC mal formada.');
@@ -40,21 +40,21 @@ export function validateApiArgs(path, args) {
   const list = Array.isArray(args) ? args : [];
   switch (method) {
     case 'launch': {
-      if (!list[0]) throw silkaError('E_POLICY', 'launch requiere un plan o tarea.');
+      if (!list[0]) throw silkaError('E_POLICY', 'launch requires a plan or task.');
       return list;
     }
     case 'plan.fromFile':
       return [assertString(list[0], 'path')];
     case 'plan.fromList': {
       if (!Array.isArray(list[0]) || !list[0].length) {
-        throw silkaError('E_POLICY', 'plan.fromList requiere un array de tareas.');
+        throw silkaError('E_POLICY', 'plan.fromList requires a task array.');
       }
       return list;
     }
     case 'wait':
       return [assertString(list[0], 'sessionId'), list[1] || {}];
     case 'waitAll': {
-      if (!Array.isArray(list[0]) || !list[0].length) throw silkaError('E_POLICY', 'waitAll requiere un array de ids.');
+      if (!Array.isArray(list[0]) || !list[0].length) throw silkaError('E_POLICY', 'waitAll requires an array of ids.');
       return list;
     }
     case 'status':

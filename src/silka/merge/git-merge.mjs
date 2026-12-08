@@ -1,6 +1,6 @@
 import { gitRun } from '../tasks/git.mjs';
 
-/** Rama que avanza la cola (no confundir con la rama checked out en el builder). */
+/** Rama that advances the tail (do not confuse with the checked branch out in the builder). */
 export function mergeDestBranch(repoRoot) {
   const main = gitRun(repoRoot, ['rev-parse', '--verify', 'refs/heads/main'], { repoRoot });
   if (main.ok) return 'main';
@@ -32,7 +32,7 @@ export function destCheckedOutInBuilder(repoRoot, dest) {
 
 export function refSha(repoRoot, ref) {
   const r = gitRun(repoRoot, ['rev-parse', ref], { repoRoot });
-  if (!r.ok) throw new Error(r.stderr || `rev-parse ${ref} falló`);
+  if (!r.ok) throw new Error(r.stderr || `rev-parse ${ref} failed`);
   return r.stdout.trim();
 }
 
@@ -45,12 +45,12 @@ export function builderTreeDirty(repoRoot) {
   });
 }
 
-/** FR-MQ-05: solo difiere si la rama destino está checked out y el árbol está sucio. */
+/** FR-MQ-05: only different if the target branch is checked out and the tree is dirty. */
 export function shouldDeferForDirtyBuilder(repoRoot, dest) {
   return destCheckedOutInBuilder(repoRoot, dest) && builderTreeDirty(repoRoot);
 }
 
-/** Tras CAS: `reset --hard` solo si HEAD es la rama destino (árbol ajeno intacto). */
+/** After CAS: `reset --hard` only if HEAD is the target branch (non-intact tree). */
 export function syncBuilderToDestAfterCas(repoRoot, dest) {
   if (!destCheckedOutInBuilder(repoRoot, dest)) {
     return { synced: false, reason: 'head_not_dest' };
@@ -59,7 +59,7 @@ export function syncBuilderToDestAfterCas(repoRoot, dest) {
   return { synced: r.ok, stderr: r.stderr };
 }
 
-/** Commit de entrega en la rama de la tarea (cambios sin commit del agente). */
+/** Delivery commission in the branch of the task (agent's uncommitted changes). */
 export function ensureDeliveryCommit(worktreePath, taskId, { repoRoot } = {}) {
   const st = gitRun(worktreePath, ['status', '--porcelain'], { repoRoot });
   if (!st.stdout.trim()) return { committed: false };

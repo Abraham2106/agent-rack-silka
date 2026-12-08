@@ -8,7 +8,7 @@ export function metricsCommand(argv, workspace) {
   if (!sub || sub === 'ls' || sub === 'list') {
     const rows = readMetrics(ws).slice(-20);
     if (!rows.length) {
-      console.log('sin métricas en .silka/metrics.jsonl');
+      console.log('No metrics in .silka/metrics.jsonl');
       return;
     }
     for (const row of rows) {
@@ -34,5 +34,5 @@ export function metricsCommand(argv, workspace) {
     console.log(JSON.stringify(baselineComparisonTable(cases), null, 2));
     return;
   }
-  throw new Error('Uso: silka metrics [ls|stats <agente> [modelo]|baseline [N]]');
+  throw new Error('Usage: silka metrics [ls|stats <agent> [model]|baseline [N]]');
 }

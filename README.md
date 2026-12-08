@@ -377,4 +377,4 @@ The default policy is `workspace-write`. Codex applies it through its sandbox. A
 
 ## License
 
-MIT. [agent-rack](https://github.com/lakpriya1s/agent-rack), a dependency, is also MIT-licensed. The original design proposal is in [`docs/PLANTEAMIENTO.md`](docs/PLANTEAMIENTO.md).
+MIT. [agent-rack](https://github.com/lakpriya1s/agent-rack), a dependency, is also MIT-licensed. The original design proposal is in [`docs/project-proposal.md`](docs/project-proposal.md).

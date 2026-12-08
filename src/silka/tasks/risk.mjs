@@ -23,15 +23,15 @@ export function isSensitivePath(file) {
 }
 
 /**
- * FR-TK-06: alto si verify falla, fuera de scope, sensibles, o >400 líneas;
- * medio si >120 líneas; si no, bajo.
+ * FR-TK-06: high if you verify failure, out of scope, sensitive, or > 400 lines;
+ * mean if > 120 lines; if not, come down.
  */
 export function assessRisk({ verifyOk, files, outOfScope, diffLines, allowNoVerify, denylist = DEFAULT_SECRET_DENYLIST, reviewFindings }) {
   const lines = Number(diffLines) || 0;
   const sens = (files || []).filter(isSensitivePath);
-  // SEC-17: tocar un archivo de la lista de denegación es riesgo alto aunque no sea "sensible".
+  // SEC-17: touching a file from the denial list is high risk even if it is not "sensitive."
   const denied = deniedFiles(files, denylist);
-  // review-guardrails (RG-05): un hallazgo `grave` de la revisión automática sube el riesgo a alto.
+  // review-guarrails (RG-05): a `grave` finding of the automatic review raises the risk to high.
   const graveReview = (reviewFindings || []).some((f) => f?.severity === 'grave');
   const reasons = [];
   if (allowNoVerify) reasons.push('sin_verify_declarado');

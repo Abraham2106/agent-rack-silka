@@ -28,13 +28,13 @@ const READ_ONLY_AT_MAX = new Set(['silka_state', 'silka_changes', 'silka_decisio
 
 const SEND_TOOL = {
   name: 'silka_send',
-  description: 'Encola un mensaje para una sesión. Con now:true interrumpe el turno y lo entrega ya, en la misma conversación. El autor queda como quien llama (claude, si llama el manager).',
+  description: 'Queue a message for a session. Set now:true to interrupt and deliver it in the same conversation. The caller is recorded as the author.',
   inputSchema: {
     type: 'object',
     properties: {
-      sessionId: { type: 'string', description: 'Id de la sesión. Acepta un id corto.' },
-      text: { type: 'string', description: 'Lo que el agente debe tener en cuenta.' },
-      now: { type: 'boolean', description: 'true interrumpe y retoma ya. Sin ahora, el mensaje espera al fin del turno.' },
+      sessionId: { type: 'string', description: 'Session ID. A unique short prefix is accepted.' },
+      text: { type: 'string', description: 'Message for the agent.' },
+      now: { type: 'boolean', description: 'Set true to interrupt and resume immediately. Otherwise the message waits until the current turn ends.' },
     },
     required: ['sessionId', 'text'],
   },
@@ -42,17 +42,17 @@ const SEND_TOOL = {
 
 const NOTES_TOOL = {
   name: 'silka_notes',
-  description: 'Devuelve las notas no leídas que el usuario dejó en silka para el manager. Por defecto las marca como leídas.',
+  description: 'Read unread user notes for the manager. Marks them as read by default.',
   inputSchema: {
     type: 'object',
     properties: {
       sessionId: {
         type: 'string',
-        description: 'Si se indica, solo las notas de esa sesión (acepta un id corto).',
+        description: 'If set, return only this session\'s notes. A unique short prefix is accepted.',
       },
       markRead: {
         type: 'boolean',
-        description: 'Marca como leídas las notas devueltas. Por defecto true.',
+        description: 'Mark returned notes as read (default: true).',
       },
     },
   },
@@ -60,13 +60,13 @@ const NOTES_TOOL = {
 
 const WORKSPACE = {
   type: 'string',
-  description: 'Ruta absoluta del workspace.',
+  description: 'Absolute workspace path.',
 };
 
 const STATE_TOOLS = [
   {
     name: 'silka_state',
-    description: 'Resumen compacto del estado del proyecto: rama, HEAD, cambios de otros agentes, tareas en curso y últimas decisiones.',
+    description: 'Get a compact project summary: branch, HEAD, other agents\' changes, active tasks, and recent decisions.',
     inputSchema: {
       type: 'object',
       properties: { workspace: WORKSPACE },
@@ -75,43 +75,43 @@ const STATE_TOOLS = [
   },
   {
     name: 'silka_changes',
-    description: 'Archivos y resúmenes que registraron los agentes desde una fecha ISO. Sin since, usa las últimas 2 horas.',
+    description: 'Get files and summaries logged by agents since an ISO timestamp. Defaults to the last two hours.',
     inputSchema: {
       type: 'object',
       properties: {
         workspace: WORKSPACE,
-        since: { type: 'string', description: 'Fecha ISO. Por defecto, hace 2 horas.' },
+        since: { type: 'string', description: 'ISO timestamp. Defaults to two hours ago.' },
       },
       required: ['workspace'],
     },
   },
   {
     name: 'silka_decide',
-    description: 'Anota una decisión del proyecto con autor, fecha y sesión.',
+    description: 'Record a project decision with its author, timestamp, and session.',
     inputSchema: {
       type: 'object',
       properties: {
         workspace: WORKSPACE,
-        text: { type: 'string', description: 'La decisión, en una frase.' },
+        text: { type: 'string', description: 'The decision in one sentence.' },
       },
       required: ['workspace', 'text'],
     },
   },
   {
     name: 'silka_decisions',
-    description: 'Últimas decisiones anotadas en el workspace.',
+    description: 'Get recent decisions recorded for this workspace.',
     inputSchema: {
       type: 'object',
       properties: {
         workspace: WORKSPACE,
-        limit: { type: 'number', description: 'Cuántas devolver. Por defecto 10.' },
+        limit: { type: 'number', description: 'Maximum number of decisions to return (default: 10).' },
       },
       required: ['workspace'],
     },
   },
 ];
 
-/** SEC-15: el intento de delegar por encima de la profundidad se rechaza con E_POLICY y queda auditado. */
+/** SEC-15: The attempt to delegate above the depth is rejected with E_POLICY and is audited. */
 function depthBlocked(name, depth, { code = false } = {}) {
   const message = depthBlockMessage(depth);
   auditBlocked({ taskId: callerTaskId(), action: name, rule: 'SEC-15', message });
@@ -159,7 +159,7 @@ export function isDelegatingTool(name) {
     || /_run$/.test(name);
 }
 
-/** El manager habla con cualquiera. Un sub-agente solo con las sesiones que él abrió. */
+/** The manager talks to anyone, a subagent only with the sessions he opened. */
 export function canSilkaSend({ from, manager, session, origins = {} }) {
   if (!session?.sessionId) return false;
   if (manager && isManager(from)) return true;
@@ -171,7 +171,7 @@ export function canSilkaSend({ from, manager, session, origins = {} }) {
 
 export function performSilkaSend({ from, manager, session, origins, text, now }) {
   if (!canSilkaSend({ from, manager, session, origins })) {
-    throw new Error('silka_send no puede usarse sobre sesiones ajenas.');
+    throw new Error('silka_send cannot be used on other people\'s sessions.');
   }
   return sendToSession(session, { text, author: originLabel(from), now: now === true });
 }
@@ -181,7 +181,7 @@ export function isManager(from) {
   return label === 'tú' || label === 'claude';
 }
 
-/** A profundidad máxima solo quedan las lecturas de Silka. Las notas, solo el manager. */
+/** At maximum depth only the readings of Silka remain. The notes, only the manager. */
 export function visibleToolNames(names, { depth = 0, max = maxDepth(), manager = true } = {}) {
   return (names || []).filter((name) => {
     if (depth >= max) return READ_ONLY_AT_MAX.has(name);
@@ -194,10 +194,10 @@ export function createsSession(name) {
   return isDelegatingTool(name);
 }
 
-/** Rechaza `..` y cualquier ruta fuera de allowedWorkspaces, ya en forma canónica. */
+/** Reject `..` and any route outside allowedWorkspaces, already in canonical form. */
 export function assertWorkspace(workspace, allowedWorkspaces) {
   const raw = String(workspace ?? '').trim();
-  if (!raw) throw new Error('Falta workspace.');
+  if (!raw) throw new Error('Workspace is required.');
   if (raw.split(/[\\/]+/).includes('..')) {
     throw new Error(`Workspace rechazado: '${raw}' contiene '..'.`);
   }
@@ -210,7 +210,7 @@ export function assertWorkspace(workspace, allowedWorkspaces) {
 
 export function depthBlockMessage(depth = currentDepth()) {
   const max = maxDepth();
-  return `No se puede delegar: SILKA_DEPTH=${depth} ya alcanzó el máximo (${max}). Un sub-agente no lanza otro.`;
+  return `It cannot be delegated: SILKA_DEPTH=${depth} already reached the maximum (${max}). Subagents cannot delegate again.`;
 }
 
 export function callerFrom(clientInfo) {
@@ -288,7 +288,7 @@ function localTool(name, args, from, sessions) {
     return textResult(err instanceof Error ? err.message : String(err), true);
   }
   if (name === 'silka_state') {
-    // SEC-16: un agente de tarea no ve las tareas en curso ni terminadas de otros.
+    // SEC-16: a task agent does not see the ongoing or completed tasks of others.
     return textResult(formatBlock(workspace, { excludeTasks: Boolean(callerTaskId()) }));
   }
   if (name === 'silka_changes') {
@@ -314,9 +314,9 @@ function localTool(name, args, from, sessions) {
 }
 
 export async function startBridge() {
-  // Enlace que reconecta: si el hub se reinicia (token nuevo) o el SSE se cae por
-  // inactividad, la siguiente herramienta reabre la conexión (y levanta el hub si murió)
-  // en vez de devolver "fetch failed" hasta reiniciar el harness.
+  // Reconnecting link: if the hub is reinitiated (new token) or the SSE is dropped by
+  // inactivity, the next tool reopens the connection (and raises the hub if he died)
+  // instead of returning "fetch failed" to restart the harness.
   const hub = createHubLink(async () => {
     const status = await ensureHub();
     const client = new Client({ name: 'silka-bridge', version: '0.1.0' });
@@ -336,7 +336,7 @@ export async function startBridge() {
   ];
   const tokenMetrics = measureNfrTok01(hubTools);
   if (process.env.SILKA_LOG_CODE_MODE_TOKENS === '1') {
-    console.error(`[silka] NFR-TOK-01 aprox: defs ${tokenMetrics.toolDefinitionSavingsPercent}% · lote ${tokenMetrics.batchScenarioSavingsPercent}%`);
+    console.error(`[silka] NFR-TOK-01 estimate: definitions ${tokenMetrics.toolDefinitionSavingsPercent}% · batch ${tokenMetrics.batchScenarioSavingsPercent}%`);
   }
 
   const server = new Server({ name: 'agent-rack', version: '0.1.0' }, { capabilities: { tools: {} } });
@@ -364,14 +364,14 @@ export async function startBridge() {
     let sessions = [];
     let listed = false;
     if (!visibleToolNames([name], { depth: currentDepth(), manager }).includes(name)) {
-      // El mensaje dice la razón real: herramienta solo del manager o tope de profundidad.
+      // The message says the real reason: only manager tool or depth cap.
       if (name === 'silka_notes' && !manager) {
-        return textResult('silka_notes es solo para el manager (claude o tú), no para sub-agentes.', true);
+        return textResult('silka_notes is only for the manager (claude or you), not for sub- agents.', true);
       }
       return depthBlocked(name, currentDepth(), { code: true });
     }
     if (name === 'silka_notes') {
-      if (!manager) return { content: [{ type: 'text', text: 'silka_notes es solo para el manager.' }], isError: true };
+      if (!manager) return { content: [{ type: 'text', text: 'silka_notes is only for the manager.' }], isError: true };
       const markRead = args.markRead !== false;
       const body = args.sessionId
         ? managerNotes({ sessionId: args.sessionId, markRead })
@@ -465,7 +465,7 @@ export async function startBridge() {
       try {
         sessions = await hubSessions(hub);
         listed = true;
-      } catch { /* el estado local no depende del hub */ }
+      } catch { /* the local state does not depend on the hub */ }
     }
     const local = localTool(name, args, from, sessions);
     if (local) return local;

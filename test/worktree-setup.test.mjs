@@ -69,7 +69,7 @@ test('cleanup removes a dangling POSIX symlink but leaves a material directory i
   assert.equal(fs.readFileSync(sentinel, 'utf8'), 'keep it');
 });
 
-test('fallo de setup queda en evidence como kind setup', async () => {
+test('setup failure remains in evidence as kind setup', async () => {
   const repo = initRepo();
   const mgr = createTaskManager(repo);
   await mgr.launch([{
@@ -82,7 +82,7 @@ test('fallo de setup queda en evidence como kind setup', async () => {
   }], { manual: true });
   await mgr.runAgentTurn('setup-fail', async (cwd) => { fs.writeFileSync(path.join(cwd, 'x.txt'), 'x'); });
   const t = mgr.list().find((x) => x.id === 'setup-fail');
-  assert.equal(t.state, STATES.VERIFICACION_FALLIDA);
+  assert.equal(t.state, STATES.VERIFICATION_FAILED);
   const setupEv = (t.card?.evidence || []).filter((e) => e.kind === 'setup');
   assert.equal(setupEv.length, 1);
   assert.equal(setupEv[0].ok, false);

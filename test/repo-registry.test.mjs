@@ -8,7 +8,7 @@ const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-reg-'));
 process.env.SILKA_CONFIG_DIR = cfg;
 const { listTaskRepos, registerTaskRepo } = await import('../src/silka/tasks/repo-registry.mjs');
 
-test('RR-01 repos con tareas en otros proyectos quedan registrados para los supervisores', () => {
+test('RR-01 calls with tasks in other projects are registered for supervisors', () => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-otro-'));
   fs.mkdirSync(path.join(repo, '.silka', 'tasks-v1'), { recursive: true });
   registerTaskRepo(repo);
@@ -16,7 +16,7 @@ test('RR-01 repos con tareas en otros proyectos quedan registrados para los supe
   assert.deepEqual(listTaskRepos(), [path.resolve(repo)], 'sin duplicados aunque cambie la capitalización');
 });
 
-test('RR-02 un repo borrado (p. ej. temporal de pruebas) no se vigila', () => {
+test('RR-02 a deleted repo (e.g. temporary test) is not monitored', () => {
   const gone = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-borrado-'));
   fs.mkdirSync(path.join(gone, '.silka', 'tasks-v1'), { recursive: true });
   registerTaskRepo(gone);
@@ -24,7 +24,7 @@ test('RR-02 un repo borrado (p. ej. temporal de pruebas) no se vigila', () => {
   assert.ok(!listTaskRepos().includes(path.resolve(gone)));
 });
 
-test('RR-03 una tarea descartada nunca arranca sesión aunque siga marcada como pendiente', async () => {
+test('RR-03 a discarded task never log in even if it remains marked as a slope', async () => {
   const { createTaskManager } = await import('../src/silka/tasks/manager.mjs');
   const { mutateTaskStore } = await import('../src/silka/tasks/store.mjs');
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-desc-'));

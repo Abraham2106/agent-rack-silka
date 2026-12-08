@@ -12,7 +12,7 @@ import { STATUS } from '../src/silka/doctor/result.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const doctorDir = path.resolve(here, '../src/silka/doctor');
 
-/** Foto de un árbol: ruta relativa -> tamaño y hora de cambio. Sirve para ver si algo cambió. */
+/** Photo of a tree: relative route - > size and time of change. It serves to see if anything changed. */
 function snapshot(dir) {
   const out = {};
   const walk = (d) => {
@@ -27,7 +27,7 @@ function snapshot(dir) {
   return out;
 }
 
-test('DR-04a doctor con fallas presentes no cambia archivos de config ni de datos', () => {
+test('DR-04a doctor with present failures does not change config or data files', () => {
   const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-ro-cfg-'));
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-ro-data-'));
   fs.writeFileSync(path.join(cfg, 'notes.jsonl'), '{"a":1}\n');
@@ -43,9 +43,9 @@ test('DR-04a doctor con fallas presentes no cambia archivos de config ni de dato
 });
 
 test('DR-04b doctor no mata ni arranca hubs ni bridges', async (t) => {
-  // Aislado de la máquina: la tabla de procesos es simulada y process.kill se espía. Así el
-  // resultado no depende de los hubs o bridges que otros agentes o sesiones tengan en marcha.
-  // (El arranque y la terminación de procesos en el código de doctor se vigilan en DR-04c.)
+  // Isolated from the machine: the process table is simulated and process.kill is spied.
+  // result does not depend on the hubs or briges that other agents or sessions have in place.
+  // (The start and completion of processes in the doctor code are monitored in DR-04c.)
   const cli = path.resolve(here, '../src/silka/cli.mjs');
   const procs = [
     { pid: 910001, name: 'node.exe', commandLine: `node "${cli}" hub` },
@@ -61,7 +61,7 @@ test('DR-04b doctor no mata ni arranca hubs ni bridges', async (t) => {
   assert.equal(JSON.stringify(procs), before, 'doctor no cambia la tabla de procesos');
 });
 
-test('DR-04c el código de doctor no contiene escrituras, borrados ni terminaciones de procesos', () => {
+test('DR-04c the doctor code does not contain scriptures, erases or process terminations', () => {
   const writers = /writeFileSync|writeAtomic|appendFile|rmSync|unlinkSync|rmdirSync|mkdirSync|renameSync|process\.kill|taskkill|signalProcessTree|killTracked|\bspawn\(/;
   for (const file of fs.readdirSync(doctorDir)) {
     const src = fs.readFileSync(path.join(doctorDir, file), 'utf8');

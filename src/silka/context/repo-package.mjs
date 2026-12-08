@@ -13,14 +13,15 @@ export const PACKAGE_SECTION_ORDER = ['estructura', 'convenciones', 'verificacio
 function packageSections(workspace) {
   return {
     estructura: repoStructure(workspace),
-    convenciones: readConventionExcerpts(workspace) || '(sin AGENTS.md / CLAUDE.md / CONTRIBUTING.md)',
+    convenciones: readConventionExcerpts(workspace) || '(no AGENTS.md, CLAUDE.md, or CONTRIBUTING.md)',
     verificacion: verifyCommands(workspace),
   };
 }
 
 function renderPackage(sections) {
+  const headings = { estructura: 'Structure', convenciones: 'Conventions', verificacion: 'Verification' };
   return PACKAGE_SECTION_ORDER
-    .map((id) => `## ${id.charAt(0).toUpperCase() + id.slice(1)}\n${sections[id]}`)
+    .map((id) => `## ${headings[id]}\n${sections[id]}`)
     .join('\n\n');
 }
 
@@ -38,7 +39,7 @@ export function readRepoPackage(workspace, sha) {
   }
 }
 
-/** Construye una vez y cachea en `.silka/context/<sha>.md` (FR-CX-01). */
+/** Build once and cache in `.silka/context/<sha>.md` (FR-CX-01). */
 export function ensureRepoPackage(workspace, { sha } = {}) {
   const base = sha || repoPackageSha(workspace);
   const file = packagePath(workspace, base);

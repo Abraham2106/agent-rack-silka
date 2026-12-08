@@ -1,5 +1,5 @@
-// Captura el TUI tal cual se ve: lo corre en un pty, graba la salida ANSI y genera un HTML
-// que la reproduce con xterm.js (un emulador de terminal real) para mirarla o fotografiarla.
+// Capture the TUI as seen: run it on a pty, record the ANSI output and generate an HTML
+// which reproduces it with xterm.js (a real terminal emulator) to look at or photograph it.
 //   node scripts/tui-snap.mjs <nombre> [--cols 120] [--rows 35] [--keys "n,DOWN,DOWN,ENTER,text:grok"] [--wait 4000]
 // Teclas: ENTER, ESC, UP, DOWN, CTRL_B, o text:<texto>. Sale en docs/assets/tui-<nombre>.html
 import fs from 'node:fs';

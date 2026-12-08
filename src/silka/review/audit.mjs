@@ -5,7 +5,7 @@ function auditFile(repoRoot) {
   return path.join(repoRoot, '.silka', 'reviews.jsonl');
 }
 
-/** FR-RV-06: auditoría append-only de decisiones de revisión. */
+/** FR-RV-06: the only audit of review decisions. */
 export function appendReviewAudit(repoRoot, row) {
   const file = auditFile(repoRoot);
   fs.mkdirSync(path.dirname(file), { recursive: true });

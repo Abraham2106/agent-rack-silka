@@ -2,8 +2,8 @@ import { charTokens } from '../codemode/token-metrics.mjs';
 import { measureNfrTok01 } from '../codemode/token-metrics.mjs';
 
 /**
- * Tabla comparable para N PRs (FR-ME-04 / T-ME-02).
- * `cases` son escenarios con tokens medidos o null (sin dato).
+ * Comparable table for N pull requests (FR-ME-04 / T-ME-02).
+ * Each case has measured token usage or null when unavailable.
  */
 export function baselineComparisonTable(cases, { withContext = true } = {}) {
   const tok = measureNfrTok01();

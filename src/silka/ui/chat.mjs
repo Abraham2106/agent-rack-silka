@@ -13,7 +13,7 @@ function sentNow(event) {
 export function agentPhase(status, events) {
   if (status === 'running' || status === 'cancelling') {
     const last = [...(events || [])].reverse().find((event) => event.kind === 'tool' || event.kind === 'agent');
-    if (last?.kind === 'tool') return 'usando una herramienta';
+    if (last?.kind === 'tool') return 'using a tool';
     return 'pensando';
   }
   if (status === 'failed' || status === 'cancelled') return 'terminado';
@@ -29,7 +29,7 @@ function toolText(event) {
   return `→ ${target}`;
 }
 
-/** Filas del chat. La búsqueda deja fuera lo que no coincide. Una herramienta es una fila. */
+/** The search leaves out what doesn't match. A tool is a row. */
 export function buildChatRows(events, queued, query) {
   const needle = String(query || '').trim().toLowerCase();
   const rows = [];
@@ -44,7 +44,7 @@ export function buildChatRows(events, queued, query) {
       continue;
     }
     if (event.kind === 'interrupt') {
-      const text = `⚡ ${String(event.text || 'interrumpido por el usuario').replace(/\s+/g, ' ').trim()}`;
+      const text = `⚡ ${String(event.text || 'interrupted by the user').replace(/\s+/g, ' ').trim()}`;
       if (!keep(text)) continue;
       rows.push({ key: event.id, kind: 'rule', text });
       continue;
@@ -56,8 +56,8 @@ export function buildChatRows(events, queued, query) {
       rows.push({ key: event.id, kind: 'message', text, author: event.author, role: event.kind, body: String(event.text || '').replace(/\s+/g, ' ').trim(), now: Boolean(mark) });
     }
   }
-  // Ritmo: aire antes de cada mensaje (los turnos se separan) y las herramientas pegadas
-  // a su mensaje. Una racha larga de herramientas se pliega: primeras 2, "… N más", últimas 3.
+  // Rhythm: air before each message (turns are separated) and tools glued
+  // A long streak of tools folds: first 2,... "N plus," last 3.
   const shaped = [];
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i];
@@ -68,7 +68,7 @@ export function buildChatRows(events, queued, query) {
     const run = rows.slice(i, j);
     if (!needle && run.length > 7) {
       shaped.push(...run.slice(0, 2));
-      shaped.push({ key: `fold-${run[2].key}`, kind: 'fold', text: `(… ${run.length - 5} herramientas más)` });
+      shaped.push({ key: `fold-${run[2].key}`, kind: 'fold', text: `(… ${run.length - 5} more tools)` });
       shaped.push(...run.slice(-3));
     } else shaped.push(...run);
     i = j - 1;
@@ -76,9 +76,9 @@ export function buildChatRows(events, queued, query) {
   rows.length = 0;
   rows.push(...shaped);
   rows.push({ key: 'queue-gap', kind: 'gap', text: '' });
-  rows.push({ key: 'queue-rule', kind: 'rule', text: '── en cola ──' });
+  rows.push({ key: 'queue-rule', kind: 'rule', text: '── queued ──' });
   const pending = queued || [];
-  if (!pending.length) rows.push({ key: 'queue-empty', kind: 'queue', text: 'vacía' });
+  if (!pending.length) rows.push({ key: 'queue-empty', kind: 'queue', text: 'empty' });
   for (const item of pending) {
     const mark = item.status === 'failed'
       ? `✗ no entregado: ${item.error || 'error'}`
@@ -90,7 +90,7 @@ export function buildChatRows(events, queued, query) {
   return rows;
 }
 
-/** Parte un texto en líneas de `width` columnas respetando palabras. */
+/** Part a text in lines of `width` columns respecting words. */
 export function wrapText(text, width) {
   const w = Math.max(8, width);
   const out = [];
@@ -108,8 +108,8 @@ export function wrapText(text, width) {
 }
 
 /**
- * Filas visuales del chat: mensajes partidos en líneas (como Antigravity, nada de "…"),
- * detalle de herramientas expandidas. Mismo resultado en el TUI y al navegar con el cursor.
+ * Visual chats of the chat: messages broken in lines (such as Antigravity, no "..."),
+ * detail of expanded tools. Same result in the TUI and when browsing with the cursor.
  */
 export function flattenChatRows(rows, expanded, width = 100) {
   const flat = [];
@@ -117,16 +117,16 @@ export function flattenChatRows(rows, expanded, width = 100) {
     if (row.kind === 'message') {
       const user = row.role === 'user';
       let lines = wrapText(row.body ?? row.text, width - 2);
-      // Un encargo largo no tapa la conversación: 6 líneas y el resto plegado.
+      // A long order does not cover the conversation: 6 lines and the rest folded.
       if (user && lines.length > 6 && !expanded?.has?.(row.key)) {
-        lines = [...lines.slice(0, 5), `(… ${lines.length - 5} líneas más)`];
+        lines = [...lines.slice(0, 5), `(… ${lines.length - 5} more lines)`];
       }
       lines.forEach((line, i) => flat.push({ ...row, key: i ? `${row.key}-w${i}` : row.key, line, first: i === 0, user }));
       continue;
     }
     flat.push(row);
     if (row.kind !== 'tool' || !expanded?.has?.(row.toolId)) continue;
-    const parts = String(row.detail || 'sin detalle').split(/\n/).slice(0, 8);
+    const parts = String(row.detail || 'no details').split(/\n/).slice(0, 8);
     for (const [index, part] of parts.entries()) {
       flat.push({ key: `${row.key}-d${index}`, kind: 'detail', text: part, toolId: row.toolId });
     }
@@ -134,7 +134,7 @@ export function flattenChatRows(rows, expanded, width = 100) {
   return flat;
 }
 
-/** Solo el tramo visible. `focus` es la fila activa; si está clavado al final, se ve el último mensaje. */
+/** Only the visible section. `focus` is the active row; if it is nailed at the end, you can see the last message. */
 export function visibleChatRows(rows, { height, focus, pinned }) {
   const count = Math.max(1, height);
   const last = Math.max(0, rows.length - 1);
@@ -144,17 +144,17 @@ export function visibleChatRows(rows, { height, focus, pinned }) {
   return { start, cursor, rows: rows.slice(start, start + count) };
 }
 
-/** Segmentos de una fila, con el lenguaje de Antigravity. */
+/** Sets of a row, with the language of Antigravity. */
 function rowSegments(row, { active, selectedQueue, width }) {
   if (row.kind === 'message') {
     if (row.user) {
-      // "> lo que pidió el usuario" en azul grisáceo; si lo mandó Claude, se dice.
+      // "> what the user asked for" in grey blue; if Claude sent it, it is said.
       const who = row.author && row.author !== 'tú' ? `(${row.author}) ` : '';
       return [
         { text: row.first ? '> ' : '  ', color: palette.prompt, bold: true },
         { text: row.first ? who : '', color: palette.muted },
         { text: row.line, color: palette.prompt, bold: true },
-        { text: row.first && row.now ? '  ⚡ enviado ya' : '', color: palette.tool },
+        { text: row.first && row.now ? '  ⚡ sent now' : '', color: palette.tool },
       ];
     }
     return [{ text: '  ' }, { text: row.line, color: palette.ink }];
@@ -163,7 +163,7 @@ function rowSegments(row, { active, selectedQueue, width }) {
   if (row.kind === 'fold') return [{ text: row.text, color: palette.muted }];
   if (row.kind === 'detail') return [{ text: `    ${clip(String(row.text).trim(), width - 4)}`, color: palette.muted }];
   if (row.kind === 'tool') {
-    // ● Herramienta(argumentos…)  — viñeta oliva, nombre amarillo, argumentos en gris.
+    // ● Tool (arguments...) - olive vineyard, yellow name, arguments in grey.
     const raw = String(row.text);
     const tone = raw.startsWith('◌') ? palette.run : raw.startsWith('✗') ? palette.bad : palette.dot;
     const rest = raw.replace(/^[◌✗→]\s*/, '');
@@ -181,23 +181,23 @@ function rowSegments(row, { active, selectedQueue, width }) {
     ];
   }
   if (row.kind === 'rule') {
-    if (row.key === 'queue-rule') return [{ text: 'en cola', color: palette.muted }];
+    if (row.key === 'queue-rule') return [{ text: 'queued', color: palette.muted }];
     return [{ text: clip(row.text, width), color: palette.tool }];
   }
   if (row.kind === 'queue') {
-    if (row.text === 'vacía') return [{ text: '  nada esperando', color: palette.rule }];
+    if (row.text === 'empty') return [{ text: '  nothing queued', color: palette.rule }];
     const failed = /✗ no entregado/.test(row.text);
     return [{ text: selectedQueue ? '▸ ' : '  ', color: palette.prompt }, { text: clip(row.text, width - 2), color: failed ? palette.bad : palette.muted }];
   }
   return [{ text: clip(row.text, width), color: palette.ink }];
 }
 
-/** Cabecera de la conversación (scrollea con ella): logo + "Silka 0.1.0" + agente·modelo + carpeta. */
+/** Head of the conversation (scroll with it): logo + "Silka 0.1.0" + agent · model + folder. */
 export function bannerRows(session, model, width) {
   const logo = width >= 90 ? logoRows(64) : width >= 50 ? logoRows(32) : [];
   const info = [
     [{ text: 'Silka 0.1.0', color: palette.title, bold: true }],
-    [{ text: `${session.agentId} · ${model || 'modelo por defecto'}`, color: palette.muted }],
+    [{ text: `${session.agentId} · ${model || 'default model'}`, color: palette.muted }],
     [{ text: shortWorkspace(session.workspace), color: palette.muted }],
   ];
   const rows = [];

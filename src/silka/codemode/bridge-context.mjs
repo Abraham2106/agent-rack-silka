@@ -8,7 +8,7 @@ export function createHubCaller(hub) {
       const message = err instanceof Error ? err.message : String(err);
       throw silkaError(
         'E_HUB',
-        `${message}. Levanta el hub con \`silka hub\` o \`npm run silka -- hub\` si no está en el puerto configurado.`,
+        `${message}. Start the hub with \`silka hub\` or \`npm run silka -- hub\` if it is not listening on the configured port.`,
       );
     }
   };
@@ -21,6 +21,6 @@ export function createBridgeToolCaller({ localTool, textResult, from, sessions }
       if (local.isError) throw silkaError('E_POLICY', local.content?.[0]?.text || 'Error en herramienta local.');
       return local.content?.[0]?.text ?? '';
     }
-    throw silkaError('E_NOT_IMPLEMENTED', `Herramienta local no disponible: ${name}`);
+    throw silkaError('E_NOT_IMPLEMENTED', `Local tool not available: ${name}`);
   };
 }

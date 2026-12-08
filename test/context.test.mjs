@@ -20,6 +20,12 @@ test('T-CX-01 mismo commit → mismo paquete y orden', () => {
   assert.deepEqual(b.assemblyOrder, ASSEMBLY_ORDER);
   const pkg2 = ensureRepoPackage(root);
   assert.equal(pkg2.cached, true);
+  assert.match(pkg2.text, /## Structure\n[\s\S]*## Conventions\n[\s\S]*## Verification\n/);
+  fs.writeFileSync(a.packagePath, '## Estructura\nsample-tree\n\n## Convenciones\nlegacy-rule\n\n## Verificacion\nsample-command');
+  const legacy = assembleTaskContext(root, { title: 'Legacy' });
+  assert.match(legacy.text, /## Structure\nsample-tree/);
+  assert.match(legacy.text, /## Verification\nsample-command/);
+  assert.match(legacy.text, /## Conventions\nlegacy-rule/);
   assert.ok(a.packagePath.endsWith(`${sha.slice(0, 40)}.md`));
 });
 

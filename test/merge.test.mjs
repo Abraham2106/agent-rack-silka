@@ -43,7 +43,7 @@ async function finishAndApprove(repo, id, turnFn, overrides = {}) {
   await mgr.launch([baseTask({ id, ...overrides })]);
   await mgr.runAgentTurn(id, turnFn);
   const task = mgr.list().find((t) => t.id === id);
-  assert.equal(task.state, STATES.LISTA);
+  assert.equal(task.state, STATES.READY_FOR_REVIEW);
   const svc = createReviewService(repo, { actor: 'human' });
   svc.approve(id, { version: task.version });
   return getTask(repo, id);
@@ -55,7 +55,7 @@ function lease(repo) {
   return l.fencingToken;
 }
 
-test('T-MQ-01 dos tareas semánticas: la segunda repara y main queda verde', async () => {
+test('T-MQ-01 two semantic tasks: the second repair and main is green', async () => {
   const repo = initTempRepo();
 
   await finishAndApprove(repo, 'mq-a', async (cwd) => {
@@ -77,14 +77,14 @@ test('T-MQ-01 dos tareas semánticas: la segunda repara y main queda verde', asy
   assert.equal(second.repaired, true);
 
   const b = getTask(repo, 'mq-b');
-  assert.equal(b.state, STATES.REPARANDO);
+  assert.equal(b.state, STATES.REPAIRING);
 
   const verifyMain = runVerifyCommands(repo, [VERIFY_OK]);
   assert.equal(verifyMain.ok, true);
   assert.equal(refSha(repo, 'main'), refSha(repo, 'HEAD'));
 });
 
-test('T-MQ-02 caída a medias: diario permite reanudar sin doble mezcla', async () => {
+test('T-MQ-02 half-fall: daily allows to resume without double mixing', async () => {
   const repo = initTempRepo();
   await finishAndApprove(repo, 'mq-crash', async (cwd) => {
     fs.writeFileSync(path.join(cwd, 'x.txt'), 'ok\n');
@@ -101,13 +101,13 @@ test('T-MQ-02 caída a medias: diario permite reanudar sin doble mezcla', async 
   }
 
   const stillQueued = getTask(repo, 'mq-crash');
-  assert.equal(stillQueued.state, STATES.COLA_MEZCLA);
+  assert.equal(stillQueued.state, STATES.QUEUED_FOR_MERGE);
 
   const token2 = claimMergeLease(repo).fencingToken;
   recoverIncompleteMerge(repo, token2);
   const again = await mergeOneTask(repo, 'mq-crash', { fencingToken: token2 });
   assert.equal(again.merged, true);
-  assert.equal(getTask(repo, 'mq-crash').state, STATES.MEZCLADA);
+  assert.equal(getTask(repo, 'mq-crash').state, STATES.MERGED);
 });
 
 test('T-MQ-03 fencing: token viejo aborta la mezcla', async () => {
@@ -127,7 +127,7 @@ test('T-MQ-03 fencing: token viejo aborta la mezcla', async () => {
   assert.equal(ok.merged, true);
 });
 
-test('T-MQ-04 builder con cambios sin commitear: no toca main', async () => {
+test('T-MQ-04 building with uncommitted changes: does not play main', async () => {
   const repo = initTempRepo();
   const mainBefore = refSha(repo, 'main');
   await finishAndApprove(repo, 'mq-dirty', async (cwd) => {
@@ -140,7 +140,7 @@ test('T-MQ-04 builder con cambios sin commitear: no toca main', async () => {
   assert.equal(res.deferred, true);
   assert.equal(res.reason, 'builder_dirty');
   assert.equal(refSha(repo, 'main'), mainBefore);
-  assert.equal(getTask(repo, 'mq-dirty').state, STATES.COLA_MEZCLA);
+  assert.equal(getTask(repo, 'mq-dirty').state, STATES.QUEUED_FOR_MERGE);
 
   fs.rmSync(path.join(repo, 'dirty-local.txt'), { force: true });
   const token2 = claimMergeLease(repo).fencingToken;
@@ -166,7 +166,7 @@ test('T-MQ-05 CAS: movimiento manual de main se reintenta', async () => {
   assert.equal(res.merged, true);
   assert.notEqual(refSha(repo, 'main'), movedMain);
   assert.ok(fs.existsSync(path.join(repo, 'cas.txt')));
-  assert.equal(getTask(repo, 'mq-cas').state, STATES.MEZCLADA);
+  assert.equal(getTask(repo, 'mq-cas').state, STATES.MERGED);
 });
 
 test('drainMergeQueue procesa en FIFO', async () => {
@@ -198,7 +198,7 @@ test('FR-MQ-05 HEAD=dest sucio: difiere sin mover refs/heads/dest', async () => 
   assert.equal(refSha(repo, 'main'), mainBefore);
 });
 
-test('FR-MQ-05 HEAD=dest limpio: CAS y reset --hard actualizan el árbol', async () => {
+test('FR-MQ-05 HEAD = clean dest: CAS and reset --hard update the tree', async () => {
   const repo = initTempRepo();
   await finishAndApprove(repo, 'mq-sync', async (cwd) => {
     fs.writeFileSync(path.join(cwd, 'sync.txt'), 's\n');
@@ -208,7 +208,7 @@ test('FR-MQ-05 HEAD=dest limpio: CAS y reset --hard actualizan el árbol', async
   assert.ok(fs.existsSync(path.join(repo, 'sync.txt')));
 });
 
-test('FR-MQ-05 HEAD distinto de dest: solo update-ref, el árbol ajeno intacto', async () => {
+test('FR-MQ-05 HEAD other than dest: only update-ref, the other tree intact', async () => {
   const repo = initTempRepo();
   gitRun(repo, ['checkout', '-b', 'dev']);
   const devTip = refSha(repo, 'dev');

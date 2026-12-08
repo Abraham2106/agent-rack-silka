@@ -1,0 +1,13 @@
+Task I (wave integration): that a project with many dependent tasks does not accumulate errors between parts that pass their tests separately.
+
+Contexto: `src/silka/tasks/` (plan, manager, supervisor, verify, accept, repair, risk), `src/silka/merge/` (cola, diario, fencing, CAS), `src/silka/review/`, `src/silka/codemode/` (silka.d.ts 1.1.0, api-schema, api-dispatch). Reuse; do not duplicate git helpers (no hooks) or verify (literary arguments in Windows, harnessFreeEnv).
+
+1. Waves. A plan groups tasks by level of dependencies (wave 0 = without dependencies, wave n = depends on the n-1 or above), with option to declare `waves` by hand. The plan supports `integration: { verify?: [...], accept?: [...], maxRepairs?: n }`; if `verify` is missing, it is inferred as in wave A on the target branch.
+2. When ALL the tasks of a wave were mixed by the tail of F4, Silka the integration on the tip of the target branch in a worktree The following wave does not start until the integration passes: its tasks are blocked with visible motive.
+3. Guilty. If integration fails, Silka is looking for the first mix of the wave that breaks it, testing in order the mixing commitments of that wave (linear, worktrees The culprit creates a related repair task (same session of the agent if he is still alive; if not, a new one with the complete error and diff of his mixture), which enters through the normal flow: check, tab, tray and tail. Never reverse or rewrite the target branch (FR-MQ-06): correction always comes as a new commit. If you do not identify yourself guilty (failure only in the combination), a "failed integration" wave sheet with evidence, high risk, for the manager or the human.
+4. Visibility. `silka.plan.status(planId)` in Code Mode (waves, status of each, integration evidence, blockages) and `silka plan status <id>` on CLI. silka.d.ts → 1.2.0, compatible.
+5. Recovery. If the hub is reinitiated during an integration or a search for the culprit, it returns without repeating already registered work.
+
+Tests in `test/integration-waves.test.mjs` (node: test, temporary repo git, hub and false agent, without new dependencies) added to the `test` script: two passing waves; a wave where two tasks pass separately and break together, with guilty identified and next wave blocked until repair; unguilty decision → wave sheet; reboot in half; the target branch is never rewritten (the previous SHAs remain ancestors).
+
+Rules: It works alone in this worktree (`swarm/int` branch), without any commitment or branch change. It runs `npm test` and `node --check`; if the terminal fails, say it. Do not touch the hub of port 8987. It ends with a final message of 8 lines or less with the REAL result and what was not left.

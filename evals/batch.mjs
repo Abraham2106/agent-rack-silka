@@ -1,103 +1,103 @@
 #!/usr/bin/env node
-// Envío de la suite completa por la Message Batches API de Anthropic (POST /v1/messages/batches).
-// Pensado para correr cuando nadie espera el resultado: cuesta menos que las llamadas síncronas.
+// The complete suite is sent by Anthropic's Message Batches API (POST / v1/messages/batches).
+// Thought to run when no one expects the result: it costs less than the so-called synchronous.
 //
 // Uso:
-//   node evals/batch.mjs --dry-run            muestra el JSON de la petición; no hace red
-//   node evals/batch.mjs                      envía el lote si hay ANTHROPIC_API_KEY; si no, sale con 0 y un aviso
+//   Node evals/batch.mjs --dry-run shows the JSON of the request; it does not make network
+//   Node evals/batch.mjs sends the lot if there is ANTHROPIC_API_KEY; if not, it comes out with 0 and a notice
 //   opciones: --modelo <id> (por defecto claude-haiku-5-5), --max-tokens <n> (1024), --casos <dir>
 //
-// Esqueleto: solo crea el lote. Consultar el estado y descargar resultados queda como siguiente paso
-// (GET /v1/messages/batches/{id} y results_url). Sin clave no se pide nada ni se llama a la API.
+// Skeleton: just create the lot. Check the status and download results as next step
+// (GET / v1/messages/batches / {id} and results_url). No key is asked for or called to the API.
 
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cargarCasos } from './lib/casos.mjs';
-import { promptDe } from './modelos.mjs';
+import { loadCases } from './lib/cases.mjs';
+import { buildCasePrompt } from './models.mjs';
 
-const AQUI = dirname(fileURLToPath(import.meta.url));
-const URL_LOTES = 'https://api.anthropic.com/v1/messages/batches';
-const VERSION_API = '2023-06-01';
+const HERE = dirname(fileURLToPath(import.meta.url));
+const BATCH_URL = 'https://api.anthropic.com/v1/messages/batches';
+const API_VERSION = '2023-06-01';
 
-function leerArgs(argv) {
-  const o = { dryRun: false, modelo: 'claude-haiku-5-5', maxTokens: 1024, casos: join(AQUI, 'cases') };
+function parseCliArgs(argv) {
+  const o = { dryRun: false, modelo: 'claude-haiku-5-5', maxTokens: 1024, casos: join(HERE, 'cases') };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dry-run') o.dryRun = true;
-    else if (a === '--modelo') o.modelo = argv[++i];
+    else if ((a === '--model' || a === '--modelo')) o.modelo = argv[++i];
     else if (a === '--max-tokens') o.maxTokens = Number(argv[++i]);
-    else if (a === '--casos') o.casos = resolve(argv[++i]);
+    else if ((a === '--cases' || a === '--casos')) o.casos = resolve(argv[++i]);
     else if (a === '--help' || a === '-h') o.ayuda = true;
-    else throw new Error(`opción desconocida: ${a}`);
+    else throw new Error(`Unknown option: ${a}`);
   }
-  if (!o.modelo) throw new Error('--modelo necesita un valor');
-  if (!Number.isInteger(o.maxTokens) || o.maxTokens < 1) throw new Error('--max-tokens debe ser un entero positivo');
+  if (!o.modelo) throw new Error('--model requires a value');
+  if (!Number.isInteger(o.maxTokens) || o.maxTokens < 1) throw new Error('--max-tokens must be a positive integer');
   return o;
 }
 
-/** Petición del lote: un elemento por caso de la suite completa. custom_id = id del caso. */
-export function construirLote(casos, { modelo, maxTokens }) {
+/** Lot request: one item per case of the complete suite. */
+export function buildBatchRequest(cases, { modelo: model, maxTokens }) {
   return {
-    requests: casos.map((caso) => ({
-      custom_id: caso.id,
+    requests: cases.map((testCase) => ({
+      custom_id: testCase.id,
       params: {
-        model: modelo,
+        model: model,
         max_tokens: maxTokens,
-        messages: [{ role: 'user', content: promptDe(caso) }],
+        messages: [{ role: 'user', content: buildCasePrompt(testCase) }],
       },
     })),
   };
 }
 
-async function enviar(lote, clave) {
-  const r = await fetch(URL_LOTES, {
+async function submitBatch(batch, apiKey) {
+  const r = await fetch(BATCH_URL, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      'x-api-key': clave,
-      'anthropic-version': VERSION_API,
+      'x-api-key': apiKey,
+      'anthropic-version': API_VERSION,
     },
-    body: JSON.stringify(lote),
+    body: JSON.stringify(batch),
   });
-  const cuerpo = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(`la API respondió ${r.status}: ${cuerpo?.error?.message ?? 'sin detalle'}`);
-  return cuerpo;
+  const responseBody = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`The API responded ${r.status}: ${responseBody?.error?.message ?? 'no details'}`);
+  return responseBody;
 }
 
 async function main(argv) {
   let o;
   try {
-    o = leerArgs(argv);
+    o = parseCliArgs(argv);
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
     return 2;
   }
   if (o.ayuda) {
-    process.stdout.write('Uso: node evals/batch.mjs [--dry-run] [--modelo id] [--max-tokens n] [--casos dir]\n');
+    process.stdout.write('Uso: node evals/batch.mjs [--dry-run] [--model id] [--max-tokens n] [--cases dir]\n');
     return 0;
   }
-  let casos;
+  let cases;
   try {
-    casos = cargarCasos(o.casos);
+    cases = loadCases(o.casos);
   } catch (error) {
     process.stderr.write(`error: ${error.message}\n`);
     return 2;
   }
-  const lote = construirLote(casos, o);
+  const batch = buildBatchRequest(cases, o);
 
   if (o.dryRun) {
-    process.stdout.write(`${JSON.stringify(lote, null, 2)}\n`);
-    process.stdout.write(`dry-run: ${casos.length} peticiones; no se envió nada\n`);
+    process.stdout.write(`${JSON.stringify(batch, null, 2)}\n`);
+    process.stdout.write(`dry-run: ${cases.length} requests; nada\n was not sent`);
     return 0;
   }
-  const clave = process.env.ANTHROPIC_API_KEY;
-  if (!clave) {
-    process.stdout.write('sin ANTHROPIC_API_KEY: no se envía el lote. Usa --dry-run para ver la petición.\n');
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) {
+    process.stdout.write('Missing ANTHROPIC_API_KEY: the batch was not sent. Use --dry-run to preview the request.\n');
     return 0;
   }
   try {
-    const creado = await enviar(lote, clave);
-    process.stdout.write(`lote creado: ${creado.id} (${creado.processing_status ?? 'desconocido'}), ${casos.length} peticiones\n`);
+    const creado = await submitBatch(batch, apiKey);
+    process.stdout.write(`lote creado: ${creado.id} (${creado.processing_status ?? 'desconocido'}), ${cases.length} peticiones\n`);
     return 0;
   } catch (error) {
     process.stderr.write(`error: ${error.message}\n`);
@@ -105,6 +105,6 @@ async function main(argv) {
   }
 }
 
-main(process.argv.slice(2)).then((codigo) => {
-  process.exitCode = codigo;
+main(process.argv.slice(2)).then((exitCode) => {
+  process.exitCode = exitCode;
 });

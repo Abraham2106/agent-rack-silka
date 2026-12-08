@@ -1,7 +1,7 @@
-// Diff por líneas (LCS) para mostrar qué cambiaría `silka setup`. Los archivos son pequeños
-// (config de agent-rack, entrada del bridge), así que el coste cuadrático es aceptable.
+// Diff by lines (LCS) to show what `silka setup` would change. The files are small
+// (config of agent-rack, bridge entry), so the quadratic cost is acceptable.
 
-/** Líneas con prefijo: "  " igual, "- " se quita, "+ " se añade. Vacío si son idénticos. */
+/** Lines with prefix: "equal," - "is removed," + "is added. Empty if identical. */
 export function lineDiff(before, after) {
   const a = String(before ?? '').split('\n');
   const b = String(after ?? '').split('\n');

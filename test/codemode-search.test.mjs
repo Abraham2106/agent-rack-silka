@@ -15,7 +15,7 @@ export interface LaunchOptions {
 }
 `;
 
-test('extractSignatureBlocks incluye el cuerpo completo de una interface', () => {
+test('extractSignatureBlocks includes the full body of an interface', () => {
   const blocks = extractSignatureBlocks(SAMPLE);
   const task = blocks.find((b) => b.includes('TaskSpec'));
   assert.ok(task, 'falta bloque TaskSpec');
@@ -25,7 +25,7 @@ test('extractSignatureBlocks incluye el cuerpo completo de una interface', () =>
   assert.match(task, /\n\}/);
 });
 
-test('silka_search devuelve TaskSpec con campos del modelo (FR-CM-01)', () => {
+test('silka _ search returns TaskSpec with model fields (FR-CM-01)', () => {
   const hit = searchSignatures('TaskSpec title deliver');
   assert.equal(hit.version, SILKA_API_VERSION);
   assert.match(hit.fragments, /export interface TaskSpec/);

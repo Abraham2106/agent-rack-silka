@@ -1,8 +1,8 @@
-// Regresión de openspec/specs/hub-connection/spec.md: una prueba por escenario HL-01..HL-08.
-// Complementa test/hub-link.test.mjs con las comprobaciones que la spec pide y allí no se
-// afirmaban (estados del enlace, número de intentos, cierre de la conexión rota, mensaje de
-// error). También cubre la frontera de entorno: ninguna variable del arnés llega a los agentes
-// (TH-11 en hub.test.mjs / TP-01 en specs/tui, compartidos por harnessFreeEnv).
+// openspec/specs/hub-connection/spec.md regression: a stage test HL-01.. HL-08.
+// test/hub-link.test.mjs with the checks the spec asks for and there is no
+// they claimed (link states, number of attempts, closed the broken connection, message from
+// error). It also covers the border of environment: no variable of the harness reaches the agents
+// (TH-11 in hub.test.mjs / TP-01 on specs/tui, shared by harnessFreeEnv).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHubLink, describeNetError, isConnectionError, isNotSentError } from '../src/silka/hub-link.mjs';
@@ -29,7 +29,7 @@ function fakeHub(script) {
   return { open, opened };
 }
 
-test('HL-01 hub reiniciado: la petición falla y la siguiente reconecta con éxito', async () => {
+test('HL-01 hub reinitiated: the request fails and the following reconnect successfully', async () => {
   const states = [];
   const seen = [];
   const hub = fakeHub({
@@ -49,7 +49,7 @@ test('HL-01 hub reiniciado: la petición falla y la siguiente reconecta con éxi
   assert.ok(states.some((s) => s.ok === true), 'se informa de la reconexión');
 });
 
-test('HL-02 escritura cortada: no se reintenta y el error lo indica', async () => {
+test('HL-02 cut-off writing: not retried and the error indicates', async () => {
   let sends = 0;
   const hub = fakeHub({
     sendInput(n) {
@@ -60,7 +60,7 @@ test('HL-02 escritura cortada: no se reintenta y el error lo indica', async () =
   });
   const link = createHubLink(hub.open);
   await assert.rejects(link.sendInput('s1', 'hola'), (err) => {
-    assert.match(err.message, /no se reintenta/);
+    assert.match(err.message, /Not retrying/);
     assert.match(err.message, /ECONNRESET/);
     return true;
   });
@@ -68,7 +68,7 @@ test('HL-02 escritura cortada: no se reintenta y el error lo indica', async () =
   assert.equal(hub.opened[0].closed, true, 'la conexión rota se descarta');
 });
 
-test('HL-03 lectura cortada: se reintenta en una conexión nueva', async () => {
+test('HL-03 cut read: retried in a new connection', async () => {
   const seen = [];
   const hub = fakeHub({
     listSessions(n) {
@@ -82,7 +82,7 @@ test('HL-03 lectura cortada: se reintenta en una conexión nueva', async () => {
   assert.notEqual(hub.opened[0], hub.opened[1]);
 });
 
-test('HL-04 callTool: la lectura se reintenta, la escritura cortada no', async () => {
+test('HL-04 callTool: the reading is retried, the cut-off writing is not', async () => {
   const calls = [];
   const hub = fakeHub({
     callTool(n, params) {
@@ -94,7 +94,7 @@ test('HL-04 callTool: la lectura se reintenta, la escritura cortada no', async (
   });
   const link = createHubLink(hub.open);
   assert.equal(await link.callTool({ name: 'agent_session_list', arguments: {} }), 'agent_session_list');
-  await assert.rejects(link.callTool({ name: 'agent_session_send', arguments: {} }), /no se reintenta/);
+  await assert.rejects(link.callTool({ name: 'agent_session_send', arguments: {} }), /Not retrying/);
   assert.deepEqual(calls, [
     [0, 'agent_session_list'],
     [1, 'agent_session_list'],
@@ -102,14 +102,14 @@ test('HL-04 callTool: la lectura se reintenta, la escritura cortada no', async (
   ], 'la lectura se reintentó; la escritura se dejó fallar sin repetirse');
 });
 
-test('HL-05 error de la herramienta: no es de conexión y no reconecta', async () => {
+test('HL-05 tool error: not connected and not reconnected', async () => {
   const hub = fakeHub({ listSessions() { throw new Error('Session abc not found in agent'); } });
   const link = createHubLink(hub.open);
   await assert.rejects(link.listSessions(), /not found in agent/);
   assert.equal(hub.opened.length, 1, 'los errores de dominio no reconectan');
 });
 
-test('HL-06 llamadas simultáneas: comparten una apertura y una reconexión', async () => {
+test('HL-06 simultaneous calls: share an opening and reconnection', async () => {
   const hub = fakeHub({ listSessions: () => [] });
   const link = createHubLink(hub.open);
   await Promise.all(Array.from({ length: 5 }, () => link.listSessions()));
@@ -118,17 +118,19 @@ test('HL-06 llamadas simultáneas: comparten una apertura y una reconexión', as
   assert.equal(hub.opened.length, 2, 'reconnect abre una conexión nueva');
 });
 
-test('HL-07 mensaje descriptivo: código y host:puerto, y clasificación del error', () => {
+test('HL-07 descriptive message: code and host: port, and error classification', () => {
   assert.equal(describeNetError(refused()), 'fetch failed (ECONNREFUSED 127.0.0.1:8987)');
   assert.match(describeNetError(reset()), /ECONNRESET/);
   assert.equal(isNotSentError(refused()), true);
   assert.equal(isNotSentError(reset()), false);
   assert.equal(isConnectionError(refused()), true);
   assert.equal(isConnectionError(reset()), true);
+  assert.equal(isConnectionError(new Error('No hub is running. Run: silka hub')), true);
+  assert.equal(isConnectionError(new Error('No hay hub. corre: silka hub')), true);
   assert.equal(isConnectionError(new Error('Session abc not found in agent')), false);
 });
 
-test('HL-08 hub inexistente: error claro y un solo intento (sin bucle)', async () => {
+test('HL-08 hub non-existent: clear error and single attempt (without loop)', async () => {
   let opens = 0;
   const link = createHubLink(async () => {
     opens += 1;
@@ -138,7 +140,7 @@ test('HL-08 hub inexistente: error claro y un solo intento (sin bucle)', async (
   assert.equal(opens, 1, 'no se vuelve a intentar abrir un hub que no existe');
 });
 
-test('TH-11/TP-01 el entorno a agentes no lleva variables del arnés', () => {
+test('TH-11/TP-01 the environment to agents does not carry harness variables', () => {
   const env = harnessFreeEnv({
     PATH: 'C:/bin',
     OPENAI_API_KEY: 'se-mantiene',

@@ -13,7 +13,7 @@ export function completionTarget(value) {
   if (!value || Object.keys(value).some((key) => !['projectSessionId', 'repo', 'pr', 'wakeOnMessages'].includes(key))
     || typeof projectSessionId !== 'string' || !uuid.test(projectSessionId)
     || typeof repo !== 'string' || !repository.test(repo) || ['.', '..'].includes(repo.split('/')[1])
-    || !Number.isSafeInteger(pr) || pr < 1 || typeof wakeOnMessages !== 'boolean') throw error('E_INPUT', 'runCompletion requiere proyecto, repo y PR explícitos.');
+    || !Number.isSafeInteger(pr) || pr < 1 || typeof wakeOnMessages !== 'boolean') throw error('E_INPUT', 'runCompletion requires an explicit project, repository and PR.');
   return { projectSessionId, repo: repo.toLowerCase(), pr, wakeOnMessages };
 }
 
@@ -22,16 +22,16 @@ export async function runFollowupPass({ target, directory, call, publisher }) {
   const { target: authorized, targets } = listing;
   if (authorized?.projectSessionId !== target.projectSessionId || authorized?.repo !== target.repo
       || authorized?.pr !== target.pr || Boolean(authorized.wakeOnMessages) !== Boolean(target.wakeOnMessages) || !Array.isArray(targets)) {
-    throw error('E_SCOPE', 'El destino del perfil no coincide.');
+    throw error('E_SCOPE', 'The profile target does not match.');
   }
   const results = [];
   for (const row of targets) {
     if (row.projectSessionId !== target.projectSessionId || !/^[a-f0-9]{64}$/.test(row.id)) {
-      throw error('E_SCOPE', 'Registro de seguimiento fuera de alcance.');
+      throw error('E_SCOPE', 'Follow-up record is out of scope.');
     }
     const { id, runId, projectSessionId, sessionId, messageId, turn, eventId } = row;
     if (eventId) {
-      if (!target.wakeOnMessages || !uuid.test(eventId)) throw error('E_SCOPE', 'Aviso de mensaje no autorizado.');
+      if (!target.wakeOnMessages || !uuid.test(eventId)) throw error('E_SCOPE', 'Message notification is not authorized.');
       try {
         const result = await publishRunMessage({ ...target, runId, eventId, stateFile: path.join(directory, id + '.json') }, publisher);
         results.push({ id, state: 'sent', eventId, commentId: result.commentId });
@@ -50,7 +50,7 @@ export async function runFollowupPass({ target, directory, call, publisher }) {
       if (!fs.existsSync(stateFile)) {
         const observed = await call('silka_run_observe', args);
         if (observed.state === 'pending') { results.push({ id, state: 'pending' }); continue; }
-        if (observed.state !== 'terminal') throw error('E_STATUS', 'Estado de turno no verificable.');
+        if (observed.state !== 'terminal') throw error('E_STATUS', 'The turn status could not be verified.');
         status = async () => observed;
       }
       const receipt = await watchCompletion({ ...target, ...args, stateFile, timeoutMs: 1 }, {

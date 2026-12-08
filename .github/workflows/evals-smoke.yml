@@ -1,6 +1,6 @@
-# Ejemplo de puerta de merge: el smoke eval de evals/ bloquea un pull request si la precisión queda
-# bajo el piso (run.mjs sale con 1). Usa el modelo fake: sin red, sin secretos, sin coste.
-# Para exigir la suite completa con el juez real, añadir --juez opencode y un runner con OpenCode.
+# Gate a pull request if smoke evaluation accuracy drops below the floor (run.mjs exits 1).
+# Use the fake model: no network, secrets or inference cost.
+# For the full suite with a real judge, add --juez opencode and use a runner with OpenCode.
 name: evals-smoke
 
 on:

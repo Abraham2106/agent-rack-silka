@@ -9,9 +9,9 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const token = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 const session = /^[a-zA-Z0-9_-]{8,128}$/;
 const terminal = new Set(['completed', 'failed', 'cancelled']);
-const unavailable = () => fail('E_NOT_FOUND', 'Corrida no disponible.');
+const unavailable = () => fail('E_NOT_FOUND', 'Run not available.');
 const fail = (code, message) => Object.assign(new Error(message), { code });
-const input = () => fail('E_INPUT', 'Argumentos de la corrida inválidos.');
+const input = () => fail('E_INPUT', 'Invalid run arguments.');
 const integer = (n) => Number.isSafeInteger(n);
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
@@ -45,16 +45,16 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       let db;
       try { db = JSON.parse(fs.readFileSync(file, 'utf8')); }
       catch (err) {
-        if (err.code !== 'ENOENT') throw fail('E_STATE', 'El registro de corridas no es legible.');
+        if (err.code !== 'ENOENT') throw fail('E_STATE', 'The run store could not be read.');
         db = { version: 1, runs: {}, events: {}, attempts: {}, operations: {} };
       }
       if (db?.version !== 1 || ['runs', 'events', 'attempts', 'operations'].some((key) =>
         !db[key] || typeof db[key] !== 'object' || Array.isArray(db[key]))) {
-        throw fail('E_STATE', 'El registro de corridas es inválido.');
+        throw fail('E_STATE', 'The run store is invalid.');
       }
       if (!Object.hasOwn(db, 'followups')) db.followups = {};
       if (!db.followups || typeof db.followups !== 'object' || Array.isArray(db.followups)) {
-        throw fail('E_STATE', 'Seguimiento de corridas inválido.');
+        throw fail('E_STATE', 'Invalid run follow-up state.');
       }
       const { value, changed } = fn(db);
       if (changed) writeDurableJson(file, db);
@@ -80,7 +80,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     const key = hash([actor, id, method, operation]), fingerprint = hash(args);
     const old = recordOf(db.operations, key);
     if (old) {
-      if (old.fingerprint !== fingerprint) throw fail('E_CONFLICT', 'La operación ya tiene otro contenido.');
+      if (old.fingerprint !== fingerprint) throw fail('E_CONFLICT', 'The operation already has different content.');
       return { value: old.value };
     }
     const result = apply();
@@ -88,7 +88,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     return result;
   }
   function registerFollowup(runId, target) {
-    if (!completionTarget) throw fail('E_POLICY', 'El perfil local no tiene destino de seguimiento.');
+    if (!completionTarget) throw fail('E_POLICY', 'The local profile has no follow-up target.');
     const { projectSessionId, repo, pr } = completionTarget;
     return tx((db) => {
       const run = runOf(db, runId);
@@ -96,7 +96,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const id = hash([projectSessionId, target]);
       const row = recordOf(db.followups, id);
       if (row && (row.runId !== runId || row.repo !== repo || row.pr !== pr)) {
-        throw fail('E_CONFLICT', 'El seguimiento ya está ligado a otra corrida o destino.');
+        throw fail('E_CONFLICT', 'The follow-up is already bound to another run or target.');
       }
       if (row) return { value: { followupId: id } };
       db.followups[id] = { id, runId, projectSessionId, repo, pr, ...target };
@@ -111,7 +111,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     },
     follow(args) {
       fields(args, ['runId', 'sessionId', 'messageId']);
-      if (!observeOpenCode) throw fail('E_POLICY', 'La observación de OpenCode no está configurada.');
+      if (!observeOpenCode) throw fail('E_POLICY', 'OpenCode observation is not configured.');
       const { runId, sessionId, messageId } = args;
       if (typeof sessionId !== 'string' || !openCodeSessionId.test(sessionId)
         || typeof messageId !== 'string' || !openCodeMessageId.test(messageId)) throw input();
@@ -119,7 +119,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     },
     followups(args = {}) {
       fields(args, []);
-      if (!completionTarget) throw fail('E_POLICY', 'El perfil local no tiene destino de seguimiento.');
+      if (!completionTarget) throw fail('E_POLICY', 'The local profile has no follow-up target.');
       const { projectSessionId, repo, pr } = completionTarget;
       authorize(projectSessionId);
       const rows = tx((db) => ({ value: Object.values(db.followups).filter((row) =>
@@ -212,26 +212,26 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const run = runOf(db, runId);
         if (run.projectId !== projectSessionId) throw unavailable();
         const attempt = recordOf(db.attempts, key);
-        if (attempt && attempt.runId !== runId) throw fail('E_CONFLICT', 'Ese turno ya pertenece a otra corrida.');
+        if (attempt && attempt.runId !== runId) throw fail('E_CONFLICT', 'That turn already belongs to another run.');
         const old = attempt?.eventId && db.events[attempt.eventId];
-        if (attempt?.eventId && !old) throw fail('E_STATE', 'El recibo de ese intento no es legible.');
+        if (attempt?.eventId && !old) throw fail('E_STATE', 'The receipt for that attempt could not be read.');
         return { run, attempt, old };
       }
       const existing = tx((db) => ({ value: binding(db).old }));
       if (existing) return resultOf(existing);
       let observed, atTarget, exitCode = null;
       if (external) {
-        if (!observeOpenCode) throw fail('E_POLICY', 'La observación de OpenCode no está configurada.');
+        if (!observeOpenCode) throw fail('E_POLICY', 'OpenCode observation is not configured.');
         observed = await observeOpenCode(projectSessionId, sessionId, messageId);
         if (observed?.state !== 'pending' && (observed?.state !== 'terminal' || !terminal.has(observed.status))) {
-          throw fail('E_STATUS', 'OpenCode no confirmó el turno.');
+          throw fail('E_STATUS', 'OpenCode did not confirm the turn.');
         }
         atTarget = true;
       } else {
         observed = await observe(projectSessionId, sessionId);
         if (observed?.sessionId !== sessionId || (observed.turn != null && (!integer(observed.turn) || observed.turn < 1))
             || (observed.turn ?? 1) > turn || ['unavailable', 'launch-unknown'].includes(observed.status)) {
-          throw fail('E_STATUS', 'Silka no confirmó ese turno.');
+          throw fail('E_STATUS', 'Silka did not confirm that turn.');
         }
         atTarget = observed.turn === turn;
         const exit = observed.evidence?.observed?.exitCode;
@@ -254,8 +254,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           binding: external ? { adapter: 'opencode', sessionId, messageId } : { adapter: 'agent-rack', sessionId, turn },
           observedAt: now(), ...(external ? { status: observed.status } : { rackStatus: observed.status }), execution, exitCode,
         };
-        const text = (external ? 'Estado terminal en OpenCode: ' : 'Estado terminal en Rack: ') + observed.status
-          + (exitCode === null ? '; código de salida no confirmado.' : '; código de salida ' + exitCode + '.');
+        const text = (external ? 'Terminal status in OpenCode: ' : 'Terminal status in Rack: ') + observed.status
+          + (exitCode === null ? '; exit code not confirmed.' : '; exit code ' + exitCode + '.');
         const eventId = append(db, run, { source: 'runtime', text,
           receipt: { execution, exitCode, verification: 'not_verified' } }, receipt);
         db.attempts[key] = { ...attempt, eventId };

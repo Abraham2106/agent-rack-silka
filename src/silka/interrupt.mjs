@@ -5,11 +5,11 @@ import { originLabel } from './origin.mjs';
 import { silkaConfigDir } from './paths.mjs';
 import { readStore, samePath } from './state.mjs';
 
-/** Tope para no cortar a medias una herramienta que escribe o ejecuta algo. */
+/** Tope not to cut a tool that writes or runs something. */
 export const TOOL_WAIT_MS = 5_000;
 
 const READ_ONLY = /read|grep|glob|list|^ls$|search|find|view|fetch|web|todo|reasoning|think/i;
-/** Solo esperamos herramientas que escriben o ejecutan; una lectura se puede cortar sin riesgo. Desconocida = esperar. */
+/** We only expect tools that write or run; a reading can be cut without risk. Unknown = wait. */
 export function isMutatingTool(kind) {
   const name = String(kind || '');
   if (!name) return true;
@@ -24,10 +24,10 @@ function safeTurnId(turnId) {
   return String(turnId || '').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120);
 }
 
-/** Las órdenes se indexan por id de turno (C-05), no por PID. */
+/** The orders are indexed by turn id (C-05), not by PID. */
 export function interruptPath(turnId) {
   const id = String(turnId || '').trim();
-  if (!id) throw new Error('Id de turno inválido.');
+  if (!id) throw new Error('Invalid turn ID.');
   return path.join(interruptDir(), `${safeTurnId(id)}.json`);
 }
 
@@ -41,11 +41,11 @@ function safeSessionId(sessionId) {
 
 export function sessionTurnPath(sessionId) {
   const id = String(sessionId || '').trim();
-  if (!id) throw new Error('sessionId inválido.');
+  if (!id) throw new Error('sessionId invalid.');
   return path.join(sessionTurnDir(), `${safeSessionId(id)}.json`);
 }
 
-/** Enlace explícito sesión ↔ turno (C-06). */
+/** Express link session ↔ turn (C-06). */
 export function writeSessionTurnLink({ sessionId, turnId, workspace = '' } = {}) {
   if (!sessionId || !turnId) return null;
   fs.mkdirSync(sessionTurnDir(), { recursive: true });
@@ -69,7 +69,7 @@ export function readSessionTurnLink(sessionId) {
 }
 
 export function clearSessionTurnLink(sessionId) {
-  try { fs.rmSync(sessionTurnPath(sessionId), { force: true }); } catch { /* ya no está */ }
+  try { fs.rmSync(sessionTurnPath(sessionId), { force: true }); } catch { /* It's gone. */ }
 }
 
 function tasksFor(session, tasks) {
@@ -78,7 +78,7 @@ function tasksFor(session, tasks) {
   return [];
 }
 
-/** Turno activo de la sesión: enlace explícito o tarea con sessionId (sin heurística temporal). */
+/** Active session time: explicit link or task with sessionId (without temporary heuristics). */
 export function turnForSession(session, tasks) {
   if (!session?.sessionId) return '';
   const link = readSessionTurnLink(session.sessionId);
@@ -91,7 +91,7 @@ export function turnForSession(session, tasks) {
 
 export function writeInterrupt(order) {
   const turnId = String(order?.turnId || order?.id || '').trim();
-  if (!turnId) throw new Error('Falta turnId en la orden de interrupción.');
+  if (!turnId) throw new Error('The interrupt request requires turnId.');
   const file = interruptPath(turnId);
   const body = {
     turnId,
@@ -116,10 +116,10 @@ export function readInterrupt(turnId) {
 }
 
 export function clearInterrupt(turnId) {
-  try { fs.rmSync(interruptPath(turnId), { force: true }); } catch { /* ya no está */ }
+  try { fs.rmSync(interruptPath(turnId), { force: true }); } catch { /* It's gone. */ }
 }
 
-/** Compatibilidad: pid del shim del turno enlazado a la sesión. */
+/** Compatibility: the shim pid of the turn linked to the session. */
 export function shimPidForSession(session, tasks) {
   const turnId = turnForSession(session, tasks);
   if (!turnId) return 0;
@@ -129,8 +129,8 @@ export function shimPidForSession(session, tasks) {
 }
 
 /**
- * Al crear una sesión en el hub, enlázala al turno en curso sin sessionId en
- * el mismo workspace y agente (mínimo bridge C-06).
+ * When creating a session in the hub, link it to the current turn without sessionId in
+ * the same workspace and agent (minimum bridge C-06).
  */
 export function linkSessionToStartingTurn(sessionId, { workspace, agentId, tasks } = {}) {
   if (!sessionId || !workspace) return false;
@@ -175,7 +175,7 @@ export function codexToolPhase(data) {
   return { id, phase: type === 'item.started' ? 'start' : 'end', mutating: isMutatingTool(item.type) };
 }
 
-/** Herramientas abiertas. `wait` sigue hasta que cierran, o hasta el tope. */
+/** Open tools. `wait` continues until closed, or to the top. */
 export function createToolGate() {
   const open = new Set();
   let waiting = [];

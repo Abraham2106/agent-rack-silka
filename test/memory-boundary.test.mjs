@@ -85,7 +85,7 @@ test('an unavailable memory ledger does not prevent a task, a scoped skill or ve
   assert.notEqual(observed.workspace, repo);
   assert.match(observed.prompt, /SCOPED-SKILL-FIXTURE/);
   assert.match(observed.prompt, /a fixture file/);
-  assert.doesNotMatch(observed.prompt, /PRIVATE-MEMORY-FIXTURE|Memoria del proyecto/);
+  assert.doesNotMatch(observed.prompt, /PRIVATE-MEMORY-FIXTURE|Project memory/);
   phase = 'completed';
   await superviseTasksOnce(client, { repoRoots: [repo] });
   assert.equal(mgr.card('tk-memory-offline').gates, 'pass');
@@ -93,7 +93,7 @@ test('an unavailable memory ledger does not prevent a task, a scoped skill or ve
   const dispatch = createApiDispatcher({ workspace: repo });
   const inbox = await dispatch(['review', 'inbox'], []);
   assert.ok(JSON.stringify(inbox).includes('tk-memory-offline'), 'the verified task still appears in review');
-  assert.ok(mgr.list().some((task) => task.id === 'tk-memory-offline' && task.state === STATES.LISTA));
+  assert.ok(mgr.list().some((task) => task.id === 'tk-memory-offline' && task.state === STATES.READY_FOR_REVIEW));
   ledger.restore();
 });
 
@@ -107,7 +107,7 @@ test('state and notes remain usable; explicit writes never report success agains
   const dispatch = createApiDispatcher({ workspace: repo });
   assert.deepEqual(await dispatch(['memory', 'list'], [{}]), []);
   assert.deepEqual(readDecisions(repo), []);
-  assert.match(formatBlock(repo), /Estado del proyecto/);
+  assert.match(formatBlock(repo), /Project status/);
   assert.doesNotMatch(formatBlock(repo), /Keep checkout independent/);
   const sessionId = 'notes-memory-boundary-' + path.basename(repo);
   appendNote({ sessionId, text: 'Deliverable is ready', workspace: repo });
@@ -138,7 +138,7 @@ test('an unavailable learning store does not hide a failed verification', async 
     fs.writeFileSync(path.join(worktree, 'src', 'failure.txt'), 'expected rejection');
   });
   const row = mgr.list().find(({ id }) => id === 'tk-memory-failure');
-  assert.equal(row.state, STATES.VERIFICACION_FALLIDA);
+  assert.equal(row.state, STATES.VERIFICATION_FAILED);
   assert.notEqual(mgr.card(row.id).gates, 'pass');
   ledger.restore();
 });
@@ -176,14 +176,14 @@ test('automatic memory off and on preserve the ledger, skills, and explicit deci
     assert.ok(received?.prompt, 'the worker was launched');
     assert.match(received.prompt, /KEEP-SCOPED-SKILL/);
     assert.match(received.prompt, /KEEP-DELIVERABLE/);
-    assert.equal(mgr.list().find((task) => task.id === id).state, STATES.TRABAJANDO);
+    assert.equal(mgr.list().find((task) => task.id === id).state, STATES.WORKING);
     mgr.finishAgentTurn(id);
-    assert.equal(mgr.list().find((task) => task.id === id).state, STATES.VERIFICACION_FALLIDA);
+    assert.equal(mgr.list().find((task) => task.id === id).state, STATES.VERIFICATION_FAILED);
     return received.prompt;
   }
 
   const without = await run('tk-memory-off');
-  assert.doesNotMatch(without, /Memoria del proyecto|SCOPED-LEARNING-FIXTURE/);
+  assert.doesNotMatch(without, /Project memory|SCOPED-LEARNING-FIXTURE/);
   assert.match(formatBlock(repo), /KEEP-EXPLICIT-DECISION/);
   assert.doesNotMatch(formatBlock(repo), /SCOPED-LEARNING-FIXTURE|UNRELATED-LEARNING/);
   assert.deepEqual(fs.readFileSync(ledger), original, 'no seed or automatic failure write');
@@ -204,6 +204,6 @@ test('automatic memory off and on preserve the ledger, skills, and explicit deci
   await mgr.launch([{
     id: 'tk-memory-off-setup', title: 'setup fails', scope: 'src/', deliver: 'fixture', verify: 'node -e "0"',
   }], { callHub: () => assert.fail('failed setup must not launch a worker'), manual: false });
-  assert.equal(mgr.list().find(({ id }) => id === 'tk-memory-off-setup').state, STATES.VERIFICACION_FALLIDA);
+  assert.equal(mgr.list().find(({ id }) => id === 'tk-memory-off-setup').state, STATES.VERIFICATION_FAILED);
   assert.deepEqual(fs.readFileSync(ledger), beforeSetup, 'failed setup does not write memory in opt-out');
 });

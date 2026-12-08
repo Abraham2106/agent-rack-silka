@@ -4,14 +4,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Lista de denegación de archivos sensibles (SEC-17). Los agentes no reciben estos archivos en su
- * worktree ni en su contexto, y una ficha cuyo diff los toque sube a riesgo alto (SEC-08).
+ * Sensitive file denial list (SEC-17). Agents do not receive these files in their
+ * worktree or in its context, and a tab whose diff touches them up to high risk (SEC-08).
  *
- * Sintaxis tipo .gitignore: cada patrón es un glob (`*`, `**`, `?`); sin `/` se compara con el
- * nombre del archivo, con `/` se compara con la ruta relativa al repo. `~/` apunta al home del
- * usuario y se compara con la ruta absoluta. Un patrón con `!` al inicio vuelve a permitir lo que
- * casó antes (gana el último que case). La configuración puede sustituir la lista entera con
- * `secretDenylist` en agent-rack/silka config; sin ella, rige la lista por defecto.
+ * Syntax type .gitignore: each pattern is a glob (`*`, `**` and `?`); without `/` it is compared with the
+ * file name, with `/` is compared to the route related to the repo. `~/` points to home of the
+ * user and is compared to the absolute route. A pattern with `!` at the start will allow what
+ * married before (wins the last that case). The configuration can replace the entire list with
+ * `secretDenylist` in agent-rack/silka config; without it, it rules the default list.
  */
 export const DEFAULT_SECRET_DENYLIST = Object.freeze([
   '.env*',
@@ -22,7 +22,7 @@ export const DEFAULT_SECRET_DENYLIST = Object.freeze([
   'id_*',
 ]);
 
-/** La lista activa: la de la config si es un arreglo de cadenas, si no la por defecto. */
+/** The active list: that of the config if it is a chain arrangement, if not the default. */
 export function secretDenylist(config) {
   const list = config?.secretDenylist;
   if (Array.isArray(list) && list.every((p) => typeof p === 'string')) return [...list];
@@ -30,10 +30,10 @@ export function secretDenylist(config) {
 }
 
 /**
- * Lista de la config de Silka (la misma que lee hub.loadSilkaConfig: SILKA_CONFIG o
- * agent-rack.config.json en la raíz de Silka). Se lee aquí y no con hub.mjs para no crear un ciclo
- * (hub arranca el supervisor, que usa el manager). Si no hay config o no se puede leer, rige la
- * lista por defecto: nunca se desactiva la protección por un error de lectura.
+ * Silka config list (the same as that which reads hub.loadSilkaConfig: SILKA_CONFIG or
+ * agent-rack.config.json at the root of Silka). It is read here and not with hub.mjs to not create a cycle
+ * (hub starts the supervisor, who uses the manager). If there is no config or cannot be read, it rules the
+ * default list: protection is never disabled by a reading error.
  */
 export function silkaSecretDenylist() {
   try {
@@ -85,15 +85,15 @@ function matchesOne(pattern, file, { homeDir }) {
 }
 
 /**
- * ¿Casa `file` con un patrón con la misma sintaxis que la lista de denegación (sin `!`)? Lo usan las
- * recetas de workspace (`copy`, `.worktreeinclude`) para elegir archivos; la denegación sigue
+ * `file` House with a pattern with the same syntax as the denial list (without `!`)?
+ * Workspace recipes (`copy`, `.worktreeinclude`) to choose files; denial follows
  * siendo `isDeniedPath`.
  */
 export function matchesGlob(pattern, file, options = {}) {
   return matchesOne(pattern, file, options);
 }
 
-/** ¿Está el archivo en la lista de denegación? `file` puede ser relativo al repo o absoluto. */
+/** Is the file in the denial list? `file` can be relative to the repo or absolute. */
 export function isDeniedPath(file, patterns = DEFAULT_SECRET_DENYLIST, options = {}) {
   let denied = false;
   for (const raw of patterns) {
@@ -105,7 +105,7 @@ export function isDeniedPath(file, patterns = DEFAULT_SECRET_DENYLIST, options =
   return denied;
 }
 
-/** Filtra la lista de rutas y devuelve solo las denegadas. */
+/** Filter the list of routes and return only those denied. */
 export function deniedFiles(files, patterns = DEFAULT_SECRET_DENYLIST, options = {}) {
   return (files || []).filter((file) => isDeniedPath(file, patterns, options));
 }

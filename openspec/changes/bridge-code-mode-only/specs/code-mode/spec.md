@@ -1,45 +1,45 @@
 ## MODIFIED Requirements
 
 ### Requirement: FR-CM-07 Compatibilidad MCP
-The system SHALL mantener las herramientas MCP clásicas sin cambios de comportamiento **solo en el modo de
-compatibilidad** del bridge, que se activa de forma explícita (`SILKA_BRIDGE_TOOLS=all` o la opción equivalente
-del bridge). Fuera de ese modo, el bridge SHALL exponer únicamente las herramientas de Code Mode (FR-CM-11).
+The system SHALL keep the MCP classic tools without change of **solo behavior in the mode of
+bridge compatibility **, which is explicitly activated (`SILKA_BRIDGE_TOOLS=all` or equivalent option
+The SHALL bridge will display only the Code Mode tools (FR-CM-11).
 
-#### Scenario: Regresión de suite
-- **WHEN** se ejecuta `npm test` en el repositorio
-- **THEN** las pruebas del bridge y Code Mode pasan junto al resto de la suite
+#### Scenario: Suite regression
+- **WHEN** runs `npm test` in the repository
+- **THEN** tests on bridge and Code Mode pass along with the rest of the suite
 
 #### Scenario: Modo de compatibilidad (BC-03)
 - **WHEN** el bridge arranca con `SILKA_BRIDGE_TOOLS=all`
-- **THEN** expone las herramientas clásicas con el mismo comportamiento que antes del cambio
+- **THEN** exposes the classic tools with the same behavior as before the change
 
 ## ADDED Requirements
 
-### Requirement: FR-CM-11 Superficie mínima por defecto
-The system SHALL exponer por defecto en el bridge MCP solo `silka_search` y `silka_execute`. Ninguna otra
-herramienta MUST aparecer en la lista de herramientas del bridge salvo en el modo de compatibilidad.
+### Requirement: FR-CM-11 Minimum default area
+The system SHALL display by default on the MCP bridge only `silka_search` and `silka_execute`.
+MUST tool to appear in the bridge toollist except in the compatibility mode.
 
-#### Scenario: Lista de herramientas por defecto (BC-01)
-- **WHEN** un cliente lista las herramientas del bridge sin configuración especial
+#### Scenario: List of default tools (BC-01)
+- **WHEN** a client lists bridge tools without special configuration
 - **THEN** recibe exactamente `silka_search` y `silka_execute`
 
-#### Scenario: Herramienta clásica pedida por nombre (BC-02)
-- **WHEN** en el modo por defecto un cliente llama a una herramienta clásica (por ejemplo `agent_session_create`)
-- **THEN** recibe un error que explica cómo hacerlo con Code Mode o cómo activar el modo de compatibilidad
+#### Scenario: Classic tool requested by name (BC-02)
+- **WHEN** in default mode a client calls a classic tool (e.g. `agent_session_create`)
+- **THEN** gets an error that explains how to do it with Code Mode or how to activate the compatibility mode
 
-### Requirement: FR-CM-12 Paridad de funciones en la API
-The system SHALL ofrecer en la API de Code Mode (`silka.*`) todas las operaciones que hoy cubren las herramientas
-clásicas del bridge (sesiones, envío, notas, estado, decisiones, revisión y mezcla), de modo que el modo mínimo no
+### Requirement: FR-CM-12 Function Parity in API
+The system SHALL offer on the Code Mode API (`silka.*`) all the operations that today cover the tools
+classic bridge (sessions, sending, notes, status, decisions, review and mixing), so that the minimum mode does not
 pierda funciones.
 
-#### Scenario: Paridad comprobada (BC-04)
-- **WHEN** se compara la lista de herramientas clásicas con los métodos de `silka.d.ts`
-- **THEN** cada herramienta clásica tiene un método equivalente documentado
+#### Scenario: Parity verified (BC-04)
+- **WHEN** compares the list of classic tools with `silka.d.ts` methods
+- **THEN** each classic tool has an equivalent documented method
 
-### Requirement: NFR-TOK-03 Ahorro de contexto medido
-The system SHALL documentar, con `/context` o `claude plugin details`, cuánto contexto fijo ocupa el bridge en el
-modo por defecto frente al modo de compatibilidad.
+### Requirement: NFR-TOK-03 Measured context saving
+The system SHALL documents, with `/context` or `claude plugin details`, how much fixed context the bridge occupies in the
+default mode against compatibility mode.
 
-#### Scenario: Medición registrada (BC-05)
+#### Scenario: Recorded measurement (BC-05)
 - **WHEN** se completa el cambio
-- **THEN** existe una medición de antes y después del contexto fijo del bridge, sin cifras estimadas a mano
+- **THEN** is measured before and after the fixed bridge context, with no figures estimated by hand

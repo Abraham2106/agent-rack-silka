@@ -21,7 +21,7 @@ function writeLegacyRows(ws, rows) {
   fs.writeFileSync(path.join(ws, '.silka', 'decisions.jsonl'), `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
 }
 
-test('MEM-01 las decisiones viejas (sin tipo ni etiquetas) siguen leyéndose', () => {
+test('MEM-01 old decisions (without type or tags) are still read', () => {
   const ws = tempWorkspace();
   writeLegacyRows(ws, [{ at: '2026-01-01T00:00:00.000Z', author: 'tú', sessionId: '', text: 'usar SQLite' }]);
   const [entry] = readMemory(ws);
@@ -31,7 +31,7 @@ test('MEM-01 las decisiones viejas (sin tipo ni etiquetas) siguen leyéndose', (
   assert.equal(readDecisions(ws)[0].text, 'usar SQLite');
 });
 
-test('MEM-01 agregar un aprendizaje con etiqueta lo deja en la lista', () => {
+test('MEM-01 add a label learning leaves it in the list', () => {
   const ws = tempWorkspace();
   const row = addMemory(ws, { type: 'aprendizaje', text: 'soltar el junction antes de borrar', tags: ['src/silka/tasks/'], author: 'manager' });
   const listed = listMemory(ws);
@@ -40,10 +40,10 @@ test('MEM-01 agregar un aprendizaje con etiqueta lo deja en la lista', () => {
   assert.equal(listed[0].type, 'aprendizaje');
   assert.deepEqual(listed[0].tags, ['src/silka/tasks/']);
   assert.equal(listed[0].author, 'manager');
-  assert.throws(() => addMemory(ws, { type: 'otra', text: 'x' }), /Tipo de memoria/);
+  assert.throws(() => addMemory(ws, { type: 'otra', text: 'x' }), /Invalid memory type/);
 });
 
-test('MEM-02 solo entran las etiquetas del alcance de la tarea', () => {
+test('MEM-02 only enter the task scope tags', () => {
   const ws = tempWorkspace();
   addMemory(ws, { type: 'aprendizaje', text: 'UI: usar tokens de color', tags: ['src/silka/ui/'] });
   addMemory(ws, { type: 'aprendizaje', text: 'cola: un solo escritor', tags: ['src/silka/merge/'] });
@@ -53,7 +53,7 @@ test('MEM-02 solo entran las etiquetas del alcance de la tarea', () => {
   assert.equal(memoryPrefix(ws, ['docs/']), '');
 });
 
-test('MEM-03 tope de 2 KB: lo que no cabe queda como referencia', () => {
+test('MEM-03 2 KB cap: what is not left for reference', () => {
   const ws = tempWorkspace();
   const long = 'x'.repeat(900);
   for (let i = 0; i < 4; i += 1) addMemory(ws, { type: 'aprendizaje', text: `${i} ${long}`, tags: ['src/a/'] });
@@ -62,10 +62,10 @@ test('MEM-03 tope de 2 KB: lo que no cabe queda como referencia', () => {
   assert.ok(sel.rest.length >= 1, 'al menos una entrada no cabe');
   const prefix = memoryPrefix(ws, ['src/a/b.mjs']);
   assert.ok(Buffer.byteLength(prefix, 'utf8') < MEMORY_BUDGET_BYTES + 400);
-  assert.match(prefix, /Otras \d+ entradas no caben/);
+  assert.match(prefix, /Additional entries beyond the context limit \(\d+\)/);
 });
 
-test('MEM-04 una propuesta de fallo queda pendiente y no se inyecta hasta confirmarla', () => {
+test('MEM-04 a failure proposal remains pending and is not injected until confirmed', () => {
   const ws = tempWorkspace();
   const reason = 'setup falló: npm ci en C:\\Users\\x\\wt\\abc1234 (código 1)';
   assert.equal(recordFailure(ws, { taskId: 'tk-1', scope: ['src/x/'], reason }), null);
@@ -75,11 +75,11 @@ test('MEM-04 una propuesta de fallo queda pendiente y no se inyecta hasta confir
   assert.equal(memoryPrefix(ws, ['src/x/y.mjs']), '');
   const confirmed = confirmMemory(ws, proposal.id, { by: 'manager' });
   assert.equal(confirmed.status, 'vigente');
-  assert.ok(memoryPrefix(ws, ['src/x/y.mjs']).includes('Fallo repetido'));
-  assert.throws(() => confirmMemory(ws, proposal.id), /no está pendiente/);
+  assert.ok(memoryPrefix(ws, ['src/x/y.mjs']).includes('Repeated failure'));
+  assert.throws(() => confirmMemory(ws, proposal.id), /is not pending/);
 });
 
-test('MEM-05 vencidas y reemplazadas se marcan, no se borran, y no se inyectan', () => {
+test('MEM-05 defeated and replaced are marked, not deleted, and not injected', () => {
   const ws = tempWorkspace();
   const old = addMemory(ws, { type: 'preferencia', text: 'respuestas cortas', tags: ['*'] });
   const next = replaceMemory(ws, old.id, 'respuestas en español, con detalle', { by: 'tú' });
@@ -97,7 +97,7 @@ test('MEM-05 vencidas y reemplazadas se marcan, no se borran, y no se inyectan',
   assert.ok(!global.includes('respuestas cortas'));
 });
 
-test('3.3 aprendizajes conocidos se cargan una vez y llegan a una tarea de worktrees', () => {
+test('3.3 Known learning is charged once and reach a worktrees task', () => {
   const ws = tempWorkspace();
   const first = seedMemory(ws);
   assert.ok(first.length >= 1);
@@ -106,7 +106,7 @@ test('3.3 aprendizajes conocidos se cargan una vez y llegan a una tarea de workt
   assert.ok(prefix.includes('rmdir node_modules'));
 });
 
-test('2.2 el encargo enviado al agente contiene las entradas del alcance', async () => {
+test('2.2 the order sent to the agent contains the input of the range', async () => {
   const repo = tempWorkspace();
   gitRun(repo, ['init', '-b', 'main']);
   gitRun(repo, ['config', 'user.email', 't@example.com']);
@@ -132,7 +132,7 @@ test('2.2 el encargo enviado al agente contiene las entradas del alcance', async
     id: 'tk-mem', title: 'hub', scope: 'src/hub/', deliver: 'cambio', verify: 'node -e "process.exit(0)"',
   }], { callHub: createHubCallAdapter(client), manual: false });
   assert.equal(prompts.length, 1);
-  assert.ok(prompts[0].startsWith('Memoria del proyecto'));
+  assert.ok(prompts[0].startsWith('Project memory'));
   assert.ok(prompts[0].includes('MEMORIA-PRUEBA-HUB'));
   assert.ok(prompts[0].indexOf('MEMORIA-PRUEBA-HUB') < prompts[0].indexOf('hub\n'));
 });

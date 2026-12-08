@@ -1,4 +1,4 @@
-// BUG-09: la ficha nunca da "pass" con la sesión del agente caída o sin cambios.
+// BUG-09: the tab never gives "pass" with the agent's session falling or no change.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,7 +11,7 @@ import { createTaskManager } from '../src/silka/tasks/manager.mjs';
 import { STATES } from '../src/silka/tasks/states.mjs';
 import { superviseTasksOnce } from '../src/silka/tasks/supervisor.mjs';
 
-// El verify deja una marca: así se comprueba que no se corrió.
+// The check leaves a mark, so it's proven that it didn't run.
 const VERIFY_MARK = 'node -e "require(\'fs\').writeFileSync(\'verify-corrio.txt\', \'1\')"';
 
 function initTempRepo() {
@@ -25,7 +25,7 @@ function initTempRepo() {
   return dir;
 }
 
-/** Hub falso: la sesión escribe (o no) un archivo y termina con el estado indicado. */
+/** False Hub: The session writes (or does not) a file and ends with the indicated state. */
 function fakeHub({ writes = true, sessionId = 'sess-se' } = {}) {
   const sessions = new Map();
   const client = {
@@ -56,7 +56,7 @@ async function launchWith(hub, overrides = {}) {
 const verifyRan = (task) => fs.existsSync(path.join(task.worktreePath, 'verify-corrio.txt'));
 
 for (const outcome of ['failed', 'cancelled']) {
-  test(`BUG-09: sesión terminada en ${outcome} → ficha fail, sin verify y sin reparación automática`, async () => {
+  test(`BUG-09: session completed in ${outcome} → tab, unchecked and without automatic repair`, async () => {
     const hub = fakeHub();
     const { mgr, id } = await launchWith(hub);
     hub.sessions.get(hub.sessionId).status = outcome;
@@ -70,12 +70,12 @@ for (const outcome of ['failed', 'cancelled']) {
     assert.match(session.detail, new RegExp(outcome));
     assert.equal(task.card.evidence.some((e) => e.kind === 'verify'), false, 'el verify no se corre');
     assert.equal(verifyRan(task), false);
-    assert.equal(task.state, STATES.VERIFICACION_FALLIDA);
+    assert.equal(task.state, STATES.VERIFICATION_FAILED);
   });
 }
 
-test('BUG-09: agent-rack dice completed pero el resultado del agente es un error → failed', async () => {
-  // Visto con agent-rack real: un modelo inexistente da status "completed" y un evento result
+test('BUG-09: agent-rack says completed but the result of the agent is an error → failed', async () => {
+  // Seen with real agent-rack: a non-existent model gives "completed" status and a result event
   // con is_error: true ("Model unavailable").
   const hub = fakeHub({ writes: true });
   hub.client.getSessionLogTail = async () => ({
@@ -96,7 +96,7 @@ test('BUG-09: agent-rack dice completed pero el resultado del agente es un error
   assert.equal(verifyRan(task), false);
 });
 
-test('BUG-09: sesión que ya no está en el hub → desaparecida, ficha fail', async () => {
+test('BUG-09: session that is no longer in the missing hub →, tab', async () => {
   const hub = fakeHub();
   const { mgr, id } = await launchWith(hub);
   hub.sessions.clear();
@@ -104,10 +104,10 @@ test('BUG-09: sesión que ya no está en el hub → desaparecida, ficha fail', a
   const task = mgr.list().find((t) => t.id === id);
   assert.equal(task.sessionOutcome, 'desaparecida');
   assert.equal(task.card.gates, 'fail');
-  assert.equal(task.state, STATES.VERIFICACION_FALLIDA);
+  assert.equal(task.state, STATES.VERIFICATION_FAILED);
 });
 
-test('BUG-09: sesión completed sin cambios → ficha fail por diff y el verify no se corre', async () => {
+test('BUG-09: session completed without change → tab fail per diff and the check does not run', async () => {
   const hub = fakeHub({ writes: false });
   const { mgr, id } = await launchWith(hub, { maxRepairs: 0 });
   hub.sessions.get(hub.sessionId).status = 'completed';
@@ -116,27 +116,27 @@ test('BUG-09: sesión completed sin cambios → ficha fail por diff y el verify 
   assert.equal(task.card.gates, 'fail');
   const diff = task.card.evidence.find((e) => e.kind === 'diff');
   assert.equal(diff.ok, false);
-  assert.match(diff.detail, /no cambió ningún archivo/);
+  assert.match(diff.detail, /did not change any files/);
   assert.equal(task.card.evidence.find((e) => e.kind === 'session').ok, true);
   assert.equal(verifyRan(task), false);
-  assert.equal(task.state, STATES.VERIFICACION_FALLIDA);
+  assert.equal(task.state, STATES.VERIFICATION_FAILED);
 });
 
-test('BUG-09: sin cambios y con reparaciones disponibles → se le pide al agente que entregue', async () => {
+test('BUG-09: no change and with available repairs → the agent is asked to deliver', async () => {
   const hub = fakeHub({ writes: false });
   const { mgr, id } = await launchWith(hub, { maxRepairs: 1 });
   hub.sessions.get(hub.sessionId).status = 'completed';
   await superviseTasksOnce(hub.client, { repoRoots: [mgr.repoRoot] });
   const task = mgr.list().find((t) => t.id === id);
-  // La reparación se despacha en el mismo ciclo: vuelve a trabajando sin outcome viejo.
-  assert.equal(task.state, STATES.TRABAJANDO);
+  // The repair is carried out in the same cycle: it reworks without an old outcome.
+  assert.equal(task.state, STATES.WORKING);
   assert.equal(task.sessionOutcome, undefined);
   assert.equal(task.repairCount, 1);
 });
 
-test('BUG-09: lo que el shim escribe en .silka/ del worktree no cuenta como entrega', async () => {
-  // Hallado con agent-rack real: el shim del agente deja .silka/tasks.json en su cwd y, en un repo
-  // que no ignora .silka/, la tarea vacía salía "pass" con un archivo cambiado.
+test('BUG-09: what the shim writes in .silka / worktree does not count as delivery', async () => {
+  // Found with real agent-rack: the agent's shim leaves .silka/tasks.json in its cwd and, in a repo
+  // which does not ignore .silka /, the empty task was "pass" with a changed file.
   const hub = fakeHub({ writes: false });
   hub.client.createSession = async (agent, prompt, workspace) => {
     fs.mkdirSync(path.join(workspace, '.silka'), { recursive: true });
@@ -153,7 +153,7 @@ test('BUG-09: lo que el shim escribe en .silka/ del worktree no cuenta como entr
   assert.equal(task.card.gates, 'fail');
 });
 
-test('BUG-09: allowEmptyDiff permite una tarea sin cambios', async () => {
+test('BUG-09: allowEmptyDiff allows a no-change task', async () => {
   const hub = fakeHub({ writes: false });
   const { mgr, id } = await launchWith(hub, { allowEmptyDiff: true });
   hub.sessions.get(hub.sessionId).status = 'completed';
@@ -161,10 +161,10 @@ test('BUG-09: allowEmptyDiff permite una tarea sin cambios', async () => {
   const task = mgr.list().find((t) => t.id === id);
   assert.equal(task.card.gates, 'pass');
   assert.equal(task.card.evidence.find((e) => e.kind === 'diff').ok, true);
-  assert.equal(task.state, STATES.LISTA);
+  assert.equal(task.state, STATES.READY_FOR_REVIEW);
 });
 
-test('BUG-09: sesión completed con cambios → pass con evidencia de sesión, diff y verify', async () => {
+test('BUG-09: session completed with changes → pass with session evidence, diff and verify', async () => {
   const hub = fakeHub();
   const { mgr, id } = await launchWith(hub);
   hub.sessions.get(hub.sessionId).status = 'completed';
@@ -172,10 +172,10 @@ test('BUG-09: sesión completed con cambios → pass con evidencia de sesión, d
   const task = mgr.list().find((t) => t.id === id);
   assert.equal(task.card.gates, 'pass');
   assert.deepEqual(task.card.evidence.map((e) => e.kind).filter((k) => k !== 'setup'), ['session', 'diff', 'verify']);
-  assert.equal(task.state, STATES.LISTA);
+  assert.equal(task.state, STATES.READY_FOR_REVIEW);
 });
 
-test('BUG-09: card.mjs — allOk exige que todos los ítems de evidencia estén ok', () => {
+test('BUG-09: card.mjs - allOk requires all evidence items to be ok', () => {
   const task = { id: 't', title: 't', scope: ['a'], version: 1 };
   const diff = { files: ['a/x.txt'], added: 1, removed: 0 };
   const pass = buildDeliveryCard(task, { diff, evidence: [{ kind: 'verify', ok: true }] });

@@ -1,41 +1,41 @@
 ## ADDED Requirements
 
-### Requirement: FR-ST-01 Detección de agentes
-The system SHALL detectar con `silka setup` qué CLIs de agentes (codex, opencode, cursor) están instalados,
-reutilizando la detección de doctor, y MUST informar los que faltan sin intentar instalarlos.
+### Requirement: FR-ST-01 Detection of agents
+The system SHALL to detect with `silka setup` that CLIs agents (codex, opencode, cursor) are installed,
+reusing the doctor's detection, and MAST report the missing ones without trying to install them.
 
 #### Scenario: Agente ausente (ST-01)
-- **WHEN** cursor no está en el PATH
-- **THEN** setup lo lista como no instalado y no intenta instalarlo
+- **WHEN** cursor is not in the PATH
+- **THEN** setup lists it as not installed and does not try to install it
 
 ### Requirement: FR-ST-02 Vista previa por defecto
-The system SHALL ejecutar `silka setup` en modo `--dry-run` por defecto, mostrando un diff de cada archivo que
-cambiaría, y MUST NOT escribir ni modificar nada en ese modo.
+The system SHALL run `silka setup` in `--dry-run` mode by default, showing a diff of each file that
+I would change, and MUST NOT write or modify anything in that way.
 
-#### Scenario: Sin escritura (ST-02)
-- **WHEN** se corre `silka setup` sin banderas
-- **THEN** se imprime el diff y ningún archivo cambia
+#### Scenario: No writing (ST-02)
+- **WHEN** `silka setup` runs without flags
+- **THEN** is printed diff and no file changes
 
-### Requirement: FR-ST-03 Aplicación explícita y acotada
-The system SHALL escribir solo con `--apply`, y solo bajo la carpeta de config de Silka. MUST NOT tocar la config
-global de agent-rack ni la de los agentes o del harness.
+### Requirement: FR-ST-03 explicit and curved application
+The system SHALL write only with `--apply`, and only under the Silka config folder. MOST NOT touch the config
+agent-rack's global, and not the agents' or the harness.
 
 #### Scenario: Aplicar (ST-03)
 - **WHEN** se corre `silka setup --apply`
-- **THEN** se escribe la config efectiva y el bridge bajo `~/.config/silka/` y no cambia ningún otro archivo
+- **THEN** is written the effective config and bridge under `~/.config/silka/` and does not change any other file
 
 ### Requirement: FR-ST-04 Idempotencia
-The system SHALL no producir cambios al repetir `--apply` sobre un estado ya preparado, e informar que no hay nada
+The system SHALL NOT produce changes by repeating `--apply` on a already prepared state, and reporting that there is nothing
 por hacer.
 
-#### Scenario: Segunda ejecución (ST-04)
-- **WHEN** se corre `silka setup --apply` dos veces seguidas
-- **THEN** la segunda informa "sin cambios" y los archivos conservan su contenido y fecha
+#### Scenario: Second execution (ST-04)
+- **WHEN** `silka setup --apply` runs twice in a row
+- **THEN** the second report "no change" and the files retain their content and date
 
-### Requirement: FR-ST-05 Salida para el manager
-The system SHALL aceptar `--json` y devolver agentes detectados, cambios propuestos y si se aplicó, sin texto
+### Requirement: FR-ST-05 Departure for the manager
+The system SHALL accept `--json` and returns detected agents, proposed changes and if applied, without text
 adicional.
 
 #### Scenario: JSON (ST-05)
 - **WHEN** se corre `silka setup --json`
-- **THEN** la salida es JSON válido con las tres secciones
+- **THEN** the output is JSON valid with the three sections

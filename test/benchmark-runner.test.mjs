@@ -20,7 +20,7 @@ function tmp(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-/** Repo git temporal con un commit: el "repo principal" de la prueba. */
+/** Temporary repo git with a commit: the "main repo" of the test. */
 function tempRepo() {
   const dir = tmp('silka-bench-test-repo-');
   const git = (...args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
@@ -33,11 +33,11 @@ function tempRepo() {
   return { dir, commit: git('rev-parse', 'HEAD').stdout.trim() };
 }
 
-test('procesos: taskkill cierra el árbol completo del PID de Node', () => {
+test('processes: taskkill closes the full tree of the Node PID', () => {
   assert.deepEqual(killTreeArgs(4321), ['/PID', '4321', '/T', '/F']);
 });
 
-test('OpenCode: el camino solo corre con --standalone y config aislada', () => {
+test('OpenCode: the road only runs with --standalone and config isolated', () => {
   const inv = opencodeInvocation({ model: 'opencode/hy4-flash-free', silka: false, title: 'bench-T1-solo', prompt: 'Hola "mundo"', configDir: '/cfg' });
   assert.match(inv.cmd, /--standalone/);
   assert.match(inv.cmd, /-m opencode\/hy4-flash-free/);
@@ -46,14 +46,14 @@ test('OpenCode: el camino solo corre con --standalone y config aislada', () => {
   assert.equal(inv.mode, 'standalone-config-aislada');
 });
 
-test('OpenCode: el camino con Silka usa el servicio global (sin --standalone, sin config aislada)', () => {
+test('OpenCode: the Silka road uses global service (without --standalone, without isolated config)', () => {
   const inv = opencodeInvocation({ model: 'opencode/hy4-flash-free', silka: true, title: 'bench-T1-silka', prompt: 'x' });
   assert.doesNotMatch(inv.cmd, /--standalone/);
   assert.equal(inv.env.XDG_CONFIG_HOME, process.env.XDG_CONFIG_HOME);
   assert.equal(inv.mode, 'servicio-global');
 });
 
-test('OpenCode: la config aislada no tiene MCP y vive fuera de la config del usuario', () => {
+test('OpenCode: the isolated config does not have MCP and lives outside the user config', () => {
   const root = isolatedOpencodeConfig();
   try {
     const file = path.join(root, 'opencode', 'opencode.json');
@@ -66,7 +66,7 @@ test('OpenCode: la config aislada no tiene MCP y vive fuera de la config del usu
   }
 });
 
-test('guarda: un repo sin cambios no está tocado; con un archivo nuevo sí, y restoreRepo lo deja limpio con parche', () => {
+test('save: a unchanged repo is not touched; with a new file yes, and restoreRepo leaves it clean with patch', () => {
   const { dir } = tempRepo();
   try {
     assert.equal(repoTouched(dir), false);
@@ -82,13 +82,13 @@ test('guarda: un repo sin cambios no está tocado; con un archivo nuevo sí, y r
   }
 });
 
-test('guarda: si el agente escribe en el repo principal, la tarea queda inválida y sin calidad', async () => {
+test('guard: if the agent writes on the main repo, the task is invalid and without quality', async () => {
   const { dir: repo, commit } = tempRepo();
   const work = tmp('silka-bench-test-work-');
   const task = { id: 'TX', title: 't', alcance: 'a', entregable: 'e', permitidos: ['a.txt'], verify: 'exit 0' };
   try {
     const runners = {
-      // Simula un agente que escribe en el repo principal en vez de en su worktree.
+      // It simulates an agent who writes on the main repo instead of on his worktree.
       solo: async () => { fs.writeFileSync(path.join(repo, 'fuera.txt'), 'x\n'); return { stdout: '', verify: true, changedFiles: [] }; },
       silka: async () => ({ stdout: '', verify: true, changedFiles: [] }),
     };
@@ -105,14 +105,14 @@ test('guarda: si el agente escribe en el repo principal, la tarea queda inválid
     assert.equal(r.silka[0].quality.verify, true);
     const patch = inv.invalid.match(/guardado en (.+)\)$/)?.[1];
     if (patch && fs.existsSync(patch)) fs.rmSync(patch, { force: true });
-    assert.match(r.markdown, /Tareas inválidas/);
+    assert.match(r.markdown, /Invalid tasks/);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(work, { recursive: true, force: true });
   }
 });
 
-test('límites: tareas inválidas y topes de tiempo se declaran en el informe', () => {
+test('limits: invalid tasks and time limits are stated in the report', () => {
   const lines = runLimits([
     { taskId: 'T1', path: 'solo', invalid: 'x' },
     { taskId: 'T2', path: 'silka', timedOut: true },
@@ -120,11 +120,11 @@ test('límites: tareas inválidas y topes de tiempo se declaran en el informe', 
   ]);
   assert.equal(lines.length, 2);
   assert.match(lines[0], /T1 \(solo\)/);
-  assert.match(lines[1], new RegExp(`${OPENCODE_TIMEOUT_MS / 60000} minutos`));
+  assert.match(lines[1], new RegExp(`${OPENCODE_TIMEOUT_MS / 60000}-minute timeout`));
   assert.deepEqual(runLimits([{ taskId: 'T1', path: 'solo' }]), []);
 });
 
-test('informe: nunca sobrescribe un informe del mismo día', () => {
+test('report: never overwrite a report of the same day', () => {
   const dir = tmp('silka-bench-test-reports-');
   try {
     const a = writeReport(dir, '2026-11-22', 'primero');

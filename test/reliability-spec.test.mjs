@@ -1,5 +1,5 @@
-// Escenarios de openspec/specs/reliability/spec.md que faltaban en reliability.test.mjs:
-// FR-RL-03 (symlink fuera del worktree) y FR-RL-04 (reinicio del hub y máximo de reparaciones).
+// openspec/specs/reliability/spec.md scenarios missing in reliability.test.mjs:
+// FR-RL-03 (synlink outside the worktree) and FR-RL- 04 (hub restart and maximum repairs).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -36,7 +36,7 @@ function taskWithVerifyFail(overrides = {}) {
   };
 }
 
-/** Cliente de hub simulado: guarda cada send para comprobar duplicados. */
+/** simulated hub client: save each send to check for duplicates. */
 function fakeHub(sessionId) {
   const sent = [];
   const sessions = new Map([[sessionId, { sessionId, status: 'running' }]]);
@@ -59,7 +59,7 @@ function fakeHub(sessionId) {
   return { client, sent };
 }
 
-test('FR-RL-03: criterio file y grep rechazan de forma segura un path que sale del worktree por symlink', async (t) => {
+test('FR-RL-03: file and grep criteria safely reject a path that leaves the worktree by symlink', async (t) => {
   const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-rspec-wt-'));
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-rspec-out-'));
   fs.writeFileSync(path.join(outside, 'secret.txt'), 'TOP_SECRET_OUTSIDE\n');
@@ -79,7 +79,7 @@ test('FR-RL-03: criterio file y grep rechazan de forma segura un path que sale d
       return;
     }
   }
-  // Ningún tipo de criterio acepta leer fuera del worktree, aunque el path declarado parezca interno.
+  // No type of criterion agrees to read outside the worktree, even if the declared path appears internal.
   for (const criterion of [
     { file: { path: relPath, exists: true } },
     { grep: { pattern: 'TOP_SECRET_OUTSIDE', path: relPath } },
@@ -93,7 +93,7 @@ test('FR-RL-03: criterio file y grep rechazan de forma segura un path que sale d
   }
 });
 
-test('FR-RL-04: reinicio del hub a mitad de reparación no duplica el send', async () => {
+test('FR-RL-04: Hub restart at half repair does not double the send', async () => {
   const repo = initTempRepo();
   const { client, sent } = fakeHub('sess-rspec-restart');
   const mgr = createTaskManager(repo, { preferManual: false });
@@ -102,63 +102,63 @@ test('FR-RL-04: reinicio del hub a mitad de reparación no duplica el send', asy
     { callHub: createHubCallAdapter(client), manual: false },
   );
   const launched = mgr.list().find((t) => t.id === 'tk-rspec-restart');
-  assert.equal(launched.state, STATES.TRABAJANDO);
+  assert.equal(launched.state, STATES.WORKING);
   assert.equal(launched.sessionId, 'sess-rspec-restart');
 
   await mgr.runAgentTurn('tk-rspec-restart', async (cwd) => { fs.writeFileSync(path.join(cwd, 'cambio.txt'), 'x'); });
   let row = mgr.list().find((t) => t.id === 'tk-rspec-restart');
-  assert.equal(row.state, STATES.REPARANDO);
+  assert.equal(row.state, STATES.REPAIRING);
   assert.ok(row.pendingRepair?.message);
   assert.equal(row.repairCount || 0, 0);
 
-  // El hub se reinicia: la reparación sigue en disco, pero el manager y el adapter son nuevos.
+  // The hub is restarted: the repair is still on disk, but the manager and the adapter are new.
   const afterRestart = createTaskManager(repo);
   const first = await afterRestart.dispatchPendingRepairs({ callHub: createHubCallAdapter(client) });
   assert.equal(first, 1);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].sessionId, 'sess-rspec-restart');
-  assert.match(sent[0].message, /La verificación de Silka falló/);
-  assert.match(sent[0].message, /Código de salida: 1/);
+  assert.match(sent[0].message, /Silka verification failed/);
+  assert.match(sent[0].message, /Exit code: 1/);
   row = afterRestart.list().find((t) => t.id === 'tk-rspec-restart');
-  assert.equal(row.state, STATES.TRABAJANDO);
+  assert.equal(row.state, STATES.WORKING);
   assert.equal(row.repairCount, 1);
   assert.equal(row.pendingRepair, undefined);
 
-  // Otro reinicio antes de que el agente entregue: no se reenvía la misma reparación.
+  // Another restart before the agent delivers: the same repair is not sent back.
   const afterSecondRestart = createTaskManager(repo);
   const second = await afterSecondRestart.dispatchPendingRepairs({ callHub: createHubCallAdapter(client) });
   assert.equal(second, 0);
   assert.equal(sent.length, 1);
 });
 
-test('FR-RL-04: agotar el máximo de reparaciones deja la tarea en verificación fallida en bandeja', async () => {
+test('FR-RL-04: to exhaust the maximum repairs leaves the task in failed check on tray', async () => {
   const repo = initTempRepo();
   const { client, sent } = fakeHub('sess-rspec-max');
   const callHub = createHubCallAdapter(client);
   const mgr = createTaskManager(repo, { preferManual: false });
-  // Sin maxRepairs explícito: el default es 2 (FR-RL-04).
+  // Without maxRepairs explicit: the default is 2 (FR-RL-04).
   await mgr.launch([taskWithVerifyFail({ id: 'tk-rspec-max' })], { callHub, manual: false });
 
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     await mgr.runAgentTurn('tk-rspec-max', async () => {});
     let row = mgr.list().find((t) => t.id === 'tk-rspec-max');
-    assert.equal(row.state, STATES.REPARANDO);
+    assert.equal(row.state, STATES.REPAIRING);
     assert.equal(row.pendingRepair?.id, `tk-rspec-max-repair-${attempt}`);
     assert.equal(await mgr.dispatchPendingRepairs({ callHub }), 1);
     row = mgr.list().find((t) => t.id === 'tk-rspec-max');
-    assert.equal(row.state, STATES.TRABAJANDO);
+    assert.equal(row.state, STATES.WORKING);
     assert.equal(row.repairCount, attempt);
   }
   assert.equal(sent.length, 2);
 
-  // Tercer fallo: ya no cabe otra reparación.
+  // Third judgement: no further repair is possible.
   await mgr.runAgentTurn('tk-rspec-max', async () => {});
   const failed = mgr.list().find((t) => t.id === 'tk-rspec-max');
-  assert.equal(failed.state, STATES.VERIFICACION_FALLIDA);
+  assert.equal(failed.state, STATES.VERIFICATION_FAILED);
   assert.equal(failed.repairCount, 2);
   assert.equal(failed.pendingRepair, undefined);
   assert.equal(mgr.card('tk-rspec-max').gates, 'fail');
   assert.equal(await mgr.dispatchPendingRepairs({ callHub }), 0);
   assert.equal(sent.length, 2);
-  assert.ok(listInbox(repo).some((i) => i.id === 'tk-rspec-max' && i.state === STATES.VERIFICACION_FALLIDA));
+  assert.ok(listInbox(repo).some((i) => i.id === 'tk-rspec-max' && i.state === STATES.VERIFICATION_FAILED));
 });

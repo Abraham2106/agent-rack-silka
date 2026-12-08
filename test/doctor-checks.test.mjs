@@ -10,7 +10,7 @@ import {
 
 const tmp = (label) => fs.mkdtempSync(path.join(os.tmpdir(), `silka-dr-${label}-`));
 
-/** Contexto falso: nada de procesos, puertos ni config reales. Se sobrescribe lo que cada prueba mira. */
+/** False context: no real processes, ports or config. It overwrites what each test looks at. */
 function fakeCtx(over = {}) {
   const configDir = tmp('cfg');
   return {
@@ -35,7 +35,7 @@ function fakeCtx(over = {}) {
 
 const node = (pid, commandLine) => ({ pid, name: 'node.exe', commandLine });
 
-test('DR-01a la carpeta de worktrees no cubierta por la config efectiva es falla', async () => {
+test('DR-01a the worktrees folder not covered by the effective config is flaw', async () => {
   const ctx = fakeCtx();
   fs.writeFileSync(path.join(ctx.configDir, 'agent-rack.effective-8987.json'), JSON.stringify({ allowedWorkspaces: ['/otra/carpeta'] }));
   const p = await checkWorktreesAllowed(ctx);
@@ -44,7 +44,7 @@ test('DR-01a la carpeta de worktrees no cubierta por la config efectiva es falla
   assert.ok(p.fix);
 });
 
-test('DR-01b cubierta por la config efectiva es ok; sin config efectiva es aviso', async () => {
+test('DR-01b covered by the effective config is ok; without effective config it is notice', async () => {
   const wt = path.join(tmp('data'), 'wt');
   const ctx = fakeCtx({ worktreesRoot: () => wt });
   assert.equal((await checkWorktreesAllowed(ctx)).status, 'aviso', 'el hub aún no ha escrito la config');
@@ -52,7 +52,7 @@ test('DR-01b cubierta por la config efectiva es ok; sin config efectiva es aviso
   assert.equal((await checkWorktreesAllowed(ctx)).status, 'ok');
 });
 
-test('DR-01c coversPath: igual o dentro de una permitida, nunca un prefijo parcial', () => {
+test('DR-01c coversPath: equal to or within a allowed, never a partial prefix', () => {
   assert.equal(coversPath(['/a/b'], '/a/b'), true);
   assert.equal(coversPath(['/a/b'], '/a/b/c'), true);
   assert.equal(coversPath(['/a/b'], '/a/bc'), false);
@@ -71,30 +71,30 @@ test('DR-02a varios hubs vivos: falla con los pids', async () => {
   assert.match(p.cause, /202/);
 });
 
-test('DR-02b un hub vivo que no responde es falla; ninguno es aviso', async () => {
+test('DR-02b a living hub that does not respond is failure; none is notice', async () => {
   const one = [node(101, '"node.exe" "C:\\x\\cli.mjs" hub')];
   assert.equal((await checkHubs(fakeCtx({ listProcesses: () => one, probePort: async () => false }))).status, 'falla');
   assert.equal((await checkHubs(fakeCtx({ listProcesses: () => one, probePort: async () => true }))).status, 'ok');
   assert.equal((await checkHubs(fakeCtx())).status, 'aviso');
 });
 
-test('DR-03 un bridge que arrancó antes del último cambio es aviso; uno nuevo es ok', async () => {
+test('DR-03 a bridge that started before the last change is notice; a new one is ok', async () => {
   const procs = [node(303, '"node.exe" "C:\\x\\cli.mjs" bridge')];
   const old = await checkRunningCodeAge(fakeCtx({ listProcesses: () => procs, lastChangeMs: () => 2_000_000, startOf: () => 1_000_000 }));
   const bridge = old.find((p) => p.id === 'bridge');
   assert.equal(bridge.status, 'aviso');
   assert.match(bridge.cause, /303/);
-  assert.match(bridge.fix, /reconecta el MCP|sesión nueva/);
+  assert.match(bridge.fix, /Reconnect the MCP bridge|open a new session/);
   const fresh = await checkRunningCodeAge(fakeCtx({ listProcesses: () => procs, lastChangeMs: () => 2_000_000, startOf: () => 3_000_000 }));
   assert.equal(fresh.find((p) => p.id === 'bridge').status, 'ok');
 });
 
-test('DR-02c un proceso que solo se llama cli.mjs sin el rol no cuenta como hub', async () => {
+test('DR-02c a process that is only called cli.mjs without the role does not count as a hub', async () => {
   const procs = [node(1, '"node.exe" "C:\\x\\cli.mjs" ls'), { pid: 2, name: 'cmd.exe', commandLine: 'cmd /c start "silka hub" cli.mjs hub' }];
   assert.equal((await checkHubs(fakeCtx({ listProcesses: () => procs }))).status, 'aviso');
 });
 
-test('AG-01 CLI de agente ausente en el PATH de prueba es falla; con PATH de prueba y sesión es ok', async () => {
+test('AG-01 CLI agent absent in the test PATH is failure; with test PATh and session is ok', async () => {
   const bin = tmp('bin');
   fs.writeFileSync(path.join(bin, 'codex'), '');
   const home = tmp('home');
@@ -103,31 +103,31 @@ test('AG-01 CLI de agente ausente en el PATH de prueba es falla; con PATH de pru
     opencode: { command: 'node', args: ['shim.mjs', 'opencode'] },
   } };
   const ctx = fakeCtx({ env: { PATH: bin }, home, loadConfig: () => ({ port: 8987, config }) });
-  const sinSesion = await checkAgentClis(ctx);
-  const codexP = sinSesion.find((p) => p.id === 'cli-codex');
+  const withoutSession = await checkAgentClis(ctx);
+  const codexP = withoutSession.find((p) => p.id === 'cli-codex');
   assert.equal(codexP.status, 'falla', 'instalada pero sin credenciales');
-  assert.equal(sinSesion.find((p) => p.id === 'cli-opencode').status, 'falla', 'no instalada');
+  assert.equal(withoutSession.find((p) => p.id === 'cli-opencode').status, 'falla', 'not installed');
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
   fs.writeFileSync(path.join(home, '.codex', 'auth.json'), '{}');
-  const conSesion = await checkAgentClis(ctx);
-  assert.equal(conSesion.find((p) => p.id === 'cli-codex').status, 'ok');
+  const withSession = await checkAgentClis(ctx);
+  assert.equal(withSession.find((p) => p.id === 'cli-codex').status, 'ok');
 });
 
-test('AG-02 findInPath encuentra el ejecutable solo en los directorios dados', () => {
+test('AG-02 findInPath finds the executable only in the given directories', () => {
   const bin = tmp('path');
   fs.writeFileSync(path.join(bin, 'mi-cli'), '');
   assert.ok(findInPath('mi-cli', { PATH: bin }));
   assert.equal(findInPath('mi-cli', { PATH: tmp('vacio') }), null);
 });
 
-test('WT-01 worktrees huérfanos y enlaces de node_modules rotos', () => {
+test('WT-01 worktrees Orphans and Node Links _ Broken Modules', () => {
   const repo = tmp('repo');
   const base = tmp('base');
   const used = path.join(base, 'tk-usado');
   const orphan = path.join(base, 'tk-huerfano');
   fs.mkdirSync(used);
   fs.mkdirSync(orphan);
-  // Enlace roto: junction a un destino que ya no existe.
+  // Broken link: junction to a destination that no longer exists.
   const gone = tmp('gone');
   fs.symlinkSync(gone, path.join(orphan, 'node_modules'), 'junction');
   fs.rmSync(gone, { recursive: true, force: true });
@@ -145,16 +145,16 @@ test('WT-01 worktrees huérfanos y enlaces de node_modules rotos', () => {
   assert.doesNotMatch(linkP.fix, /rmdir \/s/, 'nunca sugiere borrar el destino con rmdir /s');
 });
 
-test('REG-01 registro con entradas que ya no existen es aviso; limpio es ok', () => {
+test('REG-01 registration with entries that no longer exist is notice; clean is ok', () => {
   const real = tmp('repo');
   fs.mkdirSync(path.join(real, '.silka', 'tasks-v1'), { recursive: true });
   assert.equal(checkRepoRegistry(fakeCtx({ repos: () => [real] })).status, 'ok');
   const p = checkRepoRegistry(fakeCtx({ repos: () => [real, path.join(tmp('x'), 'borrado')] }));
   assert.equal(p.status, 'aviso');
-  assert.match(p.cause, /1 de 2/);
+  assert.match(p.cause, /1 of 2/);
 });
 
-test('SZ-01 notas y logs pequeños son ok', () => {
+test('SZ-01 notes and small logs are ok', () => {
   const ctx = fakeCtx();
   fs.writeFileSync(path.join(ctx.configDir, 'notes.jsonl'), '{}\n');
   for (const p of checkSizes(ctx)) assert.equal(p.status, 'ok');

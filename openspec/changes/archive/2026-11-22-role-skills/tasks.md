@@ -2,17 +2,17 @@
 
 ## 1. Lectura
 
-- [x] 1.1 Módulo `src/silka/skills.mjs` que lee y valida skills con cabecera de rol y alcance, y verificar con `node --test test/skills.test.mjs` (RS-01, RS-05)
-- [x] 1.2 `silka skills ls` y `--json`, y verificar con una prueba de salida (RS-04)
+- [x] 1.1 `src/silka/skills.mjs` module that reads and validates skills with role and reach header, and verify with `node --test test/skills.test.mjs` (RS-01, RS-05)
+- [x] 1.2 `silka skills ls` and `--json`, and check with an output test (RS-04)
 
-## 2. Inyección
+## 2. Injection
 
-- [x] 2.1 Selección por rol y alcance con tope de 3 KB, reutilizando la selección de `src/silka/memory.mjs`, y verificar con pruebas (RS-02, RS-03)
-- [x] 2.2 Anteponer skills junto a `memoryPrefix` en `startPendingSessions`, y verificar con una prueba con hub falso que el payload las contiene
+- [x] 2.1 Role and range selection with 3 KB cap, reusing `src/silka/memory.mjs` selection, and test-checking (RS-02, RS-03)
+- [x] 2.2 Antepose skills with `memoryPrefix` in `startPendingSessions`, and check with a false hub test that the payload contains them
 
 ## 3. Contenido inicial
 
-- [x] 3.1 Escribir una skill corta por rol en `.silka/skills/` (por ejemplo, soltar el junction de `node_modules` antes de borrar un worktree), y verificar con `silka skills ls`
-- [x] 3.2 Ejecutar `npm test` y `npm run spec:validate`, y verificar que pasan
+- [x] 3.1 Write a short slill for role in `.silka/skills/` (e.g. release the `node_modules` junction before deleting a worktree), and check with `silka skills ls`
+- [x] 3.2 Run `npm test` and `npm run spec:validate`, and check that they pass
 
-Verificación real: toca el encargo; correr `npm run e2e:worktree` antes de decir "comprobado".
+Real verification: touch the order; run `npm run e2e:worktree` before saying "checked."

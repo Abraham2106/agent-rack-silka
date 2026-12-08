@@ -25,18 +25,18 @@ export function storeExecutionResult(value) {
   };
 }
 
-/** SEC-05: solo refs opacas emitidas aquí (`out:<id>`). */
+/** SEC-05: only opaque refs issued here (`out:<id>`). */
 export function getStoredRef(ref) {
   const raw = String(ref ?? '');
   if (!raw.startsWith('out:')) {
-    throw silkaError('E_NOT_FOUND', `Referencia no válida: solo se admiten ids out:<id> emitidos por Silka.`);
+    throw silkaError('E_NOT_FOUND', `Invalid reference: only out:<id> references issued by Silka are allowed.`);
   }
   const id = raw.slice(4);
   if (!id || id.includes('/') || id.includes('\\') || id.includes('..')) {
     throw silkaError('E_NOT_FOUND', 'Referencia out: mal formada.');
   }
   const text = store.get(id);
-  if (text == null) throw silkaError('E_NOT_FOUND', `No hay salida para ${raw}.`);
+  if (text == null) throw silkaError('E_NOT_FOUND', `No output found for ${raw}.`);
   return JSON.parse(text);
 }
 

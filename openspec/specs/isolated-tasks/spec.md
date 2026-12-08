@@ -1,198 +1,198 @@
 # isolated-tasks Specification
 
 ## Purpose
-Tareas aisladas en git worktree: cada delegación trabaja en su rama y directorio, Silka verifica al terminar el turno y entrega una ficha decidable sin abrir el transcript.
+Isolated tasks in git worktree: each delegation works in its branch and directory, Silka verifies at the end of the shift and delivers a decidable tab without opening the transcript.
 
 ## Requirements
 
-### Requirement: FR-TK-01 Worktree por tarea
-The system SHALL crear la rama `silka/<id>` desde el commit base y el worktree **fuera del repo**, en `<datos de Silka>/wt/<repo>-<hash>/<id>`, al lanzar; la sesión del agente usa ese directorio de trabajo. Antes de arrancar al agente, el system SHALL correr el setup del worktree (por defecto enlaza `node_modules` si el lockfile coincide con el del repo principal; si no, instala) y guardar su evidencia; si falla, la tarea no arranca y queda en `verificacion_fallida`.
+### Requirement: FR-TK-01 Worktree per task
+The system SHALL crear la rama `silka/<id>` from the base commission and the worktree **fuera del repo**, en `<datos de Silka>/wt/<repo>-<hash>/<id>`, when you launch; the agent session uses that work directory. Before you start the agent, The system SHALL run the setup of the worktree (por defecto enlaza `node_modules` if the lockfile matches that of the main repo; if not, install) and keep its evidence; if it fails, the task does not start and remains in `verificacion_fallida`.
 
-#### Scenario: Worktree fuera del repo (WG-01)
-- **WHEN** se crea el worktree de una tarea
-- **THEN** su ruta no cuelga del repo principal
+#### Scenario: Worktree outside the repository (WG-01)
+- **WHEN** is created the worktree of a task
+- **THEN** your route does not hang from the main repo
 
-#### Scenario: Setup antes del agente (WG-05, WG-06)
-- **WHEN** se arranca la sesión del agente
-- **THEN** el setup ya corrió y está en la evidencia; si falló, el agente no arranca
+#### Scenario: Setup before the agent (WG-05, WG-06)
+- **WHEN** starts the agent session
+- **THEN** the setup already ran and is in evidence; if it failed, the agent does not start
 
-#### Scenario: Tres tareas paralelas (T-TK-01)
-- **WHEN** se lanzan tres tareas en el mismo repositorio
-- **THEN** cada ficha lista solo los archivos de su tarea sin mezclar cambios
+#### Scenario: Three tasks running in parallel (T-TK-01)
+- **WHEN** three tasks are launched in the same repository
+- **THEN** each tab lists only your task files without mixing changes
 
-### Requirement: FR-TK-02 Validación del modelo de tarea
-The system SHALL rechazar con `E_TASK_INVALID` antes de crear recursos si falta un campo obligatorio del modelo (`title`, `scope`, `deliver`, `verify`).
+### Requirement: FR-TK-02 Validation of the task model
+The system SHALL rechazar con `E_TASK_INVALID` before creating resources if a mandatory model field is missing (`title`, `scope`, `deliver`, `verify`).
 
-#### Scenario: Lanzamiento válido (T-TK-01)
-- **WHEN** la tarea cumple el modelo de §2
-- **THEN** se crean worktree y sesión sin error
+#### Scenario: Valid launch (T-TK-01)
+- **WHEN** task meets § 2 model
+- **THEN** are created worktree and session without error
 
-### Requirement: FR-TK-03 Dependencias entre tareas
-The system SHALL no iniciar una tarea con `dependsOn` hasta que todas sus dependencias estén mezcladas; si una dependencia se descarta, la tarea queda bloqueada y se avisa.
+### Requirement: FR-TK-03 Task dependencies
+The system SHALL NOT start a task with `dependsOn` until all its dependencies are mixed; if a unit is discarded, the task is blocked and warned.
 
-#### Scenario: Espera de mezcla (T-TK-02)
-- **WHEN** una tarea depende de otra no mezclada
-- **THEN** permanece en espera hasta que la dependencia se mezcle
+#### Scenario: Waiting for a merge (T-TK-02)
+- **WHEN** one task depends on another unmixed
+- **THEN** remains on hold until the unit is mixed
 
 ### Requirement: FR-TK-04 Verify en el worktree
-The system SHALL ejecutar `verify` dentro del worktree al terminar el turno del agente, con tiempo límite y salida guardada por referencia `log:<id>#verify`. El setup solo se repite si cambió la huella de los lockfiles. Un setup fallido reprueba la ficha.
+The system SHALL run `verify` within the worktree at the end of the agent's shift, with time limit and output saved by reference `log:<id>#verify`. The setup is only repeated if the log print changed. A failed setup retests the tab.
 
-#### Scenario: Setup sin repetir (WG-07)
-- **WHEN** el lockfile no cambió desde el setup inicial
-- **THEN** verify no repite el setup y la evidencia del setup se conserva junto a la del verify
+#### Scenario: Avoid repeating setup (WG-07)
+- **WHEN** the lockfile did not change since the initial setup
+- **THEN** verify does not repeat the setup and the evidence of the setup is kept next to that of the verify
 
 #### Scenario: Verify en paralelo (T-TK-01)
-- **WHEN** terminan turnos de varias tareas
-- **THEN** cada verify corre en su worktree y el resultado entra en la ficha
+- **WHEN** turns from multiple tasks finish
+- **THEN** each check runs on your worktree and the result enters the tab
 
-### Requirement: FR-TK-05 Contenido de la ficha
-The system SHALL incluir en la ficha qué cambió (agente), archivos tocados (`git diff` contra base), resultado de `verify`, resumen del diff, preguntas abiertas y riesgo.
+### Requirement: FR-TK-05 tab content
+The system SHALL include in the tab what changed (agent), touched files (`git diff` against base), `verify` result, diff summary, open questions and risk.
 
 #### Scenario: Ficha aislada (T-TK-01)
-- **WHEN** se genera la ficha de una tarea
-- **THEN** solo refleja archivos y diff de esa tarea
+- **WHEN** is generated the tab of a task
+- **THEN** only reflects files and diff of that task
 
-### Requirement: FR-TK-06 Cálculo de riesgo
-The system SHALL marcar riesgo alto si falla verify, hay cambios fuera de `scope`, se tocan archivos sensibles o el diff supera 400 líneas; medio si supera 120 líneas; bajo en otro caso.
+### Requirement: FR-TK-06 Risk calculation
+The system SHALL mark high risk if you fail to verify, there are changes outside `scope`, touch sensitive files or diff exceeds 400 lines; mean if it exceeds 120 lines; low in another case.
 
 #### Scenario: CI sensible (T-TK-03)
-- **WHEN** la tarea toca `.github/workflows`
-- **THEN** la ficha marca riesgo alto
+- **WHEN** the task plays `.github/workflows`
+- **THEN** the task card marks the risk as high
 
 ### Requirement: FR-TK-11 Nunca trabajar en un worktree perdido
-The system SHALL comprobar que el worktree de una tarea sigue siendo un worktree de git válido antes de arrancar al agente, verificar o reanudarlo para reparar; si no lo es, SHALL bloquear la tarea con el motivo y no ejecutar nada (BUG-06). Si una tarea se descarta mientras se crea su sesión, SHALL cancelar esa sesión.
+The system SHALL check that the worktree of a task remains a valid git worktree before you start the agent, check or resume it to repair; if it is not, SHALL block the task with the motive and do not run anything (BUG-06). If a task is discarded while creating your session, SHALL cancel that session.
 
 #### Scenario: Worktree perdido (WG-03)
-- **WHEN** el worktree de una tarea pierde su `.git`
-- **THEN** no se verifica, no se escribe nada en el repo principal y la tarea queda bloqueada sin reanudar al agente
+- **WHEN** the worktree of a task loses its `.git`
+- **THEN** is not verified, nothing is written on the main repo and the task is blocked without resuming the agent
 
-#### Scenario: Descarte durante el arranque (WG-04)
-- **WHEN** la tarea se descarta mientras el hub crea su sesión
-- **THEN** esa sesión se cancela y la tarea queda descartada sin sesión
+#### Scenario: Discard during startup (WG-04)
+- **WHEN** the task is discarded while the hub creates its session
+- **THEN** that session is cancelled and the task is dismissed without session
 
 ### Requirement: FR-TK-07 Vida del worktree
-The system SHALL eliminar worktree y rama solo al mezclar o descartar, y nunca mientras la sesión siga viva.
+The system SHALL remove worktree and branch only when mixing or dissolving, and never as long as the session is still alive.
 
-#### Scenario: Sesión viva (T-TK-05)
-- **WHEN** se pide descartar con sesión activa
-- **THEN** el worktree no se borra hasta cancelar la sesión
+#### Scenario: Living session (T-TK-05)
+- **WHEN** is requested to be discarded with active session
+- **THEN** the worktree is not deleted until the session is cancelled
 
 ### Requirement: FR-TK-08 Tope de simultaneidad
-The system SHALL limitar tareas simultáneas con `maxConcurrentTasks` (por defecto 5); el resto espera en orden.
+The system SHALL limit simultaneous tasks with `maxConcurrentTasks` (default 5); the rest wait in order.
 
-#### Scenario: Concurrencia (T-CC-09)
-- **WHEN** hay más tareas que el tope configurado
-- **THEN** las excedentes quedan en cola hasta liberar cupo
+#### Scenario: Concurrent verification (T-CC-09)
+- **WHEN** there are more tasks than the set-up cap
+- **THEN** the surplus remains in line until the quota is released
 
-### Requirement: FR-TK-09 Asignación de puertos
-The system SHALL asignar puertos libres como `SILKA_PORT_1..n` si la tarea los pide, sin reutilizarlos mientras la tarea viva.
+### Requirement: FR-TK-09 Port allocation
+The system SHALL assign free ports like `SILKA_PORT_1..n` if the task requests them, without reusing them while the task is alive.
 
-#### Scenario: Puertos por tarea (T-CC-09)
-- **WHEN** dos tareas piden puertos en paralelo
+#### Scenario: Ports by task (T-CC-09)
+- **WHEN** two tasks request ports concurrently
 - **THEN** reciben puertos distintos y libres
 
-### Requirement: FR-TK-10 Cambios fuera de scope
-The system SHALL no bloquear cambios fuera de `scope` pero marcarlos en la ficha y elevar el riesgo.
+### Requirement: FR-TK-10 Changes out of scope
+The system SHALL NOT block changes outside `scope` but mark them on the tab and raise the risk.
 
-#### Scenario: Fuera de scope (T-TK-03)
-- **WHEN** el diff toca rutas fuera del scope declarado
-- **THEN** la ficha lo indica y sube el riesgo
+#### Scenario: Out of scope (T-TK-03)
+- **WHEN** the diff touches paths outside the declared scope
+- **THEN** the tab indicates it and increases the risk
 
 ### Requirement: NFR-UX-01 Decidir ficha
-The system SHALL permitir decidir una ficha en menos de 1 minuto sin abrir el transcript.
+The system SHALL allow to decide a tab in less than 1 minute without opening the transcript.
 
-#### Scenario: Bandeja (T-RV-05)
-- **WHEN** el builder revisa la bandeja
-- **THEN** puede aprobar o rechazar con la información resumida de la ficha
+#### Scenario: Review inbox (T-RV-05)
+- **WHEN** the builder checks the tray
+- **THEN** can approve or reject with the summary information on the tab
 
 ### Requirement: NFR-PORT-01 Plataformas
-The system SHALL soportar Windows, macOS y Linux, incluyendo rutas con espacios y CRLF.
+The system SHALL support Windows, macOS and Linux including space and CRLF routes.
 
 #### Scenario: Verify en Windows (reliability.test.mjs)
-- **WHEN** verify ejecuta comandos con comillas en Windows
-- **THEN** los códigos de salida se interpretan correctamente
+- **WHEN** Verify Run Commit Command in Windows
+- **THEN** output codes are correctly interpreted
 
 ### Requirement: NFR-DISK-01 Uso de disco
-The system SHALL avisar si el número de worktrees vivos supera `maxConcurrentTasks` más tareas listas para revisión.
+The system SHALL warn if the number of live worktrees exceeds `maxConcurrentTasks` plus ready-to-review tasks.
 
-#### Scenario: Gestión de worktrees (T-TK-05)
-- **WHEN** hay sesiones activas
+#### Scenario: worktrees Management (T-TK-05)
+- **WHEN** sessions are active
 - **THEN** no se eliminan worktrees prematuramente
 
-### Requirement: SEC-06 Git sin hooks
-The system SHALL ejecutar git siempre con `-c core.hooksPath=<vacío>` para que hooks escritos por agentes no corran en el hub.
+### Requirement: SEC-06 Git commands without hooks
+The system SHALL always run git with `-c core.hooksPath=<vacío>` so that hooks written by agents do not run in the hub.
 
 #### Scenario: Hook del agente (T-TK-04)
-- **WHEN** un agente escribe un hook en `.git/hooks`
-- **THEN** el hub no lo ejecuta al hacer operaciones git
+- **WHEN** an agent writes a hole in `.git/hooks`
+- **THEN** the hub does not run it when doing git operations
 
-### Requirement: SEC-07 Verify solo comandos declarados
-The system SHALL ejecutar en verify solo los comandos declarados en la tarea por quien la creó, nunca comandos sugeridos por el agente en su salida.
+### Requirement: SEC-07 Verification runs only declared commands
+The system SHALL run in check only the declared commands in the task by the one who created it, never suggested commands by the agent at its departure.
 
 #### Scenario: Verify declarado (T-TK-01)
-- **WHEN** el agente sugiere otro comando en texto
-- **THEN** Silka solo corre los comandos del campo `verify` de la tarea
+- **WHEN** agent suggests another command in text
+- **THEN** Silka only runs the command of the `verify` field of the task
 
-### Requirement: SEC-08 Riesgo alto y aprobación humana
-The system SHALL marcar archivos sensibles como riesgo alto y impedir aprobación del manager sin humano (ver review-inbox).
+### Requirement: SEC-08 High risk and human approval
+The system SHALL mark sensitive files as high risk and prevents approval of the non-human manager (see review-inbox).
 
 #### Scenario: Riesgo alto en ficha (T-RV-03)
-- **WHEN** la ficha tiene riesgo alto por archivos sensibles
-- **THEN** el manager recibe `E_POLICY` al intentar aprobar
+- **WHEN** file has high risk for sensitive files
+- **THEN** the manager receives `E_POLICY` when trying to approve
 
-### Requirement: FR-TK-12 Receta del workspace
-The system SHALL leer, si existe, `silka.json` en la raíz del repo con `setup`, `run` (comandos con nombre),
-`archive`, `copy`, `ports`, `runMode` y `shell`, aceptando variantes por sistema (`win` y `posix`). Sin el archivo,
-el comportamiento SHALL ser el actual (setup inferido por lockfile).
+### Requirement: FR-TK-12 Workspace recipe
+The system SHALL leer, si existe, `silka.json` at the root of the repo with `setup`, `run` (named commands),
+`archive`, `copy`, `ports`, `runMode` y `shell`, aceptando variantes por sistema (`win` y `posix`). Without the file,
+the SHALL behavior be the current (set inferred by lockfile).
 
-#### Scenario: Receta con variante de Windows (WR-01)
+#### Scenario: Recipe with a Windows variant (WR-01)
 - **WHEN** `silka.json` define `setup` con variantes `win` y `posix`
-- **THEN** en Windows se corre la variante `win` con el shell declarado
+- **THEN** in Windows is run the `win` variant with the declared shell
 
-### Requirement: FR-TK-13 Archivos no versionados
-The system SHALL copiar al worktree solo los archivos que el repo declara en `copy` (de `silka.json`) o en
-`.worktreeinclude`, y SHALL NOT copiar ningún `.env*` sin una entrada explícita (ruta literal). Una entrada explícita
-SHALL ganar sobre el patrón `.env*` de la lista de denegación de secretos, salvo en los secretos duros.
+### Requirement: FR-TK-13 Unversioned Files
+The system SHALL copy the worktree only the files the repo declares in `copy` (`silka.json`) or in
+`.worktreeinclude`, and SHALL NOT copy any `.env*` without an explicit input (literal route).
+SHALL win over the `.env*` pattern of the secret denial list, except in hard secrets.
 
-#### Scenario: Entrada explícita copia el .env.local (WR-02)
-- **WHEN** `copy` incluye `.env.local` y el archivo existe sin versionar
+#### Scenario: Input explicitly copy the .env.local (WR-02)
+- **WHEN** `copy` includes `.env.local` and the file exists without versioning
 - **THEN** el worktree recibe `.env.local`
 
-#### Scenario: Sin entrada explícita no se copia ningún .env (WR-02)
-- **WHEN** el repo no declara ningún `.env*` en `copy` ni en `.worktreeinclude`
-- **THEN** el worktree no recibe ningún `.env*`
+#### Scenario: Without explicit input no .env is copied (WR-02)
+- **WHEN** the repo does not declare any `.env*` in `copy` or `.worktreeinclude`
+- **THEN** the worktree does not receive any `.env*`
 
 #### Scenario: Secretos duros nunca se copian (WR-02)
 - **WHEN** `copy` declara `.env.production`, `.env.eu.production`, `server.pem`, `api.key`, `id_rsa` o `../fuera.txt`
-- **THEN** ninguno se copia y cada uno queda en `skipped` con el motivo
+- **THEN** none is copied and each is left in `skipped` with the motif
 
-#### Scenario: Los secretos duros ganan siempre (WR-02)
-- **WHEN** una entrada explícita apunta a `.env.production`, `.env.*.production`, `*.pem`, `*.key`, `id_*`, `~/.ssh` u otro patrón de la lista distinto de `.env*`
-- **THEN** no se copia
+#### Scenario: Hard secret exclusions always take precedence (WR-02)
+- **WHEN** an explicit entry points to `.env.production`, `.env.*.production`, `*.pem`, `*.key`, `id_*`, `~/.ssh` or other pattern of the list other than `.env*`
+- **THEN** not copied
 
-#### Scenario: Un comodín amplio no abre secretos (WR-02)
-- **WHEN** `copy` incluye `.env*` y rige la lista de denegación por defecto
-- **THEN** el worktree no recibe `.env.local` ni `.env.production`
+#### Scenario: A large coffin does not open secrets (WR-02)
+- **WHEN** `copy` includes `.env*` and governs the default denial list
+- **THEN** worktree does not receive `.env.local` or `.env.production`
 
-### Requirement: FR-TK-14 Puertos y entorno por tarea
-The system SHALL reservar para cada tarea un rango contiguo de puertos libres (por defecto 10) bajo lock,
-comprobando que estén libres, y SHALL exponer a setup, run, verify y al agente las variables `SILKA_PORT`,
+### Requirement: FR-TK-14 Ports and environment per task
+The system SHALL reserves for each task a contiguous range of free ports (by default 10) under lock,
+checking that they are free, and SHALL expose the `SILKA_PORT` variables to setup, run, verify and to the agent,
 `SILKA_WORKSPACE_PATH`, `SILKA_ROOT_PATH`, `SILKA_WORKSPACE_NAME`, `SILKA_TASK_ID` y `SILKA_DEFAULT_BRANCH`.
 
-#### Scenario: Dos tareas sin choque de puertos (WR-03)
-- **WHEN** dos tareas corren a la vez
-- **THEN** sus rangos de puertos no se solapan y cada una ve su `SILKA_PORT`
+#### Scenario: Two tasks without port shock (WR-03)
+- **WHEN** two tasks run at once
+- **THEN** your port ranges do not overlap and each sees your `SILKA_PORT`
 
 ### Requirement: FR-TK-15 Levantar, detener y cerrar
-The system SHALL permitir `run <nombre>`, `stop` y `archive` de una tarea. `archive` MUST detener primero el árbol
-de procesos de la tarea, correr el comando `archive` de la receta y solo después quitar el worktree (soltando los
-enlaces sin seguirlos) y liberar sus puertos. Con `runMode: exclusive` SHALL haber como máximo un `run` vivo por
+The system SHALL permitir `run <nombre>`, `stop` y `archive` of a task. `archive` MUST stop the tree first
+of the task processes, run the command `archive` from the recipe and only after remove the worktree (soltando los
+links without following them) and release their ports. With `runMode: exclusive` SHALL have at most a live `run` by
 repo.
 
-#### Scenario: Cerrar con un servidor vivo en Windows (WR-04)
-- **WHEN** se archiva una tarea con su servidor de desarrollo corriendo
-- **THEN** el servidor se detiene, el worktree se borra sin `EBUSY` y el `node_modules` del repo principal queda intacto
+#### Scenario: Close with a live server on Windows (WR-04)
+- **WHEN** is archived a task with its development server running
+- **THEN** server stops, worktree is deleted without `EBUSY` and `node_modules` from main repo is intact
 
 #### Scenario: Modo exclusivo (WR-05)
-- **WHEN** `runMode` es `exclusive` y ya hay un `run` vivo en el repo
-- **THEN** un segundo `run` se rechaza con el motivo
+- **WHEN** `runMode` is `exclusive` and there is already a live `run` on the shelf
+- **THEN** a second `run` is rejected with the motive

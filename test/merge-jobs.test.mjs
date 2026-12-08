@@ -1,5 +1,5 @@
-// La mezcla corre en un proceso aparte (como el verify, BUG-11) y una mezcla fallida deja una
-// reparación pendiente que el supervisor de tareas despacha al agente.
+// The mixture runs in a separate process (such as the verify, BUG-11) and a failed mixture leaves a
+// The task supervisor shall issue the agent with the outstanding repair.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -30,7 +30,7 @@ async function deliverAndApprove(repo, id, file, content, { verify = 'node -e "0
   await mgr.runAgentTurn(id, async (cwd) => { fs.writeFileSync(path.join(cwd, file), content); });
   if (sessionId) mutateTaskStore(repo, (store) => { store.tasks.find((t) => t.id === id).sessionId = sessionId; return store; });
   const t = mgr.list().find((x) => x.id === id);
-  assert.equal(t.state, STATES.LISTA, `${id} lista`);
+  assert.equal(t.state, STATES.READY_FOR_REVIEW, `${id} lista`);
   createReviewService(repo, { actor: 'human' }).approve(id, { version: t.version });
   return mgr;
 }
@@ -38,10 +38,10 @@ async function deliverAndApprove(repo, id, file, content, { verify = 'node -e "0
 const fakeClient = { async listSessions() { return []; } };
 const row = (repo, id) => createTaskManager(repo).list().find((t) => t.id === id);
 
-test('con jobs, la mezcla corre aparte: el ciclo no espera al verify sobre main', async () => {
+test('with jobs, the mixture runs apart: the cycle does not wait when it verifies on main', async () => {
   const repo = initTempRepo();
   await deliverAndApprove(repo, 'mj-a', 'a.txt', 'a', { verify: 'node -e "setTimeout(()=>process.exit(0),3000)"' });
-  assert.equal(row(repo, 'mj-a').state, STATES.COLA_MEZCLA);
+  assert.equal(row(repo, 'mj-a').state, STATES.QUEUED_FOR_MERGE);
   const jobs = createJobRunner();
   const t0 = Date.now();
   await superviseMergeOnce(fakeClient, { repoRoots: [repo], jobs });
@@ -51,12 +51,12 @@ test('con jobs, la mezcla corre aparte: el ciclo no espera al verify sobre main'
   await superviseMergeOnce(fakeClient, { repoRoots: [repo], jobs });
   assert.equal(jobs.size, 1);
   await jobs.idle();
-  assert.equal(row(repo, 'mj-a').state, STATES.MEZCLADA);
+  assert.equal(row(repo, 'mj-a').state, STATES.MERGED);
   const files = gitRun(repo, ['ls-tree', '-r', '--name-only', 'main']).stdout;
   assert.match(files, /a\.txt/);
 });
 
-test('mezcla con choque: queda reparación pendiente y el supervisor de tareas se la manda al agente', async () => {
+test('shock mixture: repair remains pending and the task supervisor sends it to the agent', async () => {
   const repo = initTempRepo();
   await deliverAndApprove(repo, 'mj-1', 'x.txt', 'uno\n');
   const mgr = await deliverAndApprove(repo, 'mj-2', 'x.txt', 'dos\n', { sessionId: 'sess-mj-2' });
@@ -68,20 +68,20 @@ test('mezcla con choque: queda reparación pendiente y el supervisor de tareas s
     await jobs.idle();
   }
   const t = row(repo, 'mj-2');
-  assert.equal(t.state, STATES.REPARANDO);
+  assert.equal(t.state, STATES.REPAIRING);
   assert.equal(t.mergeFailure.kind, 'conflict');
-  assert.match(t.pendingRepair.message, /choca con lo que ya está en main/);
+  assert.match(t.pendingRepair.message, /changes conflict with main/);
   assert.match(t.pendingRepair.message, /git rebase main/);
   const sent = [];
   await mgr.dispatchPendingRepairs({ callHub: async (name, args) => { sent.push([name, args]); return {}; } });
   assert.equal(sent.length, 1);
   assert.equal(sent[0][1].sessionId, 'sess-mj-2');
   const after = row(repo, 'mj-2');
-  assert.equal(after.state, STATES.TRABAJANDO);
+  assert.equal(after.state, STATES.WORKING);
   assert.equal(after.repairCount, 1);
 });
 
-test('mezcla fallida sin sesión del agente: queda en reparando sin aviso (decide el humano)', async () => {
+test('failed mixture without the agent session: it is in repair without notice (the human decides)', async () => {
   const repo = initTempRepo();
   await deliverAndApprove(repo, 'mj-s1', 'y.txt', 'uno\n');
   await deliverAndApprove(repo, 'mj-s2', 'y.txt', 'dos\n');
@@ -93,6 +93,6 @@ test('mezcla fallida sin sesión del agente: queda en reparando sin aviso (decid
     await jobs.idle();
   }
   const t = row(repo, 'mj-s2');
-  assert.equal(t.state, STATES.REPARANDO);
+  assert.equal(t.state, STATES.REPAIRING);
   assert.equal(t.pendingRepair, undefined);
 });

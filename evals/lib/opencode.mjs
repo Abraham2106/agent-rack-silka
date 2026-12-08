@@ -1,15 +1,15 @@
-// Lanzador de OpenCode para las evals, compatible con Windows.
+// OpenCode launcher for the evals, compatible with Windows.
 //
-// `spawnSync('opencode')` falla en Windows (ENOENT; con .cmd, EINVAL) porque opencode es un shim. Aquí se
-// lanza con shell, el prompt viaja por stdin y, si vence el tiempo, se cierra el árbol de procesos por el PID
-// de Windows que da Node (nunca con PIDs de `ps`).
+// `spawnSync('opencode')` fails in Windows (ENOENT; with .cmd, EINVAL) because opencode is a shim.
+// The prompt travels by stdin with shell, and if time is over, the process tree is closed by the PID.
+// from Windows that gives Node (never with PIDs of `ps`).
 
 import { spawn, spawnSync } from 'node:child_process';
 
-export const TIEMPO_LIMITE_MS = 180_000;
+export const DEFAULT_TIMEOUT_MS = 180_000;
 
-/** Cierra el árbol de procesos de un PID. Devuelve true si taskkill lo logró. */
-function cerrarArbol(pid) {
+/** Close the process tree of a PID. Return true if taskkill did it. */
+function stopProcessTree(pid) {
   if (!pid) return false;
   if (process.platform === 'win32') {
     return spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }).status === 0;
@@ -23,66 +23,66 @@ function cerrarArbol(pid) {
 }
 
 /**
- * Interpreta la salida JSON de `opencode run --format json`: texto en `part.text` de los eventos `text`,
- * y uso en `part.tokens` / `part.cost` de los `step_finish`. Si no hay uso, devuelve null (sin dato).
+ * Interprets JSON output from `opencode run --format json`: text in `part.text` of `text` events,
+ * and use in `part.tokens` / `part.cost` of the `step_finish`. If no use, return null (no data).
  */
-export function interpretarSalida(stdout) {
-  let texto = '';
-  let pasos = 0;
-  const uso = { tokens_entrada: 0, tokens_salida: 0, usd: 0 };
-  for (const linea of String(stdout ?? '').split(/\r?\n/)) {
-    if (!linea.trim()) continue;
+export function parseOpenCodeOutput(stdout) {
+  let text = '';
+  let stepsWithUsage = 0;
+  const usage = { tokens_entrada: 0, tokens_salida: 0, usd: 0 };
+  for (const line of String(stdout ?? '').split(/\r?\n/)) {
+    if (!line.trim()) continue;
     let ev;
     try {
-      ev = JSON.parse(linea);
+      ev = JSON.parse(line);
     } catch {
       continue;
     }
     const part = ev?.part ?? {};
-    if (ev?.type === 'text' && typeof part.text === 'string') texto += part.text;
+    if (ev?.type === 'text' && typeof part.text === 'string') text += part.text;
     if (ev?.type === 'step_finish' && part.tokens) {
-      pasos += 1;
+      stepsWithUsage += 1;
       const t = part.tokens;
       const c = t.cache ?? {};
-      uso.tokens_entrada += (t.input ?? 0) + (c.read ?? 0) + (c.write ?? 0);
-      uso.tokens_salida += (t.output ?? 0) + (t.reasoning ?? 0);
-      uso.usd += part.cost ?? 0;
+      usage.tokens_entrada += (t.input ?? 0) + (c.read ?? 0) + (c.write ?? 0);
+      usage.tokens_salida += (t.output ?? 0) + (t.reasoning ?? 0);
+      usage.usd += part.cost ?? 0;
     }
   }
-  return { texto, uso: pasos ? uso : null };
+  return { texto: text, uso: stepsWithUsage ? usage : null };
 }
 
 /**
- * Ejecuta OpenCode con un prompt y devuelve { stdout, texto, uso }. Lanza error claro si no está instalado,
- * si sale con código distinto de cero o si vence el tiempo (en ese caso cierra el árbol de procesos).
+ * Run OpenCode with a prompt and return {stdout, text, use}.
+ * if it comes out with a code other than zero or if time is over (in that case it closes the process tree).
  */
-export function ejecutarOpenCode(prompt, { modelo, tiempoMs = TIEMPO_LIMITE_MS } = {}) {
+export function runOpenCode(prompt, { modelo: model, tiempoMs: timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   return new Promise((resolve, reject) => {
-    const comando = `opencode run --format json --standalone --model ${modelo}`;
-    const hijo = spawn(comando, { shell: true, windowsHide: true });
+    const command = `opencode run --format json --standalone --model ${model}`;
+    const child = spawn(command, { shell: true, windowsHide: true });
     let stdout = '';
     let stderr = '';
-    let vencio = false;
-    const reloj = setTimeout(() => {
-      vencio = true;
-      cerrarArbol(hijo.pid);
-    }, tiempoMs);
-    hijo.stdout.on('data', (d) => (stdout += d));
-    hijo.stderr.on('data', (d) => (stderr += d));
-    hijo.on('error', (e) => {
-      clearTimeout(reloj);
-      reject(new Error(`opencode falló al lanzarse: ${e.message}`));
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stopProcessTree(child.pid);
+    }, timeoutMs);
+    child.stdout.on('data', (d) => (stdout += d));
+    child.stderr.on('data', (d) => (stderr += d));
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      reject(new Error(`opencode failed to launch: ${e.message}`));
     });
-    hijo.on('close', (codigo) => {
-      clearTimeout(reloj);
-      if (vencio) return reject(new Error(`opencode venció el tiempo (${tiempoMs} ms) y se cerró su árbol de procesos`));
-      if (codigo !== 0) {
-        const noEsta = /not recognized|no se reconoce|not found/i.test(stderr);
-        return reject(new Error(noEsta ? 'opencode no está en el PATH; usa --modelo fake' : `opencode salió con código ${codigo}: ${stderr.slice(0, 200)}`));
+    child.on('close', (exitCode) => {
+      clearTimeout(timer);
+      if (timedOut) return reject(new Error(`opencode overcame time (${timeoutMs} ms) and closed its process tree`));
+      if (exitCode !== 0) {
+        const missingBinary = /not recognized|no se reconoce|not found/i.test(stderr);
+        return reject(new Error(missingBinary ? 'opencode is not in the PATH; use --modelo fake' : `opencode was released with ${exitCode} code: ${stderr.slice(0, 200)}`));
       }
-      resolve({ stdout, ...interpretarSalida(stdout) });
+      resolve({ stdout, ...parseOpenCodeOutput(stdout) });
     });
-    hijo.stdin.on('error', () => {});
-    hijo.stdin.end(String(prompt));
+    child.stdin.on('error', () => {});
+    child.stdin.end(String(prompt));
   });
 }

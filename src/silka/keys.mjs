@@ -1,4 +1,4 @@
-/** Ctrl+Enter y Alt+Enter, en kitty (CSI u) y en modifyOtherKeys. */
+/** Ctrl + Enter and Alt + Enter, in kitty (CSI u) and modifyOtherKeys. */
 
 const HOLD_RE = /^\u001b(?:$|\[[\d;<]*$|\[<[\d;]*$)/;
 
@@ -31,7 +31,7 @@ export function parseChord(sequence) {
   return null;
 }
 
-/** `now` envía ya. `queue` es Enter a secas. */
+/** `now` sends now. `queue` is Enter to dry. */
 export function chordAction(sequence) {
   const key = parseChord(sequence);
   if (!key?.return) return null;
@@ -44,8 +44,8 @@ export function isSendNowKey(_input, key) {
 }
 
 /**
- * Traduce modifyOtherKeys y la rueda (SGR) a secuencias que Ink ya entiende
- * (CSI u y PgUp/PgDn). El resto de los CSI pasa igual, incluida la respuesta kitty.
+ * Translate modifyOtherKeys and wheel (SGR) to sequences that Ink already understands
+ * (CSI u and PgUp/PgDn). The rest of the CSI passes the same, including the kitty response.
  */
 export function translateInputChunk(text, held = '') {
   let raw = `${held}${text}`;
@@ -94,15 +94,15 @@ export const MODIFY_OTHER_KEYS_OFF = '\u001b[>4;0m';
 export const MOUSE_ON = '\u001b[?1000h\u001b[?1006h';
 export const MOUSE_OFF = '\u001b[?1006l\u001b[?1000l';
 
-/** La rueda y Ctrl+Enter llegan como PgUp/PgDn y CSI u antes de que Ink los lea. */
+/** The wheel and Ctrl + Enter arrive as PgUp/PgDn and CSI or before Ink reads them. */
 export function installInputFix(stdin) {
   if (!stdin || typeof stdin.read !== 'function' || stdin.__silkaInput) return () => {};
   const orig = stdin.read.bind(stdin);
   let held = '';
   let flush = '';
   let timer = null;
-  // Un Esc solo queda retenido esperando ver si empieza una secuencia (\x1b[…). Si en 40 ms
-  // no llega nada más, era la tecla Esc: la soltamos para que Ink la vea.
+  // An Esc is only kept waiting to see if a sequence (\x1b [...]. If in 40 more
+  // Nothing else comes, it was the Esc key: we let her go for Ink to see.
   const armFlush = () => {
     clearTimeout(timer);
     if (!held) return;
@@ -135,7 +135,7 @@ export function installInputFix(stdin) {
   };
   stdin.__silkaInput = true;
   return () => {
-    try { stdin.read = orig; } catch { /* el stdin ya se cerró */ }
+    try { stdin.read = orig; } catch { /* The stdin is closed. */ }
     delete stdin.__silkaInput;
   };
 }

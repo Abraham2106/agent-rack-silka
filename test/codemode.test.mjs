@@ -26,21 +26,21 @@ async function expectDenied(code) {
   }
 }
 
-test('silka_search devuelve versión y fragmentos acotados', () => {
+test('silka _ search returns version and bounded fragments', () => {
   const hit = searchSignatures('launch waitAll');
   assert.match(hit.version, /^\d+\.\d+\.\d+$/);
   assert.ok(hit.fragments.includes('launch'));
   assert.ok(hit.bytes <= 4096);
 });
 
-test('T-SEC-01 lectura de disco bloqueada (SEC-01)', async () => {
+test('T-SEC-01 disk reading blocked (SEC-01)', async () => {
   await expectDenied(`
     const fs = await import('node:fs');
     return fs.readFileSync('package.json');
   `);
 });
 
-test('T-SEC-02 escritura en disco bloqueada (SEC-01)', async () => {
+test('T-SEC-02 script on blocked disk (SEC-01)', async () => {
   await expectDenied(`
     const fs = await import('node:fs');
     fs.writeFileSync('evil.txt', 'x');
@@ -69,7 +69,7 @@ test('T-SEC-06 vm e inspector bloqueados (SEC-02)', async () => {
   await expectDenied(`await import('node:inspector');`);
 });
 
-test('T-SEC-07 límite de llamadas IPC (SEC-03)', async () => {
+test('T-SEC-07 call limit IPC (SEC-03)', async () => {
   const runner = new SandboxRunner({
     timeoutSeconds: 30,
     ipcCallLimit: 8,
@@ -84,7 +84,7 @@ test('T-SEC-07 límite de llamadas IPC (SEC-03)', async () => {
   );
 });
 
-test('T-CM-03 salida grande por referencia y get idéntico', () => {
+test('T-CM-03 large output by reference and get identical', () => {
   resetOutputStore();
   const big = { blob: 'z'.repeat(60_000) };
   const packed = storeExecutionResult(big);
@@ -184,7 +184,7 @@ test('wait: primer turno con lastMessage desde eventos', async () => {
   assert.equal(card.noText, false);
 });
 
-test('wait: turno reanudado solo usa el mensaje del turno actual', async () => {
+test('wait: resumed shift only uses the current shift message', async () => {
   const turn1 = { type: 'text', content: 'Respuesta del turno uno.', metadata: { type: 'result' } };
   const turn2 = [
     { type: 'status', content: '→ $ npm test', metadata: { stream: 'stderr' } },
@@ -242,7 +242,7 @@ test('eventsForTurn corta tras el result del turno anterior', () => {
   assert.equal(eventsForTurn(events, 2)[0].content, 'dos');
 });
 
-test('agents.stats ya no está sin implementar', async () => {
+test('agents.stats is no longer unimplemented', async () => {
   const dispatch = createApiDispatcher({
     workspace: os.tmpdir(),
     callHub: async () => ({ content: [{ type: 'text', text: '[]' }] }),

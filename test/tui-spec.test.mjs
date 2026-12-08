@@ -1,4 +1,4 @@
-// Escenarios TP-01..TP-04 de openspec/specs/tui/spec.md, comprobados contra la API pública.
+// TP-01 Scenarios.. TP-04 openspec/specs/tui/spec.md, tested against public API.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { harnessFreeEnv } from '../src/silka/hub.mjs';
@@ -6,7 +6,7 @@ import { createWorkspaceScanner } from '../src/silka/ui/scanner.mjs';
 
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 
-test('TP-01 harnessFreeEnv quita el NODE_ENV del TUI y conserva el del usuario', () => {
+test('TP-01 harnessFreeEnv quita el NODE_ENV del TUI and retains the user\'s', () => {
   const tui = { NODE_ENV: 'production', SILKA_UI_NODE_ENV: '1', PATH: 'p', HOME: 'h' };
   assert.deepEqual(harnessFreeEnv(tui), { PATH: 'p', HOME: 'h' });
   assert.deepEqual(harnessFreeEnv({ NODE_ENV: 'development', PATH: 'p' }), { NODE_ENV: 'development', PATH: 'p' });
@@ -14,10 +14,10 @@ test('TP-01 harnessFreeEnv quita el NODE_ENV del TUI y conserva el del usuario',
   assert.equal(harnessFreeEnv(tui).NODE_ENV, undefined, 'el entorno del harness no se filtra a los agentes');
 });
 
-test('TP-02 el escaneo se espacia por estado y por tiempo, sin repetir el git completo', async (t) => {
-  // El intervalo se mide con Date.now. Se usa un reloj simulado que avanzamos a mano, así la
-  // prueba no depende de cuánto tarde el event loop bajo carga. El escaneo "inline" corre en un
-  // setTimeout(0) que se dispara antes que cualquier espera de 0 ms posterior (orden FIFO).
+test('TP-02 scanning is spied by state and time, without repeating the full git', async (t) => {
+  // The interval is measured with Date.now. A simulated watch is used that we advance by hand, so that the
+  // test does not depend on how long the event loop is under load. The "inline" scan runs on a
+  // setTimeout (0) that is fired before any waiting of 0 ms later (FIFO order).
   let now = 1_000_000;
   t.mock.method(Date, 'now', () => now);
   let runs = 0;
@@ -40,7 +40,7 @@ test('TP-02 el escaneo se espacia por estado y por tiempo, sin repetir el git co
   await scanner.close();
 });
 
-test('TP-03 cada resultado avisa para repintar y deja los datos del tablero en latest()', async () => {
+test('TP-03 each result warns to repaint and leaves the board data in latest ()', async () => {
   const updates = [];
   const scanner = createWorkspaceScanner({
     onUpdate: () => updates.push({ hot: [...scanner.latest().hot], board: scanner.latest().board, clear: scanner.latest().clear }),
@@ -56,7 +56,7 @@ test('TP-03 cada resultado avisa para repintar y deja los datos del tablero en l
   await scanner.close();
 });
 
-test('TP-04 el worker escanea en background y el hilo principal sigue respondiendo', async () => {
+test('TP-04 the worker scans in background and the main thread continues to respond', async () => {
   let ready;
   const scanned = new Promise((resolve) => { ready = resolve; });
   const scanner = createWorkspaceScanner({ onUpdate: ready });

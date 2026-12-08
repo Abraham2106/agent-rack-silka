@@ -1,6 +1,6 @@
-// Repos donde Silka lanzó tareas. Los supervisores del hub (tareas y cola de mezcla)
-// vigilan todos estos, no solo el repo de Silka: antes, una tarea lanzada en otro
-// proyecto nunca se verificaba ni recibía ficha.
+// Repos where Silka launched tasks. Hub supervisors (tasks and mixing tail)
+// They watch all these, not just the Silka repo: before, one task launched in another
+// project was never verified or received.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +22,7 @@ function readRaw() {
 
 const norm = (p) => path.resolve(p).replaceAll('\\', '/').replace(/\/$/, '').toLowerCase();
 
-/** Repos bajo la carpeta temporal del sistema: solo se registran si la configuración también es temporal (pruebas). */
+/** Repos under the system's time folder: only recorded if the configuration is also temporary (tests). */
 function isTempRepo(repoRoot) {
   const tmp = norm(os.tmpdir());
   return norm(repoRoot).startsWith(`${tmp}/`) && !norm(silkaConfigDir()).startsWith(`${tmp}/`);
@@ -30,7 +30,7 @@ function isTempRepo(repoRoot) {
 
 export function registerTaskRepo(repoRoot) {
   if (!repoRoot) return;
-  // Segunda barrera (BUG-01): un proceso de prueba sin config aislada no ensucia el registro real.
+  // Second barrier (BUG-01): a test process without isolated config does not dirty the actual record.
   if (isTempRepo(repoRoot)) return;
   const file = registryPath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -42,7 +42,7 @@ export function registerTaskRepo(repoRoot) {
   });
 }
 
-/** Repos registrados que siguen existiendo (los borrados, p. ej. temporales de pruebas, se omiten). */
+/** Registered reviews that continue to exist (erased, e.g. test time, are omitted). */
 export function listTaskRepos() {
   return readRaw().filter((repo) => {
     if (isTempRepo(repo)) return false;

@@ -27,5 +27,5 @@ export function planFromFile(filePath, cwd = process.cwd()) {
     const parsed = JSON.parse(block[1]);
     return parsePlanDocument(parsed, { repoRoot: path.resolve(cwd) }).tasks;
   }
-  throw silkaError('E_TASK_INVALID', 'Formato de plan no reconocido (usa .json o un bloque ```json).');
+  throw silkaError('E_TASK_INVALID', 'Unrecognized plan format (use .json or a "\'json block).');
 }

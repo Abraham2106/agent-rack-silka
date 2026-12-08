@@ -16,18 +16,18 @@ const loadPty = `
 export function ensureLinuxPty(repoRoot = root) {
   if (process.platform !== 'linux') return;
   const server = path.join(repoRoot, 'node_modules', 'agent-rack', 'bin', 'agent-rack.js');
-  if (!fs.existsSync(server)) throw new Error('Faltan dependencias. Corré npm ci antes de npm run setup:native.');
+  if (!fs.existsSync(server)) throw new Error('There are no dependencies. I ran npm ci before npm run setup: native.');
   const probe = () => spawnSync(process.execPath, ['-e', loadPty, server], {
     cwd: repoRoot, stdio: 'ignore',
   }).status === 0;
   if (probe()) return;
 
-  console.log('Preparando node-pty para Linux…');
+  console.log('Preparing node-pty for Linux…');
   const rebuild = spawnSync('npm', ['rebuild', 'node-pty', '--ignore-scripts=false', '--foreground-scripts'], {
     cwd: repoRoot, stdio: 'inherit',
   });
   if (rebuild.status !== 0 || !probe()) {
-    throw new Error('No se pudo cargar node-pty. Instalá Python 3, Make y un compilador C/C++, verificá el acceso a los headers de Node.js y corré npm run setup:native.');
+    throw new Error('It could not load node-pty. Install Python 3, Make and a C/C + + compiler, check access to Node.js headers and run npm run setup: native.');
   }
 }
 

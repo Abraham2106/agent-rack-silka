@@ -1,155 +1,155 @@
 # code-mode Specification
 
 ## Purpose
-Delegación en lote vía Code Mode: el manager encarga, espera y filtra el trabajo de N agentes en una sola ida y vuelta mediante `silka_search` y `silka_execute`, con API tipada, sandbox aislado y salidas por referencia.
+Batch delegation via Code Mode: the manager orders, expects and filters the work of N agents in a single way and through `silka_search` and `silka_execute`, with typed API, isolated sandbox and outputs by reference.
 
 ## Requirements
 
-### Requirement: FR-CM-01 Búsqueda acotada de la API
-The system SHALL devolver solo los fragmentos relevantes de `silka.d.ts` (firmas y JSDoc) para la consulta, con un máximo de 4 KB.
+### Requirement: FR-CM-01 Bounded API discovery
+The system SHALL only returns the relevant `silka.d.ts` fragments (signatures and JSDoc) for consultation, with a maximum of 4 KB.
 
-#### Scenario: Fragmentos y versión (T-CM-01)
+#### Scenario: Fragments and version (T-CM-01)
 - **WHEN** el manager invoca `silka_search(query)`
-- **THEN** la respuesta incluye la versión semver de la API y fragmentos acotados a 4 KB
+- **THEN** the answer includes the half version of the API and fragments attached to 4 KB
 
-### Requirement: FR-CM-02 Ejecución en sandbox
-The system SHALL ejecutar el programa del manager en el sandbox (ADR-0004) y devolver su valor de retorno serializado a JSON.
+### Requirement: FR-CM-02 Sandbox execution
+The system SHALL run the manager program on the sandbox (ADR-0004) and returns its serialized return value to JSON.
 
 #### Scenario: Lote con launch (T-CM-01)
-- **WHEN** `silka_execute` lanza varias tareas en un solo programa
-- **THEN** cada tarea se registra y el resultado JSON refleja las fichas o errores tipados
+- **WHEN** `silka_execute` launches several tasks in a single program
+- **THEN** each task is recorded and the result JSON reflects the tipped chips or errors
 
-### Requirement: FR-CM-03 Salida por referencia
-The system SHALL guardar salidas mayores de 8 KB completas y devolver `{ ref: "out:<id>", bytes, preview }` sin truncar sin referencia.
+### Requirement: FR-CM-03 Output by reference
+The system SHALL store the full output when it exceeds 8 KB and return `{ ref: "out:<id>", bytes, preview }`. It SHALL NOT truncate an output without returning a reference.
 
-#### Scenario: Recuperación idéntica (T-CM-03)
-- **WHEN** la salida supera 8 KB
-- **THEN** `silka.get(ref)` recupera la salida completa idéntica al contenido almacenado
+#### Scenario: identical recovery (T-CM-03)
+- **WHEN** output exceeds 8 KB
+- **THEN** `silka.get(ref)` recovers the complete output identical to the stored content
 
-### Requirement: FR-CM-04 Superficie de la API
+### Requirement: FR-CM-04 API surface
 The system SHALL exponer la superficie de silka-v1 §3.1: `plan`, `launch`, `wait`, `waitAll`, `status`, `card`, `get`, `send`, `cancel`, `review.*`, `merge.*`, `state.*`, `agents.*`.
 
 #### Scenario: Cola expuesta (merge.queue en lote)
-- **WHEN** el programa en Code Mode consulta `merge.queue`
-- **THEN** obtiene la cola y estados sin herramientas MCP adicionales
+- **WHEN** program in Code Mode `merge.queue` query
+- **THEN** gets the tail and states without additional MCP tools
 
-### Requirement: FR-CM-05 Errores íntegros y tipados
-The system SHALL devolver errores con mensaje, línea del código del manager y código tipado (`E_SCOPE`, `E_POLICY`, `E_LIMIT`, `E_NOT_FOUND`, `E_CONFLICT`, `E_SYNTAX`, `E_HUB`) cuando aplique.
+### Requirement: FR-CM-05 Full and tipped errors
+The system SHALL return errors with message, manager code line and typed code (`E_SCOPE`, `E_POLICY`, `E_LIMIT`, `E_NOT_FOUND`, `E_CONFLICT`, `E_SYNTAX`, `E_HUB`) cuando aplique.
 
-#### Scenario: Módulo denegado (T-SEC-04)
-- **WHEN** el código importa `net` en el sandbox
-- **THEN** falla con `E_POLICY` indicando módulo no permitido
+#### Scenario: Module denied (T-SEC-04)
+- **WHEN** code imports `net` into the sandbox
+- **THEN** fails with `E_POLICY` indicating unallowed module
 
-### Requirement: FR-CM-06 Esperas largas en el hub
-The system SHALL resolver `wait` y `waitAll` en el hub; el sandbox solo espera la respuesta por IPC sin consumir CPU en espera activa.
+### Requirement: FR-CM-06 Long waiting in the hub
+The system SHALL resolve `wait` and `waitAll` in the hub; the sandbox only awaits the response by IPC without consuming CPU in active waiting.
 
-#### Scenario: Desconexión MCP (T-CM-04)
-- **WHEN** el cliente MCP se desconecta a mitad de ejecución
-- **THEN** el sandbox termina y las tareas lanzadas siguen vivas en el hub
+#### Scenario: MCP Disconnection (T-CM-04)
+- **WHEN** client MCP disconnected at half run
+- **THEN** the sandbox ends and the released tasks are still alive in the hub
 
 ### Requirement: FR-CM-07 Compatibilidad MCP
-The system SHALL mantener las herramientas MCP actuales sin cambios de comportamiento para clientes existentes.
+The system SHALL keep current MCP tools without behavior changes for existing customers.
 
-#### Scenario: Regresión de suite
-- **WHEN** se ejecuta `npm test` en el repositorio
-- **THEN** las pruebas del bridge y Code Mode pasan junto al resto de la suite
+#### Scenario: Suite regression
+- **WHEN** runs `npm test` in the repository
+- **THEN** tests on bridge and Code Mode pass along with the rest of the suite
 
-### Requirement: FR-CM-08 Versión de silka.d.ts
-The system SHALL versionar `silka.d.ts` con semver e informar la versión en cada respuesta de `silka_search`.
+### Requirement: FR-CM-08 silka.d.ts version
+The system SHALL version `silka.d.ts` using SemVer and report the version in each `silka_search` response.
 
-#### Scenario: Versión en search
+#### Scenario: Search version
 - **WHEN** se invoca `silka_search`
-- **THEN** la respuesta incluye la versión semver actual de la API tipada
+- **THEN** response includes current half-version of the typada API
 
-### Requirement: FR-CM-09 Auditoría de ejecuciones
-The system SHALL registrar cada ejecución (id, autor, duración, llamadas IPC, bytes devueltos) en auditoría, redactando el código si contiene secretos.
+### Requirement: FR-CM-09 Audit of executions
+The system SHALL audit each execution (ID, author, duration, IPC calls, and bytes returned), redacting any secrets in the code.
 
-#### Scenario: Límite IPC (T-SEC-07)
-- **WHEN** se exceden las llamadas IPC permitidas
-- **THEN** la ejecución falla con `E_LIMIT` y queda trazable en auditoría
+#### Scenario: IPC limit (T-SEC-07)
+- **WHEN** the IPC call limit is exceeded
+- **THEN** execution fails with `E_LIMIT` and is traceable in audit
 
-### Requirement: FR-CM-10 Resultado de wait con último mensaje del turno
-The system SHALL devolver en `wait` y `waitAll` el `lastMessage` del turno más reciente, el número de `turn`, y `noText: true` cuando el turno terminó sin texto.
+### Requirement: FR-CM-10 Result of wait with last message of the shift
+The system SHALL devolver en `wait` y `waitAll` el `lastMessage` the most recent shift, the number of `turn`, y `noText: true` when the shift ended without text.
 
 #### Scenario: Turno reanudado tras send (test/codemode.test.mjs)
-- **WHEN** el manager espera tras un `silka.send` en la misma sesión
-- **THEN** `lastMessage` corresponde solo al turno actual, no a uno anterior ni vacío indebidamente
+- **WHEN** the manager waits after a `silka.send` in the same session
+- **THEN** `lastMessage` corresponds only to the current shift, not to an earlier or unduly empty
 
 ### Requirement: NFR-TOK-01 Ahorro de tokens del manager
-The system SHALL lograr al menos un 70 % menos de tokens de entrada del manager que las herramientas MCP actuales en el escenario de lote de 5 tareas (lanzar, esperar y fichas).
+The system SHALL achieve at least 70% less tokens input from the manager than the current MCP tools in the 5-task lot scenario (launch, expect and chips).
 
-#### Scenario: Medición simulada (T-CM-02)
-- **WHEN** se compara un lote de 5 tareas en Code Mode frente a MCP en la misma simulación
+#### Scenario: Simulated measurement (T-CM-02)
+- **WHEN** compares a 5-task lot in Code Mode to MCP in the same simulation
 - **THEN** el ahorro estimado es ≥ 70 %
 
 ### Requirement: NFR-PERF-01 Encargo en lote
-The system SHALL lanzar 5 tareas en menos de 2 minutos desde la llamada de encargo.
+The system SHALL launch 5 tasks in less than 2 minutes from the order call.
 
 #### Scenario: Lote con hub falso
-- **WHEN** se ejecuta un lote de cinco lanzamientos vía `silka_execute`
-- **THEN** la operación completa dentro del umbral de 2 min en la máquina de referencia
+- **WHEN** runs a lot of five launches via `silka_execute`
+- **THEN** complete operation within the 2 min threshold in the reference machine
 
 ### Requirement: NFR-PERF-02 Arranque del sandbox
-The system SHALL iniciar el sandbox en menos de 300 ms en la máquina de referencia.
+The system SHALL start the sandbox in less than 300 ms on the reference machine.
 
 #### Scenario: Arranque medido
-- **WHEN** se invoca la primera ejecución tras arranque frío
-- **THEN** el tiempo hasta sandbox listo es < 300 ms
+- **WHEN** is invoked the first execution after cold start
+- **THEN** time to ready sandbox is < 300 ms
 
 ### Requirement: NFR-QUA-01 Calidad intacta (Code Mode)
-The system SHALL mantener la tasa de verificaciones aprobadas sin empeorar frente a la línea base al usar Code Mode.
+The system SHALL maintain the approved verification rate without getting worse against the base line when using Code Mode.
 
 #### Scenario: Paridad de verify (T-ME-02)
-- **WHEN** se compara la tasa de `verify` en línea base con y sin Code Mode
-- **THEN** la tasa aprobada no baja frente a la línea base
+- **WHEN** compares the `verify` rate in line with and without Code Mode
+- **THEN** approved rate does not lower against base line
 
-### Requirement: SEC-01 Sandbox sin disco ni procesos
-The system SHALL denegar permisos de sistema de archivos y procesos al sandbox (`--permission` sin `--allow-*`).
+### Requirement: SEC-01 Sandbox without file or process access
+The system SHALL deny file and process system permissions to the sandbox (`--permission` without `--allow-*`).
 
-#### Scenario: Lectura de disco (T-SEC-01)
-- **WHEN** el código intenta leer el disco
-- **THEN** la ejecución falla con el error de política esperado
+#### Scenario: Disk reading (T-SEC-01)
+- **WHEN** the code tries to read the disk
+- **THEN** execution fails with expected policy error
 
-#### Scenario: Escritura en disco (T-SEC-02)
-- **WHEN** el código intenta escribir en disco
-- **THEN** la ejecución falla con el error de política esperado
+#### Scenario: Disk writing (T-SEC-02)
+- **WHEN** the code tries to write on disk
+- **THEN** execution fails with expected policy error
 
 #### Scenario: child_process (T-SEC-03)
-- **WHEN** el código intenta lanzar un subproceso
-- **THEN** la ejecución falla con el error de política esperado
+- **WHEN** the code tries to launch a subprocess
+- **THEN** execution fails with expected policy error
 
-### Requirement: SEC-02 Sin red en el sandbox
-The system SHALL denegar módulos de red y ejecución mediante hook de resolución y eliminar globales de red.
+### Requirement: SEC-02 No network on the sandbox
+The system SHALL deny network and execution modules by resolution hook and remove global network.
 
 #### Scenario: net y http (T-SEC-04)
-- **WHEN** el código usa `net` o `http`
-- **THEN** la ejecución falla con error de política
+- **WHEN** code uses `net` or `http`
+- **THEN** execution fails with policy error
 
 #### Scenario: fetch (T-SEC-05)
-- **WHEN** el código usa `fetch`
-- **THEN** la ejecución falla con error de política
+- **WHEN** code uses `fetch`
+- **THEN** execution fails with policy error
 
 #### Scenario: vm e inspector (T-SEC-06)
-- **WHEN** el código carga `vm` o `inspector`
-- **THEN** la ejecución falla con error de política
+- **WHEN** load code `vm` or `inspector`
+- **THEN** execution fails with policy error
 
-### Requirement: SEC-03 Límites por ejecución
-The system SHALL aplicar límites de tiempo de pared (60 s por defecto, configurable hasta 60 min si solo espera IPC), heap 128 MB, 200 llamadas IPC y 1 MB de mensaje IPC.
+### Requirement: SEC-03 Limits by execution
+The system SHALL apply wall time limits (60 s per default, configurable up to 60 min if only expected IPC), heap 128 MB, 200 IPC calls and 1 MB message IPC.
 
 #### Scenario: Heap y llamadas IPC (T-SEC-07)
-- **WHEN** se excede el heap o el conteo de llamadas IPC
-- **THEN** la ejecución termina con `E_LIMIT` indicando el límite alcanzado
+- **WHEN** is exceeded by the heap or call count IPC
+- **THEN** execution ends with `E_LIMIT` indicating the limit reached
 
-### Requirement: SEC-04 Política por llamada IPC
-The system SHALL validar cada llamada IPC con esquema y política del bridge (`allowedWorkspaces`, profundidad, lista blanca).
+### Requirement: SEC-04 Policy per call IPC
+The system SHALL validate each IPC call with bridge policy and scheme (`allowedWorkspaces`, depth, white list).
 
-#### Scenario: Lote válido (T-CM-01)
-- **WHEN** las llamadas IPC del programa respetan workspace y profundidad
-- **THEN** el bridge las acepta y ejecuta
+#### Scenario: valid lot (T-CM-01)
+- **WHEN** the program's IPC calls respect workspace and depth
+- **THEN** the bridge accepts and runs
 
 ### Requirement: SEC-05 Referencias opacas
-The system SHALL resolver en `silka.get(ref)` solo referencias emitidas por Silka; no acepta rutas arbitrarias.
+The system SHALL resolve in `silka.get(ref)` only references issued by Silka; it does not accept arbitrary routes.
 
-#### Scenario: Salida grande (T-CM-03)
-- **WHEN** se recupera una referencia `out:` emitida por Silka
-- **THEN** el contenido completo se devuelve sin acceso a rutas del sistema
+#### Scenario: Large output (T-CM-03)
+- **WHEN** is recovered a `out:` reference issued by Silka
+- **THEN** full content is returned without access to system routes

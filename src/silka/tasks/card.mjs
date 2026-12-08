@@ -2,7 +2,7 @@ import { escapeAgentText } from '../review/escape.mjs';
 import { partitionByScope } from './scope.mjs';
 import { assessRisk } from './risk.mjs';
 
-/** FR-TK-05: ficha con diff de git, evidence y riesgo; agentSays no afecta gates. */
+/** FR-TK-05: tab with git diff, evidence and risk; agentSays does not affect Gates. */
 export function buildDeliveryCard(task, {
   diff,
   evidence,
@@ -13,8 +13,8 @@ export function buildDeliveryCard(task, {
   const { inScope, outOfScope } = partitionByScope(diff?.files || [], task.scope);
   const diffLines = (Number(diff?.added) || 0) + (Number(diff?.removed) || 0);
   const list = evidence || [];
-  // allOk = todos los ítems de evidencia ok (setup, sesión, diff, verify, accept). Antes se
-  // miraban solo algunos tipos y la ficha salía "pass" con la sesión caída o sin cambios (BUG-07/09).
+  // allOk = all items of evidence ok (setup, session, diff, verify, accept).
+  // They looked at only a few guys and the tab was "pass" with the downfall or no change session (BUG-07/09).
   const allOk = list.every((e) => e.ok);
   const risk = assessRisk({
     verifyOk: allOk,
@@ -47,11 +47,11 @@ export function buildDeliveryCard(task, {
       summary: diff?.statText || '',
     },
     openQuestions: task.openQuestions || [],
-    // model-routing (FR-MR-03): rol, agente, modelo y regla con que corrió la sesión.
+    // model-routing (FR-MR-03): role, agent, model and rule with which you ran the session.
     routing: task.routing || null,
     risk: risk.level,
     riskDetail: risk,
-    // review-guardrails: lo rellena review/auto.mjs cuando la revisión automática está activada.
+    // review-guarrails: it is filled in review/auto.mjs when the automatic review is activated.
     review: null,
     gates: allOk ? 'pass' : 'fail',
     version: task.version,

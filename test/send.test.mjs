@@ -60,7 +60,7 @@ function session(dir, extra = {}) {
   };
 }
 
-test('la orden de interrupción, la entrega única y el alias steer', () => exclusive(async () => {
+test('the order of interruption, the single delivery and the alias steer', () => exclusive(async () => {
   clearInterrupt('turn-1');
   const dir = workspace();
   const running = session(dir);
@@ -118,13 +118,13 @@ test('la orden de interrupción, la entrega única y el alias steer', () => excl
   } finally {
     console.log = log;
   }
-  assert.match(lines.join('\n'), /enviado ya/);
+  assert.match(lines.join('\n'), /sent immediately/);
   const again = readInterrupt('turn-1');
   assert.equal(again.text, 'desde steer');
   clearInterrupt('turn-1');
 }));
 
-test('silka_send con y sin now, y un sub-agente no toca sesiones ajenas', () => exclusive(() => {
+test('silka _ send with and without now, and a sub- agent does not play sessions of others', () => exclusive(() => {
   clearInterrupt('turn-1');
   const dir = workspace();
   const running = session(dir);
@@ -167,7 +167,7 @@ test('silka_send con y sin now, y un sub-agente no toca sesiones ajenas', () => 
     origins: { [foreign.sessionId]: { from: 'claude' } },
     text: 'no debes',
     now: true,
-  }), /sesiones ajenas/);
+  }), /other people's sessions/);
 
   const ownId = '55555555-5555-5555-5555-555555555555';
   const own = performSilkaSend({
@@ -182,9 +182,9 @@ test('silka_send con y sin now, y un sub-agente no toca sesiones ajenas', () => 
   clearInterrupt('turn-1');
 }));
 
-test('el shim espera a que termine la herramienta y respeta el tope', async () => {
+test('the shim waits for the tool to finish and respects the cap', async () => {
   assert.equal(TOOL_WAIT_MS, 5_000);
-  // Una lectura no bloquea la interrupción; una edición sí.
+  // A reading does not block the interruption; an edition does.
   const reads = createToolGate();
   reads.observe(cursorToolPhase({ type: 'tool_call', subtype: 'started', call_id: 'r', tool_call: { readToolCall: {} } }));
   assert.equal(reads.busy(), false);
@@ -228,18 +228,18 @@ test('parsea Ctrl+Enter y Alt+Enter', () => {
   }
   assert.equal(uiRenderOptions({}).alternateScreen, true);
   assert.equal(uiRenderOptions({ SILKA_NO_FULLSCREEN: '1' }).alternateScreen, false);
-  // 30 fps: con React en producción el repintado es barato y el eco de tecla baja de ~100 a ~33 ms.
+  // 30 fps: with React in production the repainted is cheap and the low key echo is ~ 100 to ~ 33 ms.
   assert.equal(uiRenderOptions({}).maxFps, 30);
 });
 
-test('Esc solo se suelta tras una pausa corta (no queda retenido)', async () => {
+test('Esc is only released after a short pause (not held)', async () => {
   const { installInputFix } = await import('../src/silka/keys.mjs');
   const { EventEmitter } = await import('node:events');
   const stdin = new EventEmitter();
   const chunks = ['\u001b'];
   stdin.read = () => (chunks.length ? chunks.shift() : null);
   const restore = installInputFix(stdin);
-  assert.equal(stdin.read(), null); // retenido: podría empezar una secuencia
+  assert.equal(stdin.read(), null); // retained: could start a sequence
   const released = await new Promise((resolve) => {
     stdin.once('readable', () => resolve(stdin.read()));
     setTimeout(() => resolve('timeout'), 500);

@@ -113,11 +113,11 @@ export function graphStatus(workspace = process.cwd()) {
       hasGraph,
       graph,
       text: [
-        'Graphify no está instalado.',
-        'Silka funciona igual sin él.',
+        'Graphify is not installed.',
+        'Silka works the same without it.',
         python
-          ? 'Para instalarlo: pip install --user graphifyy'
-          : 'Hace falta Python 3.10+ y después: pip install --user graphifyy',
+          ? 'To install: pip install --user graphifyy'
+          : 'Install Python 3.10+, then run: pip install --user graphifyy',
       ].join('\n'),
     };
   }
@@ -125,21 +125,21 @@ export function graphStatus(workspace = process.cwd()) {
   const versionText = `${version.stdout || ''}${version.stderr || ''}`.trim().split(/\r?\n/)[0] || 'instalado';
   const lines = [`Graphify: ${versionText}`];
   if (hasGraph) lines.push(`Grafo: ${graph}`, `Herramientas: ${GRAPH_TOOLS}`);
-  else lines.push(`Grafo: no está en ${graph}`, 'Generarlo: silka graph build');
+  else lines.push(`Graph: not in ${graph}`, 'Generate it: silka graph build');
   return { installed: true, hasGraph, graph, text: lines.join('\n') };
 }
 
 export function installGraphify() {
   const python = pythonCommand();
-  if (!python) throw new Error('No hay Python 3.10+. Graphify es opcional: silka sigue sin él.');
+  if (!python) throw new Error('Python 3.10+ was not found. Graphify is optional.');
   const result = spawnSync(python.cmd, ['-m', 'pip', 'install', '--user', 'graphifyy'], {
     encoding: 'utf8',
     windowsHide: true,
     stdio: 'inherit',
   });
-  if (result.status !== 0) throw new Error('pip install --user graphifyy falló.');
+  if (result.status !== 0) throw new Error('pip install --user graphifyy failed.');
   const bin = graphifyCommand();
-  if (!bin) throw new Error('graphifyy se instaló, pero no encuentro el comando graphify.');
+  if (!bin) throw new Error('graphifyy was installed, but I can\'t find the graphify command.');
   return bin;
 }
 

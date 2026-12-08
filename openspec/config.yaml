@@ -1,29 +1,30 @@
 schema: spec-driven
 
 context: |
-  Language: es
-  All artifacts must be written in es.
+  Language: en
+  Write all artifacts in English.
   Keep OpenSpec structural headings and SHALL/MUST keywords in English.
 
-  Proyecto: Silka, capa de orquestación sobre agent-rack. Claude (u otro harness) es el
-  manager: planifica y delega trabajo de código a Codex, Cursor y OpenCode en modo
-  headless, y Silka aísla cada tarea en un git worktree, verifica con comandos que corre
-  ella misma (nunca con lo que diga el agente), presenta fichas de revisión, mezcla en
-  orden (cola de un solo escritor) e integra por oleadas.
-  Principios (detalle en docs/specs/silka-v1.md): el ahorro de tokens sale de la
-  arquitectura (Code Mode: API tipada silka.d.ts + silka_execute), nunca de recortar
-  información; pocas dependencias; seguridad por defecto (docs/architecture/security.md);
-  Windows es plataforma de primera clase.
-  Por qué de cada decisión: docs/adr/. Concurrencia: docs/architecture/concurrency.md.
-  Trazabilidad requisito → ADR → código → prueba: docs/architecture/traceability.md.
+  Project: Silka, an orchestration layer over agent-rack. Claude or another
+  harness acts as the manager: it plans and delegates coding tasks to Codex,
+  Cursor and OpenCode in headless mode. Silka isolates each task in a Git
+  worktree, runs its own verification commands rather than trusting agent
+  claims, shows review cards, merges through a single-writer queue, and
+  integrates in waves.
+  Principles (docs/specs/silka-v1.md): save tokens through architecture
+  (Code Mode: silka.d.ts typed API + silka_execute), not by dropping
+  information. Keep dependencies few, use secure defaults
+  (docs/architecture/security.md), and treat Windows as a first-class platform.
+  Decision rationale: docs/adr/. Concurrency: docs/architecture/concurrency.md.
+  Requirement-to-ADR-to-code-to-test traceability: docs/architecture/traceability.md.
 
 rules:
   specs:
-    - Conserva los IDs existentes (FR-*, NFR-*, SEC-*) al inicio del título de cada Requirement.
-    - Cada Scenario nombra la prueba que lo cubre entre paréntesis (T-*, HL-*, TP-*, etc.) si existe.
-    - Las métricas de los NFR se escriben como escenarios medibles (umbral explícito).
+    - Keep existing IDs (FR-*, NFR-*, SEC-*) at the start of each Requirement title.
+    - Each Scenario names its covering test in parentheses (T-*, HL-*, TP-*, etc.) when one exists.
+    - Specify NFR metrics as measurable scenarios with explicit thresholds.
   tasks:
-    - "Cada tarea debe poder delegarse sola a un agente con Silka: alcance (archivos), entregable y verify (comando real)."
-    - Indica dependencias entre tareas cuando las haya.
+    - "Every task must be independently delegable with Silka: name the files in scope, the deliverable, and a real verification command."
+    - List dependencies between tasks when they exist.
   proposal:
-    - Di siempre qué queda fuera de alcance.
+    - State what is out of scope.

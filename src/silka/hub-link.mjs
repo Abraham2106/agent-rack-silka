@@ -1,11 +1,11 @@
-// Enlace con el hub que sobrevive a cortes: si el hub se reinicia (token nuevo) o la
-// conexión SSE se cae por inactividad, la siguiente llamada reconecta en vez de fallar
-// para siempre con "fetch failed".
+// Link to the hub that survives cuts: if the hub restarts (new token) or the
+// SSE connection falls by inactivity, the next call reconnects instead of failing
+// instead of failing indefinitely with "fetch failed".
 
 const READ_METHOD = /^(list|get|read|status|logs?|identity|ping)/i;
 const READ_TOOL = /(_list|_status|_logs|_identity|list_available|_search|_state|_notes|_decisions|_changes)$/i;
 
-/** Texto legible para errores de red: "fetch failed" no dice nada por sí solo. */
+/** Legible text for network errors: "fetch failed" says nothing on its own. */
 export function describeNetError(err) {
   const msg = err instanceof Error ? err.message : String(err);
   const cause = err?.cause;
@@ -15,15 +15,15 @@ export function describeNetError(err) {
   return msg;
 }
 
-/** La petición nunca llegó al hub: reintentar no puede duplicar nada. */
+/** The request never came to the hub: retry cannot duplicate anything. */
 export function isNotSentError(err) {
   const code = err?.cause?.code || err?.code;
   if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN') return true;
   const msg = String(err?.message || err);
-  return /not connected|no hay hub|transport (is )?closed|SSE error|Session not found|401|403|unauthorized/i.test(msg);
+  return /not connected|no hub is running|no hay hub|transport (is )?closed|SSE error|Session not found|401|403|unauthorized/i.test(msg);
 }
 
-/** Error de conexión (no de la lógica de la herramienta). */
+/** Connection error (not tool logic). */
 export function isConnectionError(err) {
   if (isNotSentError(err)) return true;
   const code = err?.cause?.code || err?.code;
@@ -41,9 +41,9 @@ function isReadCall(method, args) {
 }
 
 /**
- * Devuelve un objeto con los mismos métodos que el cliente que crea `open()`, pero que
- * reconecta solo. `open()` debe devolver un cliente ya conectado (con `close()`).
- * Reintenta una vez tras reconectar si la petición no llegó al hub, o si es de lectura.
+ * Returns an object with the same methods as the client that creates `open()`, but that
+ * It reconnects automatically. `open()` must return a connected client with `close()`.
+ * Retry once after reconnect if the request did not reach the hub, or if it is read.
  */
 export function createHubLink(open, { onState } = {}) {
   let client = null;
@@ -51,7 +51,7 @@ export function createHubLink(open, { onState } = {}) {
   let closed = false;
 
   async function current() {
-    if (closed) throw new Error('El enlace con el hub está cerrado.');
+    if (closed) throw new Error('The hub connection is closed.');
     if (client) return client;
     if (!opening) {
       opening = (async () => {
@@ -59,7 +59,7 @@ export function createHubLink(open, { onState } = {}) {
           const connected = await open();
           if (closed) {
             await connected.close?.().catch(() => {});
-            throw new Error('El enlace con el hub está cerrado.');
+            throw new Error('The hub connection is closed.');
           }
           client = connected;
           onState?.({ ok: true });
@@ -87,7 +87,7 @@ export function createHubLink(open, { onState } = {}) {
       onState?.({ ok: false, error: describeNetError(err) });
       await drop();
       if (!isNotSentError(err) && !isReadCall(method, args)) {
-        throw new Error(`Se cortó la conexión con el hub durante ${method}; no se reintenta para no duplicarlo. ${describeNetError(err)}`);
+        throw new Error(`The hub connection dropped during ${method}. Not retrying to avoid duplicate writes. ${describeNetError(err)}`);
       }
       c = await current();
       return c[method](...args);
@@ -96,7 +96,7 @@ export function createHubLink(open, { onState } = {}) {
 
   return new Proxy({}, {
     get(_target, prop) {
-      if (prop === 'then') return undefined; // no es una promesa
+      if (prop === 'then') return undefined; // It's not a promise.
       if (prop === 'close') return async () => { closed = true; await drop(); };
       if (prop === 'reconnect') return async () => { await drop(); return current(); };
       if (prop === 'connect') return async () => { await current(); };

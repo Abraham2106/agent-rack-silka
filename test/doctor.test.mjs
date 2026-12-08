@@ -13,22 +13,22 @@ function runDoctor(args, env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-doctor-cfg-'));
   return spawnSync(process.execPath, [cli, 'doctor', ...args], {
     encoding: 'utf8',
-    // El doctor consulta PowerShell (procesos, hora de inicio) varias veces y, bajo carga, puede
-    // tardar más de 60 s; si se corta, el JSON queda incompleto. Plazo holgado: la aserción no
-    // depende de la velocidad.
+    // The doctor consults PowerShell (processes, starting time) several times and, under load, can
+    // longer than 60 s; if cut, the JSON It is incomplete.
+    // It depends on speed.
     timeout: 240_000,
     env: {
       ...process.env,
       SILKA_CONFIG_DIR: dir,
       SILKA_DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'silka-doctor-data-')),
-      // Config inexistente a propósito: el punto de configuración debe fallar, no tumbar el comando.
+      // Inexisting config on purpose: the configuration point must fail, do not lower the command.
       SILKA_CONFIG: path.join(dir, 'no-existe.json'),
       ...env,
     },
   });
 }
 
-test('DR-05 silka doctor --json devuelve JSON válido con la falla y sale con código distinto de cero', () => {
+test('DR-05 silka doctor --json returns JSON valid with failure and comes out with code other than zero', () => {
   const r = runDoctor(['--json']);
   assert.notEqual(r.status, 0, 'con una falla, el código de salida no es cero');
   const parsed = JSON.parse(r.stdout);
@@ -39,9 +39,9 @@ test('DR-05 silka doctor --json devuelve JSON válido con la falla y sale con c�
   assert.ok(parsed.points.some((p) => p.id === 'config' && p.status === 'falla'));
 });
 
-test('DR-06 sin --json la salida es texto con las causas y el resumen', () => {
+test('DR-06 without --json output is text with causes and summary', () => {
   const r = runDoctor([]);
-  assert.match(r.stdout, /FALLA/);
-  assert.match(r.stdout, /arreglo:/);
-  assert.match(r.stdout, /falla/);
+  assert.match(r.stdout, /FAIL/);
+  assert.match(r.stdout, /fix:/);
+  assert.match(r.stdout, /failure/);
 });

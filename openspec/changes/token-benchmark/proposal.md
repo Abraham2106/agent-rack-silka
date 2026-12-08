@@ -2,29 +2,29 @@
 
 ## Why
 
-"Token minimizing" es la promesa central de Silka, pero hoy el ahorro solo está estimado (~91% sobre
-definiciones de herramientas, por caracteres/4) y la meta de v1 (NFR-TOK-01, ≥ 70% menos tokens de entrada del
-manager) nunca se midió con trabajo real. Sin un número medido, la afirmación no se puede sostener ni usar para
+"Token minimising" is the central promise of Silka, but today the savings are only estimated (~ 91% on
+tool definitions, by caracteres/4) and the v1 goal (NFR-TOK-01, ≥ 70% less tokens input from
+manager) was never measured with real work. Without a measured number, the claim cannot be sustained or used to
 decidir.
 
 ## What Changes
 
-- Un benchmark reproducible que corre las mismas N tareas por dos caminos: el manager trabajando solo y el
-  manager delegando con Silka (Code Mode), y compara tokens, costo y calidad.
-- Los tokens salen de lo que reporta el proveedor (uso real de la API), nunca de una estimación; si un camino no
-  reporta uso, el resultado lo dice y no se calcula ahorro.
-- La calidad se mide con la misma vara en los dos caminos: verify a la primera, reparaciones, roturas al
-  mezclar y archivos fuera de alcance.
-- Un informe en Markdown con la tabla comparativa, el ahorro y sus límites, guardado en `docs/benchmarks/`.
+- A reproducible benchmark that runs the same N tasks on two roads: the manager working alone and the
+  manager delegating with Silka (Code Mode), and compare tokens, cost and quality.
+- The tokens come out of what the supplier reports (actual use of the API), never from an estimate; if a path does not
+  It reports use, the result says so and no savings are calculated.
+- The quality is measured with the same rod on the two roads: check the first, repairs, breaks to the
+  mix and files out of reach.
+- A Markdown report with the comparative table, savings and their limits, saved in `docs/benchmarks/`.
 
-**Fuera de alcance:** comparar con otras herramientas (gentle-ai, Conductor); optimizar el ahorro (esto solo lo
-mide); medir los tokens internos de cada agente delegado.
+**Out of reach: ** compare with other tools (gentile-ai, Driver); optimize savings (this only
+is measured). Measuring tokens used internally by delegated agents is out of scope.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `token-benchmark`: medición reproducible del ahorro de tokens del manager y de la calidad, delegando con Silka
+- `token-benchmark`: a reproducible measurement of the manager's tokens savings and quality, delegating with Silka
   frente a trabajar solo.
 
 ### Modified Capabilities
@@ -34,5 +34,5 @@ mide); medir los tokens internos de cada agente delegado.
 ## Impact
 
 - Nuevo `scripts/benchmark/` y `docs/benchmarks/`.
-- Usa `src/silka/metrics/` (fuente de cada cifra) y el registro de uso de tokens del proveedor.
-- Consume cuota real: cada corrida ejecuta las tareas dos veces.
+- Use `src/silka/metrics/` (source of each figure) and the supplier's tokens usage record.
+- Consumes actual quota: each run runs the tasks twice.

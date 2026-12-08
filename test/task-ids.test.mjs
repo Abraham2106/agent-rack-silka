@@ -1,5 +1,6 @@
-// Punto 6 del plan: reusar el id de una tarea descartada daba un E_CONFLICT críptico.
+// Point 6 of the plan: to reuse the id of a discarded task gave a cryptic E _ CONFLICT.
 import assert from 'node:assert/strict';
+import { parseArgs } from '../src/silka/commands.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +23,7 @@ function initTempRepo() {
 
 const spec = (id) => ({ id, title: id, scope: 'x', deliver: 'x', verify: 'node -e "0"' });
 
-test('id de una tarea descartada: mensaje claro con la salida', async () => {
+test('id of a discarded task: clear message with output', async () => {
   const repo = initTempRepo();
   const mgr = createTaskManager(repo);
   await mgr.launch([spec('tk-dup')]);
@@ -30,40 +31,46 @@ test('id de una tarea descartada: mensaje claro con la salida', async () => {
   await assert.rejects(mgr.launch([spec('tk-dup')]), (err) => {
     assert.ok(isSilkaError(err));
     assert.equal(err.code, 'E_CONFLICT');
-    assert.match(err.message, /descartada/);
+    assert.match(err.message, /discarded task/);
     assert.match(err.message, /tk-dup-2/);
-    assert.match(err.message, /--reemplazar/);
+    assert.match(err.message, /--replace-discarded/);
     return true;
   });
 });
 
-test('id de una tarea viva: dice su estado y que no se puede reemplazar', async () => {
+test('id of a living task: it says its state and that it cannot be replaced', async () => {
   const repo = initTempRepo();
   const mgr = createTaskManager(repo);
   await mgr.launch([spec('tk-viva')]);
   await assert.rejects(mgr.launch([spec('tk-viva')], { replaceDiscarded: true }), (err) => /Ya hay una tarea tk-viva \(estado: trabajando\)/.test(err.message));
 });
 
-test('el mismo id dos veces en un plan se rechaza con motivo', async () => {
+test('the same id twice in a plan is rejected with reason', async () => {
   const repo = initTempRepo();
   const mgr = createTaskManager(repo);
-  await assert.rejects(mgr.launch([spec('tk-r'), spec('tk-r')]), (err) => /repite el id tk-r/.test(err.message));
+  await assert.rejects(mgr.launch([spec('tk-r'), spec('tk-r')]), (err) => /repeats the tk-r id/.test(err.message));
 });
 
-test('replaceDiscarded: relanza con el mismo id y conserva la vieja renombrada', async () => {
+test('replaceDiscarded: Relays with the same id and preserves the old renowned', async () => {
   const repo = initTempRepo();
   const mgr = createTaskManager(repo);
   await mgr.launch([spec('tk-re')]);
   mgr.requestDiscard('tk-re');
   const [launched] = await mgr.launch([spec('tk-re')], { replaceDiscarded: true });
   assert.equal(launched.id, 'tk-re');
-  assert.equal(launched.state, STATES.TRABAJANDO);
+  assert.equal(launched.state, STATES.WORKING);
   assert.ok(fs.existsSync(launched.worktreePath));
   const old = mgr.list().find((t) => t.id === 'tk-re~reemplazada-1');
-  assert.equal(old.state, STATES.DESCARTADA);
+  assert.equal(old.state, STATES.DISCARDED);
   assert.equal(old.replacedBy, 'tk-re');
-  // Una segunda vez: la anterior queda como -2.
+  // A second time: the previous one is like -2.
   mgr.requestDiscard('tk-re');
   await mgr.launch([spec('tk-re')], { replaceDiscarded: true });
   assert.ok(mgr.list().some((t) => t.id === 'tk-re~reemplazada-2'));
+});
+
+
+test('the English replacement flag and its legacy alias opt in identically', () => {
+  assert.equal(parseArgs(['--replace-discarded']).flags.replaceDiscarded, true);
+  assert.equal(parseArgs(['--reemplazar']).flags.replaceDiscarded, true);
 });

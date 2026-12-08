@@ -47,11 +47,11 @@ async function listaTask(repoRoot, id = 'tk-tui') {
     fs.writeFileSync(file, 'ok');
   });
   const task = mgr.list().find((t) => t.id === id);
-  assert.equal(task.state, STATES.LISTA);
+  assert.equal(task.state, STATES.READY_FOR_REVIEW);
   return task;
 }
 
-test('FR-RV-07 ventana de bandeja y fila sin diff embebido', () => {
+test('FR-RV-07 tray window and row without diff embedded', () => {
   const items = [
     { id: 'a', title: 'uno', risk: 'alto', gates: 'pass', version: 2, diffStats: { added: 3, removed: 1 } },
     { id: 'b', title: 'dos', risk: 'bajo', gates: 'fail', version: 1, diffStats: { added: 0, removed: 0 } },
@@ -102,5 +102,5 @@ test('FR-RV-07 pie de bandeja y E_STALE', () => {
   assert.match(text, /d/);
   const banner = reviewBannerFromError(silkaError('E_STALE', 'viejo', { card: { id: 'x' } }));
   assert.equal(banner.refresh, true);
-  assert.match(banner.text, /cambió/);
+  assert.match(banner.text, /changed/);
 });

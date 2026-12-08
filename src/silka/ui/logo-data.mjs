@@ -1,5 +1,5 @@
 // GENERADO por scripts/build-logo.mjs desde docs/assets/logo.png. No editar a mano.
-// Leyenda: . vacío · # cuerpo del hacha · o violeta #5B2ED9 · O #7B3FF2 · @ #A855F7
+// Legend: . empty · # axe body · o violet #5B2ED9 · O #7B3FF2 · @ #A855F7
 export const MARK_64 = [
   "................................................................",
   "................................................................",

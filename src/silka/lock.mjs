@@ -22,20 +22,20 @@ function pidAlive(pid) {
   }
 }
 
-// Hora de inicio propia sin lanzar procesos (PowerShell tarda ~0,5 s y bajo carga caduca).
-// Se calcula una vez; la diferencia con la que reporta el SO es de milisegundos.
+// Own start time without launching processes (PowerShell takes ~ 0.5 s and under a caduca load).
+// It is calculated once; the difference with which the SO reports is of milliseconds.
 const ownStartedAt = Math.round(Date.now() - process.uptime() * 1000);
 function selfProcessStartMs() {
   return ownStartedAt;
 }
 
-/** Hora de inicio del proceso en ms unix (epoch). */
+/** Process start time in ms unix (epoch). */
 export function readProcessStartMs(pid) {
   const id = Number(pid);
   if (!Number.isInteger(id) || id <= 0) return null;
   if (process.platform === 'win32') {
-    // DateTimeOffset y no [datetime]'1970-01-01Z': ese literal se lee en hora local y el resultado
-    // salía corrido por el huso horario (6 h en UTC-6); todo pid vivo parecía "reusado".
+    // DateTimeOffset and not [datetime] '1970-01-01Z': that literal is read in local time and the result
+    // it was run by the time spindle (6 h in UTC-6); all live pid seemed "reused."
     const script = `([DateTimeOffset](Get-Process -Id ${id} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds()`;
     const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
       encoding: 'utf8',
@@ -64,9 +64,9 @@ export function readProcessStartMs(pid) {
 }
 
 /**
- * Foto del lock. `null` solo si no existe. Un lock que existe pero aún no tiene
- * contenido legible (su dueño acaba de crearlo y no ha escrito el pid) NO es
- * "muerto": se marca `partial` y solo caduca por antigüedad.
+ * Photo of the lock. `null` only if it does not exist. A lock that exists but does not yet have
+ * legible content (its owner has just created it and has not written the pid) is NOT
+ * "dead 'means the `partial` mark and only falls due to antiquity.
  */
 function readLockSnapshot(lockPath) {
   let stat;
@@ -79,17 +79,17 @@ function readLockSnapshot(lockPath) {
   }
 }
 
-/** Misma instancia de lock: mismo dueño y mismo mtime (un lock nuevo nunca coincide). */
+/** Same lock instance: same owner and same mtime (a new lock never matches). */
 function snapshotsMatch(left, right) {
   if (!left || !right) return false;
   return Object.is(left.pid, right.pid) && Object.is(left.startedAt, right.startedAt) && left.mtimeMs === right.mtimeMs;
 }
 
-/** ¿El dueño de ESTA foto está muerto? Se decide sobre la foto, no releyendo el archivo. */
+/** The owner of this photo is dead? It is decided on the photo, not by reading the file. */
 function snapshotDead(snap) {
   if (!snap) return false;
-  // Un dueño vivo renueva el mtime cada segundo: un lock reciente está vivo, sin más
-  // comprobaciones. Solo un lock que dejó de renovarse se examina (PID y hora de inicio).
+  // A living owner renews the mtime every second: a recent lock is alive, without more
+  // only a lock that stopped being renewed is examined (PID and time of start).
   const stale = Date.now() - snap.mtimeMs > 8000;
   if (!stale) return false;
   if (snap.partial || !Number.isInteger(snap.pid) || snap.pid <= 0) return stale;
@@ -100,12 +100,12 @@ function snapshotDead(snap) {
 }
 
 /**
- * Rompe un lock rancio sin carreras (C-01).
- * Renombrar y "devolver" el lock deja una ventana en la que un tercero lo crea y la
- * devolución lo pisa. En su lugar, un lock rompedor corto (`<lock>.break`, creado con
- * `wx`, atómico) garantiza que solo un proceso rompe a la vez, y ese proceso solo borra
- * si el lock sigue siendo EXACTAMENTE la instancia muerta que vio (mismo dueño y mtime).
- * Devuelve true si borró el lock rancio (el llamador reintenta crearlo con `wx`).
+ * Break a stale lock without races (C-01).
+ * Rename and "return" the lock leaves a window where a third party creates it and the
+ * The return steps it. Instead, a short-break lock (`<lock>.break`, created with
+ * `wx`, atomic) ensures that only one process breaks at a time, and that process only erases
+ * if the lock remains EXACTALY the dead instance you saw (same owner and mtime).
+ * It returns true if you deleted the rancid lock (the caller retries to create it with `wx`).
  */
 export function tryClaimStaleLock(lockPath, seen) {
   const breaker = `${lockPath}.break`;
@@ -114,10 +114,10 @@ export function tryClaimStaleLock(lockPath, seen) {
     fd = fs.openSync(breaker, 'wx');
   } catch (err) {
     if (err?.code !== 'EEXIST') return false;
-    // Un rompedor que murió a mitad deja el archivo: caduca a los 5 s (romper dura ms).
+    // A breaker who died in half leaves the file: it expires at 5 s (break hard more).
     try {
       if (Date.now() - fs.statSync(breaker).mtimeMs > 5000) fs.rmSync(breaker, { force: true });
-    } catch { /* ya no está */ }
+    } catch { /* It's gone. */ }
     return false;
   }
   try {
@@ -129,18 +129,18 @@ export function tryClaimStaleLock(lockPath, seen) {
     return false;
   } finally {
     try { fs.closeSync(fd); } catch { /* cerrado */ }
-    try { fs.rmSync(breaker, { force: true }); } catch { /* ya no está */ }
+    try { fs.rmSync(breaker, { force: true }); } catch { /* It's gone. */ }
   }
 }
 
-/** El lock se puede tomar si el dueño ya no existe o reutilizó su PID (C-03). */
+/** The lock can be taken if the owner no longer exists or reused his PID (C-03). */
 export function lockHolderDead(lockPath) {
   return snapshotDead(readLockSnapshot(lockPath));
 }
 
 /**
- * Lock exclusivo. Si no se consigue, lanza: no sigue sin él.
- * El dueño renueva el mtime mientras trabaja.
+ * Exclusive Lock. If you don't get it, launch: it doesn't go on without it.
+ * The owner renews the mtime while he works.
  */
 export function withFileLock(lockPath, fn, { timeoutMs = 20_000 } = {}) {
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
@@ -150,11 +150,11 @@ export function withFileLock(lockPath, fn, { timeoutMs = 20_000 } = {}) {
     try {
       fd = fs.openSync(lockPath, 'wx');
     } catch (err) {
-      // En Windows, un lock recién borrado mientras otro lo leía queda "pendiente de borrar"
-      // y crear uno nuevo da EPERM/EBUSY por un instante: es transitorio, se reintenta.
+      // In Windows, a newly deleted lock while another read it is "pending to delete"
+      // and create a new EPERM/EBUSY da for an instant: it is transitory, it is retried.
       if (err?.code === 'EPERM' || err?.code === 'EBUSY') { sleepMs(15); continue; }
       if (err?.code !== 'EEXIST') throw err;
-      // Una sola foto: se decide "muerto" y se roba sobre la MISMA instancia (C-01).
+      // A single photo: "dead" is decided and stolen on the MISMA instance (C-01).
       const seen = readLockSnapshot(lockPath);
       if (snapshotDead(seen) && tryClaimStaleLock(lockPath, seen)) continue;
       sleepMs(25);
@@ -162,7 +162,7 @@ export function withFileLock(lockPath, fn, { timeoutMs = 20_000 } = {}) {
   }
   if (fd === undefined) throw new Error(`No pude tomar el lock ${lockPath}`);
   const startedAt = selfProcessStartMs();
-  // Nunca un dato inventado: si no hay hora de inicio, se omite y manda la antigüedad del mtime.
+  // Never an invented data: if there is no time to start, the time of the mtime is omitted and ordered.
   fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, startedAt: Number.isFinite(startedAt) ? startedAt : null }));
   const timer = setInterval(() => {
     try {
@@ -176,8 +176,8 @@ export function withFileLock(lockPath, fn, { timeoutMs = 20_000 } = {}) {
   } finally {
     clearInterval(timer);
     try { fs.closeSync(fd); } catch { /* ya cerrado */ }
-    // Soltar con reintentos: si un lector lo tiene abierto en Windows, el borrado puede fallar
-    // un instante; dejarlo puesto obligaría a los demás a esperar a que caduque (8 s).
+    // Release with reattempts: if a reader has it open in Windows, the deletion may fail
+    // for an instant; leaving it on would force others to wait for it to expire (8 s).
     for (let attempt = 0; attempt < 5; attempt += 1) {
       try { fs.rmSync(lockPath, { force: true }); break; } catch { sleepMs(10 * (attempt + 1)); }
     }
@@ -185,7 +185,7 @@ export function withFileLock(lockPath, fn, { timeoutMs = 20_000 } = {}) {
 }
 
 /**
- * Lee JSON con un reintento si el archivo falta (rename en curso, C-02 / I-7).
+ * Read JSON with a reattempt if the file is missing (rename in progress, C-02 / I-7).
  */
 export function readJsonRetry(file, { retries = 1, fallback = null, parse = JSON.parse } = {}) {
   for (let attempt = 0; attempt <= retries; attempt += 1) {
@@ -202,7 +202,7 @@ export function readJsonRetry(file, { retries = 1, fallback = null, parse = JSON
   return fallback;
 }
 
-/** Escribe a un temporal y lo renombra, con reintento (Windows reemplaza sin borrar antes, C-02). */
+/** Write to a temporary and renombra it, with reattempt (Windows replaces without deleting before, C-02). */
 export function writeAtomic(file, body) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`);

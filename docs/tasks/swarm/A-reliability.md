@@ -1,0 +1,12 @@
+Task A (reliability): that the state of a task depends on evidence that Silka checks, never from what the agent says.
+
+Context: `src/silka/tasks/` (manager, verify, card, supervisor, plan, model, risk), `src/silka/review/`, `src/silka/codemode/` (silka.d.ts, api-schema, api-dispatch), specs `docs/specs/features/F2-isolated-tasks.md` and `F3-review-inbox.md` (SEC-07, SEC-08, SEC-09).
+
+1. The tab has `evidence` (check and criteria: command, output code, duration, ref to log) calculated by Silka. The agent's text goes separately in `agentSays`, escaped (SEC-09) and marked as said by the agent; never changes the status. Proof: a false agent ends up saying "OK tests, all ready" but verify → fails the task is NOT "ready for review."
+2. Verify mandatory, inferred. If the task does not declare `verify`, Silka lo infiere del worktree: `package.json` (scripts test, lint, typecheck, in that order, those that exist, with the manager according to the lockfile), `pyproject.toml`/`pytest.ini` → `python -m pytest`, `Cargo.toml` → `cargo test`, `go.mod` → `go test ./...`. La ficha marca `verifySource: "inferido"`. If you cannot infer: `E_TASK_INVALID` al lanzar, salvo `allowNoVerify: true`, que fuerza riesgo alto (solo humano).
+3. Acceptance criteria. The task supports `accept: [...]` with three types: `{ cmd: "..." }`, `{ grep: { pattern, path, absent?: true } }` and `{ file: { path, exists: true|false } }`. Silka checks them in the worktree after checking (grep and file without shell, in JS; path confined to worktree). The result of each criterion goes in `evidence`; only declared commands (SEC-07 () are executed.
+4. If you check or any criteria fail, the supervisor sends the complete error to the MISMA session (command, output cut only in size with ref to the complete log, criterion that failed) and the task is "working" again. Maximum `maxRepairs` (default 2, task-configurable). The counter is persistent: it is idempotent if the hub is reinitiated.
+
+It updates silka.d.ts (up to 1.1.0, compatible), api-schema and plan validation. `test/tasks.test.mjs` tests or a new `test/reliability.test.mjs` added to the `test` script (node: test, without new dependencies, hub and false agent): one or more per point, including the one of reboot at half repair.
+
+Rules: Solo works in this worktree (`swarm/a` branch), without any commitment or branch change. Run `npm test` and `node --check`; if the terminal fails, say it. Do not touch the hub of port 8987. It responds in 8 lines or less with the REAL result and what was not left.

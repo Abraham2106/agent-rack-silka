@@ -1,4 +1,4 @@
-// `silka setup`: ST-01..ST-05. Todo corre en directorios temporales: ninguna prueba toca
+// `silka setup`: ST-01.. ST-05. Everything runs in temporary directories: no test touches
 // ~/.config/silka, ~/.claude, ~/.codex ni la config global de agent-rack.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,7 +21,7 @@ function fixture({ withCursor = false, withCodex = true } = {}) {
   if (withCodex) fs.writeFileSync(path.join(bin, 'codex'), '');
   if (withCursor) fs.writeFileSync(path.join(bin, 'cursor-agent'), '');
   const home = tmp('home');
-  // Config global simulada: debe quedar intacta tras cualquier ejecución de setup.
+  // simulated global config: must be left intact after any setup execution.
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
   fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{"global":true}\n');
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
@@ -55,7 +55,7 @@ function snapshot(dir) {
   return out;
 }
 
-test('ST-01 agente ausente (cursor sin PATH) se lista como no instalado y no se intenta instalarlo', () => {
+test('ST-01 missing agent (cursor without PATH) is listed as not installed and is not attempted to install it', () => {
   const { deps } = fixture({ withCodex: true, withCursor: false });
   const r = runSetup([], deps);
   assert.equal(r.exitCode, 0);
@@ -63,10 +63,10 @@ test('ST-01 agente ausente (cursor sin PATH) se lista como no instalado y no se 
   const codex = r.json.agents.find((a) => a.agent === 'codex');
   assert.equal(cursor.installed, false);
   assert.equal(codex.installed, true);
-  assert.match(r.text, /cursor\s+no instalado/);
+  assert.match(r.text, /cursor\s+not installed/);
 });
 
-test('ST-01 detección: cursor se reconoce con cursor-agent en el PATH', () => {
+test('ST-01 detection: cursor is recognized with cursor-agent in the PATH', () => {
   const { deps } = fixture({ withCursor: true });
   const [cursor] = detectAgents([{ agent: 'cursor', bin: ['cursor-agent', 'agent'] }], { env: deps.env, home: deps.home });
   assert.equal(cursor.installed, true);
@@ -74,18 +74,18 @@ test('ST-01 detección: cursor se reconoce con cursor-agent en el PATH', () => {
   assert.equal(cursor.session, null);
 });
 
-test('ST-02 sin banderas es vista previa: imprime el diff y no escribe nada', () => {
+test('ST-02 without flags is preview: print the diff and write nothing', () => {
   const { deps, configDir } = fixture();
   const before = snapshot(configDir);
   const r = runSetup([], deps);
   assert.equal(r.json.applied, false);
   assert.ok(r.json.changes.some((c) => c.action === 'crear' && c.diff.length > 0));
-  assert.match(r.text, /Vista previa/);
+  assert.match(r.text, /Preview/);
   assert.deepEqual(snapshot(configDir), before);
   assert.deepEqual(fs.readdirSync(configDir), []);
 });
 
-test('ST-03 --apply escribe solo bajo la carpeta de config de Silka y deja intacta la config global simulada', () => {
+test('ST-03 --apply writes only under the Silka config folder and leaves the simulated global config intact', () => {
   const { deps, configDir, home } = fixture();
   const globalBefore = snapshot(home);
   const r = runSetup(['--apply'], deps);
@@ -96,7 +96,7 @@ test('ST-03 --apply escribe solo bajo la carpeta de config de Silka y deja intac
   assert.deepEqual(snapshot(home), globalBefore);
 });
 
-test('ST-04 segunda ejecución con --apply no cambia nada y lo dice', async () => {
+test('ST-04 second run with --apply does not change anything and says so', async () => {
   const { deps, configDir } = fixture();
   runSetup(['--apply'], deps);
   const file = path.join(configDir, 'bridge-mcp.json');
@@ -105,17 +105,17 @@ test('ST-04 segunda ejecución con --apply no cambia nada y lo dice', async () =
   await new Promise((resolve) => setTimeout(resolve, 20));
   const r = runSetup(['--apply'], deps);
   assert.equal(r.json.applied, false);
-  assert.match(r.text, /Sin cambios/);
+  assert.match(r.text, /No changes/);
   assert.equal(fs.statSync(file).mtimeMs, mtime);
   assert.equal(fs.readFileSync(file, 'utf8'), content);
 });
 
-test('ST-05 --json devuelve agentes, cambios y applied; la salida por CLI es solo JSON', () => {
+test('ST-05 --json returns agents, changes and applied; the output by CLI is only JSON', () => {
   const { deps } = fixture();
   const r = runSetup(['--json'], deps);
   assert.deepEqual(Object.keys(r.json).sort(), ['agents', 'applied', 'changes']);
   assert.ok(Array.isArray(r.json.agents) && Array.isArray(r.json.changes));
-  // Por CLI real: stdout debe ser JSON válido y nada más. Config y directorios temporales.
+  // By real CLI: stdout must be JSON valid and nothing more. Config and temporary directories.
   const { configDir } = deps;
   const cfg = path.join(tmp('cliconf'), 'agent-rack.config.json');
   fs.writeFileSync(cfg, JSON.stringify({ port: 8987, agents: {} }));
@@ -135,14 +135,14 @@ test('ST-05 --json devuelve agentes, cambios y applied; la salida por CLI es sol
   assert.deepEqual(fs.readdirSync(configDir), []);
 });
 
-test('ST-03 --apply y --dry-run juntos se rechazan sin escribir', () => {
+test('ST-03 --apply and --dry-run together are rejected without writing', () => {
   const { deps, configDir } = fixture();
   const r = runSetup(['--apply', '--dry-run'], deps);
   assert.equal(r.exitCode, 1);
   assert.deepEqual(fs.readdirSync(configDir), []);
 });
 
-test('diff por líneas marca quitadas y añadidas', () => {
+test('diff by brand lines removed and added', () => {
   assert.deepEqual(lineDiff('a\nb\n', 'a\nb\n'), []);
   assert.deepEqual(lineDiff('a\nb', 'a\nc'), ['  a', '- b', '+ c']);
 });

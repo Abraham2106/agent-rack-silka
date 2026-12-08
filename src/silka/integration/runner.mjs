@@ -21,7 +21,7 @@ function waveTasksMerged(repoRoot, plan, waveIndex) {
   const ids = plan.waves[waveIndex] || [];
   return ids.every((id) => {
     const t = getTask(repoRoot, id);
-    return t && t.state === STATES.MEZCLADA;
+    return t && t.state === STATES.MERGED;
   });
 }
 
@@ -45,15 +45,15 @@ export function integrationBlockedReason(repoRoot, task) {
   if (wave > 0) {
     const prev = plan.wavesState?.[wave - 1];
     if (prev?.status !== 'passed') {
-      return prev?.blockedReason || `oleada ${wave - 1} sin integración aprobada`;
+      return prev?.blockedReason || `wave ${wave - 1} has not passed integration`;
     }
   }
   const cur = plan.wavesState?.[wave];
   if (cur?.status === 'failed' && cur?.waveCard) {
-    return 'integración de oleada fallida (revisión humana)';
+    return 'Wave integration failed; human review required';
   }
   if (cur?.status === 'running') {
-    return 'integración de oleada en curso';
+    return 'wave integration in progress';
   }
   return null;
 }
@@ -63,18 +63,18 @@ function blockTasksInLaterWaves(repoRoot, plan, fromWave, reason) {
     for (const t of store.tasks) {
       if (t.planId !== plan.id) continue;
       if (Number(t.wave) <= fromWave) continue;
-      if (t.state === STATES.MEZCLADA || t.state === STATES.DESCARTADA) continue;
-      if (t.state === STATES.BLOQUEADA && t.blockedReason === reason) continue;
+      if (t.state === STATES.MERGED || t.state === STATES.DISCARDED) continue;
+      if (t.state === STATES.BLOCKED && t.blockedReason === reason) continue;
       const from = t.state;
       t.blockedReason = reason;
-      if (t.state !== STATES.BLOQUEADA) {
-        t.state = STATES.BLOQUEADA;
+      if (t.state !== STATES.BLOCKED) {
+        t.state = STATES.BLOCKED;
         t.version = (Number(t.version) || 0) + 1;
         t.transitions = t.transitions || [];
         t.transitions.push({
           at: new Date().toISOString(),
           from,
-          to: STATES.BLOQUEADA,
+          to: STATES.BLOCKED,
           cause: 'oleada_integración',
         });
       }
@@ -88,13 +88,15 @@ function unblockWaveAfterPass(repoRoot, plan, waveIndex) {
     for (const t of store.tasks) {
       if (t.planId !== plan.id) continue;
       if (Number(t.wave) !== waveIndex + 1) continue;
-      if (t.state !== STATES.BLOQUEADA) continue;
-      if (t.blockedReason?.includes('oleada')) {
+      if (t.state !== STATES.BLOCKED) continue;
+      // The transition cause is stable; blockedReason is display text.
+      const blockedByWave = t.transitions?.at(-1)?.cause === 'oleada_integración';
+      if (blockedByWave || t.blockedReason?.includes('oleada')) {
         t.blockedReason = null;
         if (t.dependsOn?.length) {
-          t.state = STATES.ESPERANDO_DEPS;
+          t.state = STATES.WAITING_FOR_DEPENDENCIES;
         } else {
-          t.state = STATES.PLANIFICADA;
+          t.state = STATES.PLANNED;
         }
         t.version = (Number(t.version) || 0) + 1;
       }
@@ -147,7 +149,7 @@ function buildWaveCard(plan, waveIndex, evidence) {
     planId: plan.id,
     wave: waveIndex,
     at: new Date().toISOString(),
-    title: `Oleada ${waveIndex}: integración fallida (sin culpable)`,
+    title: `${waveIndex} Wave: integration failure (no single culprit)`,
     risk: 'alto',
     gates: 'fail',
     evidence: evidence || [],
@@ -167,9 +169,9 @@ function createIntegrationRepair(repoRoot, plan, culpritTaskId, { evidence }) {
   const message = buildRepairMessage({ evidence: enriched, verifyRef: null });
   const spec = {
     id: repairId,
-    title: `Reparación integración: ${culprit.title}`,
+    title: `Integration repair: ${culprit.title}`,
     scope: culprit.scope,
-    deliver: `Corregir fallo de integración de oleada ${culprit.wave} tras mezcla.`,
+    deliver: `Correct ${culprit.wave} wave integration failure after mixing.`,
     verify: culprit.verify,
     accept: culprit.accept,
     allowNoVerify: culprit.allowNoVerify,
@@ -203,7 +205,7 @@ export function runWaveIntegration(repoRoot, planId, waveIndex, { callHub, timeo
     ? prior.runId
     : `int-${crypto.randomBytes(3).toString('hex')}`;
   ws.status = 'running';
-  ws.blockedReason = 'integración en curso';
+  ws.blockedReason = 'integration in progress';
   plan.wavesState[waveIndex] = ws;
   upsertPlan(repoRoot, plan);
   if (!(prior.phase === 'running' && prior.runId)) {
@@ -247,7 +249,7 @@ export function runWaveIntegration(repoRoot, planId, waveIndex, { callHub, timeo
     plan.wavesState[waveIndex] = ws;
     upsertPlan(repoRoot, plan);
     const repairId = createIntegrationRepair(repoRoot, plan, culprit.culpritTaskId, { evidence: result.evidence });
-    blockTasksInLaterWaves(repoRoot, plan, waveIndex, `oleada ${waveIndex} en reparación (${culprit.culpritTaskId})`);
+    blockTasksInLaterWaves(repoRoot, plan, waveIndex, `wave ${waveIndex} is being repaired (${culprit.culpritTaskId})`);
     appendIntegrationJournal(repoRoot, {
       kind: 'run_done',
       planId,
@@ -262,10 +264,10 @@ export function runWaveIntegration(repoRoot, planId, waveIndex, { callHub, timeo
 
   ws.status = 'failed';
   ws.waveCard = buildWaveCard(plan, waveIndex, result.evidence);
-  ws.blockedReason = 'integración fallida sin culpable';
+  ws.blockedReason = 'integration failed; no single culprit identified';
   plan.wavesState[waveIndex] = ws;
   upsertPlan(repoRoot, plan);
-  blockTasksInLaterWaves(repoRoot, plan, waveIndex, 'integración de oleada fallida (revisión humana)');
+  blockTasksInLaterWaves(repoRoot, plan, waveIndex, 'Wave integration failed; human review required');
   appendIntegrationJournal(repoRoot, { kind: 'run_done', planId, waveIndex, runId, ok: false, waveCard: true });
   return { ok: false, waveCard: true };
 }

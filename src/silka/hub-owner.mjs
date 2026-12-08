@@ -1,17 +1,17 @@
-// BUG-04: un solo hub por puerto. Tras reiniciar el equipo, cada cliente (bridges, TUI) veía "no
-// hay hub" a la vez y levantaba el suyo: quedaban varios `silka hub` vivos y los supervisores de
-// todos competían (rompe el invariante de un solo escritor, I-6).
-// - Dueño registrado: <config>/hub-<puerto>.owner.json con pid y hora de inicio del proceso (la
-//   hora distingue al dueño de otro proceso que reutilice su pid).
-// - Candado de arranque: reclamar el dueño y decidir si lanzar un hub se hace bajo un mismo
-//   candado de archivo, así dos procesos nunca deciden a la vez.
+// BUG-04: a single hub per port. After restarting the equipment, each customer (bridges, TUI) saw "no
+// there was hub "at the same time and he raised his: there were several `silka hub` alive and the supervisors of
+// everyone competed (it breaks the invariant of a single writer, I-6).
+// - Registered owner: <config>/hub-<puerto>.owner.json with pid and time of process start (the
+//   time distinguishes the owner of another process to reuse your pid).
+// - Start Candidate: claim the owner and decide whether to launch a hub is done under the same
+//   File lock, so two processes never decide at once.
 import fs from 'node:fs';
 import path from 'node:path';
 import { readProcessStartMs, withFileLock, writeAtomic } from './lock.mjs';
 import { silkaConfigDir } from './paths.mjs';
 
 const ownStartedAt = Math.round(Date.now() - process.uptime() * 1000);
-/** Un hub recién lanzado tiene este plazo para registrarse antes de que otro cliente lance otro. */
+/** A newly launched hub has this deadline to register before another client launches another. */
 export const SPAWN_GRACE_MS = 20_000;
 
 export function hubOwnerPath(port) {
@@ -49,7 +49,7 @@ function pidAlive(pid) {
   }
 }
 
-/** ¿Sigue vivo el proceso dueño? Mismo pid y misma hora de inicio (contra reuso de pid). */
+/** Is the owner process still alive? Same pid and same time of start (against pid reuse). */
 export function hubOwnerAlive(owner, { startOf = readProcessStartMs } = {}) {
   if (!owner || !pidAlive(owner.pid)) return false;
   if (owner.pid === process.pid) return Math.abs(ownStartedAt - Number(owner.startedAt)) < 5000;
@@ -59,8 +59,8 @@ export function hubOwnerAlive(owner, { startOf = readProcessStartMs } = {}) {
 }
 
 /**
- * Reclama ser el hub de este puerto. Devuelve { ok: true } o { ok: false, owner } si otro hub vivo
- * ya lo es. Un hub que no consigue el puerto no arranca supervisores.
+ * It claims to be the hub of this port. Returns {ok: true} or {ok: false, owner} if another hub lives
+ * A hub that doesn't get the port doesn't start supervisors.
  */
 export function claimHubOwnership(port) {
   return withFileLock(hubLockPath(port), () => {
@@ -77,18 +77,18 @@ export function claimHubOwnership(port) {
   });
 }
 
-/** Suelta el registro solo si sigue siendo nuestro (síncrono: sirve en process.on('exit')). */
+/** Release the record only if it remains ours (synchronous: serves in processs.on ('exit')). */
 export function releaseHubOwnership(port) {
   try {
     const owner = readHubOwner(port);
     if (owner?.pid === process.pid) fs.rmSync(hubOwnerPath(port), { force: true });
-  } catch { /* el siguiente hub verá el pid muerto */ }
+  } catch { /* next hub will see the dead pid */ }
 }
 
 /**
- * Decide, bajo el candado, si este cliente debe lanzar un hub. No lo lanza si ya hay uno vivo
- * (`isAlive`), si hay un dueño registrado vivo (está arrancando) o si otro cliente lanzó uno hace
- * menos de SPAWN_GRACE_MS. Si decide que sí, deja la marca para que los demás esperen.
+ * Decide, under the lock, if this client should launch a hub. Do not throw it if there is already one alive.
+ * (`isAlive`), if there is a registered owner alive (is starting) or if another client launched one does
+ * less than SPAWN_GRACE_MS. If you decide to do so, leave the mark for others to wait.
  */
 export function shouldSpawnHub(port, { isAlive = () => false, now = Date.now } = {}) {
   return withFileLock(hubLockPath(port), () => {

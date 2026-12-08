@@ -11,7 +11,7 @@ export function markSecretFile() {
   return path.join(silkaConfigDir(), 'mark.secret');
 }
 
-/** Secreto del hub. Sin él, una marca en el prompt del usuario no cuenta. */
+/** Secret of the hub. Without it, a mark on the user's prompt does not count. */
 export function readMarkSecret() {
   const file = markSecretFile();
   try {
@@ -26,7 +26,7 @@ export function readMarkSecret() {
   } catch {
     const text = fs.readFileSync(file, 'utf8').trim();
     if (/^[a-f0-9]{32}$/.test(text)) return text;
-    throw new Error('No pude leer el secreto de la marca silka.');
+    throw new Error('I couldn\'t read the secret of the silka brand.');
   }
 }
 
@@ -35,7 +35,7 @@ export function sanitizeFrom(value) {
   return originLabel(clean);
 }
 
-/** Solo acepta la marca si el nonce es el del hub. Si no, el texto queda intacto. */
+/** It only accepts the mark if the nonce is that of the hub. Otherwise, the text is intact. */
 export function readSilkaMark(text, secret = readMarkSecret()) {
   const raw = String(text ?? '');
   const match = raw.match(MARK);

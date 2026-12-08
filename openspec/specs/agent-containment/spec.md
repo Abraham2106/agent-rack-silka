@@ -2,48 +2,42 @@
 
 ## Purpose
 
-Límites a lo que un agente delegado puede hacer fuera de su tarea: crear agentes, ver otras tareas y leer secretos, con auditoría.
+Limit what a delegated agent can do outside its task: launch other agents, access other tasks, or read secrets. Audit blocked attempts.
 
 ## Requirements
 
-### Requirement: SEC-15 Los agentes no crean agentes
-The system SHALL impedir que una sesión lanzada por Silka para una tarea cree otras sesiones de agente. El entorno
-del agente MUST NOT exponer el MCP ni la CLI de agent-rack, y el hub SHALL rechazar `agent_session_create`
-pedido desde una sesión de tarea por encima de la profundidad permitida (por defecto 1).
+### Requirement: SEC-15 Agents cannot delegate beyond the configured depth
+By default, the system SHALL prevent a Silka task session from creating other agent sessions. The agent environment MUST NOT expose the Agent Rack MCP server or CLI. The hub SHALL reject `agent_session_create` from sessions above the configured delegation depth (default: 1).
 
-#### Scenario: Agente intenta lanzar otro agente (AC-01)
-- **WHEN** un agente de una tarea pide crear una sesión de agente
-- **THEN** la creación se rechaza con `E_POLICY`, no arranca ningún agente y el intento queda auditado
+#### Scenario: A task agent attempts to launch another agent (AC-01)
+- **WHEN** a task agent asks to create an agent session at the default limit
+- **THEN** creation is rejected with `E_POLICY`, no agent starts, and the attempt is audited
 
-#### Scenario: Profundidad configurable (AC-02)
-- **WHEN** la configuración permite profundidad 2
-- **THEN** un agente de tarea puede crear una sesión, pero esa sesión ya no puede crear otra
+#### Scenario: Configurable depth (AC-02)
+- **WHEN** the configuration allows depth 2
+- **THEN** a task agent can create one level of child sessions, but those sessions cannot create another level
 
-### Requirement: SEC-16 Cada tarea ve solo su estado
-The system SHALL limitar a cada agente al estado de su propia tarea. Un agente MUST NOT leer ni escribir el estado,
-las fichas ni los logs de otras tareas; solo el hub escribe el estado de las tareas (I-6).
+### Requirement: SEC-16 Each task can see only its own state
+The system SHALL limit each agent to its own task state. An agent MUST NOT read or write other tasks' state, review cards, or logs. Only the hub writes task state (I-6).
 
-#### Scenario: Leer otra tarea (AC-03)
-- **WHEN** un agente pide el estado o la ficha de otra tarea
-- **THEN** recibe `E_POLICY` y no ve su contenido
+#### Scenario: A task agent reads another task (AC-03)
+- **WHEN** an agent asks for another task's status or review card
+- **THEN** it receives `E_POLICY` without access to the contents
 
-### Requirement: SEC-17 Lista de denegación de secretos
-The system SHALL mantener una lista de denegación de archivos sensibles (por defecto `.env*` salvo `.env.example`,
-`~/.ssh/**`, `*.pem`, `*.key`, `id_*`). Esos archivos MUST NOT copiarse al worktree del agente ni incluirse en su
-contexto, y una ficha cuyo diff los toque SHALL marcarse con riesgo alto (aprobación humana, SEC-08).
+### Requirement: SEC-17 Sensitive file denylist
+The system SHALL maintain a denylist of sensitive files (by default `.env*` except `.env.example`, plus `~/.ssh/**`, `*.pem`, `*.key`, and `id_*`). These files MUST NOT be copied into the agent's worktree or included in its context. A review card whose diff touches a denied file SHALL be marked high risk and require human approval (SEC-08).
 
-#### Scenario: Secreto fuera del worktree (AC-04)
-- **WHEN** se crea el worktree de una tarea en un repo con `.env`
-- **THEN** el worktree no contiene `.env` y el paquete de contexto no lo menciona por contenido
+#### Scenario: A secret stays outside the worktree (AC-04)
+- **WHEN** Silka creates a task worktree for a repository containing `.env`
+- **THEN** the worktree does not contain `.env`, and the context bundle does not include its contents
 
-#### Scenario: Cambio a un archivo denegado (AC-05)
-- **WHEN** el diff de una tarea toca un archivo de la lista
-- **THEN** la ficha queda en riesgo alto y no se puede aprobar como manager
+#### Scenario: A task changes a denied file (AC-05)
+- **WHEN** the task diff touches a denied file
+- **THEN** the card is marked high risk and cannot be approved by the manager
 
-### Requirement: FR-AC-01 Intentos bloqueados visibles
-The system SHALL auditar cada intento bloqueado por SEC-15, SEC-16 o SEC-17 con sesión, tarea, acción y hora, y
-SHALL avisar al manager.
+### Requirement: FR-AC-01 Blocked attempts are visible
+The system SHALL audit every attempt blocked by SEC-15, SEC-16, or SEC-17, recording the session, task, action, and time. It SHALL notify the manager.
 
-#### Scenario: Aviso al manager (AC-06)
-- **WHEN** se bloquea un intento
-- **THEN** queda en el registro de auditoría y el manager recibe un aviso con la tarea y la acción
+#### Scenario: Notify the manager (AC-06)
+- **WHEN** the system blocks an attempt
+- **THEN** the attempt appears in the audit log and the manager receives a notice naming the task and action

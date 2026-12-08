@@ -436,4 +436,4 @@ benchmark de tokens del manager es otra cosa: [docs/benchmarks/README.md](docs/b
 ## Licencia
 
 MIT. Incluye [agent-rack](https://github.com/lakpriya1s/agent-rack) como dependencia (MIT).
-El diseño original de la idea está en [`docs/PLANTEAMIENTO.md`](docs/PLANTEAMIENTO.md).
+El diseño original de la idea está en [`docs/project-proposal.md`](docs/project-proposal.md).

@@ -7,22 +7,22 @@ import { resolveContextProviders } from './providers.mjs';
 export const ASSEMBLY_ORDER = ['paquete', 'convenciones', 'estado', 'encargo'];
 
 function extractSection(text, name) {
-  const re = new RegExp(`## ${name}\\n([\\s\\S]*?)(?=\\n## |$)`, 'i');
+  const re = new RegExp(`## (?:${name})\\n([\\s\\S]*?)(?=\\n## |$)`, 'i');
   const m = re.exec(String(text || ''));
   return m ? m[1].trim() : '';
 }
 
 function packageWithoutConventions(text) {
-  const estructura = extractSection(text, 'Estructura');
-  const verificacion = extractSection(text, 'Verificacion');
+  const structure = extractSection(text, 'Structure|Estructura');
+  const verification = extractSection(text, 'Verification|Verificacion');
   const chunks = [];
-  if (estructura) chunks.push(`## Estructura\n${estructura}`);
-  if (verificacion) chunks.push(`## Verificacion\n${verificacion}`);
+  if (structure) chunks.push(`## Structure\n${structure}`);
+  if (verification) chunks.push(`## Verification\n${verification}`);
   return chunks.join('\n\n').trim();
 }
 
 /**
- * Orden estable: paquete → convenciones → estado → encargo (FR-CX-02).
+ * Stable order: package → conventions → status → assignment (FR-CX-02).
  */
 export function assembleTaskContext(workspace, task, {
   budgetBytes = 48_000,
@@ -30,23 +30,23 @@ export function assembleTaskContext(workspace, task, {
   sha,
 } = {}) {
   const pkg = ensureRepoPackage(workspace, { sha });
-  const conventionsBody = extractSection(pkg.text, 'Convenciones') || '(sin convenciones)';
+  const conventionsBody = extractSection(pkg.text, 'Conventions|Convenciones') || '(no conventions)';
   const packageBody = packageWithoutConventions(pkg.text) || pkg.text;
   const stateBody = formatBlock(workspace, { excludeId: task?.id });
-  const encargoBody = assignmentPointers(task || {}, workspace);
+  const assignmentBody = assignmentPointers(task || {}, workspace);
   const providerBits = resolveContextProviders(providers)
     .map((p) => p.extra(workspace))
     .filter(Boolean)
     .join('\n\n');
 
   const sections = [
-    { id: 'paquete', title: 'Paquete de repo', body: packageBody, priority: 2 },
-    { id: 'convenciones', title: 'Convenciones', body: conventionsBody, priority: 3 },
-    { id: 'estado', title: 'Estado', body: stateBody, priority: 4 },
-    { id: 'encargo', title: 'Encargo', body: encargoBody, priority: 5 },
+    { id: 'paquete', title: 'Repository package', body: packageBody, priority: 2 },
+    { id: 'convenciones', title: 'Conventions', body: conventionsBody, priority: 3 },
+    { id: 'estado', title: 'Project status', body: stateBody, priority: 4 },
+    { id: 'encargo', title: 'Assignment', body: assignmentBody, priority: 5 },
   ];
   if (providerBits) {
-    sections.splice(2, 0, { id: 'grafo', title: 'Contexto extra', body: providerBits, priority: 1 });
+    sections.splice(2, 0, { id: 'grafo', title: 'Additional context', body: providerBits, priority: 1 });
   }
   const budgeted = applySectionBudget(workspace, sections, budgetBytes);
   return {

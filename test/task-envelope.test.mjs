@@ -14,11 +14,11 @@ const followUp = 'Confirm the exact file contents.';
 const legacyFormat = 'Devolvé solo JSON: {"summary":"breve","files":["ruta relativa"],"tests":["prueba y resultado"],"blockers":["bloqueo"]}. No incluyás texto de archivos, credenciales ni rutas absolutas. No hagás push ni merge.';
 
 test('minimal task envelope preserves the goal, acceptance, and result contract', (t) => {
-  const preamble = `Tarea:\n${task}\n\nCriterio de aceptación:\n${acceptance}\n\n`;
+  const preamble = `Task:\n${task}\n\nAcceptance criterion:\n${acceptance}\n\n`;
   const result = taskEnvelope({ task, acceptance });
   assert.ok(result.startsWith(preamble));
   assert.ok(result.includes('{"summary":"","files":[],"tests":[],"blockers":[]}'));
-  assert.ok(result.includes('No hagás push ni merge.'));
+  assert.ok(result.includes('Do not push or merge.'));
   assert.ok(followUpEnvelope(followUp).startsWith(followUp + '\n\n'));
   const metric = (previous, current) => [Buffer.byteLength(previous), Buffer.byteLength(current)];
   const launchBytes = metric(preamble + legacyFormat, result);

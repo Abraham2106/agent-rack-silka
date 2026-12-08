@@ -34,7 +34,7 @@ if (workerModes.has(process.argv[2])) {
       stats.max = Math.max(stats.max, stats.inside);
       fs.writeFileSync(statsPath, JSON.stringify(stats));
       const end = Date.now() + 40;
-      while (Date.now() < end) { /* sección crítica */ }
+      while (Date.now() < end) { /* critical section */ }
       const again = JSON.parse(fs.readFileSync(statsPath, 'utf8'));
       again.inside -= 1;
       fs.writeFileSync(statsPath, JSON.stringify(again));
@@ -78,7 +78,7 @@ function tmpRoot(name) {
   return dir;
 }
 
-test('T-CC-01 robo de lock rancio: a lo sumo uno en la sección crítica', async () => {
+test('T-CC-01 rancid lock theft: at most one in the critical section', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-cc01-'));
   const lockPath = path.join(dir, 'race.lock');
   const statsPath = path.join(dir, 'stats.json');
@@ -92,7 +92,7 @@ test('T-CC-01 robo de lock rancio: a lo sumo uno en la sección crítica', async
   assert.equal(stats.max, 1);
 });
 
-test('T-CC-02 escritura atómica: el lector no ve ausencia como vacío', async () => {
+test('T-CC-02 atomic writing: the reader does not see absence as empty', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-cc02-'));
   const file = path.join(dir, 'store.json');
   const marker = path.join(dir, 'last.txt');
@@ -114,15 +114,15 @@ test('T-CC-03 PID reutilizado: otra hora de inicio cuenta como rancio', async ()
   const lockPath = path.join(dir, 'pid.lock');
   fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, startedAt: 1 }));
   const { lockHolderDead } = await import('../src/silka/lock.mjs');
-  // Recién renovado: vivo, aunque la hora de inicio no cuadre (el dueño lo renueva cada segundo).
+  // Newly renovated: alive, although the starting time does not fit (the owner renews it every second).
   assert.equal(lockHolderDead(lockPath), false);
-  // Dejó de renovarse y el PID vivo tiene otra hora de inicio: PID reutilizado → rancio.
+  // It stopped renewing and the live PID has another time of start: PID reused → rancid.
   const old = new Date(Date.now() - 60_000);
   fs.utimesSync(lockPath, old, old);
   assert.equal(lockHolderDead(lockPath), true);
 });
 
-test('T-CC-04 marcas de modelos no disponibles no se pierden', async () => {
+test('T-CC-04 brand models not available are not lost', async () => {
   const dir = tmpRoot('silka-cc04-');
   const jobs = Array.from({ length: 10 }, (_, i) => `model-${i}`);
   const children = jobs.map((model, i) => fork(selfPath, ['cc-model', dir, model, String(i)], { stdio: 'inherit' }));
@@ -133,7 +133,7 @@ test('T-CC-04 marcas de modelos no disponibles no se pierden', async () => {
   for (const model of jobs) assert.ok(bad[model], `falta ${model}`);
 });
 
-test('T-CC-05 interrupción a un turno terminado no afecta otro con el mismo PID', async () => {
+test('T-CC-05 interruption at a finished shift does not affect another with the same PID', async () => {
   const dir = tmpRoot('silka-cc05-');
   const sharedPid = 424242;
   const {
@@ -155,7 +155,7 @@ test('T-CC-05 interrupción a un turno terminado no afecta otro con el mismo PID
   assert.equal(readInterrupt('turn-live'), null);
 });
 
-test('T-CC-06 dos sesiones del mismo agente: la interrupción va al turno correcto', async () => {
+test('T-CC-06 two sessions of the same agent: the interruption goes to the right turn', async () => {
   const dir = tmpRoot('silka-cc06-');
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-cc06-ws-'));
   const sidA = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';

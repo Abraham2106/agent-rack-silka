@@ -1,4 +1,4 @@
-// review-guardrails (RG-01..RG-06): revisión automática acotada, de solo lectura y sin bloquear.
+// review-guarrails (RG-01.. RG-06): self-checked, read-only and unlocked.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -43,24 +43,24 @@ const task = (over = {}) => ({
   deliver: 'Tocar a.txt',
   scope: ['a.txt'],
   accept: [],
-  state: STATES.LISTA,
+  state: STATES.READY_FOR_REVIEW,
   routing: { agent: 'codex' },
   ...over,
 });
 
-test('RG-01: el encargo del revisor lleva solo la spec y el diff, sin transcript del implementador', () => {
+test('RG-01: the reviewer\'s order only carries the spec and diff, without the transcript of the implementator', () => {
   const prompt = buildReviewPrompt({
     task: task(),
     diffText: '+linea nueva',
     workspace: os.tmpdir(),
   });
-  assert.match(prompt, /## Spec de la tarea/);
+  assert.match(prompt, /## Task specification/);
   assert.match(prompt, /Tocar a\.txt/);
   assert.match(prompt, /\+linea nueva/);
   assert.doesNotMatch(prompt, /transcript|conversación del implementador/i);
 });
 
-test('RG-01: la configuración se activa solo con enabled true', () => {
+test('RG-01: the configuration is activated only with enabled true', () => {
   const repo = tmpRepo().dir;
   assert.equal(loadAutoReviewConfig(repo).enabled, false);
   fs.mkdirSync(path.join(repo, '.silka'), { recursive: true });
@@ -70,13 +70,13 @@ test('RG-01: la configuración se activa solo con enabled true', () => {
   assert.equal(cfg.timeoutMs, 120_000);
 });
 
-test('RG-02: el revisor es de otro agente que el implementador', () => {
+test('RG-02: the reviewer is from another agent than the implementator', () => {
   assert.equal(pickReviewerAgent('codex'), 'cursor');
   assert.equal(pickReviewerAgent('cursor', ['cursor', 'opencode']), 'opencode');
   assert.equal(pickReviewerAgent('codex', ['codex']), null);
 });
 
-test('RG-02: con tabla de routing para revisar, el modelo sale de esa regla; si el agente coincide con el implementador, se elige otro', () => {
+test('RG-02: with routing table to review, the model comes out of that rule; if the agent matches the implementator, another is chosen', () => {
   const repo = tmpRepo().dir;
   fs.mkdirSync(path.join(repo, '.silka'), { recursive: true });
   fs.writeFileSync(path.join(repo, '.silka', 'routing.json'), JSON.stringify({
@@ -90,7 +90,7 @@ test('RG-02: con tabla de routing para revisar, el modelo sale de esa regla; si 
   assert.equal(same.model, 'gpt-rev');
 });
 
-test('RG-03: un revisor que escribe en el worktree deja la revisión fallida y sus hallazgos descartados', async () => {
+test('RG-03: a reviewer that writes in the worktree leaves the review failed and its findings discarded', async () => {
   const { dir, base } = tmpRepo();
   const t = task({ worktreePath: dir, baseCommit: base });
   let logs = null;
@@ -98,7 +98,7 @@ test('RG-03: un revisor que escribe en el worktree deja la revisión fallida y s
     if (name === 'agent_session_create') {
       assert.equal(args.mode, 'read-only');
       assert.notEqual(args.agent, 'codex');
-      // El revisor falso escribe un archivo: debe detectarse.
+      // The false reviewer writes a file: it must be detected.
       fs.writeFileSync(path.join(dir, 'intruso.txt'), 'x');
       return { content: [{ type: 'text', text: JSON.stringify({ sessionId: 's-rev' }) }] };
     }
@@ -109,7 +109,7 @@ test('RG-03: un revisor que escribe en el worktree deja la revisión fallida y s
     throw new Error(`inesperado ${name}`);
   };
   const started = await startReview({ repoRoot: dir, task: t, callHub, candidates: ['cursor'], diffText: '' });
-  assert.equal(started.status, REVIEW_STATUS.PENDIENTE);
+  assert.equal(started.status, REVIEW_STATUS.PENDING);
   const done = await finishReview({
     task: t,
     card: {},
@@ -118,12 +118,12 @@ test('RG-03: un revisor que escribe en el worktree deja la revisión fallida y s
     session: { status: 'completed' },
     busy: false,
   });
-  assert.equal(done.status, REVIEW_STATUS.FALLIDA);
+  assert.equal(done.status, REVIEW_STATUS.FAILED);
   assert.equal(done.worktreeAlterado, true);
   assert.deepEqual(done.findings, []);
 });
 
-test('RG-03: un revisor que no escribe deja la revisión hecha', async () => {
+test('RG-03: a non-writing reviewer leaves the reviewer done', async () => {
   const { dir, base } = tmpRepo();
   const t = task({ worktreePath: dir, baseCommit: base });
   const callHub = async (name) => {
@@ -132,11 +132,11 @@ test('RG-03: un revisor que no escribe deja la revisión hecha', async () => {
   };
   const started = await startReview({ repoRoot: dir, task: t, callHub, candidates: ['cursor'], diffText: '' });
   const done = await finishReview({ task: t, card: {}, review: started, callHub, session: { status: 'completed' }, busy: false });
-  assert.equal(done.status, REVIEW_STATUS.HECHA);
+  assert.equal(done.status, REVIEW_STATUS.COMPLETED);
   assert.equal(worktreeSnapshot(dir), started.snapshot);
 });
 
-test('RG-04: hallazgos con severidad, archivo y motivo; texto de agente escapado y datos inválidos descartados', () => {
+test('RG-04: findings with severity, file and motif; escaped agent text and invalid data discarded', () => {
   const text = JSON.stringify({
     findings: [
       { severity: 'media', file: 'src/a.mjs', motivo: 'falta validar \u001b[31mrojo\u001b[0m' },
@@ -154,7 +154,7 @@ test('RG-04: hallazgos con severidad, archivo y motivo; texto de agente escapado
   assert.equal(parseReviewFindings('no es json').ok, false);
 });
 
-test('RG-05: un hallazgo grave sube una ficha de riesgo bajo a alto con causa revision_automatica', () => {
+test('RG-05: A serious finding raises a low-to-high risk sheet with a review _ automatic cause', () => {
   const low = assessRisk({ verifyOk: true, files: ['src/a.mjs'], outOfScope: [], diffLines: 10 });
   assert.equal(low.level, 'bajo');
   const high = assessRisk({
@@ -171,13 +171,13 @@ test('RG-05: un hallazgo grave sube una ficha de riesgo bajo a alto con causa re
   assert.equal(medium.level, 'bajo');
 });
 
-test('RG-05: riskAfterReview reevalúa la ficha con los hallazgos', () => {
+test('RG-05: riskAfterReview reassesses the tab with the findings', () => {
   const card = { verify: { ok: true }, filesAll: ['src/a.mjs'], outOfScope: [], diff: { added: 5, removed: 1 } };
   const r = riskAfterReview({ id: 't' }, card, [{ severity: 'grave', file: 'src/a.mjs', motivo: 'x' }]);
   assert.equal(r.level, 'alto');
 });
 
-test('RG-06: la bandeja muestra "sin revisión automática" cuando la revisión falla, y sin hallazgos', () => {
+test('RG-06: the tray shows "no automatic review" when the review fails, and no findings', () => {
   const failed = reviewSummary({ status: 'fallida', reason: 'el revisor agotó su tiempo', findings: [] });
   assert.equal(failed.sinRevision, true);
   assert.deepEqual(failed.findings, []);
@@ -187,7 +187,7 @@ test('RG-06: la bandeja muestra "sin revisión automática" cuando la revisión 
   assert.equal(reviewSummary(null), null);
 });
 
-test('RG-06: la ficha llega a la bandeja aunque el revisor falle; el ciclo no lanza', async () => {
+test('RG-06: the tab reaches the tray although the reviewer fails; the cycle does not launch', async () => {
   const { dir, base } = tmpRepo();
   fs.mkdirSync(path.join(dir, '.silka'), { recursive: true });
   fs.writeFileSync(path.join(dir, '.silka', 'review.json'), JSON.stringify({ enabled: true, candidates: ['cursor'] }));
@@ -199,7 +199,7 @@ test('RG-06: la ficha llega a la bandeja aunque el revisor falle; el ciclo no la
     store.tasks.push({
       id: 't-1',
       title: 'Cambio de prueba',
-      state: STATES.LISTA,
+      state: STATES.READY_FOR_REVIEW,
       version: 1,
       worktreePath: dir,
       baseCommit: base,
@@ -215,14 +215,14 @@ test('RG-06: la ficha llega a la bandeja aunque el revisor falle; el ciclo no la
   const n = await runAutoReviews({ repoRoot: dir, callHub, log: () => {} });
   assert.equal(n, 1);
   const row = readTaskStore(dir).tasks.find((t) => t.id === 't-1');
-  assert.equal(row.card.review.status, REVIEW_STATUS.FALLIDA);
+  assert.equal(row.card.review.status, REVIEW_STATUS.FAILED);
   const item = inboxItemFromTask(row);
   assert.ok(item, 'la ficha sigue en la bandeja');
   assert.equal(item.review.sinRevision, true);
   assert.deepEqual(item.review.findings, []);
 });
 
-test('RG-01 + RG-02: prompt con skills de revisor y verificador cuando existen', () => {
+test('RG-01 + RG-02: prompt with reviewer and verifier skills when they exist', () => {
   const { dir } = tmpRepo();
   fs.mkdirSync(path.join(dir, '.silka', 'skills', 'revisor'), { recursive: true });
   fs.mkdirSync(path.join(dir, '.silka', 'skills', 'verificador'), { recursive: true });
@@ -233,7 +233,7 @@ test('RG-01 + RG-02: prompt con skills de revisor y verificador cuando existen',
   assert.match(prompt, /REGLA-VERIFICADOR/);
 });
 
-test('RG-04 + RG-06: la bandeja muestra severidad, archivo y el aviso sin revisión automática', async () => {
+test('RG-04 + RG-06: the tray shows severity, file and notice without automatic review', async () => {
   const { formatInboxRow, reviewDetailLines } = await import('../src/silka/ui/review.mjs');
   const { dir } = tmpRepo();
   const hecha = {
@@ -249,5 +249,5 @@ test('RG-04 + RG-06: la bandeja muestra severidad, archivo y el aviso sin revisi
   const lines = reviewDetailLines(dir, hecha).join('\n');
   assert.match(lines, /\[grave\] src\/b\.mjs — ignora errores/);
   const linesSin = reviewDetailLines(dir, sin).join('\n');
-  assert.match(linesSin, /sin revisión automática/);
+  assert.match(linesSin, /no automated review/);
 });

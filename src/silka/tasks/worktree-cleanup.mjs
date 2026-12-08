@@ -3,7 +3,7 @@ import path from 'node:path';
 
 const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock'];
 
-/** Compara lockfiles Node entre dos raíces. */
+/** Compare Node files between two roots. */
 export function nodeLockfilesMatch(repoRoot, worktreePath) {
   const a = path.resolve(repoRoot);
   const b = path.resolve(worktreePath);
@@ -19,7 +19,7 @@ export function nodeLockfilesMatch(repoRoot, worktreePath) {
   return false;
 }
 
-/** node_modules es enlace o junction (no un directorio material). */
+/** node_modules is link or junction (not a material directory). */
 export function isNodeModulesLink(nmPath) {
   let st;
   try {
@@ -41,7 +41,7 @@ export function isNodeModulesLink(nmPath) {
   return false;
 }
 
-/** Quita solo el enlace; nunca borra el árbol del destino. */
+/** Remove only the link; never erase the tree from the destination. */
 export function removeLinkedNodeModules(worktreePath) {
   const nm = path.join(path.resolve(worktreePath), 'node_modules');
   if (!isNodeModulesLink(nm)) return { removed: false };
@@ -60,14 +60,14 @@ export function removeLinkedNodeModules(worktreePath) {
   }
 }
 
-/** Antes de git worktree remove / rmSync del worktree: desengancha node_modules enlazado. */
+/** Before git worktree remove / rmSync from worktree: unhook node_modules linked. */
 export function prepareWorktreeRemoval(repoRoot, worktreePath) {
   const wt = path.resolve(worktreePath);
   const mainNm = path.join(path.resolve(repoRoot), 'node_modules');
   const hadMain = fs.existsSync(mainNm);
   const mainEntriesBefore = hadMain ? safeReaddir(mainNm).length : 0;
   const unlink = removeLinkedNodeModules(wt);
-  // Comprobación real: el node_modules del repo sigue existiendo y con sus entradas (el enlace se quitó sin seguirlo).
+  // Real check: the repository node_modules and its contents still exist; removal did not follow the link.
   const mainOk = !hadMain || (fs.existsSync(mainNm) && safeReaddir(mainNm).length === mainEntriesBefore);
   return { ...unlink, mainNodeModulesIntact: mainOk };
 }

@@ -24,7 +24,7 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
         if (error.code !== 'ENOENT') throw error;
         data = { version: 1, projects: [] };
       }
-      if (data.version !== 1 || !Array.isArray(data.projects)) throw fail('E_STATE', 'Registro de proyectos inválido.');
+      if (data.version !== 1 || !Array.isArray(data.projects)) throw fail('E_STATE', 'Registration of invalid projects.');
       const { rows, value } = action(data.projects);
       if (rows) writeAtomic(file, JSON.stringify({ version: 1, projects: rows }) + '\n');
       return value;
@@ -39,7 +39,7 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
   function requireProject(id) {
     if (typeof id !== 'string' || !projectIdPattern.test(id)) throw fail('E_INPUT', 'projectSessionId completo requerido.');
     const project = store((rows) => ({ value: rows.find((item) => item.id === id) }));
-    if (!project || !aliases(project.root).length) throw fail('E_NOT_FOUND', 'Sesión de proyecto no disponible para este cliente.');
+    if (!project || !aliases(project.root).length) throw fail('E_NOT_FOUND', 'Project session not available to this client.');
     return project;
   }
 
@@ -47,23 +47,23 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
     requireProject,
     async open(raw, clientName) {
       if (!raw || Object.keys(raw).some((key) => !['workspace', 'name', 'sourceSessionId'].includes(key))) {
-        throw fail('E_INPUT', 'Usá workspace, name y, opcionalmente, sourceSessionId.');
+        throw fail('E_INPUT', 'Use workspace, name and, optionally, sourceSessionId.');
       }
       const { workspace, sourceSessionId } = raw;
       const name = typeof raw.name === 'string' ? raw.name.trim() : '';
       if (!name || name.length > 80 || /[\u0000-\u001f/\\]/.test(name) || redactSecrets(name) !== name ||
           (sourceSessionId !== undefined && (typeof sourceSessionId !== 'string' || !sourcePattern.test(sourceSessionId)))) {
-        throw fail('E_INPUT', 'Nombre o identificador de origen inválido.');
+        throw fail('E_INPUT', 'Name or identifier of invalid origin.');
       }
       const origin = String(clientName || 'cliente-local').toLowerCase().replace(/[^a-z0-9_.-]/g, '-').slice(0, 60);
       const root = resolveWorkspace(workspace);
-      if (findGitRoot(root) !== root) throw fail('E_SCOPE', 'Registrá la raíz del checkout Git, no una subcarpeta.');
+      if (findGitRoot(root) !== root) throw fail('E_SCOPE', 'Record the root of the Git checkout, not a subfolder.');
       // Fresh pin: read HEAD after ensureReady, which may have advanced it
       // while waiting for the hub. Reopening still returns the original pin
       // (an existing identity returns before a new row is created).
       await ensureReady();
       const baseCommit = currentCommit(root);
-      if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(baseCommit)) throw fail('E_STATE', 'No se pudo fijar un commit base.');
+      if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(baseCommit)) throw fail('E_STATE', 'You couldn\'t fix a base commit.');
       return store((rows) => {
         const existing = rows.find((item) => pathsEqual(item.root, root) && normalize(item.name) === normalize(name)
           && item.origin === origin && item.sourceSessionId === sourceSessionId);
@@ -76,7 +76,7 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
       if (!raw || Object.keys(raw).some((key) => !['name', 'origin'].includes(key)) ||
           (raw.name !== undefined && (typeof raw.name !== 'string' || !raw.name.trim() || raw.name.length > 80)) ||
           (raw.origin !== undefined && (typeof raw.origin !== 'string' || !sourcePattern.test(raw.origin)))) {
-        throw fail('E_INPUT', 'Usá nombre u origen válidos para la búsqueda.');
+        throw fail('E_INPUT', 'Use valid name or origin for the search.');
       }
       const query = raw.name && normalize(raw.name.trim());
       const allowed = roots();
@@ -121,7 +121,7 @@ export function prepareProjectWorktree(project, key) {
 export function projectWorktreeExists(project, task) {
   try {
     // Both sides realpath'd: a junctioned SILKA_DATA_DIR makes the stored
-    // grafía differ from the real path without the worktree being wrong.
+    // spelling may differ from the real path without the worktree being wrong.
     if (fs.realpathSync(task.worktreePath) !== fs.realpathSync(worktreePath(project.root, task.taskId))
       || !isValidWorktree(task.worktreePath)) return false;
     const args = ['rev-parse', '--path-format=absolute', '--git-common-dir'];

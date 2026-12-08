@@ -22,23 +22,23 @@ function repoRootsToWatch() {
         if (wtRoot) roots.add(wtRoot);
       }
     }
-  } catch { /* sin store aún */ }
+  } catch { /* No storage yet */ }
   return [...roots];
 }
 
-/** Estado final de una sesión de agent-rack: completed, failed, cancelled (o lo que reporte). */
+/** Final status of a agent-rack session: completed, failed, cancelled (or what you report). */
 export function sessionOutcomeOf(session) {
   const status = String(session?.status || '').trim();
   return status || 'desaparecida';
 }
 
 /**
- * Cómo terminó de verdad la sesión. agent-rack marca `completed` aunque el agente acabe con
- * error (p. ej. "Model unavailable": el último evento `result` trae `is_error: true`); visto con
- * agent-rack real. Se mira la cola del log una sola vez, al terminar la sesión.
+ * How the session really ended. agent-rack marks `completed` even if the agent ends with
+ * error (e.g. "Model unavailable": the latest `result` event brings `is_error: true`);
+ * agent-rack real. You look at the log tail only once, at the end of the session.
  */
 export async function sessionOutcomeFor(client, session) {
-  if (!session) return { outcome: 'desaparecida', detail: 'la sesión ya no está en el hub' };
+  if (!session) return { outcome: 'desaparecida', detail: 'the session is no longer in the hub' };
   const outcome = sessionOutcomeOf(session);
   const summary = String(session.summary || '').slice(0, 300);
   if (outcome !== 'completed' || typeof client.getSessionLogTail !== 'function') return { outcome, detail: summary };
@@ -48,13 +48,13 @@ export async function sessionOutcomeFor(client, session) {
     if (result?.metadata?.is_error) {
       return { outcome: 'failed', detail: String(result.metadata.result || result.content || summary).slice(0, 300) };
     }
-  } catch { /* sin log: vale el estado que dio el hub */ }
+  } catch { /* no log: it's worth the state the hub gave */ }
   return { outcome, detail: summary };
 }
 
 /**
- * Un ciclo del supervisor. Con `jobs` (el hub), setup y verify se lanzan en un proceso aparte y
- * el ciclo no espera (BUG-11); sin `jobs` (pruebas, CLI) corren en línea como antes.
+ * A cycle of the supervisor. With `jobs` (the hub), setup and verify are launched in a separate process and
+ * the cycle does not wait (BUG-11); without `jobs` (tests, CLI) run online as before.
  */
 export async function superviseTasksOnce(client, { repoRoots, defaultAgent = 'codex', defaultModel = '', log = () => {}, jobs } = {}) {
   const callHub = createHubCallAdapter(client);
@@ -64,40 +64,40 @@ export async function superviseTasksOnce(client, { repoRoots, defaultAgent = 'co
     let mgr;
     try {
       mgr = createTaskManager(repoRoot);
-      // Tareas en espera de cupo: antes solo avanzaban al mezclar otra (o con otro launch); una
-      // tarea que pasaba a revisión liberaba cupo y nadie lo aprovechaba. schedule() no hace nada
-      // si no hay cupo o no hay tareas en espera.
+      // Tasks in waiting for quota: before they only advanced when mixing another (or with another launch); a
+      // The task that was being reviewed was to release the quota and no one took advantage of it.
+      // if there is no quota or no tasks on hold.
       mgr.schedule({ manual: false });
       // eslint-disable-next-line no-await-in-loop
       const started = await mgr.startPendingSessions({ callHub, defaultAgent, defaultModel, log, jobs });
       n += started.length;
       if (started.length) {
-        log(`[silka] sesiones arrancadas en ${repoRoot}: ${started.join(", ")}`);
-        // Las sesiones recién creadas no estaban en la lista tomada al inicio del ciclo: sin
-        // volver a pedirla, el supervisor las creía terminadas y verificaba la tarea en el
-        // mismo instante en que el agente empezaba.
+        log(`[silka] ${repoRoot} started sessions: ${started.join(", ")}`);
+        // The newly created sessions were not on the list taken at the beginning of the cycle: no
+        // the supervisor thought they were finished and checked the task in the
+        // the moment the agent started.
         // eslint-disable-next-line no-await-in-loop
         byId = new Map((await client.listSessions()).map((s) => [s.sessionId, s]));
       }
     } catch (err) {
-      // Un repo con problemas no frena a los demás.
+      // A problem repo doesn't stop others.
       log(`[silka] supervisor (${repoRoot}): ${err instanceof Error ? err.message : String(err)}`);
       if (!mgr) continue;
     }
 
     for (const task of mgr.list()) {
-      // Verify interrumpido (el hub o su proceso se cayó a mitad): se relanza si nadie lo corre.
-      if (jobs && task.state === STATES.VERIFICANDO && !task.card && !jobs.busy(repoRoot, task)) {
+      // Verify interrupted (the hub or its process fell in half): it renews if no one runs it.
+      if (jobs && task.state === STATES.VERIFYING && !task.card && !jobs.busy(repoRoot, task)) {
         if (jobs.start('verify', repoRoot, task.id)) n += 1;
         continue;
       }
-      if (task.state !== STATES.TRABAJANDO || !task.sessionId) continue;
+      if (task.state !== STATES.WORKING || !task.sessionId) continue;
       const session = byId.get(task.sessionId);
       const busy = session ? isBusy(session.status) : false;
       mgr.setSessionAlive(task.id, busy);
       if (!busy) {
-        // BUG-09: cómo terminó la sesión cuenta para la ficha. Una sesión que ya no aparece en
-        // el hub (se reinició agent-rack, se borró) no es un éxito.
+        // BUG-09: how the session ended counts for the tab. A session that no longer appears in
+        // the hub (agent-rack was reinitiated, was deleted) is not a success.
         if (!task.sessionOutcome) {
           // eslint-disable-next-line no-await-in-loop
           const { outcome, detail } = await sessionOutcomeFor(client, session);
@@ -109,13 +109,13 @@ export async function superviseTasksOnce(client, { repoRoots, defaultAgent = 'co
     }
     // eslint-disable-next-line no-await-in-loop
     n += await mgr.dispatchPendingRepairs({ callHub, log });
-    // review-guardrails: revisión automática de las fichas en revisión (no bloquea ni lanza).
+    // review-guarrails: automatic review of the files in review (does not block or launch).
     n += await runAutoReviews({ repoRoot, callHub, byId, defaultAgent, defaultModel, log });
   }
   return n;
 }
 
-/** Un ciclo que no termina en este tiempo se da por colgado (p. ej. una respuesta del hub que no llega). */
+/** A cycle that does not end at this time is given by hanging (e.g. a response of the hub that does not arrive). */
 const TICK_HANG_MS = 120_000;
 
 export function startTaskSupervisor({ readRuntime, connect, intervalMs = 400, defaultAgent, defaultModel, repoRoots, log = (m) => console.error(m), jobs = createJobRunner({ log }) } = {}) {
@@ -128,8 +128,8 @@ export function startTaskSupervisor({ readRuntime, connect, intervalMs = 400, de
   const timer = setInterval(async () => {
     if (running) {
       if (Date.now() - startedAt < TICK_HANG_MS) return;
-      // Colgado: se abandona ese ciclo y su conexión; el siguiente reconecta.
-      log('[silka] supervisor de tareas: ciclo colgado más de 2 min; se reconecta.');
+      // Hanged: this cycle and its connection are abandoned; the next reconnect.
+      log('[silka] task supervisor: cycle hung more than 2 min; reconnect.');
       if (client) client.close().catch(() => {});
       client = null;
       token = '';
@@ -145,13 +145,13 @@ export function startTaskSupervisor({ readRuntime, connect, intervalMs = 400, de
         token = runtime.token;
         client = await connect(runtime);
       }
-      if (!client) log('[silka] supervisor de tareas: conectando con el hub');
+      if (!client) log('[silka] task supervisor: connecting with the hub');
       if (client) await superviseTasksOnce(client, { repoRoots, defaultAgent, defaultModel, log, jobs });
       lastError = '';
     } catch (err) {
-      // Antes se tragaba en silencio: las tareas quedaban "planificadas" sin que nadie supiera por qué.
+      // He used to swallow in silence: the tasks were "planned" without anyone knowing why.
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg !== lastError) log(`[silka] supervisor de tareas: ${msg}`);
+      if (msg !== lastError) log(`[silka] task supervisor: ${msg}`);
       lastError = msg;
       if (client) await client.close().catch(() => {});
       client = null;
@@ -166,7 +166,7 @@ export function startTaskSupervisor({ readRuntime, connect, intervalMs = 400, de
     if (client) await client.close().catch(() => {});
     client = null;
   };
-  // Los trabajos en curso (verify) no se matan al parar: terminan solos y dejan su ficha.
+  // The work in progress (check) is not killed when you stop: you end up alone and leave your tab.
   stop.jobs = jobs;
   return stop;
 }

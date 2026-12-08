@@ -2,29 +2,29 @@
 
 ## Why
 
-Las notas de Silka viven en un único archivo que llegó a 139 KB y 593 notas; casi todas eran avisos de conflicto
-repetidos en cada ciclo. Un agente que llamó a `silka_notes` recibió ~130 mil caracteres de ruido de una vez.
+Silka notes live in a single file that reached 139 KB and 593 notes; almost all were conflict notices
+repeated in each cycle. An agent who called `silka_notes` received ~ 130 thousand characters of noise at once.
 
 ## What Changes
 
-- Un archivo de notas por sesión (`<config>/notes/<sesión>.jsonl`) en lugar de uno global.
-- `silka_notes` con sesión devuelve solo esa sesión, paginado (por defecto las últimas 20 y un resumen del
-  resto). Sin sesión devuelve solo conteos por sesión, nunca contenido.
-- Las notas son volátiles: se borran cuando la sesión terminó y sus notas se leyeron, o cuando su tarea se cerró;
-  si la sesión desapareció (hub reiniciado), a las 24 h.
-- Los conflictos dejan de escribirse como notas: pasan a ser estado de la tarea (una entrada por par de tareas y
-  archivo, que se marca resuelta).
-- El archivo global actual se migra y el ruido se descarta.
+- One note file per session (`<config>/notes/<session>.jsonl`) instead of one global.
+- `silka_notes` with session returns only that session, paid (by default the last 20 and a summary of the
+  No session returns only counts per session, never content.
+- The notes are volatile: they are deleted when the session ended and their notes were read, or when their task was closed;
+  if the session disappears after a hub restart, expire the notes after 24 hours.
+- Conflicts are no longer written as notes: they become a state of the task (an entry per pair of tasks and
+  file, which is marked resolved).
+- The current global file is migrated and the noise is discarded.
 
-**Fuera de alcance:** mensajería entre agentes y reservas de archivos (lo evaluará la prueba de MCP Agent Mail de
-la fase 2 del plan de estabilización); si esa prueba sale bien, este cambio puede reemplazarse por esa
-integración.
+**Out of reach: ** message between agents and file reserves (will be evaluated by the MCP Agent Mail test of
+phase 2 of the stabilization plan). If that trial succeeds, this change can be replaced by that
+integration.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `session-notes`: notas por sesión, paginadas y volátiles, y conflictos como estado de la tarea.
+- `session-notes`: notes per session, pate and volatile, and conflicts as a state of the task.
 
 ### Modified Capabilities
 
@@ -33,5 +33,5 @@ integración.
 ## Impact
 
 - `src/silka/notes.mjs`, `src/silka/state.mjs` (detector de conflictos), `src/silka/bridge.mjs` (`silka_notes`),
-  el TUI (marca ✉ y ⚠) y la cola de despacho (avisos de entrega fallida).
-- Migración única del archivo de notas actual.
+  the TUI (brand) and the office tail (failed delivery notices).
+- Single migration of the current note file.

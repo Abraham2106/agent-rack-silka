@@ -1,39 +1,47 @@
-// Prueba de punta a punta del CICLO DE TAREAS con agent-rack REAL (no un hub falso): arranca
-// agent-rack en un puerto aparte con la config efectiva del hub, crea un repo desechable, lanza
-// tareas con el TaskManager y corre el supervisor de tareas del hub contra ese agent-rack. Los
-// agentes son reales (por defecto OpenCode con un modelo gratis) y trabajan en worktrees de la
-// carpeta de Silka. Comprueba la ficha que sale de cada escenario.
+// Tape-to-tip test of the TAREAS CICLE with agent-rack REAL (not a false hub): start
+// agent-rack in a separate port with the effective config of the hub, creates a disposable repo, spears
+// tasks with the TaskManager and runs the hub task supervisor against that agent-rack.
+// agents are real (by default OpenCode with a free model) and work on worktrees of the
+// Silka folder. Check the tab that comes out of each scenario.
 //   node scripts/e2e-task-cycle.mjs [--port 18997] [--agent opencode] [--model opencode/hy4-flash-free]
-//                                   [--escenarios entrega,vacio,caida,lento,codex,cursor,choque-a,choque-b]
-//                                   [--verify-s 25] [--max-sesiones N] [--modelo-cursor auto] [--agente-choque codex] [--sin-mezcla]
+//                                   [--scenarios delivery,empty,crashed,slow,codex,cursor,conflict-a,conflict-b]
+//                                   [--verify-s 25] [--max-sessions N] [--cursor-model auto] [--conflict-agent codex] [--no-merge]
 // Escenarios:
-//   entrega  el agente crea un archivo → ficha pass, con evidencia session + diff + verify.
-//   vacio    el agente no cambia nada (maxRepairs 0) → ficha fail por diff y el verify no se corre (BUG-09).
-//   caida    la sesión termina en error (modelo inexistente) → ficha fail por session, sin verify (BUG-09).
-//   codex    / cursor: como entrega, con el agente real Codex o Cursor (modelo de su config).
-//   Fase 2 (salvo --sin-mezcla): las fichas pass se aprueban como humano y el supervisor de mezcla
-//   real las mezcla a main; se comprueba main, el checkout del repo y que el hub no se congele.
-//   choque-a / choque-b: dos tareas crean choque.txt; la segunda choca al mezclar, recibe el aviso,
-//            hace git rebase main y se mezcla tras volver a aprobarse (--agente-choque, codex por defecto).
-//   lento    verify de 25 s (--verify-s N para otro largo; con 150 pasa el vigilante de 2 min): el supervisor no se congela mientras corre (BUG-11).
-// No toca el registro real de repos ni las tareas del repo de Silka: usa SILKA_CONFIG_DIR temporal
+//   deliver the agent create a → file pass, with evidence session + diff + verify.
+//   vacio    el agente no cambia nada (maxRepairs 0) → Fail tab per diff and the check does not run (BUG-09).
+//   the session ends in error (non-existing model) → tab per session, without checking (BUG-09).
+//   codex / cursor: as delivery, with the real agent Codex or Cursor (model of your config).
+//   Phase 2 (except --sin-mezcla): pass chips are approved as human and the mixing supervisor
+//   real mix them to main; it is checked main, the check out of the repo and the hub does not freeze.
+//   Chop-a / chop-b: two tasks create chop-txt; the second chop when mixing, gets the notice,
+//            does git rebase main and is mixed after reapproval (--agente-choque, default codex).
+//   lento    verify de 25 s (--verify-s N for another length; with 150 passes the 2 min guard: the supervisor does not freeze while running (BUG-11).
+// Do not touch the actual search record or Silka repo tasks: use SILKA_CONFIG_DIR temporary
 // y vigila solo el repo desechable.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const arg = (name, def) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : def; };
+const arg = (name, def, legacy = name) => {
+  const i = process.argv.findIndex((value) => value === `--${name}` || value === `--${legacy}`);
+  return i > 0 ? process.argv[i + 1] : def;
+};
+const scenarioAliases = new Map([
+  ['delivery', 'entrega'], ['empty', 'vacio'], ['crashed', 'caida'], ['slow', 'lento'],
+  ['conflict-a', 'choque-a'], ['conflict-b', 'choque-b'],
+]);
 const port = Number(arg('port', 18997));
 const agent = arg('agent', 'opencode');
 const model = arg('model', 'opencode/hy4-flash-free');
-const scenarios = String(arg('escenarios', 'entrega,vacio,caida,lento,codex,cursor,choque-a,choque-b')).split(',').map((s) => s.trim()).filter(Boolean);
+const scenarios = String(arg('scenarios', 'delivery,empty,crashed,slow,codex,cursor,conflict-a,conflict-b', 'escenarios'))
+  .split(',').map((name) => name.trim()).filter(Boolean).map((name) => scenarioAliases.get(name) ?? name);
 const slowSeconds = Number(arg('verify-s', 25));
-// --max-sesiones N baja el tope de agent-rack (security.maxConcurrentSessions) para forzar BUG-10.
-const maxSessions = Number(arg('max-sesiones', 0));
+// --max-sesiones N lowers the agent-rack cap (security.maxConcurrentSessions) to force BUG-10.
+const maxSessions = Number(arg('max-sessions', 0, 'max-sesiones'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Config temporal ANTES de importar Silka: las tareas de prueba no ensucian la config real.
+// Temporary config BEFORE importing Silka: the test tasks do not dirty the actual config.
 const tmpConfig = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-e2e-cycle-config-'));
 process.env.SILKA_CONFIG_DIR = tmpConfig;
 
@@ -56,7 +64,7 @@ const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-e2e-cycle-repo-'));
 gitRun(repo, ['init', '-b', 'main']);
 gitRun(repo, ['config', 'user.email', 'e2e@example.com']);
 gitRun(repo, ['config', 'user.name', 'e2e']);
-fs.writeFileSync(path.join(repo, 'README.md'), 'repo desechable de la prueba e2e de Silka\n');
+fs.writeFileSync(path.join(repo, 'README.md'), 'the disposable repo of the e2e test of Silka\n');
 gitRun(repo, ['add', 'README.md']);
 gitRun(repo, ['commit', '-m', 'base']);
 
@@ -83,7 +91,7 @@ const SPECS = {
   },
   caida: {
     id: `e2e-caida-${stamp}`,
-    title: 'Sesión que falla',
+    title: 'Failing session',
     scope: 'caida.txt',
     deliver: 'caida.txt',
     prompt: 'Crea caida.txt con el texto caida.',
@@ -97,14 +105,14 @@ const SPECS = {
     scope: 'lento.txt',
     deliver: 'lento.txt con el texto lento',
     prompt: 'Crea en este directorio un archivo llamado lento.txt cuyo contenido sea exactamente: lento\nNo hagas nada más. No hagas commits.',
-    // Cada comando de verify tiene un tope de 120 s: un verify más largo se parte en tramos de ≤ 90 s.
+    // Each check command has a top of 120 s: a longer check is broken into sections of ≤ 90 s.
     verify: Array.from({ length: Math.ceil(slowSeconds / 90) }, (_, i) => {
       const ms = Math.round((slowSeconds * 1000) / Math.ceil(slowSeconds / 90));
       return `node -e "setTimeout(()=>process.exit(0),${ms})" tramo-${i + 1}`;
     }),
     maxRepairs: 0,
   },
-  // Mismo encargo con los otros agentes reales (cada uno con el modelo de su config).
+  // Same as the other real agents (each with the model of their config).
   codex: {
     id: `e2e-codex-${stamp}`,
     title: 'Crear codex.txt',
@@ -125,12 +133,12 @@ const SPECS = {
     verify: 'node -e "process.exit(require(\'fs\').readFileSync(\'cursor.txt\',\'utf8\').includes(\'cursor\')?0:1)"',
     maxRepairs: 0,
     agent: 'cursor',
-    // "auto": con el modelo por defecto la cuenta de Cursor responde "You're out of usage. Switch to Auto".
-    model: arg('modelo-cursor', config.agents?.cursor?.model || 'auto'),
+    // "car": with the default model the Cursor account responds "You're out of usage. Switch to Auto."
+    model: arg('cursor-model', config.agents?.cursor?.model || 'auto', 'modelo-cursor'),
   },
-  // Choque: dos tareas crean el mismo archivo con distinto contenido. La segunda en mezclarse choca
-  // con main; Silka le manda el aviso al agente, que debe hacer git rebase main y resolver; vuelve a
-  // revisión, se aprueba otra vez y se mezcla.
+  // Clash: two tasks create the same file with different content. The second in mixed click
+  // with main; Silka sends the notice to the agent, who must make git rebase main and solve; returns to
+  // review, again approved and mixed.
   'choque-a': {
     id: `e2e-choque-a-${stamp}`,
     title: 'Crear choque.txt (a)',
@@ -148,11 +156,11 @@ const SPECS = {
     prompt: 'Crea en este directorio un archivo llamado choque.txt cuyo contenido sea exactamente: b\nNo hagas nada más. No hagas commits.',
     verify: 'node -e "process.exit(require(\'fs\').existsSync(\'choque.txt\')?0:1)"',
     maxRepairs: 1,
-    agent: arg('agente-choque', 'codex'),
-    model: config.agents?.[arg('agente-choque', 'codex')]?.model,
+    agent: arg('conflict-agent', 'codex', 'agente-choque'),
+    model: config.agents?.[arg('conflict-agent', 'codex', 'agente-choque')]?.model,
   },
 };
-/** Escenarios cuya ficha debe salir pass y que la fase 2 aprueba y mezcla a main. */
+/** Scenarios whose tab must be passed and which phase 2 approves and blends to main. */
 const DELIVERS = new Set(['entrega', 'lento', 'codex', 'cursor', 'choque-a', 'choque-b']);
 const FILE_OF = { entrega: 'hola.txt', lento: 'lento.txt', codex: 'codex.txt', cursor: 'cursor.txt', 'choque-a': 'choque.txt', 'choque-b': 'choque.txt' };
 
@@ -172,9 +180,9 @@ try {
     try {
       const r = JSON.parse(fs.readFileSync(tokenFilePath(port), 'utf8'));
       if (r.pid === server.pid) runtime = r;
-    } catch { /* aún no */ }
+    } catch { /* Not yet. */ }
   }
-  if (!runtime) throw new Error('agent-rack de prueba no arrancó');
+  if (!runtime) throw new Error('agent-rack test did not start');
   console.log(`agent-rack real en el puerto ${port} (pid ${server.pid}); repo desechable ${repo}`);
 
   mgr = createTaskManager(repo, { preferManual: false, maxConcurrentTasks: 4 });
@@ -186,7 +194,7 @@ try {
   });
   await mgr.launch(specs, { manual: false, cause: 'e2e' });
 
-  // Mide si el proceso se congela: con spawnSync dentro del supervisor (BUG-11), el temporizador
+  // If the process freezes, it is measured: with spawnSync inside the supervisor (BUG-11), the timer
   // deja de disparar mientras corre el verify.
   let maxLag = 0;
   let last = Date.now();
@@ -199,7 +207,7 @@ try {
     log: (m) => { logs.push(m); console.log(`  [hub] ${m}`); },
   });
 
-  const terminal = new Set([STATES.LISTA, STATES.VERIFICACION_FALLIDA, STATES.BLOQUEADA, STATES.DESCARTADA]);
+  const terminal = new Set([STATES.READY_FOR_REVIEW, STATES.VERIFICATION_FAILED, STATES.BLOCKED, STATES.DISCARDED]);
   const deadline = Date.now() + 6 * 60_000 + slowSeconds * 1000;
   let lagDuringVerify = 0;
   while (Date.now() < deadline) {
@@ -208,55 +216,55 @@ try {
     if (rows.every((t) => terminal.has(t.state))) break;
   }
   clearInterval(lagTimer);
-  // Pausa máxima del proceso en todo el ciclo: con spawnSync (BUG-11) el bucle de esta prueba
-  // también queda bloqueado, así que no sirve medir "mientras verifica"; se mide todo.
+  // Maximum process time throughout the cycle: with spawnSync (BUG-11) the loop of this test
+  // It is also blocked, so it is no use to measure "while checking"; everything is measured.
   lagDuringVerify = maxLag;
   await stopSupervisor();
   stopSupervisor = async () => {};
 
   if (maxSessions > 0) {
-    const limitLines = logs.filter((m) => /no da más sesiones|Maximum concurrent sessions/.test(m));
+    const limitLines = logs.filter((m) => /has reached its session limit|Maximum concurrent sessions/.test(m));
     console.log(`
-tope de sesiones ${maxSessions}: ${limitLines.length} aviso(s) de tope en el log`);
+${maxSessions} session stop: ${limitLines.length} top notice (s) on log`);
     check(limitLines.length === 1, 'tope: se avisa una sola vez');
-    check(limitLines.every((m) => /no da más sesiones/.test(m)), 'tope: sin líneas repetidas de "no arrancó"');
+    check(limitLines.every((m) => /has reached its session limit/.test(m)), 'cap: no repeated lines of "did not start"');
   }
   for (const s of scenarios) {
     const t = mgr.list().find((x) => x.id === SPECS[s].id);
     const kinds = (t.card?.evidence || []).map((e) => `${e.kind}:${e.ok ? 'ok' : 'falla'}`).join(' ');
-    console.log(`\n${s}: estado ${t.state}, sesión ${t.sessionOutcome || '-'}, ficha ${t.card?.gates || '-'} [${kinds}]`);
+    console.log(`\n${s}: estado ${t.state}, meeting ${t.sessionOutcome || '-'}, ficha ${t.card?.gates || '-'} [${kinds}]`);
     if (t.startError) console.log(`  startError: ${t.startError}`);
-    console.log(`  archivos: ${(t.card?.filesAll || []).join(', ') || '(ninguno)'}`);
+    console.log(`  files: ${(t.card?.filesAll || []).join(', ') || '(ninguno)'}`);
     if (DELIVERS.has(s)) {
-      check(t.state === STATES.LISTA, `${s}: lista_para_revision`);
+      check(t.state === STATES.READY_FOR_REVIEW, `${s}: list _ for _ revision`);
       check(t.card?.gates === 'pass', `${s}: ficha pass`);
       check(t.card?.evidence?.some((e) => e.kind === 'session' && e.ok), `${s}: evidencia session ok`);
       check(t.card?.evidence?.some((e) => e.kind === 'diff' && e.ok), `${s}: evidencia diff ok`);
-      check(t.card?.evidence?.some((e) => e.kind === 'verify' && e.ok), `${s}: verify corrió y pasó`);
+      check(t.card?.evidence?.some((e) => e.kind === 'verify' && e.ok), `${s}: verify ran and passed`);
     }
     if (s === 'caida') {
-      check(t.sessionOutcome && t.sessionOutcome !== 'completed', `caida: la sesión no terminó bien (${t.sessionOutcome})`);
-      check(t.state === STATES.VERIFICACION_FALLIDA, 'caida: verificacion_fallida');
+      check(t.sessionOutcome && t.sessionOutcome !== 'completed', `fall: the session did not end well (${t.sessionOutcome})`);
+      check(t.state === STATES.VERIFICATION_FAILED, 'caida: verificacion_fallida');
       check(t.card?.gates === 'fail', 'caida: ficha fail');
       check(t.card?.evidence?.some((e) => e.kind === 'session' && !e.ok), 'caida: evidencia session falla');
-      check(!t.card?.evidence?.some((e) => e.kind === 'verify'), 'caida: el verify no se corrió');
+      check(!t.card?.evidence?.some((e) => e.kind === 'verify'), 'fall: the check did not run');
     }
     if (s === 'vacio') {
-      check(t.state === STATES.VERIFICACION_FALLIDA, 'vacio: verificacion_fallida');
+      check(t.state === STATES.VERIFICATION_FAILED, 'vacio: verificacion_fallida');
       check(t.card?.gates === 'fail', 'vacio: ficha fail');
-      check(t.card?.evidence?.some((e) => e.kind === 'diff' && !e.ok), 'vacio: evidencia diff falla');
-      check(!t.card?.evidence?.some((e) => e.kind === 'verify'), 'vacio: el verify no se corrió');
+      check(t.card?.evidence?.some((e) => e.kind === 'diff' && !e.ok), 'emptiness: diff evidence fails');
+      check(!t.card?.evidence?.some((e) => e.kind === 'verify'), 'empty: the check did not run');
     }
     if (s === 'lento') {
-      check(lagDuringVerify < 2000, `lento: el proceso no se congela durante el verify (pausa máxima ${lagDuringVerify} ms)`);
-      check(!logs.some((m) => /colgado/.test(m)), 'lento: el vigilante no lo da por colgado');
+      check(lagDuringVerify < 2000, `slow: the process does not freeze during the check (maximum pause ${lagDuringVerify} ms)`);
+      check(!logs.some((m) => /cycle hung/.test(m)), 'slow: the watchman does not hang him');
     }
   }
 
-  // Fase 2: aprobar (como humano, igual que la bandeja) y dejar que el supervisor de mezcla del hub
-  // mezcle a main. Corre junto al supervisor de tareas, como en el hub.
-  const toMerge = scenarios.filter((s) => DELIVERS.has(s) && mgr.list().find((x) => x.id === SPECS[s].id)?.state === STATES.LISTA);
-  if (toMerge.length && !process.argv.includes('--sin-mezcla')) {
+  // Phase 2: approve (as human, as the tray) and let the hub mixing supervisor
+  // He runs next to the task supervisor, like in the hub.
+  const toMerge = scenarios.filter((s) => DELIVERS.has(s) && mgr.list().find((x) => x.id === SPECS[s].id)?.state === STATES.READY_FOR_REVIEW);
+  if (toMerge.length && !process.argv.some((value) => value === '--no-merge' || value === '--sin-mezcla')) {
     console.log(`\nfase 2: aprobar y mezclar ${toMerge.join(', ')}`);
     const review = createReviewService(repo, { actor: 'human' });
     for (const s of toMerge) {
@@ -275,7 +283,7 @@ tope de sesiones ${maxSessions}: ${limitLines.length} aviso(s) de tope en el log
     stopSupervisor = startTaskSupervisor({ readRuntime: () => runtime, connect, repoRoots: [repo], log: hubLogFn });
     const stopMerge = startMergeSupervisor({ readRuntime: () => runtime, connect, repoRoots: [repo], log: hubLogFn });
     const ids = toMerge.map((s) => SPECS[s].id);
-    const settled = new Set([STATES.MEZCLADA, STATES.VERIFICACION_FALLIDA, STATES.DESCARTADA, STATES.BLOQUEADA]);
+    const settled = new Set([STATES.MERGED, STATES.VERIFICATION_FAILED, STATES.DISCARDED, STATES.BLOCKED]);
     const deadline2 = Date.now() + 5 * 60_000 + slowSeconds * 2000;
     let lastStates = '';
     const reapproved = new Set();
@@ -285,11 +293,11 @@ tope de sesiones ${maxSessions}: ${limitLines.length} aviso(s) de tope en el log
       const rows = mgr.list().filter((t) => ids.includes(t.id));
       for (const t of rows) {
         if (t.mergeFailure && !mergeFailures.has(t.id)) mergeFailures.set(t.id, t.mergeFailure);
-        // Tras reparar un choque vuelve a revisión: se aprueba otra vez (una sola), como haría el humano.
-        if (t.state === STATES.LISTA && !reapproved.has(t.id)) {
+        // After repairing a shock, it is rechecked: it is approved again (once), as the human would do.
+        if (t.state === STATES.READY_FOR_REVIEW && !reapproved.has(t.id)) {
           reapproved.add(t.id);
-          console.log(`  ${t.id}: vuelve a revisión tras reparar (ficha ${t.card?.gates}); se aprueba de nuevo`);
-          try { review.approve(t.id, { version: t.version }); } catch (err) { console.log(`  no se pudo aprobar: ${err.message}`); }
+          console.log(`  ${t.id}: recheck after repair (${t.card?.gates} tab); again approved`);
+          try { review.approve(t.id, { version: t.version }); } catch (err) { console.log(`  could not be approved: ${err.message}`); }
         }
       }
       const now = rows.map((t) => `${t.id.replace(/-[a-z0-9]+$/, '')}:${t.state}`).join(' ');
@@ -307,24 +315,24 @@ tope de sesiones ${maxSessions}: ${limitLines.length} aviso(s) de tope en el log
     for (const s of toMerge) {
       const t = mgr.list().find((x) => x.id === SPECS[s].id);
       if (t.mergeFailure) console.log(`  ${s} mergeFailure: ${JSON.stringify(t.mergeFailure).slice(0, 400)}`);
-      check(t.state === STATES.MEZCLADA, `${s}: mezclada (estado ${t.state})`);
-      check(mainFiles.includes(FILE_OF[s]), `${s}: ${FILE_OF[s]} está en main`);
-      check(!t.worktreePath, `${s}: su worktree se limpió`);
+      check(t.state === STATES.MERGED, `${s}: mezclada (estado ${t.state})`);
+      check(mainFiles.includes(FILE_OF[s]), `${s}: ${FILE_OF[s]} is in main`);
+      check(!t.worktreePath, `${s}: your worktree was cleaned`);
     }
     check(!mainFiles.some((f) => f.startsWith('.silka/')), 'mezcla: nada de .silka/ en main');
     if (toMerge.includes('choque-b') && toMerge.includes('choque-a')) {
       const b = mgr.list().find((x) => x.id === SPECS['choque-b'].id);
       const failure = mergeFailures.get(b.id);
       console.log(`  choque-b: falla de mezcla vista ${JSON.stringify(failure || null).slice(0, 200)}; reparaciones ${b.repairCount || 0}`);
-      check(failure?.kind === 'conflict', 'choque: la segunda tarea choca con main (conflict)');
-      check((b.repairCount || 0) >= 1, 'choque: se le mandó el aviso de reparación al agente');
+      check(failure?.kind === 'conflict', 'shock: the second task hits main (conflict)');
+      check((b.repairCount || 0) >= 1, 'shock: the agent was sent the repair notice');
       const content = fs.existsSync(path.join(repo, 'choque.txt')) ? fs.readFileSync(path.join(repo, 'choque.txt'), 'utf8') : '';
       console.log(`  choque.txt en main: ${JSON.stringify(content)}`);
     }
     const status = gitRun(repo, ['status', '--porcelain'], { repoRoot: repo }).stdout.trim();
-    check(toMerge.every((s) => fs.existsSync(path.join(repo, FILE_OF[s]))), 'mezcla: el checkout del repo quedó al día con main');
+    check(toMerge.every((s) => fs.existsSync(path.join(repo, FILE_OF[s]))), 'mixture: the rep checkout was updated with main');
     console.log(`  status del repo: ${status || '(limpio)'}`);
-    check(maxLag < 2000, `mezcla: el proceso no se congela (pausa máxima ${maxLag} ms)`);
+    check(maxLag < 2000, `mixture: the process does not freeze (maximum pause ${maxLag} ms)`);
   }
 } catch (err) {
   failures.push(err instanceof Error ? err.message : String(err));
@@ -332,14 +340,14 @@ tope de sesiones ${maxSessions}: ${limitLines.length} aviso(s) de tope en el log
 } finally {
   await stopSupervisor().catch(() => {});
   if (server) signalProcessTree(server.pid, { force: true });
-  try { fs.rmSync(tokenFilePath(port), { force: true }); } catch { /* ya no está */ }
+  try { fs.rmSync(tokenFilePath(port), { force: true }); } catch { /* It's gone. */ }
   for (const t of mgr?.list() || []) {
     if (!t.worktreePath) continue;
     prepareWorktreeRemoval(repo, t.worktreePath);
     removeTaskWorktree(repo, t.id, t.worktreePath);
   }
   gitRun(repo, ['worktree', 'prune'], { repoRoot: repo });
-  try { fs.rmdirSync(worktreesBase(repo)); } catch { /* no estaba vacía o ya no está */ }
+  try { fs.rmdirSync(worktreesBase(repo)); } catch { /* was not empty or no longer */ }
   try { fs.rmSync(repo, { recursive: true, force: true }); } catch { /* queda en %TEMP% */ }
   try { fs.rmSync(tmpConfig, { recursive: true, force: true }); } catch { /* queda en %TEMP% */ }
 }

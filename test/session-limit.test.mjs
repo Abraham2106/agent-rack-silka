@@ -1,4 +1,4 @@
-// BUG-10: ante "Maximum concurrent sessions" de agent-rack, esperar 30 s y avisar una sola vez.
+// BUG-10: before agent-rack's "Maximum concurrent sessions," wait 30 s and call once.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -27,7 +27,7 @@ function initTempRepo() {
   return dir;
 }
 
-test('BUG-10: con el tope de agent-rack lleno se espera 30 s y se avisa una sola vez', async () => {
+test('BUG-10: with the full agent-rack cap is expected 30 s and is seen only once', async () => {
   resetSessionLimitBackoff();
   const repo = initTempRepo();
   const otherRepo = initTempRepo();
@@ -52,38 +52,38 @@ test('BUG-10: con el tope de agent-rack lleno se espera 30 s y se avisa una sola
   const otherMgr = createTaskManager(otherRepo, { preferManual: false });
   await otherMgr.launch([{ id: 'tk-l4', title: 'otra tarea', scope: 'x', deliver: 'x', verify: 'node --version' }], { manual: false });
   const logs = [];
-  // Cota sin depender de la carga: la espera se fija al rechazar (entre `before` y ahora), así que
-  // el plazo restante cae en [30 s, 30 s + lo que tarden los ciclos]. Medir contra Date.now() al
-  // final fallaba cuando 10 ciclos con git real tardaban más de 5 s bajo carga.
+  // Quote without depending on the load: the wait is fixed when rejecting (between `before` and now), so
+  // the remaining period falls in [30 s, 30 s + what takes the cycles].
+  // final failed when 10 cycles with real git took more than 5 s under load.
   const before = Date.now();
   for (let i = 0; i < 10; i += 1) {
     // eslint-disable-next-line no-await-in-loop
     await superviseTasksOnce(client, { repoRoots: [repo, otherRepo], log: (m) => logs.push(m) });
   }
   assert.equal(creates, 1, 'el primer rechazo pausa también el segundo workspace');
-  const limitLines = logs.filter((m) => /Maximum concurrent sessions|no da más sesiones/.test(m));
+  const limitLines = logs.filter((m) => /Maximum concurrent sessions|has reached its session limit/.test(m));
   assert.equal(limitLines.length, 1, logs.join('\n'));
   assert.match(limitLines[0], /30 s/);
   assert.ok(sessionLimit.until >= before + SESSION_LIMIT_BACKOFF_MS, 'la espera dura al menos 30 s');
   assert.ok(sessionLimit.until <= Date.now() + SESSION_LIMIT_BACKOFF_MS, 'y no más de 30 s desde que se fijó');
-  assert.ok([...mgr.list(), ...otherMgr.list()].every((t) => t.state === STATES.PLANIFICADA));
+  assert.ok([...mgr.list(), ...otherMgr.list()].every((t) => t.state === STATES.PLANNED));
 
-  // Pasan los 30 s (se simula) y sigue lleno: se reintenta una vez y no se vuelve a avisar.
+  // The 30 s pass (it simulates) and it is still full: it is retried once and it is not warned again.
   sessionLimit.until = 0;
   await superviseTasksOnce(client, { repoRoots: [repo, otherRepo], log: (m) => logs.push(m) });
   assert.equal(creates, 2);
-  assert.equal(logs.filter((m) => /no da más sesiones/.test(m)).length, 1);
+  assert.equal(logs.filter((m) => /has reached its session limit/.test(m)).length, 1);
 
-  // Hay cupo: arrancan todas y se avisa que volvió.
+  // There is a quota: they all start and it is announced that he came back.
   full = false;
   sessionLimit.until = 0;
   await superviseTasksOnce(client, { repoRoots: [repo, otherRepo], log: (m) => logs.push(m) });
-  assert.ok([...mgr.list(), ...otherMgr.list()].every((t) => t.state === STATES.TRABAJANDO));
-  assert.equal(logs.filter((m) => /vuelve a tener cupo/.test(m)).length, 1);
+  assert.ok([...mgr.list(), ...otherMgr.list()].every((t) => t.state === STATES.WORKING));
+  assert.equal(logs.filter((m) => /is accepting sessions again/.test(m)).length, 1);
   resetSessionLimitBackoff();
 });
 
-test('BUG-10: otro error de arranque se anota una vez por tarea, no en cada ciclo', async () => {
+test('BUG-10: another boot error is recorded once per task, not in each cycle', async () => {
   resetSessionLimitBackoff();
   const repo = initTempRepo();
   const client = {
@@ -98,6 +98,6 @@ test('BUG-10: otro error de arranque se anota una vez por tarea, no en cada cicl
     // eslint-disable-next-line no-await-in-loop
     await superviseTasksOnce(client, { repoRoots: [repo], log: (m) => logs.push(m) });
   }
-  assert.equal(logs.filter((m) => /no arrancó tk-e1/.test(m)).length, 1);
+  assert.equal(logs.filter((m) => /did not start tk-e1/.test(m)).length, 1);
   assert.match(mgr.list()[0].startError, /agente no disponible/);
 });

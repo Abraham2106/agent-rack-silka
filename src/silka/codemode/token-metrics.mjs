@@ -10,7 +10,7 @@ function serializeTool(tool) {
   });
 }
 
-/** Escenario simulado: lanzar 5 tareas, esperar, estado ×5 (MCP clásico). */
+/** Simulated scenario: launch 5 tasks, wait, status × 5 (MCP classic). */
 export function simulatedMcpBatchPayload(toolDefs) {
   const byName = new Map(toolDefs.map((t) => [t.name, t]));
   const create = byName.get('agent_session_create') || { name: 'agent_session_create', description: '', inputSchema: {} };

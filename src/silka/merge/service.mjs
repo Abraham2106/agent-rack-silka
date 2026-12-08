@@ -10,7 +10,7 @@ export function createMergeService(workspace) {
     },
     status(taskId) {
       const row = mergeTaskStatus(repoRoot, taskId);
-      if (!row) throw silkaError('E_NOT_FOUND', `Tarea no encontrada: ${taskId}`);
+      if (!row) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
       return row;
     },
   };

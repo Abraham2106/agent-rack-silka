@@ -1,10 +1,10 @@
 import { cellRatio, markGrid, renderMark, SILKA_PALETTE, trimGrid } from './logo.mjs';
-// Tema de Silka: todo el color del TUI sale de aquí.
+// Silka theme: The whole TUI color comes out of here.
 // Paleta tomada del logo (hachas acero + filo y anillo violeta). Ink/chalk degradan solos
-// a 256 o 16 colores según la terminal; aquí solo respetamos NO_COLOR y SILKA_NO_ANIM.
+// 256 or 16 colors according to the terminal; here we only respect NO_COLOR and SILKA_NO_ANIM.
 
-// Se llaman por cada segmento pintado; leer process.env es caro (en Windows cada acceso
-// consulta el bloque de entorno), así que con process.env se calcula una sola vez.
+// They are called for each painted segment; reading processs.env is expensive (in Windows each access
+// see the environment block), so with processs.env is calculated only once.
 let colorCache;
 let animCache;
 
@@ -22,22 +22,22 @@ export function animOn(env = process.env) {
   return on;
 }
 
-// Lenguaje visual de Antigravity CLI: texto claro sobre carbón, el prompt del usuario en
-// azul grisáceo, las herramientas con nombre amarillo y viñeta oliva, enlaces en azul.
+// Antigravity CLI visual language: clear text on coal, the user's prompt in
+// Grisaceous blue, tools with yellow name and olive vineyard, links in blue.
 export const palette = {
   ink: '#E4E4E7',      // texto del agente
-  prompt: '#AFC0E8',   // "> lo que escribió el usuario"
-  tool: '#E5C07B',     // nombre de la herramienta
-  dot: '#C6C98A',      // viñeta ● de herramienta ok
-  args: '#A1A1AA',     // argumentos (entre paréntesis)
+  prompt: '#AFC0E8',   // "> what the user wrote"
+  tool: '#E5C07B',     // tool name
+  dot: '#C6C98A',      // ● tool vignette ok
+  args: '#A1A1AA',     // arguments (in parentheses)
   link: '#6CB6FF',     // rutas y referencias
   muted: '#8B8B94',    // metadatos, "Thought for…", ayudas
-  rule: '#4A4A53',     // líneas y separadores
+  rule: '#4A4A53',     // lines and separators
   title: '#8AB4F8',    // "Silka 0.1.0"
   ok: '#C6C98A',
   run: '#E5C07B',
   bad: '#E06C75',
-  // compatibilidad con el resto del TUI
+  // compatibility with the rest of the TUI
   steel: '#E4E4E7',
   steelDim: '#A1A1AA',
   edge: '#AFC0E8',
@@ -45,7 +45,7 @@ export const palette = {
   gem: '#E5C07B',
 };
 
-/** Un color fijo por harness: el autor se reconoce sin leer el nombre. */
+/** A color fixed by harness: the author is recognized without reading the name. */
 export const agentColors = {
   claude: '#D97757',
   codex: '#10A37F',
@@ -65,7 +65,7 @@ export function statusTone(status) {
   return palette.ok;
 }
 
-/** `c(color)` devuelve el color o undefined si NO_COLOR. Úsalo en todas las props de Ink. */
+/** `c(color)` returns the color or undefined if NO_COLOR. Use it in all Ink's props. */
 export function c(color, env = process.env) {
   return colorOn(env) ? color : undefined;
 }
@@ -82,15 +82,15 @@ export function mix(a, b, t) {
   return rgbToHex(x.map((v, i) => v + (y[i] - v) * Math.min(1, Math.max(0, t))));
 }
 
-/** Texto en degradado: un segmento por carácter. */
+/** Text in degraded: one segment by character. */
 export function gradientSegments(text, from, to) {
   const chars = [...String(text)];
   return chars.map((ch, i) => ({ text: ch, color: mix(from, to, chars.length > 1 ? i / (chars.length - 1) : 0) }));
 }
 
 /**
- * Brillo que recorre un texto (como el estado activo de Claude Code).
- * `frame` avanza con el tiempo; el resto del texto queda en `base`.
+ * Glow that runs through a text (like the active state of Claude Code).
+ * `frame` advances over time; the rest of the text remains in `base`.
  */
 export function shimmerSegments(text, frame, base = palette.steelDim, glow = palette.gem) {
   const chars = [...String(text)];
@@ -102,14 +102,14 @@ export function shimmerSegments(text, frame, base = palette.steelDim, glow = pal
   });
 }
 
-/** Verbos del spinner: el tema es el taller (hachas, madera), no "Thinking". */
+/** Spinner verbs: the theme is the workshop (axes, wood), not "Thinking." */
 export const VERBS = ['Forjando', 'Afilando', 'Tallando', 'Templando', 'Desbastando', 'Cepillando', 'Ensamblando', 'Puliendo', 'Midiendo', 'Hendiendo'];
 export const SPINNER = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
 
-// ---- logo: dos hachas cruzadas y un anillo, en pixel art de medio bloque ---------
-// Se genera con geometría (no a mano), así escala a cualquier tamaño.
+// ---- logo: two cross-axes and one ring, in half-block pixel art ---------
+// It is generated with geometry (not by hand), so scale to any size.
 const LOGO_STOPS = ['#F2A44C', '#E5534B', '#9B6BF2', '#4C8DF6', '#5FB7E8', '#7EC66B'];
-/** Color de un píxel según su posición: cálidos arriba, fríos a los lados y abajo. */
+/** A pixel color according to its position: warm up, cold on the sides and down. */
 function logoTint(u, v) {
   const t = Math.min(1, Math.max(0, (Math.atan2(v + 1.1, u) / Math.PI)));
   const i = Math.min(LOGO_STOPS.length - 2, Math.floor(t * (LOGO_STOPS.length - 1)));
@@ -130,7 +130,7 @@ function logoShape(x, y, W, H) {
   const r = Math.hypot(u, v);
   if (Math.abs(u) + Math.abs(v) < 0.13) return palette.gem; // gema central
   for (const s of [-1, 1]) {
-    // mango: diagonal desde la cabeza (arriba) hasta la esquina opuesta (abajo)
+    // handle: diagonal from the head (above) to the opposite corner (below)
     const ax = s * -0.62; const ay = -0.62; const bx = s * 0.78; const by = 0.9;
     const dx = bx - ax; const dy = by - ay;
     const t = ((u - ax) * dx + (v - ay) * dy) / (dx * dx + dy * dy);
@@ -138,7 +138,7 @@ function logoShape(x, y, W, H) {
       const px = ax + t * dx; const py = ay + t * dy;
       if (Math.hypot(u - px, v - py) < 0.085) return mix(palette.steel, palette.steelDim, (v + 1) / 2);
     }
-    // cabeza: sector de círculo hacia afuera, con el filo violeta en el borde curvo
+    // head: circle sector out, with violet edge on curved edge
     const hx = s * -0.6; const hy = -0.58;
     const d = Math.hypot(u - hx, v - hy);
     const outward = s * (hx - u);
@@ -146,17 +146,17 @@ function logoShape(x, y, W, H) {
       return d > 0.32 ? palette.edge : mix(palette.steel, palette.steelDim, d / 0.42);
     }
   }
-  // anillo con cortes donde pasan los mangos (como en el logo)
+  // ring with cuts where the handles pass (as in the logo)
   if (Math.abs(r - 0.6) < 0.075 && Math.abs(Math.abs(u) - Math.abs(v)) > 0.16) return palette.ring;
   return null;
 }
 
 /**
- * Logo en filas de segmentos para Ink: cada celda es '▀' con color arriba/abajo,
- * así cada carácter muestra 2 píxeles verticales (cuadrados).
+ * Log in rows of segments for Ink: each cell is' ∞ 'with arriba/abajo color,
+ * So each character shows 2 vertical pixels (square).
  */
 export function logoRows(width = 64, env = process.env) {
-  // 64×64 para el banner principal; 32×32 cuando no hay sitio. Paleta original de la marca.
+  // 64 × 64 for the main banner; 32 × 32 when there is no place. Original palette of the brand.
   const grid = trimGrid(markGrid(width >= 64 ? 64 : 32));
   return renderMark(grid, { ratio: cellRatio(env), color: colorOn(env), colorOf: (name) => SILKA_PALETTE[name] });
 }

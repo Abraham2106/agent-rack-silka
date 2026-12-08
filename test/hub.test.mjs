@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { harnessFreeEnv } from '../src/silka/hub.mjs';
 
-test('TH-11: los sub-agentes no heredan variables del harness (tokens, email, CI)', () => {
+test('TH-11: subagents do not inherit harness variables (tokens, email, CI)', () => {
   const env = harnessFreeEnv({
     PATH: 'C:/bin',
     HOME: 'C:/Users/x',

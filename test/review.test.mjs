@@ -45,22 +45,22 @@ async function listaTask(repoRoot) {
     fs.writeFileSync(file, 'ok');
   });
   const task = mgr.list().find((t) => t.id === 'tk-rv');
-  assert.equal(task.state, STATES.LISTA);
+  assert.equal(task.state, STATES.READY_FOR_REVIEW);
   return { mgr, version: task.version, task };
 }
 
-test('T-RV-01 aprobar dos veces misma versión: segunda es no-op', async () => {
+test('T-RV-01 approve twice the same version: second is no-op', async () => {
   const repoRoot = initTempRepo();
   const { version } = await listaTask(repoRoot);
   const svc = createReviewService(repoRoot, { actor: 'human' });
   const first = svc.approve('tk-rv', { version });
   assert.equal(first.noop, false);
-  assert.equal(first.state, STATES.COLA_MEZCLA);
+  assert.equal(first.state, STATES.QUEUED_FOR_MERGE);
   const second = svc.approve('tk-rv', { version });
   assert.equal(second.noop, true);
 });
 
-test('T-RV-02 versión vieja tras re-entrega: E_STALE', async () => {
+test('T-RV-02 old version after re-delivery: E _ STALE', async () => {
   const repoRoot = initTempRepo();
   const { version: staleVersion } = await listaTask(repoRoot);
   mutateTaskStore(repoRoot, (store) => {
@@ -92,7 +92,7 @@ test('T-RV-03 manager y riesgo alto: E_POLICY', async () => {
   );
 });
 
-test('T-RV-04 ANSI/OSC en resumen del agente escapadas', () => {
+test('T-RV-04 ANSI/OSC in summary of the escaped agent', () => {
   const raw = 'hola \x1b[31maprueba\x1b[0m \x1b]8;;https://evil\x1b\\x';
   const safe = escapeAgentText(raw);
   assert.ok(!safe.includes('\x1b'));
@@ -100,7 +100,7 @@ test('T-RV-04 ANSI/OSC en resumen del agente escapadas', () => {
   assert.match(safe, /aprueba/);
 });
 
-test('T-RV-05 rechazar con nota: misma conversación', async () => {
+test('T-RV-05 reject with note: same conversation', async () => {
   const repoRoot = initTempRepo();
   const mgr = createTaskManager(repoRoot);
   await mgr.launch([baseTask({ id: 'tk-note', scope: 'src/n/' })]);
@@ -127,10 +127,10 @@ test('T-RV-05 rechazar con nota: misma conversación', async () => {
   assert.equal(sent[0].sessionId, 'sess-note');
   assert.equal(sent[0].message, 'corrige tests');
   const after = mgr.list().find((t) => t.id === 'tk-note');
-  assert.equal(after.state, STATES.TRABAJANDO);
+  assert.equal(after.state, STATES.WORKING);
 });
 
-test('auditoría en .silka/reviews.jsonl', async () => {
+test('audit in .silka/reviews.jsonl', async () => {
   const repoRoot = initTempRepo();
   const { version } = await listaTask(repoRoot);
   const svc = createReviewService(repoRoot, { actor: 'human' });

@@ -23,7 +23,7 @@ function idle(turnCount) {
   return { sessionId, status: 'completed', turnCount, agentId: 'opencode' };
 }
 
-test('la cola persiste, agrupa y se entrega una sola vez', async () => {
+test('the tail persists, groups and is delivered only once', async () => {
   const first = enqueueMessage(sessionId, { author: 'claude', text: 'primero' });
   const second = enqueueMessage(sessionId, { author: 'tú', text: 'segundo' });
   const disk = JSON.parse(fs.readFileSync(queuePath(sessionId), 'utf8'));
@@ -65,7 +65,7 @@ test('la cola persiste, agrupa y se entrega una sola vez', async () => {
   assert.equal(clearQueue(sessionId), 0);
 });
 
-test('cola de una sesión que el hub ya no conoce: se marca no entregada y avisa', async () => {
+test('The tail of a session that the hub no longer knows: it is marked not delivered and warns', async () => {
   const { enqueueMessage, listQueue, clearQueue } = await import('../src/silka/queue.mjs');
   const { dispatchOnce } = await import('../src/silka/dispatch.mjs');
   const id = `huerfana-${process.pid}-${Date.now()}`;
@@ -74,11 +74,11 @@ test('cola de una sesión que el hub ya no conoce: se marca no entregada y avisa
   assert.equal(sent, 0);
   const [msg] = listQueue(id);
   assert.equal(msg.status, 'failed');
-  assert.match(msg.error, /ya no existe en el hub/);
+  assert.match(msg.error, /no longer exists in the hub/);
   clearQueue(id);
 });
 
-test('si reanudar falla, el lote queda como no entregado (no se reintenta en bucle)', async () => {
+test('if resume failure, the lot is as not delivered (not retried in loop)', async () => {
   const { enqueueMessage, listQueue, clearQueue } = await import('../src/silka/queue.mjs');
   const { dispatchOnce } = await import('../src/silka/dispatch.mjs');
   const id = `falla-${process.pid}-${Date.now()}`;
@@ -92,7 +92,7 @@ test('si reanudar falla, el lote queda como no entregado (no se reintenta en buc
   clearQueue(id);
 });
 
-test('si el hub se reinicia al entregar, el mensaje vuelve a la cola y llega tras reconectar', async () => {
+test('If the hub restarts when delivering, the message returns to the tail and comes after reconnecting', async () => {
   const id = `corte-${process.pid}-${Date.now()}`;
   enqueueMessage(id, { author: 'tú', text: 'no te pierdas' });
   const sessions = async () => [{ sessionId: id, status: 'completed', turnCount: 1 }];

@@ -1,7 +1,7 @@
-// Pequeñas piezas de pintura para Ink: segmentos de color, logo, línea de estado animada.
+// Small pieces of paint for Ink: color segments, logo, animated status line.
 import { agentColor, animOn, c, gradientSegments, logoRows, palette, shimmerSegments, SPINNER, VERBS } from './theme.mjs';
 
-/** Una línea hecha de segmentos [{text,color,backgroundColor,bold,dim}]. */
+/** A line made of segments [{text, color, backgroundColor, bold, dim}]. */
 export function segLine(h, Text, segs, key) {
   return h(
     Text,
@@ -16,12 +16,12 @@ export function segLine(h, Text, segs, key) {
   );
 }
 
-/** Marca de texto con degradado del logo. */
+/** Text brand with degraded logo. */
 export function wordmark(text = 'silka') {
   return gradientSegments(text, palette.edge, palette.gem).map((s) => ({ ...s, bold: true }));
 }
 
-/** Pantalla de bienvenida / estado vacío: logo grande + nombre + qué hacer. */
+/** Welcome / empty status screen: big logo + name + what to do. */
 export function renderSplash(h, Box, Text, { width, height, hint }) {
   const logoW = width >= 70 && height >= 32 ? 64 : width >= 40 && height >= 18 ? 32 : 0;
   const rows = logoW ? logoRows(logoW) : [];
@@ -31,7 +31,7 @@ export function renderSplash(h, Box, Text, { width, height, hint }) {
     ...rows.map((segs, i) => segLine(h, Text, [{ text: pad(left) }, ...segs], `l${i}`)),
     h(Text, { key: 'gap1' }, ' '),
     segLine(h, Text, [{ text: pad(Math.floor((width - 5) / 2)) }, ...wordmark()], 'wm'),
-    segLine(h, Text, [{ text: pad(Math.floor((width - 33) / 2)) }, { text: 'Claude manda. Los demás trabajan.', color: palette.steelDim }], 'tag'),
+    segLine(h, Text, [{ text: pad(Math.floor((width - 33) / 2)) }, { text: 'One workspace, many agents.', color: palette.steelDim }], 'tag'),
     h(Text, { key: 'gap2' }, ' '),
     segLine(h, Text, [{ text: pad(Math.floor((width - String(hint).length) / 2)) }, { text: hint, color: palette.muted }], 'hint'),
   ];
@@ -40,8 +40,8 @@ export function renderSplash(h, Box, Text, { width, height, hint }) {
 }
 
 /**
- * Línea viva del agente activo, como Claude Code: spinner, verbo con brillo,
- * tiempo y la herramienta en curso. Sin animación (NO_COLOR / SILKA_NO_ANIM) queda fija.
+ * Live line of active agent, like Claude Code: spinner, verb with glow,
+ * time and tool in progress. No animation (NO_COLOR / SILKA_NO_ANIM) is fixed.
  */
 export function activityLine({ frame, agent, elapsed, tool }) {
   const anim = animOn();

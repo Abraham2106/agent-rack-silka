@@ -1,25 +1,35 @@
-// Skills por rol (openspec: role-skills). Son Markdown versionados en `.silka/skills/<rol>/<nombre>.md`
-// con una cabecera `---` que declara `rol:` y `alcance:`. Solo se leen como texto: nunca se ejecutan ni
-// se lee nada fuera de `.silka/skills/`. Las que no validan se ignoran con aviso; nunca impiden lanzar.
+// Role skills are tracked Markdown files under `.silka/skills/<role>/<name>.md`.
+// Their `---` header declares `role:` and `scope:`. The loader treats the body as text, never executable code.
+// Invalid records are reported without blocking launch.
 import fs from 'node:fs';
 import path from 'node:path';
 import { selectByScope } from './memory.mjs';
 
-export const SKILL_ROLES = ['implementador', 'revisor', 'verificador'];
+export const SKILL_ROLES = ['implementer', 'reviewer', 'verifier'];
+const LEGACY_SKILL_ROLES = new Map([
+  ['implementador', 'implementer'], ['revisor', 'reviewer'], ['verificador', 'verifier'],
+]);
+
+function normalizeSkillRole(role) {
+  return LEGACY_SKILL_ROLES.get(role) ?? role;
+}
 export const SKILLS_BUDGET_BYTES = 3072;
 
-// Rol de la tarea (routing.mjs: planificar, implementar, revisar) -> rol de skill.
-const TASK_ROLE_TO_SKILL = { implementar: 'implementador', revisar: 'revisor' };
+// Role of the task (routing.mjs: plan, implement, review) - > role of skill.
+const TASK_ROLE_TO_SKILL = new Map([
+  ['implement', 'implementer'], ['review', 'reviewer'],
+  ['implementar', 'implementer'], ['revisar', 'reviewer'],
+]);
 
 export function skillRoleForTask(taskRole) {
-  return TASK_ROLE_TO_SKILL[String(taskRole || '')] || '';
+  return TASK_ROLE_TO_SKILL.get(String(taskRole || '')) || '';
 }
 
 function skillsDir(workspace) {
   return path.join(path.resolve(String(workspace)), '.silka', 'skills');
 }
 
-/** Cabecera `---` con pares `clave: valor`; el cuerpo es el resto del archivo. */
+/** `---` header with `clave: valor` pairs; the body is the rest of the file. */
 export function parseSkillText(text) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
   if (!match) return { header: {}, body: text };
@@ -39,23 +49,25 @@ function splitScope(raw) {
   return String(raw ?? '').split(/[,;]/).map((s) => s.trim()).filter(Boolean);
 }
 
-/** Valida un archivo ya leído. Devuelve la skill o lanza con la causa (se muestra en `skills ls`). */
+/** Valid a file already read. Return the skill or release with the cause (shown in `skills ls`). */
 export function validateSkill({ dirRole, fileName, text }) {
   const name = fileName.replace(/\.md$/i, '');
-  if (!safeName(name)) throw new Error('nombre de archivo no válido (no puede salir de la carpeta)');
+  if (!safeName(name)) throw new Error('Invalid filename: it must stay within the skill directory');
   const { header, body } = parseSkillText(text);
-  if (!header.rol) throw new Error('la cabecera no declara rol');
-  if (!SKILL_ROLES.includes(header.rol)) throw new Error(`rol desconocido "${header.rol}"`);
-  if (header.rol !== dirRole) throw new Error(`el rol "${header.rol}" no coincide con la carpeta "${dirRole}"`);
-  const scope = splitScope(header.alcance);
-  if (!scope.length) throw new Error('la cabecera no declara alcance');
-  if (scope.some((s) => s.split(/[\\/]/).includes('..'))) throw new Error('el alcance sale de la carpeta con ".."');
+  const rawRole = header.role ?? header.rol;
+  const role = normalizeSkillRole(rawRole);
+  if (!rawRole) throw new Error('The header is missing role');
+  if (!SKILL_ROLES.includes(role)) throw new Error(`Unknown role "${rawRole}"`);
+  if (role !== normalizeSkillRole(dirRole)) throw new Error(`Role "${rawRole}" does not match directory "${dirRole}"`);
+  const scope = splitScope(header.scope ?? header.alcance);
+  if (!scope.length) throw new Error('The header is missing scope');
+  if (scope.some((s) => s.split(/[\\/]/).includes('..'))) throw new Error('Scope cannot leave the directory using ".."');
   const content = body.trim();
-  if (!content) throw new Error('la skill está vacía');
-  return { name, role: header.rol, scope, body: content };
+  if (!content) throw new Error('The skill is empty');
+  return { name, role, scope, body: content };
 }
 
-/** Lee todas las skills del workspace. Nunca lanza: lo que falla va a `invalid` con su causa. */
+/** Read all the skills of the workspace. He never launches: what fails goes to `invalid` with his cause. */
 export function readSkills(workspace) {
   const valid = [];
   const invalid = [];
@@ -67,7 +79,7 @@ export function readSkills(workspace) {
     return { valid, invalid };
   }
   for (const dirent of roleDirs) {
-    if (!dirent.isDirectory() || !SKILL_ROLES.includes(dirent.name)) continue;
+    if (!dirent.isDirectory() || !SKILL_ROLES.includes(normalizeSkillRole(dirent.name))) continue;
     const dir = path.join(root, dirent.name);
     let files;
     try {
@@ -78,9 +90,9 @@ export function readSkills(workspace) {
     for (const fileName of files) {
       const file = path.join(dir, fileName);
       const rel = path.posix.join('.silka/skills', dirent.name, fileName);
-      // RS-05: un nombre que intente salir de la carpeta se rechaza sin leer el archivo.
+      // RS-05: a name that tries to leave the folder is rejected without reading the file.
       if (!safeName(fileName.replace(/\.md$/i, ''))) {
-        invalid.push({ path: rel, reason: 'nombre de archivo no válido (no puede salir de la carpeta)' });
+        invalid.push({ path: rel, reason: 'Invalid filename: it must stay within the skill directory' });
         continue;
       }
       try {
@@ -100,17 +112,18 @@ function skillBlock(skill) {
 }
 
 /**
- * Bloque que se antepone al encargo de una tarea: solo skills del rol de skill de la tarea cuyo
- * alcance coincide, dentro de SKILLS_BUDGET_BYTES. Lo que no cabe se cita por referencia.
- * Vacío si no hay nada aplicable o si algo falla (nunca impide lanzar).
+ * Block that previews the task of a task: only skills of the role of skill of the task whose
+ * range matches, within SKILLS_BUDGET_BYTES. What is not to be cited by reference.
+ * Empty if there is nothing applicable or if something fails (never prevents the launch).
  */
 export function skillsPrefix(workspace, { taskRole, scope = [] } = {}) {
   return skillsPrefixForRole(workspace, skillRoleForTask(taskRole), scope);
 }
 
-/** Mismo bloque para un rol de skill directo (p. ej. `revisor` o `verificador` en la revisión). */
+/** Same block for a direct role such as reviewer or verifier. */
 export function skillsPrefixForRole(workspace, role, scope = []) {
   try {
+    role = normalizeSkillRole(role);
     if (!role) return '';
     const candidates = readSkills(workspace).valid.filter((skill) => skill.role === role);
     if (!candidates.length) return '';
@@ -120,10 +133,10 @@ export function skillsPrefixForRole(workspace, role, scope = []) {
       { budget: SKILLS_BUDGET_BYTES, lineOf: (entry) => skillBlock(entry) },
     );
     if (!picked.length && !rest.length) return '';
-    const lines = [`Skills del rol ${role} (silka), vigentes para este alcance:`, ''];
+    const lines = [`Skills for the ${role} role (Silka) in this scope:`, ''];
     for (const skill of picked) lines.push(skillBlock(skill).trimEnd(), '');
     if (rest.length) {
-      lines.push(`Otras ${rest.length} skills no caben en el tope: .silka/skills/ (silka skills ls).`, '');
+      lines.push(`${rest.length} additional skills exceed the context limit: .silka/skills/ (silka skills ls).`, '');
     }
     return `${lines.join('\n')}\n`;
   } catch {
@@ -131,10 +144,10 @@ export function skillsPrefixForRole(workspace, role, scope = []) {
   }
 }
 
-/** silka skills ls [--json] [--workspace dir]: rol, alcance y tamaño; las inválidas con su causa. */
+/** silka skills ls [--json] [--workspace dir]: role, scope and size; the invalid with their cause. */
 export function skillsCommand(argv, cwd = process.cwd()) {
   const [sub, ...rest] = argv;
-  if (sub !== 'ls') throw new Error('Uso: silka skills ls [--json] [--workspace dir]');
+  if (sub !== 'ls') throw new Error('Usage: silka skills ls [--json] [--workspace dir]');
   const wsIndex = rest.indexOf('--workspace');
   const ws = wsIndex >= 0 && rest[wsIndex + 1] ? rest[wsIndex + 1] : cwd;
   const { valid, invalid } = readSkills(ws);
@@ -146,10 +159,10 @@ export function skillsCommand(argv, cwd = process.cwd()) {
     console.log(JSON.stringify(out, null, 2));
     return out;
   }
-  if (!valid.length && !invalid.length) console.log('sin skills en .silka/skills/');
+  if (!valid.length && !invalid.length) console.log('No skills in .silka/skills/');
   for (const skill of valid) {
     console.log(`${skill.role}\t${skill.scope.join(', ')}\t${skill.bytes} B\t${skill.path}`);
   }
-  for (const item of invalid) console.log(`INVÁLIDA\t${item.path}\t${item.reason}`);
+  for (const item of invalid) console.log(`INVALID\t${item.path}\t${item.reason}`);
   return { valid, invalid };
 }

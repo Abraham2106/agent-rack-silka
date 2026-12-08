@@ -1,6 +1,6 @@
-// Sigue en vivo lo que hace un agente de Cursor CLI leyendo su chat local (solo lectura).
+// It continues live what a Cursor CLI agent does reading his local chat (read only).
 //   node scripts/cursor-peek.mjs [chatId]
-// Sin chatId toma el chat de Cursor modificado más recientemente.
+// Without chatId take the most recently modified Cursor chat.
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import os from 'node:os';

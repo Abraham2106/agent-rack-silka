@@ -1,8 +1,8 @@
-// Reconstruye el Silka Pixel Mark desde el arte original (docs/assets/logo.png).
+// It rebuilds the Silka Pixel Mark from the original art (docs/assets/logo.png).
 //   node scripts/build-logo.mjs [--preview]
-// Lee el PNG (decodificador mínimo, sin dependencias), recorta la marca, la divide en una
-// rejilla de 64×64 celdas cuadradas y clasifica cada celda por mayoría de píxeles:
-// fondo · cuerpo del hacha · violeta (3 tonos por luminosidad). Después impone simetría
+// Read the PNG (minimum decoder, no dependencies), cut the mark, divide it into a
+// grid of 64 × 64 square cells and classifies each cell by a majority of pixels:
+// background · body of the axe · violet (3 tones by luminosity). Then it imposes symmetry
 // exacta y deja aire alrededor del diamante central. Escribe src/silka/ui/logo-data.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// ---- PNG mínimo: 8 bits, RGB/RGBA, sin entrelazado ------------------------------------
+// ---- PNG minimum: 8 bits, RGB/RGBA, unintertwined ------------------------------------
 function decodePng(file) {
   const buf = fs.readFileSync(file);
   let pos = 8;
@@ -56,7 +56,7 @@ function decodePng(file) {
   return { width, height, bpp, px: (x, y) => { const i = y * stride + x * bpp; return [out[i], out[i + 1], out[i + 2], bpp === 4 ? out[i + 3] : 255]; } };
 }
 
-// ---- clasificación de un píxel ----------------------------------------------------------
+// ---- classification of a pixel ----------------------------------------------------------
 function classify([r, g, b, a]) {
   if (a < 128) return 'bg';
   const max = Math.max(r, g, b); const min = Math.min(r, g, b);
@@ -70,13 +70,13 @@ function classify([r, g, b, a]) {
 
 const png = decodePng(path.join(root, 'docs/assets/logo.png'));
 
-// bbox de la marca
+// bbox of the brand
 let x0 = png.width; let y0 = png.height; let x1 = 0; let y1 = 0;
 for (let y = 0; y < png.height; y += 1) for (let x = 0; x < png.width; x += 1) {
   if (classify(png.px(x, y)) !== 'bg') { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
 }
 
-/** Rejilla NxN de la marca, con `margin` celdas de aire, celdas cuadradas, centrada. */
+/** The brand's NxN grid, with `margin` air cells, square, focused cells. */
 function sampleGrid(N, margin) {
   const side = Math.max(x1 - x0 + 1, y1 - y0 + 1);
   const cell = side / (N - 2 * margin);
@@ -98,7 +98,7 @@ function sampleGrid(N, margin) {
         }
       }
       const total = counts.bg + counts.steel + counts.violet || 1;
-      // Un píxel es tinta si al menos ~45% de su celda lo es (sin suavizado: un solo color).
+      // A pixel is ink if at least ~ 45% of your cell is ink (without softening: one color).
       let k = null;
       if (counts.violet / total >= 0.42) {
         const l = vlum / counts.violet;
@@ -111,7 +111,7 @@ function sampleGrid(N, margin) {
   return grid;
 }
 
-/** Simetría exacta: cada par espejo toma el valor "más tinta" (no pierde trazos finos). */
+/** Accurate symmetry: each mirror pair takes the value "more ink" (it does not lose thin strokes). */
 function symmetrize(grid) {
   const N = grid.length; const rank = { null: 0, steel: 1, violet: 2, violetMid: 3, violetLight: 4 };
   for (const row of grid) for (let x = 0; x < N / 2; x += 1) {
@@ -122,10 +122,10 @@ function symmetrize(grid) {
   return grid;
 }
 
-/** Aire alrededor del diamante: el diamante (violeta) se separa de los mangos. */
+/** Air around the diamond: the diamond (violet) is separated from the handles. */
 function clearDiamond(grid) {
   const N = grid.length; const c = N / 2;
-  // el diamante es el violeta más cercano al centro; su radio L1
+  // the diamond is the closest violet to the center; its radius L1
   let r = 0;
   for (let y = 0; y < N; y += 1) for (let x = 0; x < N; x += 1) {
     const d = Math.abs(x + 0.5 - c) + Math.abs(y + 0.5 - c);

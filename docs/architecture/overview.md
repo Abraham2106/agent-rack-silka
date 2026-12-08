@@ -1,75 +1,75 @@
-# Visión de arquitectura
+# Architecture overview
 
-## 1. Contexto (C4 nivel 1)
+## 1. Context (C4 level 1)
 
 ```mermaid
 flowchart LR
   U[Builder] -->|TUI / CLI| S((Silka))
-  M[Manager: Claude Code u otro harness] -->|MCP: silka bridge| S
-  S -->|lanza y conversa| A1[Codex CLI]
+  M[Manager: Claude Code or another harness] -->|MCP: silka bridge| S
+  S -->|launch and follow up| A1[Codex CLI]
   S --> A2[Cursor CLI]
   S --> A3[OpenCode CLI]
-  S -->|git worktree, verificaciones| R[(Repositorio del builder)]
-  A1 & A2 & A3 -->|APIs de modelos| P[Proveedores LLM]
+  S -->|Git worktrees and verification| R[(Builder repository)]
+  A1 & A2 & A3 -->|model APIs| P[LLM providers]
 ```
 
-Actores: el **builder** (humano), el **manager** (un harness que delega) y los **agentes** (CLIs que ejecutan). Silka no llama a modelos por sí mismo: orquesta procesos de agentes y opera sobre el repositorio.
+The **builder** is the human, the **manager** is a harness that delegates, and the **agents** are worker CLIs. Silka does not call models directly. It orchestrates agent processes and operates on the repository.
 
-## 2. Contenedores (C4 nivel 2)
+## 2. Containers (C4 level 2)
 
-| Contenedor | Proceso | Responsabilidad | Estado que posee |
+| Container | Process | Responsibility | State it owns |
 |---|---|---|---|
-| **Hub** (`silka hub`) | Node, uno por máquina y puerto | Sesiones (vía agent-rack), despachador de cola, cola de mezcla (F4) | Sesiones en memoria (agent-rack) |
-| **Bridge** (`silka bridge`) | Node, uno por cliente MCP | Proxy MCP al hub; Code Mode (F1); permisos, guarda de profundidad | Ninguno persistente |
-| **Sandbox de Code Mode** | Node con `--permission`, efímero | Ejecuta el programa del manager contra la API `silka` por IPC | Ninguno |
-| **Shim** (`shims/agent-shim.mjs`) | Node, uno por turno de agente | Traduce cada CLI, captura eventos, estado, historial, interrupciones | Escribe `.silka/`, historiales |
-| **TUI** (`silka ui`) | Node + Ink | Vista y control humano | Ninguno (lee) |
-| **Almacén de archivos** | Disco | `~/.config/silka/*` (global) y `<workspace>/.silka/*` (por repo) | Cola, notas, orígenes, historiales, tareas, decisiones, métricas |
+| **Hub** (`silka hub`) | Node, one per machine and port | Sessions via Agent Rack, message dispatch, and merge queue (F4) | Agent Rack's in-memory sessions |
+| **Bridge** (`silka bridge`) | Node, one per MCP client | MCP proxy to the hub, Code Mode (F1), permissions, and depth limit | None persisted |
+| **Code Mode sandbox** | Ephemeral Node process with `--permission` | Run the manager's program against the `silka` API over IPC | None |
+| **Shim** (`shims/agent-shim.mjs`) | Node, one per agent turn | Adapt each CLI, capture events and state, track history and interrupts | Writes `.silka/` and history files |
+| **TUI** (`silka ui`) | Node and Ink | Human view and controls | Read-only view of stored state |
+| **File store** | Disk | `~/.config/silka/*` (global) and `<workspace>/.silka/*` (per repository) | Queue, notes, origins, histories, tasks, decisions, metrics |
 
-## 3. Componentes de v1 (C4 nivel 3, dentro de Hub y Bridge)
+## 3. V1 components (C4 level 3, inside the hub and bridge)
 
 ```mermaid
 flowchart TB
   subgraph Bridge
-    CM[CodeMode: search/execute] --> API[API silka tipada]
-    API --> PERM[Política: workspaces, profundidad, lista blanca]
+    CM[Code Mode: search and execute] --> API[Typed Silka API]
+    API --> PERM[Policy: workspaces, delegation depth, allowlist]
   end
   subgraph Hub
-    SES[Sesiones agent-rack]
-    DSP[Despachador de cola]
-    TSK[Gestor de tareas F2: worktree + verify + ficha]
-    RVW[Bandeja F3]
-    MQ[Cola de mezcla F4: escritor único]
-    CTX[Paquete de contexto F5]
-    MET[Métricas F5]
+    SES[Agent Rack sessions]
+    DSP[Message dispatcher]
+    TSK[F2 task manager: worktree, verification, and review card]
+    RVW[F3 review inbox]
+    MQ[F4 merge queue: single writer]
+    CTX[F5 context bundle]
+    MET[F5 metrics]
   end
   PERM -->|IPC| SES & TSK & RVW & MQ & CTX & MET
   TSK --> SES
   RVW --> MQ
-  MQ -->|devuelve con error| SES
+  MQ -->|returns failures| SES
 ```
 
-## 4. Flujos principales
+## 4. Main workflows
 
-**Encargar en lote (F1 + F2):**
-1. El manager llama `silka_execute(code)`.
-2. El bridge abre el sandbox, y el código llama `silka.launch(plan)`.
-3. Por cada tarea se crea un worktree y una sesión. `waitAll` espera en el hub sin bloquear el sandbox.
-4. Al terminar cada tarea se corre `verify` y se genera la ficha.
-5. El código filtra y devuelve solo las fichas.
+**Batch delegation (F1 + F2):**
+1. The manager calls `silka_execute(code)`.
+2. The bridge starts the sandbox, and the program calls `silka.launch(plan)`.
+3. Each task gets a worktree and a session. `waitAll` waits on the hub without blocking the sandbox.
+4. When each task finishes, Silka runs `verify` and creates a review card.
+5. The program filters the cards and returns only the relevant ones.
 
-**Revisar y mezclar (F3 + F4):**
-1. El builder abre la bandeja y aprueba o rechaza.
-2. Lo aprobado entra a la cola de mezcla, que es un escritor único.
-3. La cola hace rebase, re-verifica y mezcla. Si algo falla, devuelve la tarea a su sesión con el error.
+**Review and merge (F3 + F4):**
+1. The builder opens the inbox and approves or rejects the result.
+2. Approved tasks enter the single-writer merge queue.
+3. The queue rebases, verifies again, and merges. If a step fails, it returns the task to its session with the error.
 
-## 5. Atributos de calidad priorizados
+## 5. Quality priorities
 
-Detallados en [atam.md](atam.md).
+See [atam.md](atam.md) for details.
 
-1. **Eficiencia de tokens por diseño** (sin pérdida de calidad).
-2. **Seguridad**: sandbox, fronteras de confianza, nada de ejecución fuera de lo permitido.
-3. **Corrección bajo concurrencia**: ninguna entrega duplicada ni perdida, ninguna mezcla corrupta.
-4. **Productividad del builder**: tiempo para encargar y revisar.
-5. **Mantenibilidad**: núcleo pequeño, dependencias mínimas.
-6. **Portabilidad**: Windows de primera clase, macOS y Linux.
+1. **Token efficiency by design** without a loss of quality.
+2. **Security:** sandboxing, clear trust boundaries, and execution within permitted scope.
+3. **Correctness under concurrency:** no duplicate or missing deliveries, and no corrupted merges.
+4. **Builder productivity:** time to delegate and review.
+5. **Maintainability:** a small core and few dependencies.
+6. **Portability:** first-class Windows support, plus macOS and Linux.

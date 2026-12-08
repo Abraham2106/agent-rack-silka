@@ -21,7 +21,7 @@ function walk(dir, root, depth, maxDepth, out, limit) {
   }
 }
 
-/** Árbol compacto sin contenido de archivos (FR-CX-01). */
+/** Compact tree without file content (FR-CX-01). */
 export function repoStructure(workspace, { maxDepth = 4, limit = 400 } = {}) {
   const root = path.resolve(workspace);
   const out = [];

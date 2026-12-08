@@ -20,7 +20,7 @@ function refFile(workspace, id) {
   return path.join(contextRefsDir(workspace), `${id}.txt`);
 }
 
-/** SEC-05: ids opacos ctx:<id> emitidos aquí. */
+/** SEC-05: id opacos ctx: <id> issued here. */
 export function storeContextBody(workspace, body) {
   const text = redactSecrets(String(body ?? ''));
   const id = newId();
@@ -41,7 +41,7 @@ export function storeContextBody(workspace, body) {
 export function getContextRef(ref, workspace) {
   const raw = String(ref ?? '');
   if (!raw.startsWith('ctx:')) {
-    throw silkaError('E_NOT_FOUND', `Referencia no válida: solo ctx:<id> emitidos por Silka.`);
+    throw silkaError('E_NOT_FOUND', `Invalid reference: only ctx:<id> references issued by Silka.`);
   }
   const id = raw.slice(4);
   if (!id || /[/\\.]/.test(id)) {
@@ -49,11 +49,11 @@ export function getContextRef(ref, workspace) {
   }
   if (mem.has(id)) return mem.get(id);
   const ws = workspace ? path.resolve(workspace) : '';
-  if (!ws) throw silkaError('E_NOT_FOUND', `No hay contexto para ${raw}.`);
+  if (!ws) throw silkaError('E_NOT_FOUND', `No context for ${raw}.`);
   const file = refFile(ws, id);
   try {
     return fs.readFileSync(file, 'utf8');
   } catch {
-    throw silkaError('E_NOT_FOUND', `No hay contexto para ${raw}.`);
+    throw silkaError('E_NOT_FOUND', `No context for ${raw}.`);
   }
 }

@@ -2,17 +2,17 @@
 
 ## 1. Base
 
-- [x] 1.1 Módulo `src/silka/doctor/` con el formato de resultado (punto, estado, causa, arreglo) y verificar con una prueba que el formato es estable
-- [x] 1.2 Subcomando `silka doctor` y `--json` con código de salida y verificar con una prueba (DR-05)
+- [x] 1.1 `src/silka/doctor/` module with result format (point, state, cause, arrangement) and check with a test that the format is stable
+- [x] 1.2 `silka doctor` and `--json` subcommand with output code and check with a test (DR-05)
 
-## 2. Comprobaciones
+## 2. Checks
 
-- [x] 2.1 Node, agent-rack y config efectiva con la carpeta de worktrees permitida; verificar con una config que no la cubre (DR-01)
-- [x] 2.2 Hubs y bridges vivos, y si un bridge arrancó antes del último commit; verificar con procesos simulados (DR-02, DR-03)
-- [x] 2.3 CLIs de agentes instalados y con sesión; verificar con un PATH de prueba
-- [x] 2.4 Worktrees huérfanos, enlaces de `node_modules`, registro de repos y tamaño de notas y logs; verificar con un directorio de prueba
+- [x] 2.1 Node, agent-rack and effective config with the worktrees folder allowed; check with a config that does not cover it (DR-01)
+- [x] 2.2 Live Hubs and Briggs, and if a bridge started before the last commit; check with simulated processes (DR-02, DR-03)
+- [x] 2.3 CLIs installed and session agents; check with a test PATH
+- [x] 2.4 Orphan Worktrees, `node_modules` links, search of the parts and size of notes and logs; check with a test directory
 
-## 3. Garantías
+## 3. Guarantees
 
-- [x] 3.1 Prueba de que doctor no cambia archivos ni procesos (DR-04)
-- [x] 3.2 Documentar `silka doctor` en el README y en la ayuda de la CLI y verificar que el ejemplo corre
+- [x] 3.1 Proof that doctor does not change files or processes (DR-04)
+- [x] 3.2 Documenting `silka doctor` in the README and in the help of the CLI and verifying that the example runs

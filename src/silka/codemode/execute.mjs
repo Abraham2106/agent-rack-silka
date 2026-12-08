@@ -49,7 +49,7 @@ export async function executeCodeMode({ code, workspace, timeoutSeconds, author,
     try {
       appendCodeModeAudit(workspace, payload);
     } catch {
-      /* auditoría best-effort */
+      /* audit best-efffort */
     }
   }
 

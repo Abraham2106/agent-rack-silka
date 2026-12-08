@@ -3,15 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 
 /**
- * Igualdad de rutas para comparar raíces guardadas contra raíces resueltas
- * por otro cliente: normaliza barras y separadores finales, y el case solo
- * en win32 (en POSIX el case distingue). No usar contra la salida de git
- * (findGitRoot): ahí el case es el del FS y debe compararse literal.
+ * Equal routes to compare roots saved against resolved roots
+ * by another customer: normalizes bars and final separators, and the case alone
+ * in win32 (in POSIX the case distinguishes). Do not use against git output
+ * (findGitRoot): there the case is that of the FS and it must be compared literal.
  */
 /**
- * Clave canónica de una ruta para derivar identidades (p. ej. la clave
- * compartida de delegación): en win32 normaliza barras, separadores
- * finales y case; en POSIX solo quita separadores finales (el case y las
+ * Canonical key to a route to derive identities (e.g. key)
+ * shared delegation): in win32 normalizes bars, separators
+ * end and case; in POSIX only remove final separators (the case and the
  * barras invertidas literales distinguen).
  */
 export function pathKey(value) {
@@ -29,15 +29,15 @@ export function pathsEqual(a, b) {
   return pathKey(a) === pathKey(b);
 }
 
-/** Config de Silka. Los tests pueden apuntar a un directorio temporal con SILKA_CONFIG_DIR. */
+/** Silka Config. Tests can be directed to a temporary directory with SILKA_CONFIG_DIR. */
 export function silkaConfigDir() {
   return process.env.SILKA_CONFIG_DIR || path.join(os.homedir(), '.config', 'silka');
 }
 
 /**
- * Datos de Silka que no son config (worktrees). Fuera de cualquier repo:
- * %LOCALAPPDATA%\silka en Windows, $XDG_DATA_HOME/silka (o ~/.local/share/silka) en el resto.
- * Los tests lo apuntan a un temporal con SILKA_DATA_DIR.
+ * Silka data that are not config (worktrees).
+ * % LOCALAPPDATA%\ silka in Windows, $XDG_DATA_HOME/silka (or ~ / .local/share/silka) in the rest.
+ * The tests point it to a time with SILKA_DATA_DIR.
  */
 export function silkaDataDir() {
   if (process.env.SILKA_DATA_DIR) return process.env.SILKA_DATA_DIR;
@@ -48,9 +48,9 @@ export function silkaDataDir() {
 }
 
 /**
- * Carpeta de worktrees de un repo, FUERA del árbol del repo (BUG-06): si un worktree se
- * pierde con un agente dentro, git ya no puede subir de carpeta y caer en el repo principal.
- * Ruta corta a propósito (límite de 260 caracteres en Windows con node_modules profundos).
+ * worktrees Pipette of a Repo, SPOUT of the Repo Tree (BUG-06): if a worktree is
+ * lose with an agent inside, git can no longer upload folder and fall into the main repo.
+ * Short route on purpose (limit of 260 characters in Windows with deep _ modules).
  */
 export function worktreesBase(repoRoot) {
   const abs = path.resolve(repoRoot);

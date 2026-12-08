@@ -522,7 +522,7 @@ test('isDefinitiveNotSentCreateError only accepts ECONNREFUSED on create (item 4
   );
 });
 
-test('shared key ignores root case grafía on win32 (item 5)', async (t) => {
+test('shared key ignores root case writing on win32 (item 5)', async (t) => {
   if (process.platform !== 'win32') {
     t.skip('root grafía case only differs on win32');
     return;

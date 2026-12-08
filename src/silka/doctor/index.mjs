@@ -1,9 +1,9 @@
-// `silka doctor`: revisa el entorno de Silka y dice, por punto, si está bien, qué falla y cómo
-// arreglarlo. Solo lee: ningún punto modifica archivos, procesos ni configuración (DR-04).
+// `silka doctor`: check the Silka environment and say, by point, if okay, what fails and how
+// fix it. Just read: no point modifies files, processes or settings (DR-04).
 import { defaultChecks, makeContext } from './checks.mjs';
 import { point, STATUS, summarize, toJson, toText } from './result.mjs';
 
-/** Ejecuta cada comprobación. Una que lanza no tumba el diagnóstico: queda como falla. */
+/** One that throws does not bury the diagnosis: it is as if it fails. */
 export async function runChecks(checks, ctx) {
   const points = [];
   for (const check of checks) {
@@ -13,10 +13,10 @@ export async function runChecks(checks, ctx) {
     } catch (err) {
       points.push(point({
         id: check.name || 'comprobacion',
-        name: check.name || 'Comprobación',
+        name: check.name || 'Check',
         status: STATUS.FAIL,
-        cause: `la comprobación falló: ${err instanceof Error ? err.message : String(err)}`,
-        fix: 'revisa el error y vuelve a correr silka doctor',
+        cause: `Check failed: ${err instanceof Error ? err.message : String(err)}`,
+        fix: 'Review the error and run silka doctor again',
       }));
     }
   }
@@ -24,8 +24,8 @@ export async function runChecks(checks, ctx) {
 }
 
 /**
- * Corre el diagnóstico y devuelve { points, exitCode, output } sin imprimir nada.
- * `ctx` puede sustituir piezas (las pruebas lo usan); por defecto, el entorno real.
+ * Run the diagnosis and return {points, exitCode, output} without printing anything.
+ * `ctx` can replace parts (the tests use it); by default, the real environment.
  */
 export async function diagnose({ json = false, checks = defaultChecks(), ctx } = {}) {
   const context = ctx ?? await makeContext();
@@ -37,7 +37,7 @@ export async function diagnose({ json = false, checks = defaultChecks(), ctx } =
   };
 }
 
-/** Subcomando `silka doctor [--json]`. Devuelve el código de salida (1 si hay alguna falla). */
+/** `silka doctor [--json]` Subcommand. Returns the exit code (1 if there is any failure). */
 export async function doctorCommand(args = []) {
   const { output, exitCode } = await diagnose({ json: args.includes('--json') });
   console.log(output);

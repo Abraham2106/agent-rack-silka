@@ -12,9 +12,9 @@ import { portsAreFree } from './ports.mjs';
 import { spawnShellCommand } from './verify.mjs';
 
 /*
- * Ciclo del workspace (FR-TK-13 a FR-TK-15): copia de archivos que git no versiona, y `run`, `stop`
- * y `archive` de una tarea. El estado de cada `run` vive en el worktree (`.silka/runs/<nombre>.json`,
- * excluido de git por excludeSilkaDir), así sobrevive a que termine el proceso que lo lanzó.
+ * Workspace cycle (FR-TK-13 to FR-TK- 15): file copy that git does not versione, and `run`, `stop`
+ * and `archive` of one task. The status of each `run` lives in the worktree (`.silka/runs/<nombre>.json`,
+ * excluded from git by excludeSilkaDir), thus survives the completion of the process that launched it.
  */
 
 const RUNS_DIR = path.join('.silka', 'runs');
@@ -33,7 +33,7 @@ function readWorktreeInclude(repoRoot) {
     .filter((line) => line && !line.startsWith('#'));
 }
 
-/** Archivos que git no versiona (ignorados o sin añadir), sin entrar en directorios ignorados. */
+/** Files that git does not version (ignored or not added), without entering into ignored directories. */
 function unversionedFiles(repoRoot) {
   const files = new Set();
   for (const args of [
@@ -50,23 +50,23 @@ function unversionedFiles(repoRoot) {
 }
 
 /**
- * Copia al worktree los archivos de `recipe.copy` y de `.worktreeinclude` que el repo no versiona.
- * Un patrón sin comodines es una ruta literal; con comodines se casa con los archivos no versionados
- * (misma sintaxis que la lista de denegación). Lo que la lista de secretos deniegue NO se copia, y
- * se devuelve en `skipped` con el motivo. No sobrescribe lo que ya exista en el worktree.
+ * Copy worktree files from `recipe.copy` and `.worktreeinclude` that the repo does not versione.
+ * A pattern without comodines is a literal route; with comodines you marry unversioned files
+ * (same syntax as the denial list). What the secret list denies is NOT copied, and
+ * is returned to `skipped` with the motive. Do not overwrite what already exists in the worktree.
  *
- * Allowlist explícita: una ruta literal (sin comodines) en `copy` o `.worktreeinclude`, p. ej.
- * `.env.local`, gana sobre el patrón amplio `.env*` de la denegación, pero nunca sobre HARD_DENY, otros
- * patrones de la lista ni rutas fuera del repo. Los comodines (`.env*`) pasan siempre por la
- * denegación completa: no abren secretos. Sin entrada explícita no se copia ningún `.env*`.
+ * explicit Allowlist: a literal (no comodines) route in `copy` or `.worktreeinclude`, e.g.
+ * `.env.local`, wins over the `.env*` wide pattern of denial, but never over HARD_DENY other
+ * list patterns or routes outside the repo. Comandines (`.env*`) always go through the
+ * complete denial: do not open secrets. Without explicit input no `.env*` is copied.
  */
 /**
- * Lo que ninguna entrada explícita puede abrir (decisión del usuario): `.env.production`,
- * `.env.*.production`, llaves privadas, `~/.ssh` y todo lo que quede fuera del repo.
+ * What no explicit input can open (user decision): `.env.production`,
+ * `.env.*.production`, private keys, `~/.ssh` and everything left out of the repo.
  */
 export const HARD_DENY = Object.freeze(['.env.production', '.env.*.production', '*.pem', '*.key', 'id_*', '~/.ssh/**']);
 
-/** La denegación aplicable a una entrada explícita: la lista sin su patrón amplio `.env*` y sus `!`. */
+/** The denial applicable to an explicit entry: the list without its wide pattern `.env*` and its `!`. */
 function denylistForExplicit(denylist) {
   return (denylist || []).filter((p) => p.replace(/^!/, '') !== '.env*');
 }
@@ -104,16 +104,16 @@ export function copyWorkspaceFiles(repoRoot, wt, recipe, { denylist = silkaSecre
         ? isDeniedPath(file, denylist, { homeDir })
         : isDeniedPath(file, [...denylistForExplicit(denylist), ...HARD_DENY], { homeDir });
       if (denied) {
-        skipped.push({ file, reason: 'denegado por la lista de secretos' });
+        skipped.push({ file, reason: 'denied by the list of secrets' });
         continue;
       }
       if (!fs.existsSync(src) || !fs.statSync(src).isFile()) {
-        skipped.push({ file, reason: 'no existe o no es un archivo' });
+        skipped.push({ file, reason: 'does not exist or is not a file' });
         continue;
       }
       const dst = path.join(target, file);
       if (fs.existsSync(dst)) {
-        skipped.push({ file, reason: 'ya existe en el worktree' });
+        skipped.push({ file, reason: 'already exists in the worktree' });
         continue;
       }
       fs.mkdirSync(path.dirname(dst), { recursive: true });
@@ -154,7 +154,7 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-/** Procesos `run` registrados en un worktree, con su estado vivo. */
+/** `run` processes recorded in a worktree, with its living state. */
 export function listWorkspaceRuns(wt) {
   const dir = path.join(path.resolve(wt), RUNS_DIR);
   if (!fs.existsSync(dir)) return [];
@@ -167,7 +167,7 @@ export function listWorkspaceRuns(wt) {
     .filter(Boolean);
 }
 
-/** Runs vivos de todas las tareas de un repo (para runMode exclusive). */
+/** Live runs of all the tasks of a repo (for runMode exclusive). */
 export function liveRunsInRepo(repoRoot) {
   const base = worktreesBase(repoRoot);
   if (!fs.existsSync(base)) return [];
@@ -181,20 +181,20 @@ export function liveRunsInRepo(repoRoot) {
   return live;
 }
 
-/** Cierra el árbol de procesos de un pid. Windows: taskkill /T /F; posix: grupo de procesos. */
+/** Windows: taskkill / T / F; posix: process group. */
 function killTree(pid) {
   if (process.platform === 'win32') {
     spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 15_000 });
     return;
   }
   try { process.kill(-pid, 'SIGKILL'); } catch {
-    try { process.kill(pid, 'SIGKILL'); } catch { /* ya terminó */ }
+    try { process.kill(pid, 'SIGKILL'); } catch { /* It's over. */ }
   }
 }
 
 /**
- * Lanza un comando `run` de la receta en el worktree. Con `runMode: exclusive` rechaza el arranque
- * si ya hay un `run` vivo en cualquier tarea del repo (comprobado bajo lock, FR-TK-15 / WR-05).
+ * Launch a `run` command from the recipe in the worktree. With `runMode: exclusive` rejects the boot
+ * if there is already a live `run` in any repo task (checked under lock, FR-TK-15 / WR-05).
  */
 export function startWorkspaceRun({ repoRoot, wt, name, command, shell = null, env = {}, runMode = 'concurrent' }) {
   const lockDir = worktreesBase(repoRoot);
@@ -204,12 +204,12 @@ export function startWorkspaceRun({ repoRoot, wt, name, command, shell = null, e
       const live = liveRunsInRepo(repoRoot);
       if (live.length) {
         const first = live[0];
-        throw new Error(`runMode exclusive: ya corre "${first.name}" de la tarea ${first.taskId} (pid ${first.pid})`);
+        throw new Error(`runMode exclusive: ${first.name} is already running from the ${first.taskId} task (pid ${first.pid})`);
       }
     }
     const current = readRunState(wt, name);
     if (current && isPidAlive(current.pid)) {
-      throw new Error(`"${name}" ya corre en esta tarea (pid ${current.pid})`);
+      throw new Error(`"${name}" already runs in this task (pid ${current.pid})`);
     }
     const cmd = expandCommand(command, env);
     const inv = shellInvocation(shell, cmd);
@@ -217,9 +217,9 @@ export function startWorkspaceRun({ repoRoot, wt, name, command, shell = null, e
     fs.mkdirSync(dir, { recursive: true });
     const logPath = path.join(dir, `${name}.log`);
     const fd = fs.openSync(logPath, 'a');
-    // El fd se cierra cuando termina el proceso (si el padre sigue vivo). Es el log del run.
+    // The fd is closed when the process is over (if the father is still alive).
     const env2 = { ...harnessFreeEnv(process.env), ...env };
-    // Windows: el run lo sostiene run-host.mjs (detached); ver ahí por qué. Posix: el shell directo.
+    // Windows: the run is held by run-host.mjs (detached); see there why. Posix: the direct shell.
     const child = process.platform === 'win32'
       ? spawn(process.execPath, [RUN_HOST, JSON.stringify({ file: inv.file, args: inv.args, verbatim: inv.verbatim })], {
         cwd: wt, env: env2, detached: true, stdio: ['ignore', fd, fd], windowsHide: true,
@@ -238,8 +238,8 @@ export function startWorkspaceRun({ repoRoot, wt, name, command, shell = null, e
 }
 
 /**
- * Detiene un `run` y su árbol de procesos. Comprueba que el pid ya no vive y, si el run declara
- * puertos, que se han liberado (así no queda un servidor huérfano tomando el puerto).
+ * Stop a `run` and its process tree. Check that the pid no longer lives and, if the run declares
+ * ports, which have been released (so there is no orphan server taking the port).
  */
 export function stopWorkspaceRun(wt, name, { ports = [] } = {}) {
   const state = readRunState(wt, name);
@@ -252,14 +252,14 @@ export function stopWorkspaceRun(wt, name, { ports = [] } = {}) {
   return { name, stopped: true, pid: state.pid, portsFree };
 }
 
-/** Detiene todos los `run` vivos de un worktree. */
+/** It stops all living `run` of a worktree. */
 export function stopAllWorkspaceRuns(wt, opts = {}) {
   return listWorkspaceRuns(wt).map((run) => stopWorkspaceRun(wt, run.name, opts));
 }
 
 /**
- * Ejecuta los comandos `archive` de la receta en el worktree, con el shell y el entorno de la
- * tarea. Se corre antes de quitar el worktree; un fallo se devuelve, no frena el cierre.
+ * Run the commands `archive` of the recipe in the worktreewith the shell and the environment of the
+ * task. It runs before removing the worktree; a failure is returned, does not stop the closure.
  */
 export function runArchiveCommands(wt, commands, { shell = null, env = {}, timeoutMs = 120_000 } = {}) {
   return commands.map((cmd) => {

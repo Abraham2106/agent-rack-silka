@@ -1,8 +1,8 @@
-/** Adapta el cliente del hub al contrato callHub de Code Mode. */
+/** Adapts the hub client to Code Mode callHub contract. */
 export function createHubCallAdapter(client) {
   return async function callHub(name, args = {}) {
     if (name === 'agent_session_create' && args.mode) {
-      // review-guardrails: el revisor pide modo de solo lectura; el hub lo aplica por agente.
+      // review-guarrails: the reviewer asks for read-only mode; the hub applies it per agent.
       const text = await client.callTool('agent_session_create', {
         agent: args.agent,
         prompt: args.prompt,

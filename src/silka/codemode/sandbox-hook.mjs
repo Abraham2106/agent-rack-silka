@@ -1,7 +1,7 @@
-// Lista de módulos denegados en el sandbox de Code Mode (SEC-02, ADR-0004).
-// El permission model de Node 22 no restringe la red: se bloquean los módulos que la abren,
-// los que ejecutan procesos o código (child_process, worker_threads, cluster, vm, inspector)
-// y 'module' (que permitiría registrar hooks propios y saltarse esta lista).
+// List of modules denied in the Code Mode sandbox (SEC-02, ADR-0004).
+// Node 22's mode permission does not restrict the network: the modules that open it are blocked,
+// those who run processes or code (child_process, worker_threads, cluster, vm, inspector)
+// and 'module' (which would allow to record own hooks and skip this list).
 export const DENIED = new Set([
   'net',
   'http',
@@ -24,7 +24,7 @@ export function bareName(specifier) {
 }
 
 export function deniedError(base) {
-  const err = new Error(`E_POLICY: módulo '${base}' no permitido en Code Mode`);
+  const err = new Error(`E_POLICY: module '${base}' is not allowed in Code Mode`);
   err.code = 'E_POLICY';
   return err;
 }

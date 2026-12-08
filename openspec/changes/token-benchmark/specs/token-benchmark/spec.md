@@ -1,43 +1,43 @@
 ## ADDED Requirements
 
-### Requirement: FR-TB-01 Dos caminos con las mismas tareas
-The system SHALL ejecutar un conjunto fijo de N tareas (N ≥ 3, definidas en un archivo versionado) por dos
+### Requirement: FR-TB-01 Two roads with the same tasks
+The system SHALL run a fixed set of N tasks (N ≥ 3, defined in a versioned file) by two
 caminos: el manager resolviéndolas solo y el manager delegándolas con Silka mediante Code Mode. Ambos caminos MUST
-partir del mismo commit y usar las mismas instrucciones de tarea.
+start from the same commit and use the same task instructions.
 
 #### Scenario: Mismo punto de partida (TB-01)
 - **WHEN** se corre el benchmark
-- **THEN** los dos caminos parten del mismo commit y del mismo archivo de tareas, y el informe registra ambos
+- **THEN** the two roads start from the same commit and the same task file, and the report records both
 
 ### Requirement: FR-TB-02 Tokens reales del proveedor
-The system SHALL medir los tokens de entrada y salida del manager con el uso que reporta el proveedor. MUST NOT
-usar estimaciones por caracteres; si un camino no reporta uso, SHALL marcarlo como "sin dato" y no calcular
+The system SHALL measures the input and output tokens of the manager with the use reported by the supplier.
+use character estimates; if a road does not report use, SHALL mark it as "no data" and do not calculate
 ahorro.
 
-#### Scenario: Sin dato del proveedor (TB-02)
-- **WHEN** un camino no reporta uso de tokens
-- **THEN** el informe muestra "sin dato" para ese camino y no muestra porcentaje de ahorro
+#### Scenario: Missing provider data (TB-02)
+- **WHEN** a road does not report tokens
+- **THEN** report shows "no data" for that path and shows no savings percentage
 
-### Requirement: FR-TB-03 Calidad con la misma vara
-The system SHALL medir en los dos caminos: verify a la primera, número de reparaciones, roturas al mezclar y
-archivos fuera de alcance. Un ahorro de tokens con peor calidad MUST mostrarse como tal, no como mejora.
+### Requirement: FR-TB-03 Quality with the same rod
+The system SHALL measures on both roads: check the first, number of repairs, breakages when mixing and
+Out-of-reach files. A saving of tokens with worse MUST quality show as such, not as an improvement.
 
 #### Scenario: Ahorro con peor calidad (TB-03)
-- **WHEN** el camino con Silka gasta menos tokens pero tiene más roturas al mezclar
-- **THEN** el informe muestra las dos cifras juntas y no declara mejora neta
+- **WHEN** the way with Silka spends less tokens but has more breakages when mixing
+- **THEN** report shows two figures together and does not declare net improvement
 
 ### Requirement: NFR-TOK-01 Meta de ahorro medida
-The system SHALL reportar si se cumple la meta de v1: al menos 70% menos tokens de entrada del manager con Code
-Mode frente al camino sin Silka, con calidad igual o mejor.
+The system SHALL report if the v1 goal is met: at least 70% less tokens input of the manager with Code
+Way-front mode without Silka, with equal or better quality.
 
 #### Scenario: Meta evaluada (TB-04)
-- **WHEN** termina una corrida con datos de los dos caminos
-- **THEN** el informe dice "cumple" o "no cumple" la meta del 70% con el porcentaje medido
+- **WHEN** ends a run with data from both roads
+- **THEN** report says "meets" or "does not meet" the 70% target with the measured percentage
 
 ### Requirement: FR-TB-04 Informe reproducible
-The system SHALL guardar cada corrida en `docs/benchmarks/` con fecha, commit, modelos usados, la tabla
-comparativa y los límites de la medición.
+The system SHALL save every run in `docs/benchmarks/` with date, commit, used models, table
+and the limits of the measurement.
 
 #### Scenario: Informe guardado (TB-05)
 - **WHEN** termina una corrida
-- **THEN** existe un informe nuevo en `docs/benchmarks/` con commit, modelos y tabla
+- **THEN** has a new report in `docs/benchmarks/` with commitment, models and table

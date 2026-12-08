@@ -2,35 +2,35 @@
 
 ## Why
 
-La ficha llega a la bandeja con riesgo calculado por reglas (`src/silka/tasks/risk.mjs`: verify, alcance, rutas
-sensibles, tamaño), pero nadie lee el diff con ojos de revisor antes de que lo vea el humano. Un revisor
-automático independiente, acotado y sin permiso de escritura, filtra problemas obvios y deja al humano decidir
-con más información, sin sustituirlo.
+The tab reaches the tray with risk calculated by rules (`src/silka/tasks/risk.mjs`: verify, reach, routes
+sensitive, size), but no one reads the diff with reviewer eyes before the human sees it.
+independent automatic, cut and without writing permission, filters obvious problems and leaves the human to decide
+with more information, without replacing it.
 
 ## What Changes
 
-- Paso opcional de revisión automática entre la verificación y la bandeja: una sesión de un agente distinto del
-  implementador lee solo el diff y la spec de la tarea.
-- Emite hallazgos con severidad (`info`, `media`, `grave`), archivo y motivo, guardados en la ficha.
-- El revisor no puede escribir en el worktree: se lanza solo lectura y Silka comprueba que el worktree no cambió.
-- Un hallazgo `grave` sube el riesgo de la ficha a alto (vía `risk.mjs`); la decisión sigue siendo del humano.
-- Si existe `model-routing`, el modelo del revisor sale del rol `revisar`; si no, un defecto.
+- Optional automatic review step between check and tray: a session of an agent other than the
+  implementator reads only the diff and the speed of the task.
+- It emits findings with severity (`info`, `media` and `grave`), file and motif, saved in the tab.
+- The reviewer cannot write in the worktree: it is released only reading and Silka checks that the worktree did not change.
+- A `grave` finding increases the risk of the tab to high (via `risk.mjs`); the decision remains of the human.
+- If `model-routing` exists, the reviewer model comes out of the `revisar` role; if not, a defect.
 
-**Fuera de alcance:** aprobar o rechazar solo; corregir el código; revisar commits ya mezclados; repetir la
-revisión en bucle; sustituir los gates de verify.
+**Out of reach: ** approve or reject only; correct the code; review already mixed commitments; repeat the
+loop review; replace the check rates.
 
 ## Dependencias
 
-Opcionales: `model-routing` (modelo del rol `revisar`) y `role-skills` (skills del rol `revisor`); funciona sin
-ninguna. Reutiliza `risk.mjs` y la bandeja de revisión existentes. Ninguna dependencia circular: los otros
-cambios no dependen de este.
+Optional: `model-routing` (role model `revisar`) and `role-skills`, role skills `revisor`; works without
+no. Reuse `risk.mjs` and existing review inbox. No circular dependence: the other
+changes do not depend on this.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `review-guardrails`: revisión automática acotada y de solo lectura que genera hallazgos con severidad y puede
-  subir el riesgo de la ficha.
+- `review-guardrails`: automatic, curved and read-only review that generates findings with severity and can
+  increase the risk of the tab.
 
 ### Modified Capabilities
 
@@ -38,6 +38,6 @@ cambios no dependen de este.
 
 ## Impact
 
-- Módulo nuevo `src/silka/review/auto.mjs`, ajustes en `src/silka/tasks/risk.mjs` y `src/silka/tasks/card.mjs`
-  (campo de hallazgos y riesgo) y en la bandeja (`src/silka/review/inbox.mjs`) para mostrarlos.
-- Un costo extra de sesión por tarea cuando está activado; se activa por configuración.
+- New `src/silka/review/auto.mjs` module, `src/silka/tasks/risk.mjs` and `src/silka/tasks/card.mjs` settings
+  (field of findings and risk) and on the tray (`src/silka/review/inbox.mjs`) to show them.
+- An extra session cost per task when activated; it is activated by configuration.

@@ -13,7 +13,7 @@ function taskDurationMs(task) {
   return { durationMs: ms, sources: { durationMs: 'silka:timer' } };
 }
 
-/** Métrica al cerrar la entrega (LISTA o verificacion_fallida). FR-ME-01/02. */
+/** Metric when the delivery is closed (List or verification _ failed). FR-ME-01/02. */
 export function buildDeliveryMetricInput(task) {
   const verifyOk = task.card?.verify?.ok ?? null;
   const repairs = Number(task.repairCount) || 0;
@@ -54,11 +54,11 @@ export function recordDeliveryMetric(workspace, task) {
 export function recordDeliveryMetricIfClosed(workspace, taskId) {
   const task = getTask(workspace, taskId);
   if (!task) return null;
-  if (task.state !== STATES.LISTA && task.state !== STATES.VERIFICACION_FALLIDA) return null;
+  if (task.state !== STATES.READY_FOR_REVIEW && task.state !== STATES.VERIFICATION_FAILED) return null;
   return recordDeliveryMetric(workspace, task);
 }
 
-/** Métrica al terminar un intento de mezcla en cola. */
+/** Metric at the end of an attempt to mix in line. */
 export function recordMergeMetric(workspace, task, { mergeBroke, verify } = {}) {
   if (!task?.id) return null;
   const repairs = Number(task.repairCount) || 0;

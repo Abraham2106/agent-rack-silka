@@ -1,13 +1,13 @@
-// Calificador de campos exactos. Compara solo los campos que el caso declara en "esperado";
-// el resto de la salida se ignora. Sin red ni modelo: es código puro.
+// Exact field qualifier. Compare only the fields that the case declares in "expected";
+// the rest of the output is ignored. No network or model: it is pure code.
 
-/** Serializa con claves ordenadas para comparar objetos sin importar el orden de las claves. */
-function canonico(valor) {
-  if (Array.isArray(valor)) return valor.map(canonico);
-  if (valor && typeof valor === 'object') {
-    return Object.fromEntries(Object.keys(valor).sort().map((k) => [k, canonico(valor[k])]));
+/** Serialize with ordered keys to compare objects no matter the order of the keys. */
+function canonico(value) {
+  if (Array.isArray(value)) return value.map(canonico);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map((k) => [k, canonico(value[k])]));
   }
-  return valor;
+  return value;
 }
 
 export function iguales(a, b) {
@@ -19,13 +19,13 @@ export function iguales(a, b) {
  * @param {object} esperado  campos que deben coincidir exactamente
  * @returns {{ ok: boolean, diferencias: Array<{campo: string, esperado: unknown, obtenido: unknown}> }}
  */
-export function exact(obtenido, esperado) {
-  const diferencias = [];
-  for (const campo of Object.keys(esperado ?? {})) {
-    const valor = obtenido?.[campo];
-    if (!iguales(valor, esperado[campo])) {
-      diferencias.push({ campo, esperado: esperado[campo], obtenido: valor });
+export function exact(obtenido, expected) {
+  const differences = [];
+  for (const campo of Object.keys(expected ?? {})) {
+    const value = obtenido?.[campo];
+    if (!iguales(value, expected[campo])) {
+      differences.push({ campo, esperado: expected[campo], obtenido: value });
     }
   }
-  return { ok: diferencias.length === 0, diferencias };
+  return { ok: differences.length === 0, diferencias: differences };
 }

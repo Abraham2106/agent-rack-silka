@@ -2,7 +2,7 @@ import { clip, formatDuration, isBusy, originLabel, promptPreview, shortId, stat
 import { segLine } from './paint.mjs';
 import { agentColor, animOn, c, palette, shimmerSegments, SPINNER, statusTone } from './theme.mjs';
 
-/** Ventana de la lista: solo las filas que caben alrededor de la selección. */
+/** List viewport: render only the rows around the selection. */
 export function sessionWindow(ordered, selectedId, room) {
   const visibleCount = Math.max(1, Math.floor(room / 3));
   let selectedIndex = ordered.findIndex((item) => item.session.sessionId === selectedId);
@@ -33,14 +33,14 @@ export function renderSessionList(h, Box, Text, {
     const origin = originLabel(origins[session.sessionId]);
     const tone = agentColor(session.agentId);
     const indent = depth ? `${'  '.repeat(Math.min(depth, 3))}↳ ` : '';
-    // Marcas con significado, no letras: ⏳ cola · ✉ nota · ⚠ conflicto.
+    // Status symbols: ⏳ queue · ✉ note · ⚠ conflict.
     const marks = [
       queues[session.sessionId]?.length ? { text: ' ⏳', color: palette.run } : null,
       noted.has(session.sessionId) ? { text: ' ✉', color: palette.edge } : null,
       hotIds.has(session.sessionId) ? { text: ' ⚠', color: palette.bad } : null,
       { text: ' ' },
     ].filter(Boolean);
-    // Pulso al terminar: la barra late en verde (o rojo si falló) unos segundos.
+    // Pulse the bar briefly in green on completion or red on failure.
     const flash = flashes[session.sessionId];
     const pulse = flash && anim ? (Math.floor(frame / 2) % 2 === 0) : Boolean(flash);
     const bar = flash
@@ -59,8 +59,8 @@ export function renderSessionList(h, Box, Text, {
       { text: clip(`  ${formatDuration(session)} · ${origin}`, Math.max(0, inner - session.agentId.length - indent.length - 4)), color: palette.muted },
     ];
     const preview = info.steeredFrom
-      ? `↳ ${shortId(info.steeredFrom)} · ${promptPreview(info.prompt || session.summary || '') || 'sigue el trabajo'}`
-      : [model, promptPreview(info.prompt || session.summary || '')].filter(Boolean).join(' · ') || 'sin prompt';
+      ? `↳ ${shortId(info.steeredFrom)} · ${promptPreview(info.prompt || session.summary || '') || 'continue work'}`
+      : [model, promptPreview(info.prompt || session.summary || '')].filter(Boolean).join(' · ') || 'no prompt';
     const sub = [bar, { text: `  ${clip(preview, inner - 2)}`, color: active ? palette.steelDim : palette.rule }];
     return h(
       Box,
@@ -73,7 +73,7 @@ export function renderSessionList(h, Box, Text, {
   const title = ordered.length > windowed.visibleCount
     ? `taller  ${windowed.start + 1}–${windowed.start + windowed.rows.length} de ${ordered.length}`
     : 'taller';
-  // Sin caja: una línea vertical fina a la derecha separa la lista del chat.
+  // A thin right border separates the list from the chat.
   return h(
     Box,
     {
@@ -84,6 +84,6 @@ export function renderSessionList(h, Box, Text, {
     h(Text, { key: 'tgap' }, ' '),
     ordered.length
       ? rows
-      : segLine(h, Text, [{ text: '  Nada en el taller todavía.', color: palette.steelDim }], 'empty'),
+      : segLine(h, Text, [{ text: '  No sessions yet.', color: palette.steelDim }], 'empty'),
   );
 }

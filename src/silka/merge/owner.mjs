@@ -26,7 +26,7 @@ function withOwnerLock(repoRoot, fn) {
   return withFileLock(`${mergeOwnerPath(repoRoot)}.lock`, fn);
 }
 
-/** Toma o renueva el lease del escritor único de mezcla (FR-MQ-01). */
+/** Take or renew the lease of the unique mixing writer (FR-MQ-01). */
 export function claimMergeLease(repoRoot, { pid = process.pid, startedAt } = {}) {
   let result = { ok: false, fencingToken: 0, owner: null };
   withOwnerLock(repoRoot, () => {

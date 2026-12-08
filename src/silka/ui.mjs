@@ -37,13 +37,13 @@ import {
   reviewFooterKeys,
   reviewWorkspace,
 } from './ui/review.mjs';
-import { renderEstado } from './ui/status.mjs';
+import { renderStatus } from './ui/status.mjs';
 import { createHubCallAdapter } from './tasks/hub-call.mjs';
 import { createReviewService } from './review/service.mjs';
 
 const h = React.createElement;
 
-/** Alto exacto de la terminal: si el layout se pasa, Ink ensucia el scrollback. */
+/** The exact stop of the terminal: if the layout is passed, Ink is a scrollback. */
 export function frameLayout(termRows, { composerInner = 2 } = {}) {
   const rows = Math.max(1, Number(termRows) || 1);
   const header = rows >= 12 ? 2 : rows >= 1 ? 1 : 0;
@@ -63,9 +63,9 @@ export function frameLayout(termRows, { composerInner = 2 } = {}) {
   return { rows, header, body, composer, banner, footer };
 }
 
-/** Atajos del pie: la tecla resalta, la acción queda atenuada. Se recortan si no caben. */
+/** Stretches: the key highlights, the action is attenuated. They are cut if they do not fit. */
 export function footerKeys(width) {
-  const keys = [['tab', 'cambia'], ['n', 'nueva'], ['r', 'bandeja'], ['e', 'estado'], ['m', 'nota'], ['c', 'cancela'], ['/', 'busca'], ['ctrl+b', 'lista'], ['?', 'ayuda'], ['q', 'sale']];
+  const keys = [['tab', 'switch'], ['n', 'new'], ['r', 'review'], ['e', 'status'], ['m', 'note'], ['c', 'cancel'], ['/', 'search'], ['ctrl+b', 'list'], ['?', 'help'], ['q', 'quit']];
   const segs = [];
   let used = 0;
   for (const [key, label] of keys) {
@@ -169,7 +169,7 @@ export function App({ client, port, agents, models = {} }) {
   reviewItemsRef.current = reviewItems;
   reviewWsRef.current = reviewWs;
 
-  /** Sesiones que pasaron de trabajando a terminadas: pulso en la lista y aviso. */
+  /** Sessions that went from working to finishing: pulse on the list and warning. */
   function noteFinished(sessionsNow) {
     const prev = prevStatusRef.current;
     const first = prev.size === 0;
@@ -186,7 +186,7 @@ export function App({ client, port, agents, models = {} }) {
     const ok = last.status === 'completed';
     const extra = done.length > 1 ? ` (+${done.length - 1})` : '';
     setBanner({
-      text: `${ok ? '✓' : '✗'} ${last.agentId} ${ok ? 'terminó' : last.status === 'cancelled' ? 'se canceló' : 'falló'} · ${formatDuration(last)}${extra}`,
+      text: `${ok ? '✓' : '✗'} ${last.agentId} ${ok ? 'finished' : last.status === 'cancelled' ? 'was cancelled' : 'failed'} · ${formatDuration(last)}${extra}`,
       color: ok ? 'green' : 'red',
       finished: true,
     });
@@ -220,13 +220,13 @@ export function App({ client, port, agents, models = {} }) {
     return () => stdout.off?.('resize', apply);
   }, [stdout]);
 
-  // El reloj de animación solo corre si algo se mueve: una sesión trabajando o un pulso
-  // de "terminó". Quieto, el TUI no repinta (cero CPU).
+  // The animation clock only runs if something moves: a working session or a pulse
+  // of "finished." Freeze, the TUI does not repaint (zero CPU).
   const anyBusy = sessions.some((s) => isBusy(s.status));
   const hasFlash = Object.keys(flashes).length > 0;
   useEffect(() => {
     if (!animOn()) {
-      // Sin animaciones: el pulso queda fijo y se quita solo.
+      // No animations: the pulse is fixed and removed alone.
       if (!hasFlash) return undefined;
       const done = setTimeout(() => setFlashes({}), FLASH_MS);
       return () => clearTimeout(done);
@@ -243,7 +243,7 @@ export function App({ client, port, agents, models = {} }) {
     return () => clearInterval(timer);
   }, [anyBusy, hasFlash]);
 
-  /** Catálogo del agente: primero lo que hay en caché (instantáneo), luego el CLI si está viejo. */
+  /** Agent catalogue: First what's in cache (instant), then the CLI if it's old. */
   function loadCatalog(agent) {
     setCatalogs((all) => ({ ...all, [agent]: { ...cachedModels(agent), loading: true } }));
     loadModels(agent)
@@ -269,7 +269,7 @@ export function App({ client, port, agents, models = {} }) {
     let cancel = false;
     let running = false;
     let painted = false;
-    // Cuando llega un escaneo nuevo se repinta ya, sin esperar al siguiente ciclo.
+    // When a new scan comes, it is already repainted, without waiting for the next cycle.
     const scanner = createWorkspaceScanner({ onUpdate: () => { signatureRef.current = ''; tick(); } });
 
     async function tick() {
@@ -279,8 +279,8 @@ export function App({ client, port, agents, models = {} }) {
         const list = await client.listSessions();
         if (cancel) return;
         const sessionsNow = Array.isArray(list) ? list : [];
-        // Primer cuadro: pinta la lista ya (el hub responde en ms). El estado de cada
-        // workspace (git, conflictos) llega después sin bloquear la lista.
+        // First picture: paint the list already (the hub responds in ms).
+        // workspace (git, conflicts) comes later without blocking the list.
         if (!painted) {
           painted = true;
           setSessions(sessionsNow);
@@ -294,8 +294,8 @@ export function App({ client, port, agents, models = {} }) {
         for (const session of sessionsNow) {
           if (isBusy(session.status) && session.workspace) dirs.add(session.workspace);
         }
-        // git va en otro hilo y a otro ritmo (cada 3 s o al cambiar un estado); aquí solo
-        // se usa el último resultado, así el teclado nunca espera a git.
+        // git goes in another thread and at another rate (every 3 s or when changing a state); here alone
+        // The last result is used, so the keyboard never awaits git.
         const statusSig = `${selectedNow?.workspace || ''}|${sessionsNow.map((s) => `${s.sessionId}:${s.status}`).join(',')}`;
         scanner.request({ dirs: [...dirs], sessions: sessionsNow, selectedWorkspace: selectedNow?.workspace || '' }, statusSig);
         const { hot, board: nextBoard, clear: clearBoard } = scanner.latest();
@@ -320,7 +320,7 @@ export function App({ client, port, agents, models = {} }) {
           [...hot].sort().join(','),
         ].join('#');
         if (hubDownRef.current) {
-          // Volvió la conexión: se quita el aviso aunque nada más haya cambiado.
+          // The connection returned: the warning is removed even if nothing else has changed.
           hubDownRef.current = false;
           setHubOk(true);
           setBanner((b) => (b?.hub ? null : b));
@@ -340,11 +340,11 @@ export function App({ client, port, agents, models = {} }) {
       } catch (err) {
         if (!cancel) {
           setHubOk(false);
-          if (isConnectionError(err) || /No hay hub/.test(String(err?.message))) {
-            // El enlace reconecta solo en el siguiente ciclo; aquí solo se avisa.
+          if (isConnectionError(err)) {
+            // The link reconnects only in the next cycle; here it is only noticed.
             hubDownRef.current = true;
             signatureRef.current = '';
-            setBanner({ text: `Sin conexión con el hub · reconectando… (${describeNetError(err)})`, color: 'yellow', hub: true });
+            setBanner({ text: `Lost connection to the hub · reconnecting… (${describeNetError(err)})`, color: 'yellow', hub: true });
           } else {
             fail(err);
           }
@@ -355,7 +355,7 @@ export function App({ client, port, agents, models = {} }) {
     }
 
     tick();
-    // Las sesiones cuestan ~10 ms al hub: se pueden pedir a menudo. git va aparte (scanner).
+    // The sessions cost ~ 10 ms to the hub: they can be ordered at menud. git goes apart (scanner).
     const timer = setInterval(tick, 500);
     return () => {
       cancel = true;
@@ -373,7 +373,7 @@ export function App({ client, port, agents, models = {} }) {
     const session = selectedSession();
     const text = draftRef.current.trim();
     if (!session) {
-      setBanner({ text: 'No hay sesión seleccionada.', color: 'red' });
+      setBanner({ text: 'No session selected.', color: 'red' });
       return false;
     }
     if (!text) return false;
@@ -385,7 +385,7 @@ export function App({ client, port, agents, models = {} }) {
       setPinned(true);
       signatureRef.current = '';
       publishQueues();
-      setBanner({ text: 'En cola: se envía al terminar el turno.', color: 'yellow' });
+      setBanner({ text: 'Queued until the current turn ends.', color: 'yellow' });
       return true;
     } catch (err) {
       fail(err);
@@ -426,13 +426,13 @@ export function App({ client, port, agents, models = {} }) {
     setQueueId(null);
     signatureRef.current = '';
     publishQueues();
-    setBanner({ text: 'Mensaje quitado de la cola.', color: 'yellow' });
+    setBanner({ text: 'Message removed from the queue.', color: 'yellow' });
   }
 
   function deliverNow() {
     const session = selectedSession();
     if (!session) {
-      setBanner({ text: 'No hay sesión seleccionada.', color: 'red' });
+      setBanner({ text: 'No session selected.', color: 'red' });
       return;
     }
     const picked = queueIdRef.current;
@@ -448,7 +448,7 @@ export function App({ client, port, agents, models = {} }) {
       publishQueues();
       const text = result.interrupted
         ? 'Enviado ya. Retoma en cuanto suelte la herramienta.'
-        : 'El turno ya terminó: se envía como un turno normal.';
+        : 'The turn already ended; sending a regular follow-up.';
       setBanner({ text, color: result.interrupted ? 'green' : 'yellow' });
     } catch (err) {
       fail(err);
@@ -484,12 +484,12 @@ export function App({ client, port, agents, models = {} }) {
   async function cancelSelected() {
     const id = selectedIdRef.current;
     if (!id) {
-      setBanner({ text: 'No hay sesión seleccionada.', color: 'red' });
+      setBanner({ text: 'No session selected.', color: 'red' });
       return;
     }
     try {
       await client.cancelSession(id);
-      setBanner({ text: `Cancelando ${id.slice(0, 8)}.`, color: 'yellow' });
+      setBanner({ text: `Cancelling ${id.slice(0, 8)}.`, color: 'yellow' });
     } catch (err) {
       fail(err);
     }
@@ -498,7 +498,7 @@ export function App({ client, port, agents, models = {} }) {
   async function createFromWizard() {
     const current = wizardRef.current;
     if (!current?.agent || !current.prompt.trim()) {
-      setBanner({ text: 'La sesión nueva necesita agente y prompt.', color: 'red' });
+      setBanner({ text: 'A new session needs an agent and a prompt.', color: 'red' });
       return;
     }
     try {
@@ -507,12 +507,12 @@ export function App({ client, port, agents, models = {} }) {
       if (model) rememberRecentModel(current.agent, model);
       const created = await client.createSession(current.agent, prompt, process.cwd(), model || undefined);
       const sessionId = created?.sessionId;
-      if (!sessionId) throw new Error('El hub no devolvió un sessionId.');
+      if (!sessionId) throw new Error('The hub did not return a sessionId.');
       rememberSession(port, sessionId, { prompt, model });
       setMeta(readMeta(port));
       setSelectedId(sessionId);
       setWizard(null);
-      setBanner({ text: `Sesión ${sessionId.slice(0, 8)} creada.`, color: 'green' });
+      setBanner({ text: `Session ${sessionId.slice(0, 8)} created.`, color: 'green' });
     } catch (err) {
       fail(err);
     }
@@ -561,19 +561,19 @@ export function App({ client, port, agents, models = {} }) {
     const item = reviewSelectedItem();
     const ws = reviewWsRef.current;
     if (!item || !ws) {
-      setBanner({ text: 'No hay ficha seleccionada.', color: 'red' });
+      setBanner({ text: 'No card selected.', color: 'red' });
       return;
     }
     if (String(item.id).startsWith('wave:')) {
-      setBanner({ text: 'Las fichas de oleada no se aprueban desde aquí.', color: 'yellow' });
+      setBanner({ text: 'Wave cards cannot be approved here.', color: 'yellow' });
       return;
     }
     try {
       const svc = createReviewService(ws, { actor: 'human' });
       const res = svc.approve(item.id, { version: item.version });
-      runReviewBanner('Aprobación', null, res);
+      runReviewBanner('Approval', null, res);
     } catch (err) {
-      runReviewBanner('Aprobación', err);
+      runReviewBanner('Approval', err);
     }
   }
 
@@ -581,11 +581,11 @@ export function App({ client, port, agents, models = {} }) {
     const item = reviewSelectedItem();
     const ws = reviewWsRef.current;
     if (!item || !ws) {
-      setBanner({ text: 'No hay ficha seleccionada.', color: 'red' });
+      setBanner({ text: 'No card selected.', color: 'red' });
       return;
     }
     if (String(item.id).startsWith('wave:')) {
-      setBanner({ text: 'Las fichas de oleada no se descartan desde aquí.', color: 'yellow' });
+      setBanner({ text: 'Wave cards cannot be discarded here.', color: 'yellow' });
       return;
     }
     try {
@@ -604,11 +604,11 @@ export function App({ client, port, agents, models = {} }) {
     setField('');
     setMode('review');
     if (!item || !ws) {
-      setBanner({ text: 'No hay ficha seleccionada.', color: 'red' });
+      setBanner({ text: 'No card selected.', color: 'red' });
       return;
     }
     if (!text) {
-      setBanner({ text: 'Rechazar requiere una nota.', color: 'red' });
+      setBanner({ text: 'Rejection requires a note.', color: 'red' });
       return;
     }
     try {
@@ -624,7 +624,7 @@ export function App({ client, port, agents, models = {} }) {
     const item = reviewSelectedItem();
     const ws = reviewWsRef.current;
     if (!item || !ws) {
-      setBanner({ text: 'No hay ficha seleccionada.', color: 'red' });
+      setBanner({ text: 'No card selected.', color: 'red' });
       return;
     }
     setReviewDetail(reviewDetailLines(ws, item));
@@ -636,7 +636,7 @@ export function App({ client, port, agents, models = {} }) {
     const id = selectedIdRef.current;
     const which = modeRef.current;
     if (!id) {
-      setBanner({ text: 'No hay sesión seleccionada.', color: 'red' });
+      setBanner({ text: 'No session selected.', color: 'red' });
       return;
     }
     if (!text) return;
@@ -644,14 +644,14 @@ export function App({ client, port, agents, models = {} }) {
     setField('');
     setMode('main');
     if (!session) {
-      setBanner({ text: 'No hay sesión seleccionada.', color: 'red' });
+      setBanner({ text: 'No session selected.', color: 'red' });
       return;
     }
     try {
       if (which === 'note') {
         appendNote({ sessionId: session.sessionId, text });
         setNoted(unreadSessionIds());
-        setBanner({ text: 'Nota guardada para el manager.', color: 'green' });
+        setBanner({ text: 'Note saved for the manager.', color: 'green' });
         return;
       }
       const status = {
@@ -661,7 +661,7 @@ export function App({ client, port, agents, models = {} }) {
       const createdId = await redirectSession(client, status, session, text);
       setMeta(readMeta(port));
       setSelectedId(createdId);
-      setBanner({ text: `Redirigida ${session.sessionId.slice(0, 8)} → ${createdId.slice(0, 8)}.`, color: 'green' });
+      setBanner({ text: `Redirected ${session.sessionId.slice(0, 8)} → ${createdId.slice(0, 8)}.`, color: 'green' });
     } catch (err) {
       fail(err);
     }
@@ -699,7 +699,7 @@ export function App({ client, port, agents, models = {} }) {
       }
       if (input === 'r') {
         refreshReviewInbox();
-        setBanner({ text: 'Bandeja actualizada.', color: 'green' });
+        setBanner({ text: 'Inbox refreshed.', color: 'green' });
         return;
       }
       if (key.upArrow) {
@@ -726,11 +726,11 @@ export function App({ client, port, agents, models = {} }) {
       if (input === 'x') {
         const item = reviewSelectedItem();
         if (!item) {
-          setBanner({ text: 'No hay ficha seleccionada.', color: 'red' });
+          setBanner({ text: 'No card selected.', color: 'red' });
           return;
         }
         if (String(item.id).startsWith('wave:')) {
-          setBanner({ text: 'Las fichas de oleada no se rechazan desde aquí.', color: 'yellow' });
+          setBanner({ text: 'Wave cards cannot be rejected here.', color: 'yellow' });
           return;
         }
         setField('');
@@ -748,7 +748,7 @@ export function App({ client, port, agents, models = {} }) {
       if (key.escape || input === '?' || input === 'q') setMode('main');
       return;
     }
-    if (currentMode === 'estado') {
+    if (currentMode === 'status') {
       if (key.escape || input === 'e' || input === 'q') setMode('main');
       return;
     }
@@ -825,7 +825,7 @@ export function App({ client, port, agents, models = {} }) {
           const { configPath } = loadSilkaConfig();
           setDefaultModel(configPath, currentWizard.agent, target.id);
           setDefaults((all) => ({ ...all, [currentWizard.agent]: target.id }));
-          setBanner({ text: `${target.id} es ahora el modelo por defecto de ${currentWizard.agent}.`, color: palette.ok });
+          setBanner({ text: `${target.id} is now the default model for ${currentWizard.agent}.`, color: palette.ok });
         } catch (err) { fail(err); }
         return;
       }
@@ -833,7 +833,7 @@ export function App({ client, port, agents, models = {} }) {
         const typed = String(currentWizard.model || '').trim();
         const pick = items[currentWizard.mIndex || 0];
         if (pick) {
-          if (pick.available === false) setBanner({ text: `${pick.id} falló antes con tu cuenta; puede volver a fallar.`, color: palette.run });
+          if (pick.available === false) setBanner({ text: `${pick.id} failed previously with your account and may fail again.`, color: palette.run });
           setWizard({ ...currentWizard, step: 'prompt', chosen: pick.id });
           return;
         }
@@ -981,19 +981,19 @@ export function App({ client, port, agents, models = {} }) {
     }
     if (input === 'c' && draftRef.current === '' && !key.ctrl) {
       if (!selectedIdRef.current) {
-        setBanner({ text: 'No hay sesión seleccionada.', color: 'red' });
+        setBanner({ text: 'No session selected.', color: 'red' });
         return;
       }
       setMode('confirm');
       return;
     }
     if (input === 'i' && draftRef.current === '' && !key.ctrl) {
-      setBanner({ text: 'Ctrl+Enter o Alt+Enter envían ya. Enter deja el mensaje en cola.', color: 'yellow' });
+      setBanner({ text: 'Ctrl+Enter or Alt+Enter sends now. Enter queues the message.', color: 'yellow' });
       return;
     }
     if (input === 'm' && draftRef.current === '' && !key.ctrl) {
       if (!selectedIdRef.current) {
-        setBanner({ text: 'No hay sesión seleccionada.', color: 'red' });
+        setBanner({ text: 'No session selected.', color: 'red' });
         return;
       }
       setField('');
@@ -1001,7 +1001,7 @@ export function App({ client, port, agents, models = {} }) {
       return;
     }
     if (input === 'e' && draftRef.current === '' && !key.ctrl) {
-      setMode('estado');
+      setMode('status');
       return;
     }
     if (input === 'r' && draftRef.current === '' && !key.ctrl) {
@@ -1010,7 +1010,7 @@ export function App({ client, port, agents, models = {} }) {
     }
     if (input === 'n' && draftRef.current === '' && !key.ctrl) {
       if (!agents.length) {
-        setBanner({ text: 'No hay agentes en agent-rack.config.json.', color: 'red' });
+        setBanner({ text: 'No agents configured in agent-rack.config.json.', color: 'red' });
         return;
       }
       setWizard({ step: 'agent', index: 0, agent: agents[0], model: '', prompt: '', mIndex: 0, chosen: '' });
@@ -1047,9 +1047,9 @@ export function App({ client, port, agents, models = {} }) {
   const flatRows = flattenChatRows(buildChatRows(events, queued, query), expanded, chatInner);
   rowsRef.current = flatRows;
 
-  const sessionLabel = `${sessions.length} ${sessions.length === 1 ? 'sesión' : 'sesiones'}`;
-  const panels = mode === 'estado'
-    ? renderEstado(h, Box, Text, { height: bodyH, columns, board })
+  const sessionLabel = `${sessions.length} ${sessions.length === 1 ? 'session' : 'sessions'}`;
+  const panels = mode === 'status'
+    ? renderStatus(h, Box, Text, { height: bodyH, columns, board })
     : mode === 'help'
       ? renderHelp(h, Box, Text, { height: bodyH, columns })
       : mode === 'review-detail'
@@ -1073,7 +1073,7 @@ export function App({ client, port, agents, models = {} }) {
         }),
       );
 
-  // Encabezado: marca con el degradado del logo, estado del hub y del taller, y UNA línea debajo.
+  // Head: mark with the degraded logo, state of the hub and workshop, and A line below.
   const working = sessions.filter((s) => isBusy(s.status)).length;
   const tabs = [];
   let tabRoom = columns - 12;
@@ -1090,10 +1090,10 @@ export function App({ client, port, agents, models = {} }) {
     { text: '   hub ', color: palette.muted },
     { text: `:${port} `, color: palette.steelDim },
     { text: hubOk ? '●' : '●', color: hubOk ? palette.ok : palette.bad },
-    { text: hubOk ? ' vivo' : ' caído', color: hubOk ? palette.muted : palette.bad },
+    { text: hubOk ? ' online' : ' offline', color: hubOk ? palette.muted : palette.bad },
     { text: `   ${sessionLabel}`, color: palette.muted },
-    ...(working ? [{ text: `  ·  ${working} trabajando`, color: palette.run }] : []),
-    ...(listHidden ? [{ text: '  ·  chat completo', color: palette.muted }] : []),
+    ...(working ? [{ text: `  ·  ${working} working`, color: palette.run }] : []),
+    ...(listHidden ? [{ text: '  ·  full chat', color: palette.muted }] : []),
   ];
   const header = frame.header
     ? h(
@@ -1101,22 +1101,22 @@ export function App({ client, port, agents, models = {} }) {
       frame.header >= 2
         ? { height: frame.header, overflow: 'hidden', borderStyle: 'single', borderColor: c(palette.rule), borderTop: false, borderLeft: false, borderRight: false }
         : { height: frame.header, overflow: 'hidden' },
-      segLine(h, Text, [{ text: ' silka', color: palette.title, bold: true }, ...(tabs.length ? tabs : [{ text: '   sin sesiones', color: palette.muted }]), ...(working
+      segLine(h, Text, [{ text: ' silka', color: palette.title, bold: true }, ...(tabs.length ? tabs : [{ text: '   no sessions', color: palette.muted }]), ...(working
         ? [
           { text: `    ${animOn() ? SPINNER[frameTick % SPINNER.length] : '✻'} `, color: palette.gem },
-          ...(animOn() ? shimmerSegments(`${working} trabajando`, frameTick, palette.tool, palette.gem) : [{ text: `${working} trabajando`, color: palette.tool }]),
+          ...(animOn() ? shimmerSegments(`${working} working`, frameTick, palette.tool, palette.gem) : [{ text: `${working} working`, color: palette.tool }]),
         ]
         : [])], 'head'),
     )
     : null;
   const picker = pickerFor(wizard);
-  // Caja de entrada: solo una línea arriba, como Antigravity; nada de caja cerrada.
+  // Inbox: only one line up, like Antigravity; no closed box.
   const composer = frame.composer
     ? h(
       Box,
       { height: frame.composer, borderStyle: 'single', borderColor: c(palette.rule), borderBottom: false, borderLeft: false, borderRight: false, paddingX: 1, flexDirection: 'column', overflow: 'hidden' },
-      mode === 'estado'
-        ? segLine(h, Text, [{ text: 'Estado del proyecto · e o esc vuelve', color: palette.muted }], 'estado')
+      mode === 'status'
+        ? segLine(h, Text, [{ text: 'Project status · e or esc goes back', color: palette.muted }], 'status')
         : mode === 'review' || mode === 'review-detail'
           ? reviewComposerLine(h, Text, mode, columns - 4)
           : mode === 'review-reject'

@@ -1,4 +1,4 @@
-// BUG-04: un solo hub por puerto (dueño registrado con pid + hora de inicio, candado de arranque).
+// BUG-04: a single hub per port (registered owner with pid + start time, start lock).
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -14,7 +14,7 @@ import {
 
 const OWNER_URL = new URL('../src/silka/hub-owner.mjs', import.meta.url).href;
 
-/** Corre un trozo de código en otro proceso node (mismo SILKA_CONFIG_DIR) y devuelve su salida. */
+/** Run a piece of code in another node process (same SILKA_CONFIG_DIR) and return its output. */
 function runChild(code, { keepAliveMs = 0 } = {}) {
   const body = `import * as o from ${JSON.stringify(OWNER_URL)};\n${code}\n${keepAliveMs ? `setTimeout(() => {}, ${keepAliveMs});` : ''}`;
   const child = spawn(process.execPath, ['--input-type=module', '-e', body], { env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -27,7 +27,7 @@ function runChild(code, { keepAliveMs = 0 } = {}) {
     child.on('exit', () => resolve(out.trim() || `(salió sin salida) ${err}`));
   });
   const exit = new Promise((resolve) => child.on('exit', () => resolve({ out: out.trim(), err })));
-  // Si el hijo muere sin imprimir, la primera línea es su error (la prueba falla con el motivo).
+  // If the child dies without printing, the first line is his error (the test fails with the motive).
   exit.then((r) => r.err && console.error(r.err));
   return { child, firstLine, exit };
 }
@@ -35,9 +35,9 @@ function runChild(code, { keepAliveMs = 0 } = {}) {
 let port = 41000;
 const nextPort = () => { port += 1; return port; };
 
-test('BUG-04: un segundo hub no puede reclamar el puerto mientras el primero vive', async () => {
+test('BUG-04: a second hub cannot claim the port while the first one lives', async () => {
   const p = nextPort();
-  // El dueño vive hasta que la prueba lo mata; el plazo de 2 min solo evita procesos huérfanos.
+  // The owner lives until the test kills him; the 2-minute period only avoids orphaned processes.
   const first = runChild(`console.log(JSON.stringify(o.claimHubOwnership(${p})));`, { keepAliveMs: 120_000 });
   assert.match(await first.firstLine, /"ok":true/);
   const second = claimHubOwnership(p);
@@ -51,10 +51,10 @@ test('BUG-04: un segundo hub no puede reclamar el puerto mientras el primero viv
   assert.equal(readHubOwner(p), null);
 });
 
-test('BUG-04: dueño con pid muerto o reutilizado no cuenta como vivo', () => {
+test('BUG-04: owner with dead or reused pid does not count as alive', () => {
   const ownStart = Math.round(Date.now() - process.uptime() * 1000);
   assert.equal(hubOwnerAlive({ pid: 999999, startedAt: ownStart }), false);
-  // pid vivo (otro proceso) pero con otra hora de inicio: es otro proceso que reusó el pid.
+  // Pid alive (another process) but with another time of start: it is another process that reused the pid.
   assert.equal(hubOwnerAlive({ pid: 4242, startedAt: 1000 }, { startOf: () => 9_999_999 }), false);
   assert.equal(hubOwnerAlive({ pid: process.pid, startedAt: ownStart }), true);
   const p = nextPort();
@@ -64,10 +64,10 @@ test('BUG-04: dueño con pid muerto o reutilizado no cuenta como vivo', () => {
   releaseHubOwnership(p);
 });
 
-test('BUG-04: varios hubs que arrancan a la vez → exactamente uno reclama el puerto', async () => {
+test('BUG-04: several hubs that start at once → exactly one claims the port', async () => {
   const p = nextPort();
-  // Cada perdedor consulta al dueño (PowerShell, hasta 8 s) dentro del candado: bajo carga, 6 hijos
-  // tardan más de 15 s en turnarse. El ganador debe seguir vivo hasta que todos hayan respondido.
+  // Each loser consults the owner (PowerShell, up to 8 s) inside the lock: under load, 6 children
+  // It takes more than 15 s to take turns. The winner must remain alive until all have responded.
   const kids = Array.from({ length: 6 }, () => runChild(`console.log(JSON.stringify(o.claimHubOwnership(${p})));`, { keepAliveMs: 120_000 }));
   const results = await Promise.all(kids.map((k) => k.firstLine));
   assert.equal(results.filter((r) => /"ok":true/.test(r)).length, 1, results.join('\n'));
@@ -75,16 +75,16 @@ test('BUG-04: varios hubs que arrancan a la vez → exactamente uno reclama el p
   await Promise.all(kids.map((k) => k.exit));
 });
 
-test('BUG-04: varios clientes en ensureHub a la vez → solo uno lanza el hub', async () => {
+test('BUG-04: several customers in ensureHub at the same time → only one launches the hub', async () => {
   const p = nextPort();
   const kids = Array.from({ length: 6 }, () => runChild(`console.log(String(o.shouldSpawnHub(${p})));`));
   const results = (await Promise.all(kids.map((k) => k.exit))).map((r) => r.out);
   assert.equal(results.filter((r) => r === 'true').length, 1, results.join(','));
-  // Pasado el plazo de gracia sin que el hub se registre, otro cliente puede volver a lanzarlo.
+  // After the grace period without the hub being registered, another client can relaunch it.
   assert.equal(shouldSpawnHub(p, { now: () => Date.now() + 25_000 }), true);
 });
 
-test('BUG-04: con un dueño vivo registrado, ensureHub espera en vez de lanzar otro', () => {
+test('BUG-04: with a registered live owner, ensureHub expects instead of launching another', () => {
   const p = nextPort();
   assert.equal(claimHubOwnership(p).ok, true);
   assert.equal(shouldSpawnHub(p), false);

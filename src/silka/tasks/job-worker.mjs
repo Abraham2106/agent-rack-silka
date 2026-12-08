@@ -1,9 +1,9 @@
-// Proceso aparte para el setup y el verify de una tarea (BUG-11). Antes corrían con spawnSync
-// dentro del ciclo del supervisor del hub: un verify de ~3 min congelaba el hub entero y se caía
-// su conexión con agent-rack. Aquí corren igual que antes (mismo código, síncrono), pero en otro
-// proceso: el hub solo lo lanza y lee el resultado del store de tareas.
-// La mezcla (rebase, setup, verify sobre main, fast-forward) y la integración de oleada corren
-// igual en un proceso aparte, por la misma razón.
+// Separate process for the setup and verification of a task (BUG-11). These used to run via spawnSync
+// inside the hub supervisor cycle: a ~ 3 min check would freeze the entire hub and fall
+// your connection to agent-rack. Here they run as before (same code, synchronous), but in another
+// process: the hub only launches it and reads the result of the task store.
+// The mixture (rebase, setup, check on main, fast-forward) and the integration of wave run
+// same in a separate process, for the same reason.
 //   node job-worker.mjs <setup|verify> <repoRoot> <taskId>
 //   node job-worker.mjs merge <repoRoot> <taskId> <fencingToken>
 //   node job-worker.mjs integration <repoRoot> <planId> <ola>
@@ -16,7 +16,7 @@ if (!['setup', 'verify', 'merge', 'integration'].includes(kind) || !repoRoot || 
   process.exit(2);
 }
 
-// Hora de inicio propia: con ella el hub distingue este proceso de otro que reutilice su pid.
+// Own start time: with it the hub distinguishes this process from another that reuses your pid.
 const startedAt = Math.round(Date.now() - process.uptime() * 1000);
 const setJob = (value) => mutateTaskStore(repoRoot, (store) => {
   const row = store.tasks.find((t) => t.id === taskId);
@@ -32,7 +32,7 @@ try {
   if (kind === 'merge') {
     const { mergeOneTask } = await import('../merge/runner.mjs');
     const res = await mergeOneTask(repoRoot, taskId, { fencingToken: Number(extra[0]) });
-    if (res?.repaired) console.error(`mezcla de ${taskId} falló: ${JSON.stringify(res.detail).slice(0, 300)}`);
+    if (res?.repaired) console.error(`${taskId} mixture failed: ${JSON.stringify(res.detail).slice(0, 300)}`);
   } else if (kind === 'integration') {
     const { recoverIntegrationRun } = await import('../integration/runner.mjs');
     recoverIntegrationRun(repoRoot, taskId, Number(extra[0]));
@@ -45,6 +45,6 @@ try {
   console.error(err instanceof Error ? (err.stack || err.message) : String(err));
   code = 1;
 } finally {
-  try { setJob(null); } catch { /* el hub verá el pid muerto */ }
+  try { setJob(null); } catch { /* the hub will see the dead pid */ }
 }
 process.exit(code);

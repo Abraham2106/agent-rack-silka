@@ -15,7 +15,7 @@ function nowIso() {
 function recordTransition(task, to, cause) {
   const from = task.state;
   if (!canTransition(from, to)) {
-    throw silkaError('E_POLICY', `Transición inválida: ${from} → ${to}`);
+    throw silkaError('E_POLICY', `Invalid transition: ${from} → ${to}`);
   }
   task.state = to;
   task.version = (Number(task.version) || 0) + 1;
@@ -26,13 +26,13 @@ function recordTransition(task, to, cause) {
 
 function staleError(task) {
   const item = inboxItemFromTask(task) || { id: task.id, version: task.version, state: task.state };
-  throw silkaError('E_STALE', 'La tarea cambió desde la última vista; actualiza la ficha.', { card: item });
+  throw silkaError('E_STALE', 'The task changed since you last viewed it. Refresh the task card.', { card: item });
 }
 
 function assertVersion(opts) {
   const version = Number(opts?.version);
   if (!Number.isFinite(version) || version < 1) {
-    throw silkaError('E_POLICY', 'Cada acción de revisión requiere version (número de versión visto).');
+    throw silkaError('E_POLICY', 'Each review action requires version (version number seen).');
   }
   return version;
 }
@@ -62,7 +62,7 @@ export function createReviewService(workspace, opts = {}) {
       let resultTask = null;
       mutateTaskStore(repoRoot, (store) => {
         const task = store.tasks.find((t) => t.id === taskId);
-        if (!task) throw silkaError('E_NOT_FOUND', `Tarea no encontrada: ${taskId}`);
+        if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
         if (lastReviewMatches(task, 'approve', seenVersion)) {
           noop = true;
           resultTask = task;
@@ -71,16 +71,16 @@ export function createReviewService(workspace, opts = {}) {
         if (Number(task.version) !== seenVersion) {
           staleError(task);
         }
-        if (task.state !== STATES.LISTA) {
-          throw silkaError('E_POLICY', `Solo se aprueba desde lista para revisión (estado: ${task.state}).`);
+        if (task.state !== STATES.READY_FOR_REVIEW) {
+          throw silkaError('E_POLICY', `It is only approved from a review list (status: ${task.state}).`);
         }
         assertCanApprove(task.card, actor, {
           requireHumanForMedium: opts.requireHumanForMedium,
         });
-        // review-guardrails: no se aprueba mientras el revisor sigue; su hallazgo podría cambiar la decisión.
+        // review-guarrails: it is not approved as the reviewer continues; its finding could change the decision.
         assertReviewNotPending(task.card);
-        recordTransition(task, STATES.APROBADA, 'revision_aprobar');
-        recordTransition(task, STATES.COLA_MEZCLA, 'cola_mezcla_f4');
+        recordTransition(task, STATES.APPROVED, 'revision_aprobar');
+        recordTransition(task, STATES.QUEUED_FOR_MERGE, 'cola_mezcla_f4');
         task.lastReview = { action: 'approve', seenVersion, at: nowIso(), actor };
         auditDecision(repoRoot, {
           taskId,
@@ -97,23 +97,23 @@ export function createReviewService(workspace, opts = {}) {
 
     async reject(taskId, note, options = {}) {
       const text = String(note ?? '').trim();
-      if (!text) throw silkaError('E_POLICY', 'Rechazar requiere una nota no vacía.');
+      if (!text) throw silkaError('E_POLICY', 'Rejection requires a non-empty note.');
       const seenVersion = assertVersion(options);
       let task = getTask(repoRoot, taskId);
-      if (!task) throw silkaError('E_NOT_FOUND', `Tarea no encontrada: ${taskId}`);
+      if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
       if (lastReviewMatches(task, 'reject', seenVersion)) {
         return { noop: true, task };
       }
       if (Number(task.version) !== seenVersion) staleError(task);
-      if (task.state !== STATES.LISTA && task.state !== STATES.REPARANDO) {
-        throw silkaError('E_POLICY', `No se puede rechazar en estado ${task.state}.`);
+      if (task.state !== STATES.READY_FOR_REVIEW && task.state !== STATES.REPAIRING) {
+        throw silkaError('E_POLICY', `It cannot be rejected in state ${task.state}.`);
       }
 
       mutateTaskStore(repoRoot, (store) => {
         const row = store.tasks.find((t) => t.id === taskId);
-        if (!row) throw silkaError('E_NOT_FOUND', `Tarea no encontrada: ${taskId}`);
-        if (row.state === STATES.LISTA) recordTransition(row, STATES.RECHAZADA, 'revision_rechazar');
-        else recordTransition(row, STATES.TRABAJANDO, 'revision_rechazar');
+        if (!row) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
+        if (row.state === STATES.READY_FOR_REVIEW) recordTransition(row, STATES.REJECTED, 'revision_rechazar');
+        else recordTransition(row, STATES.WORKING, 'revision_rechazar');
         row.rejectNote = text;
         row.lastReview = { action: 'reject', seenVersion, at: nowIso(), actor };
         auditDecision(repoRoot, {
@@ -132,10 +132,10 @@ export function createReviewService(workspace, opts = {}) {
         await opts.callHub('agent_session_send', { sessionId: task.sessionId, message: text });
       }
 
-      if (task.state === STATES.RECHAZADA) {
+      if (task.state === STATES.REJECTED) {
         mutateTaskStore(repoRoot, (store) => {
           const row = store.tasks.find((t) => t.id === taskId);
-          if (row?.state === STATES.RECHAZADA) recordTransition(row, STATES.TRABAJANDO, 'rechazo_reanuda');
+          if (row?.state === STATES.REJECTED) recordTransition(row, STATES.WORKING, 'rechazo_reanuda');
           return store;
         });
         task = getTask(repoRoot, taskId);
@@ -147,13 +147,13 @@ export function createReviewService(workspace, opts = {}) {
     discard(taskId, options = {}) {
       const seenVersion = assertVersion(options);
       let task = getTask(repoRoot, taskId);
-      if (!task) throw silkaError('E_NOT_FOUND', `Tarea no encontrada: ${taskId}`);
-      if (lastReviewMatches(task, 'discard', seenVersion) || task.state === STATES.DESCARTADA) {
+      if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
+      if (lastReviewMatches(task, 'discard', seenVersion) || task.state === STATES.DISCARDED) {
         return { noop: true, ...mgr.requestDiscard(taskId) };
       }
       if (Number(task.version) !== seenVersion) staleError(task);
-      if (task.state !== STATES.LISTA && task.state !== STATES.REPARANDO) {
-        throw silkaError('E_POLICY', `No se puede descartar en estado ${task.state}.`);
+      if (task.state !== STATES.READY_FOR_REVIEW && task.state !== STATES.REPAIRING) {
+        throw silkaError('E_POLICY', `Cannot discard a task in state ${task.state}.`);
       }
       auditDecision(repoRoot, {
         taskId,

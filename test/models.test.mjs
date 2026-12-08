@@ -5,7 +5,7 @@ import {
 } from '../src/silka/models.mjs';
 import { gradientSegments, logoRows, mix, shimmerSegments } from '../src/silka/ui/theme.mjs';
 
-test('cursor: líneas "id - Nombre" y marca de default', () => {
+test('cursor: "id - Name" lines and default mark', () => {
   const models = parseCursorModels('Available models\n\nauto - Auto (default)\ngrok-4.7-medium - Grok 4.7  Medium​\nbasura sin guion\n');
   assert.deepEqual(models.map((m) => m.id), ['auto', 'grok-4.7-medium']);
   assert.equal(models[0].default, true);
@@ -13,7 +13,7 @@ test('cursor: líneas "id - Nombre" y marca de default', () => {
   assert.equal(models[1].provider, 'xai');
 });
 
-test('opencode: proveedor/modelo y gratis', () => {
+test('opencode: proveedor/modelo and free', () => {
   const models = parseOpencodeModels('opencode/hy4-flash-free\nopenrouter/google/gemma:free\nopenrouter/tencent/hy4\nnada\n');
   assert.equal(models.length, 3);
   assert.equal(models[0].provider, 'opencode');
@@ -22,7 +22,7 @@ test('opencode: proveedor/modelo y gratis', () => {
   assert.equal(models[2].free, false);
 });
 
-test('codex: cache ordenado por prioridad y sin ocultos', () => {
+test('codex: cache ordered by priority and unhidden', () => {
   const models = parseCodexCache({ models: [
     { slug: 'b', priority: 2, visibility: 'list' },
     { slug: 'oculto', priority: 0, visibility: 'hide' },
@@ -32,15 +32,15 @@ test('codex: cache ordenado por prioridad y sin ocultos', () => {
   assert.equal(models[0].note, 'Rápido');
 });
 
-test('filtros por agente: regex sobre el id', () => {
+test('filters per agent: regex on the id', () => {
   const models = ['composer-2.5', 'grok-4.7-low', 'gpt-5', 'gemini-4-neon-low', 'cursor-grok-4.6-high'].map((id) => ({ id }));
   const kept = applyFilter(models, ['grok-4\\.6', 'grok-4\\.7', 'neon', 'composer-2\\.5']);
   assert.deepEqual(kept.map((m) => m.id), ['composer-2.5', 'grok-4.7-low', 'gemini-4-neon-low', 'cursor-grok-4.6-high']);
   assert.equal(applyFilter(models, []).length, 5);
-  assert.equal(applyFilter(models, ['[']).length, 0); // patrón inválido no rompe
+  assert.equal(applyFilter(models, ['[']).length, 0); // invalid pattern does not break
 });
 
-test('búsqueda difusa y orden del selector', () => {
+test('diffuse search and selector order', () => {
   assert.ok(fuzzyScore('grok47', 'grok-4.7-medium') > 0);
   assert.equal(fuzzyScore('zzz', 'grok-4.7-medium'), 0);
   const catalog = { models: [
@@ -52,7 +52,7 @@ test('búsqueda difusa y orden del selector', () => {
   const items = pickerItems(catalog, { defaultModel: 'x/def', recents: ['x/rec'] });
   assert.deepEqual(items.slice(0, 2).map((m) => m.id), ['x/def', 'x/rec']);
   assert.equal(items[0].isDefault, true);
-  assert.equal(items.at(-1).id, 'x/malo'); // no disponible al final
+  assert.equal(items.at(-1).id, 'x/malo'); // not available at the end
 });
 
 test('tema: mezcla, degradado, brillo y logo', () => {
@@ -69,7 +69,7 @@ test('tema: mezcla, degradado, brillo y logo', () => {
   assert.ok(logoRows(32, { NO_COLOR: '' }).flat().every((s) => !s.color)); // NO_COLOR: sin color
 });
 
-test('Silka Pixel Mark: 64 y 32 desde el arte original, simétricas y con el diamante separado', async () => {
+test('Silka Pixel Mark: 64 and 32 from original art, symmetrical and with separate diamond', async () => {
   const { markGrid, renderMark, trimGrid } = await import('../src/silka/ui/logo.mjs');
   for (const size of [64, 32]) {
     const grid = markGrid(size);
@@ -78,7 +78,7 @@ test('Silka Pixel Mark: 64 y 32 desde el arte original, simétricas y con el dia
     for (const row of grid) for (let x = 0; x < size / 2; x += 1) assert.equal(row[x], row[size - 1 - x]); // espejo exacto
     const c = size / 2;
     assert.ok(grid[c - 1][c - 1]?.startsWith('violet')); // diamante en el centro
-    // anillo de aire: justo fuera del diamante no hay acero (no se toca con los mangos)
+    // air ring: just outside of the diamond there is no steel (no touch with the handles)
     let r = 0;
     for (let y = 0; y < size; y += 1) for (let x = 0; x < size; x += 1) {
       const d = Math.abs(x + 0.5 - c) + Math.abs(y + 0.5 - c);
@@ -90,11 +90,11 @@ test('Silka Pixel Mark: 64 y 32 desde el arte original, simétricas y con el dia
     }
     assert.ok(grid.flat().includes('violet') && grid.flat().includes('steel'));
   }
-  // relación de aspecto: con celdas 1:2 cada carácter = 2 píxeles; con celdas más altas, menos filas
+  // look relationship: with cells 1: 2 each character = 2 pixels; with higher cells, less rows
   const g = trimGrid(markGrid(64));
   assert.equal(renderMark(g, { ratio: 2 }).length, Math.ceil(g.length / 2));
   assert.ok(renderMark(g, { ratio: 2.4 }).length < renderMark(g, { ratio: 2 }).length);
-  // sin suavizado: solo los colores de la paleta (o nada)
+  // without softening: only the colors of the palette (or nothing)
   const colors = new Set(renderMark(g).flat().flatMap((s) => [s.color, s.backgroundColor]).filter(Boolean));
   for (const col of colors) assert.ok(['#23232B', '#5B2ED9', '#7B3FF2', '#A855F7'].includes(col));
 });

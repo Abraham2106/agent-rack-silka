@@ -29,18 +29,18 @@ function parseVerify(raw) {
 function parseAccept(raw) {
   if (!raw) return [];
   if (!Array.isArray(raw)) {
-    throw silkaError('E_TASK_INVALID', 'accept debe ser un array.');
+    throw silkaError('E_TASK_INVALID', 'accept must be an array.');
   }
   for (const item of raw) {
     if (!item || typeof item !== 'object') {
-      throw silkaError('E_TASK_INVALID', 'Cada criterio accept debe ser un objeto.');
+      throw silkaError('E_TASK_INVALID', 'Each accept criterion must be an object.');
     }
     const keys = Object.keys(item);
     if (keys.length !== 1 || !['cmd', 'grep', 'file'].includes(keys[0])) {
       throw silkaError('E_TASK_INVALID', 'accept: usa { cmd }, { grep } o { file }.');
     }
     if (item.grep && (!item.grep.pattern || !item.grep.path)) {
-      throw silkaError('E_TASK_INVALID', 'accept.grep requiere pattern y path.');
+      throw silkaError('E_TASK_INVALID', 'accept.grep requires pattern and path.');
     }
     if (item.file && !item.file.path) {
       throw silkaError('E_TASK_INVALID', 'accept.file requiere path.');
@@ -51,7 +51,7 @@ function parseAccept(raw) {
 
 export function normalizeTaskInput(raw, { id, repoRoot, strictVerify = false } = {}) {
   if (!raw || typeof raw !== 'object') {
-    throw silkaError('E_TASK_INVALID', 'Cada tarea debe ser un objeto.');
+    throw silkaError('E_TASK_INVALID', 'Each task must be an object.');
   }
   const missing = REQUIRED.filter((key) => {
     const v = raw[key];
@@ -69,7 +69,7 @@ export function normalizeTaskInput(raw, { id, repoRoot, strictVerify = false } =
       verify = inferred;
       verifySource = 'inferido';
     } else if (strictVerify) {
-      throw silkaError('E_TASK_INVALID', 'verify obligatorio o inferible desde el repo.');
+      throw silkaError('E_TASK_INVALID', 'Set verify explicitly or configure a check that can be inferred from the repository.');
     }
   }
   if (!verify.length && allowNoVerify) verifySource = 'ninguno';
@@ -91,13 +91,13 @@ export function normalizeTaskInput(raw, { id, repoRoot, strictVerify = false } =
     verify,
     verifySource,
     allowNoVerify,
-    // BUG-09: una tarea sin cambios falla la ficha salvo que se declare que puede no tenerlos.
+    // BUG-09: a change-free task fails the tab unless it is declared that it may not have them.
     allowEmptyDiff: Boolean(raw.allowEmptyDiff),
     accept: parseAccept(raw.accept),
     maxRepairs: Number.isInteger(maxRepairs) && maxRepairs >= 0 ? maxRepairs : 2,
     agent: raw.agent ? String(raw.agent) : undefined,
     model: raw.model ? String(raw.model) : undefined,
-    // model-routing: rol y tamaño eligen agente y modelo desde .silka/routing.json (si existe).
+    // model-routing: role and size choose agent and model from .silka/routing.json (if any).
     role: normalizeRole(raw.role),
     size: normalizeSize(raw.size),
     dependsOn,
@@ -113,7 +113,7 @@ export function normalizeTaskInput(raw, { id, repoRoot, strictVerify = false } =
 
 export function validateTaskList(items, opts = {}) {
   if (!Array.isArray(items) || !items.length) {
-    throw silkaError('E_TASK_INVALID', 'El plan debe ser una lista no vacía de tareas.');
+    throw silkaError('E_TASK_INVALID', 'The plan must be a non-empty list of tasks.');
   }
   return items.map((item) => normalizeTaskInput(item, opts));
 }

@@ -3,7 +3,7 @@ import { STATES } from '../tasks/states.mjs';
 import { readMergeRuntime } from './state.mjs';
 
 function enqueueAt(task) {
-  const tr = (task.transitions || []).filter((t) => t.to === STATES.COLA_MEZCLA);
+  const tr = (task.transitions || []).filter((t) => t.to === STATES.QUEUED_FOR_MERGE);
   if (tr.length) return tr[tr.length - 1].at;
   return task.mergeEnqueuedAt || task.createdAt || '';
 }
@@ -12,7 +12,7 @@ export function listMergeQueue(repoRoot) {
   const mgr = createTaskManager(repoRoot);
   const queued = mgr
     .list()
-    .filter((t) => t.state === STATES.COLA_MEZCLA)
+    .filter((t) => t.state === STATES.QUEUED_FOR_MERGE)
     .sort((a, b) => String(enqueueAt(a)).localeCompare(String(enqueueAt(b))));
   const runtime = readMergeRuntime(repoRoot);
   return queued.map((task, index) => ({

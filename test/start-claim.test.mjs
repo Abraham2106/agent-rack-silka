@@ -1,6 +1,6 @@
-// BUG-05 (hallado al reproducirlo con agent-rack real): el launch del bridge y el supervisor del
-// hub arrancaban la misma tarea a la vez y salían dos sesiones del agente. Con el reclamo de
-// arranque, dos procesos que arrancan las mismas tareas a la vez crean una sola sesión por tarea.
+// BUG-05 (found when replicated with real agent-rack): the bridge launch and the bridge supervisor
+// the same task was being taken out at the same time and two sessions of the agent were going out.
+// start, two processes that start the same tasks at the same time create one session per task.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -24,7 +24,7 @@ function initTempRepo() {
 
 const MANAGER_URL = new URL('../src/silka/tasks/manager.mjs', import.meta.url).href;
 
-/** Código que arranca las tareas pendientes con un hub falso lento que anota cada sesión creada. */
+/** Code that starts the pending tasks with a slow fake hub that scores each session created. */
 const starter = (repo, logFile) => `
 import fs from 'node:fs';
 import path from 'node:path';
@@ -40,7 +40,7 @@ const callHub = async (name, args) => {
 await createTaskManager(${JSON.stringify(repo)}).startPendingSessions({ callHub });
 `;
 
-test('dos procesos arrancan las mismas tareas a la vez → una sola sesión por tarea', async () => {
+test('two processes start the same tasks at the same time → single session per task', async () => {
   const repo = initTempRepo();
   const logFile = path.join(repo, '..', `${path.basename(repo)}-creadas.txt`);
   const mgr = createTaskManager(repo, { preferManual: false, maxConcurrentTasks: 6 });
@@ -58,12 +58,12 @@ test('dos procesos arrancan las mismas tareas a la vez → una sola sesión por 
   const counts = Object.fromEntries(ids.map((id) => [id, created.filter((c) => c === id).length]));
   for (const id of ids) assert.equal(counts[id], 1, `sesiones de ${id}: ${JSON.stringify(counts)}`);
   for (const t of mgr.list()) {
-    assert.equal(t.state, STATES.TRABAJANDO);
+    assert.equal(t.state, STATES.WORKING);
     assert.equal(t.startingBy, undefined, 'el reclamo se suelta al arrancar');
   }
 });
 
-test('un reclamo de un proceso muerto no bloquea el arranque', async () => {
+test('a claim for a dead process does not block the start', async () => {
   const repo = initTempRepo();
   const mgr = createTaskManager(repo, { preferManual: false });
   await mgr.launch([{ id: 'tk-dead', title: 't', scope: 'x', deliver: 'x', verify: 'node -e "0"' }], { manual: false });

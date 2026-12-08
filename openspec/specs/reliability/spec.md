@@ -1,46 +1,46 @@
 # reliability Specification
 
 ## Purpose
-Confiabilidad del estado de tarea: las transiciones dependen de evidencia que Silka comprueba (verify, criterios de aceptación y reparación acotada), nunca del texto del agente.
+The reliability of the task state: transitions depend on evidence that Silka checks (verify, acceptance criteria and bounded repair), never from the agent's text.
 
 ## Requirements
 
-### Requirement: FR-RL-01 Ficha con evidencia separada
-The system SHALL poner en la ficha `evidence` (verify y criterios con comando, código de salida, duración, ref al log) calculada por Silka, y el texto del agente en `agentSays` escapado sin cambiar el estado.
+### Requirement: FR-RL-01 Task card with separate evidence
+The system SHALL put in the `evidence` tab (check and criteria with command, output code, duration, ref to log) calculated by Silka, and the agent text in `agentSays` escaped without changing the state.
 
 #### Scenario: Agente miente, verify falla (reliability.test.mjs)
-- **WHEN** el agente declara éxito pero verify falla
-- **THEN** la tarea no queda "lista para revisión"
+- **WHEN** agent declares success but verifies failure
+- **THEN** task is not "ready for review"
 
 ### Requirement: FR-RL-02 Verify obligatorio o inferido
-The system SHALL exigir `verify` o inferirlo del worktree (`package.json`, pytest, cargo, go); si no es inferible, `E_TASK_INVALID` al lanzar salvo `allowNoVerify: true` (riesgo alto).
+The system SHALL requires `verify` or infer it from worktree (`package.json`, pytest, charge, go); if it is not indelible, `E_TASK_INVALID` when launching except `allowNoVerify: true`.
 
 #### Scenario: Inferencia npm (reliability.test.mjs)
-- **WHEN** la tarea no declara verify pero hay `package.json` con script test
+- **WHEN** the task does not declare verify but there is `package.json` with test script
 - **THEN** se infiere verify y `verifySource: "inferido"`
 
-#### Scenario: Sin verify inferible (reliability.test.mjs)
-- **WHEN** no hay verify ni inferencia posible
+#### Scenario: No inferable verification (reliability.test.mjs)
+- **WHEN** no verification is configured and none can be inferred
 - **THEN** el lanzamiento falla con `E_TASK_INVALID`
 
-### Requirement: FR-RL-03 Criterios accept
-The system SHALL admitir `accept: [...]` con `cmd`, `grep` (pattern, path, absent opcional) y `file` (exists), comprobados en el worktree sin shell y paths confinados al worktree.
+### Requirement: FR-RL-03 Acceptance criteria
+The system SHALL support `accept: [...]` with `cmd`, `grep` (pattern, path, optional absent) and `file` in existing worktree without shell and path confined to worktree.
 
 #### Scenario: grep y file en evidence (reliability.test.mjs)
-- **WHEN** la tarea declara criterios grep y file
-- **THEN** cada resultado aparece en `evidence` tras verify
+- **WHEN** task declares grep and file criteria
+- **THEN** every result appears in `evidence` after verification
 
-#### Scenario: Symlink fuera del worktree (reliability.test.mjs)
-- **WHEN** un criterio apunta fuera del worktree vía symlink
-- **THEN** el criterio falla de forma segura
+#### Scenario: Symlink outside the worktree (reliability.test.mjs)
+- **WHEN** an acceptance check points outside the worktree through a symlink
+- **THEN** the check fails safely
 
-### Requirement: FR-RL-04 Reparación automática acotada
-The system SHALL ante fallo de verify o criterio enviar a la misma sesión el error íntegro (con ref al log si se recorta), volver a "trabajando", hasta `maxRepairs` (default 2) persistido e idempotente tras reinicio del hub.
+### Requirement: FR-RL-04 Tied automatic repair
+The system SHALL in the face of a failure to verify or test send to the same session the complete error (with ref to the log if it is cut), back to "working," up to `maxRepairs` (default 2) persisted and idempotent after reboot of the hub.
 
-#### Scenario: Máximo de reparaciones (reliability.test.mjs)
-- **WHEN** se agotan los intentos de reparación
-- **THEN** la tarea queda "verificación fallida" en bandeja
+#### Scenario: Maximum repair (reliability.test.mjs)
+- **WHEN** Deplete Repair Attempts
+- **THEN** the task is "failed verification" on tray
 
 #### Scenario: Reinicio hub (reliability.test.mjs)
-- **WHEN** el hub se reinicia a mitad de reparación
-- **THEN** no se duplica el send de reparación
+- **WHEN** the hub is restarted at half repair
+- **THEN** does not duplicate the repair send

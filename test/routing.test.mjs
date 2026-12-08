@@ -1,4 +1,4 @@
-// model-routing (openspec/changes/model-routing): tabla .silka/routing.json, resolución y registro.
+// model-routing (openspec/changes/model-routing): .silka/routing.json table, resolution and registration.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-// Config aislada: el registro de modelos no disponibles vive aquí, nunca en ~/.config/silka.
+// Isolated Config: the record of models not available lives here, never in ~ / .config/silka.
 process.env.SILKA_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-routing-config-'));
 
 const { gitRun } = await import('../src/silka/tasks/git.mjs');
@@ -42,7 +42,7 @@ function clearUnavailable() {
   fs.rmSync(path.join(process.env.SILKA_CONFIG_DIR, 'models-unavailable.json'), { force: true });
 }
 
-/** Arranca las tareas pendientes con un hub falso que anota cada payload de agent_session_create. */
+/** Start the pending tasks with a fake hub that scores each payload of agent _ session _ create. */
 async function startWithFakeHub(repo, specs, opts = {}) {
   const mgr = createTaskManager(repo, { preferManual: false, maxConcurrentTasks: 10 });
   await mgr.launch(specs.map((s) => ({ scope: 'x', deliver: 'x', verify: 'node -e "0"', setup: 'node -e "0"', title: s.id, ...s })), { manual: false });
@@ -59,7 +59,7 @@ async function startWithFakeHub(repo, specs, opts = {}) {
 
 const CHICA = { role: 'implementar', size: 'chica' };
 
-test('MR-01: sin routing.json la tabla está vacía y el arranque usa el defecto (comportamiento actual)', async () => {
+test('MR-01: without routing.json the table is empty and the boot uses the defect (current behavior)', async () => {
   const repo = initTempRepo();
   assert.deepEqual(loadRouting(repo).rules, {});
   const { mgr, payloads } = await startWithFakeHub(repo, [{ id: 'mr-01', ...CHICA }], { defaultAgent: 'codex', defaultModel: 'gpt-def' });
@@ -71,7 +71,7 @@ test('MR-01: sin routing.json la tabla está vacía y el arranque usa el defecto
   assert.equal(row.routing.agentRule, 'defecto');
 });
 
-test('MR-02: un rol desconocido falla la carga nombrando el rol, y la tarea no se lanza', async () => {
+test('MR-02: an unknown role fails the load by naming the role, and the task is not launched', async () => {
   const repo = initTempRepo();
   writeRouting(repo, { rules: { ejecutar: { chica: { models: ['x'] } } } });
   assert.throws(() => loadRouting(repo), (err) => /ejecutar/.test(err.message));
@@ -81,15 +81,15 @@ test('MR-02: un rol desconocido falla la carga nombrando el rol, y la tarea no s
   assert.match(mgr.list().find((t) => t.id === 'mr-02').startError || '', /ejecutar/);
 });
 
-test('MR-02: JSON mal formado y tamaño desconocido también fallan', () => {
+test('MR-02: JSON malformed and unknown size also fail', () => {
   const repo = initTempRepo();
   writeRouting(repo, '{ no es json');
-  assert.throws(() => loadRouting(repo), (err) => /no es JSON válido/.test(err.message));
+  assert.throws(() => loadRouting(repo), (err) => /Invalid JSON/.test(err.message));
   writeRouting(repo, { rules: { implementar: { enorme: { models: ['x'] } } } });
   assert.throws(() => loadRouting(repo), (err) => /enorme/.test(err.message));
 });
 
-test('MR-03: el modelo explícito de la tarea gana sobre la tabla', async () => {
+test('MR-03: the explicit model of the task wins on the table', async () => {
   const repo = initTempRepo();
   writeRouting(repo, { rules: { implementar: { chica: { agent: 'cursor', models: ['tabla-y'] } } } });
   const { mgr, payloads } = await startWithFakeHub(repo, [{ id: 'mr-03', ...CHICA, model: 'explicito-x' }]);
@@ -99,7 +99,7 @@ test('MR-03: el modelo explícito de la tarea gana sobre la tabla', async () => 
   assert.equal(row.routing.rule, 'explícito');
 });
 
-test('MR-04: una tarea chica implementar sin modelo usa el que la tabla asigna', async () => {
+test('MR-04: a girl task to implement without model uses the one that the table assigns', async () => {
   const repo = initTempRepo();
   writeRouting(repo, { rules: { implementar: { chica: { agent: 'codex', models: ['gpt-chica'] }, grande: { models: ['gpt-grande'] } } } });
   const { payloads } = await startWithFakeHub(repo, [{ id: 'mr-04', ...CHICA }], { defaultModel: 'gpt-def' });
@@ -107,12 +107,12 @@ test('MR-04: una tarea chica implementar sin modelo usa el que la tabla asigna',
   assert.equal(payloads[0].agent, 'codex');
 });
 
-test('MR-05: la ficha muestra rol, agente, modelo y regla usados', async () => {
+test('MR-05: the tab shows used role, agent, model and rule', async () => {
   const repo = initTempRepo();
   writeRouting(repo, { rules: { implementar: { chica: { agent: 'codex', models: ['gpt-chica'] } } } });
   const { mgr } = await startWithFakeHub(repo, [{ id: 'mr-05', ...CHICA }]);
   const row = mgr.list().find((t) => t.id === 'mr-05');
-  assert.equal(row.state, STATES.TRABAJANDO);
+  assert.equal(row.state, STATES.WORKING);
   const card = buildDeliveryCard(row, { diff: { files: [], added: 0, removed: 0 }, evidence: [] });
   assert.deepEqual(
     { role: card.routing.role, agent: card.routing.agent, model: card.routing.model, rule: card.routing.rule },
@@ -120,7 +120,7 @@ test('MR-05: la ficha muestra rol, agente, modelo y regla usados', async () => {
   );
 });
 
-test('MR-06: si el primer modelo de la regla no está disponible, cae al siguiente y lo anota', async () => {
+test('MR-06: if the first model of the rule is not available, it falls to the next and notes it', async () => {
   const repo = initTempRepo();
   writeRouting(repo, { rules: { implementar: { chica: { agent: 'codex', models: ['gpt-caro', 'gpt-barato'] } } } });
   markUnavailable('codex', 'gpt-caro');
@@ -135,7 +135,7 @@ test('MR-06: si el primer modelo de la regla no está disponible, cae al siguien
   }
 });
 
-test('MR-06: si ningún modelo de la regla sirve, usa el defecto y lo avisa en la ficha', () => {
+test('MR-06: If no model of the rule serves, use the defect and tell the tab', () => {
   const routing = parseTable({ rules: { implementar: { chica: { agent: 'codex', models: ['a', 'b'] } } } });
   markUnavailable('codex', 'a');
   markUnavailable('codex', 'b');
@@ -143,24 +143,24 @@ test('MR-06: si ningún modelo de la regla sirve, usa el defecto y lo avisa en l
     const r = resolveRouting({ ...CHICA }, { routing, defaultAgent: 'codex', defaultModel: 'defecto-m' });
     assert.equal(r.model, 'defecto-m');
     assert.equal(r.rule, 'defecto');
-    assert.match(r.fallback.reason, /ningún modelo/);
+    assert.match(r.fallback.reason, /no model .* is available/);
   } finally {
     clearUnavailable();
   }
 });
 
-test('silka routing show: la tabla efectiva lista los nueve pares y marca los que usan defecto', () => {
+test('silka routing show: the effective table lists the nine pairs and marks entries using defaults', () => {
   const repo = initTempRepo();
   let text = formatRoutingTable(repo, { defaultAgent: 'codex', defaultModel: 'gpt-def' });
-  assert.match(text, /sin .silka\/routing\.json/);
+  assert.match(text, /no \.silka\/routing\.json/);
   assert.equal(text.split('\n').filter((l) => /^ {2}\w+\/\w+: /.test(l)).length, 9);
-  assert.match(text, /implementar\/chica: defecto/);
+  assert.match(text, /implementar\/chica: default/);
   writeRouting(repo, { rules: { revisar: { grande: { agent: 'cursor', models: ['m1', 'm2'] } } } });
   text = formatRoutingTable(repo, { defaultAgent: 'codex' });
-  assert.match(text, /revisar\/grande: agente=cursor modelos=m1 > m2/);
+  assert.match(text, /revisar\/grande: agent=cursor models=m1 > m2/);
 });
 
-test('silka routing show imprime la tabla efectiva desde la CLI', async () => {
+test('silka routing show prints the effective table from the CLI', async () => {
   const { spawnSync } = await import('node:child_process');
   const repo = initTempRepo();
   writeRouting(repo, { rules: { planificar: { grande: { agent: 'codex', models: ['m-plan'] } } } });
@@ -175,8 +175,8 @@ test('silka routing show imprime la tabla efectiva desde la CLI', async () => {
     env: { ...process.env, SILKA_CONFIG: config },
   });
   assert.equal(out.status, 0, out.stderr);
-  assert.match(out.stdout, /planificar\/grande: agente=codex modelos=m-plan/);
-  assert.match(out.stdout, /implementar\/chica: defecto/);
+  assert.match(out.stdout, /planificar\/grande: agent=codex models=m-plan/);
+  assert.match(out.stdout, /implementar\/chica: default/);
 });
 
 function parseTable(raw) {
