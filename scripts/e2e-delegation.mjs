@@ -12,6 +12,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { signalProcessTree } from '../src/silka/proc.mjs';
 import { criterionDigest } from '../src/silka/evidence.mjs';
 import { worktreeArtifactIdentity } from '../src/silka/project-evidence.mjs';
+import { connectProjectClient } from '../src/silka/project-reconnect.mjs';
+import { watchCompletion, githubCompletionPublisher } from '../src/silka/project-completion.mjs';
 import {
   exitedFromRuntimeFileSync,
   isRetryableHubProbeError,
@@ -53,6 +55,7 @@ async function port() {
 const env = { ...process.env, SILKA_CONFIG: agentConfig, SILKA_CONFIG_DIR: configDir,
   SILKA_DATA_DIR: path.join(temp, 'data'), HOME: home, USERPROFILE: home, CODEX_BIN: fake, PATH: bin + path.delimiter + process.env.PATH };
 for (const key of ['SILKA_DEPTH', 'SILKA_AGENT', 'SILKA_TASK_ID', 'SILKA_HUB_OWNER_TOKEN']) delete env[key];
+for (const key of Object.keys(env)) if (/^(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN$/i.test(key)) delete env[key];
 let hub;
 let client;
 let opener;
@@ -211,6 +214,34 @@ try {
     task: 'Crear el artefacto sintético.', acceptance: 'El archivo queda solo en el worktree.' };
   const firstWorker = await call('silka_delegate', { ...workers, idempotencyKey: 'worker-one' });
   const secondWorker = await call('silka_delegate', { ...workers, idempotencyKey: 'worker-two' });
+  const completion = await connectProjectClient(connector, { env });
+  const liveTarget = process.env.SILKA_E2E_COMPLETION_PR;
+  let target = { repo: 'fixture/silka', pr: 7 };
+  if (liveTarget) {
+    const match = /^([a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+)#([1-9][0-9]*)$/.exec(liveTarget);
+    assert.ok(match, 'Use owner/repo#number for SILKA_E2E_COMPLETION_PR');
+    target = { repo: match[1].toLowerCase(), pr: Number(match[2]) };
+    assert.ok(Number.isSafeInteger(target.pr));
+  }
+  const published = [];
+  const publisher = liveTarget ? githubCompletionPublisher(target) : {
+    publish: async (signal) => { published.push(signal); return 42; },
+  };
+  const opts = { ...target, projectSessionId: project.projectSessionId, sessionId: firstWorker.sessionId,
+    turn: 1, stateFile: path.join(temp, 'completion-state.json'), timeoutMs: 25_000 };
+  const ports = { publisher, status: () => completion.call('silka_delegation_status', {
+    projectSessionId: opts.projectSessionId, sessionId: opts.sessionId,
+  }) };
+  try {
+    const receipt = await watchCompletion(opts, ports);
+    assert.equal(receipt.status, 'completed');
+    assert.deepEqual(await watchCompletion(opts, ports), receipt);
+    if (!liveTarget) assert.deepEqual(published, ['silka:completed ' + receipt.eventId]);
+    console.log(liveTarget ? 'OK: Silka posted completion comment ' + receipt.commentId
+      : 'OK: confirmed terminal worker emitted one signal; replay did not republish (mock GitHub).');
+  } finally {
+    await completion.close();
+  }
   const receipts = await Promise.all([done(firstWorker.sessionId, project.projectSessionId), done(secondWorker.sessionId, project.projectSessionId)]);
   assert.notEqual(receipts[0].changes.branch, receipts[1].changes.branch);
   for (const receipt of receipts) {
