@@ -13,7 +13,8 @@ import { signalProcessTree } from '../src/silka/proc.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'silka-delegation-e2e-'));
-const workspace = path.join(temp, 'repo');
+const workspace = path.join(temp, 'sample-api');
+const secondWorkspace = path.join(temp, 'sample-web');
 const bin = path.join(temp, 'bin');
 const fake = path.join(bin, 'codex.mjs');
 const agentConfig = path.join(temp, 'agent-rack.json');
@@ -58,7 +59,7 @@ async function done(sessionId) {
 }
 
 try {
-  await Promise.all([fs.mkdir(workspace), fs.mkdir(bin), fs.mkdir(home)]);
+  await Promise.all([fs.mkdir(workspace), fs.mkdir(secondWorkspace), fs.mkdir(bin), fs.mkdir(home)]);
   await fs.writeFile(fake, [
     'const args = process.argv.slice(2);',
     'const resume = args.includes("resume");',
@@ -66,18 +67,18 @@ try {
     'if (resume && !args.includes("fixture-codex-thread")) process.exit(19);',
     'const emit = (event) => console.log(JSON.stringify(event));',
     'emit({type:"thread.started", thread_id:"fixture-codex-thread"});',
-    'emit({type:"item.completed", item:{type:"agent_message",text:JSON.stringify({summary: resume?"turn two":"turn one",files:[],tests:["sandbox flag checked"],blockers:[]})}});',
+    'emit({type:"item.completed", item:{type:"agent_message",text:JSON.stringify({summary: resume?"turn two":"turn one",files:[],tests:[process.cwd().split(/[\\\\/]/).at(-1)],blockers:[]})}});',
     'emit({type:"turn.completed", usage:{input_tokens:1,output_tokens:1}});',
   ].join('\n'));
   // An explicit JS fixture is used on every platform, never the installed Codex.
   const listen = await port();
   await fs.writeFile(agentConfig, JSON.stringify({
-    transport: 'sse', port: listen, allowedWorkspaces: [workspace],
+    transport: 'sse', port: listen, allowedWorkspaces: [workspace, secondWorkspace],
     agents: { codex: { name: 'Synthetic Codex', command: 'node',
       args: [path.join(root, 'shims', 'agent-shim.mjs'), 'codex', 'exec', '--json'], transport: 'codex_exec_json' } },
     security: { executionPolicy: 'read-only', sanitizeEnv: true, requireSseAuth: true },
   }));
-  await fs.writeFile(connector, JSON.stringify({ workspaces: { example: workspace } }));
+  await fs.writeFile(connector, JSON.stringify({ workspaces: { api: workspace, web: secondWorkspace } }));
   hub = spawn(process.execPath, [cli, 'hub'], { cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
   hub.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-1800); });
   for (let i = 0; i < 80; i += 1) {
@@ -97,10 +98,12 @@ try {
   }
   client = await open();
   assert.equal((await client.listTools()).tools.length, 3);
-  const spec = { workspace: 'example', role: 'review', task: 'Revisá este ejemplo sintético.', access: 'read-only',
+  const spec = { workspace: 'api', role: 'review', task: 'Revisá este ejemplo sintético.', access: 'read-only',
     acceptance: 'Devolvé la tarjeta.', idempotencyKey: 'synthetic-brief' };
   const first = await call('silka_delegate', spec);
-  assert.equal((await done(first.sessionId)).result.summary, 'turn one');
+  const initial = await done(first.sessionId);
+  assert.equal(initial.result.summary, 'turn one');
+  assert.deepEqual(initial.result.tests, ['sample-api']);
   await client.close();
   client = await open();
   const replay = await call('silka_delegate', spec);
@@ -110,7 +113,10 @@ try {
   const second = await done(replay.sessionId);
   assert.equal(second.turn, 2);
   assert.equal(second.result.summary, 'turn two');
-  console.log('OK: stdio, hub autenticado, sandbox en argv, mismo ID tras reconectar y dos turnos (CLI sintético).');
+  const other = await call('silka_delegate', { ...spec, workspace: 'web', idempotencyKey: 'synthetic-web' });
+  assert.notEqual(other.sessionId, replay.sessionId);
+  assert.deepEqual((await done(other.sessionId)).result.tests, ['sample-web']);
+  console.log('OK: stdio, hub autenticado, sandbox en argv, reconexión sin duplicados, dos turnos y dos proyectos (CLI sintético).');
 } finally {
   await client?.close().catch(() => {});
   if (hub?.pid && hub.exitCode === null) signalProcessTree(hub.pid, { force: true });

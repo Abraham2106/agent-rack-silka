@@ -84,11 +84,11 @@ Para ver los agentes en vivo desde otra terminal: `npx agent-rack watch`.
 
 El puente restringido recibe tareas por alias y rol, sin publicar el hub ni ofrecer acceso a
 transcripts, ejecución arbitraria, Shell o herramientas de mezcla. Reutiliza las sesiones de
-agent-rack y la selección de modelos de `.silka/routing.json`. El puente normal no cambia.
+agent-rack y la selección de modelos de `.silka/routing.json`. El puente normal no cambia. Está pensado para cualquier proyecto registrado.
 
 1. Configurá Silka como siempre en el equipo que ejecuta los agentes. Conservá el hub en loopback.
 2. Creá un archivo **local**, fuera de Git, por cliente. Por ejemplo:
-   `{"workspaces":{"alaira":"C:/proyectos/alaira"}}`. Cada raíz debe existir y estar autorizada
+   `{"workspaces":{"api":"C:/proyectos/api","web":"C:/proyectos/web"}}`. Cada raíz debe existir y estar autorizada
    en `allowedWorkspaces` del hub. No pongás claves en ese archivo.
 3. En el cliente que puede lanzar procesos en ese equipo, registrá un MCP **stdio** con comando
    `node` y argumentos `["/ruta/a/silka/src/silka/cli.mjs","delegation-mcp","/ruta/al/archivo-local.json"]`.
@@ -115,6 +115,8 @@ rechaza. No ejecuta mezcla, push ni apertura de PR automáticamente. El proceso 
 y los clientes que comparten el mismo archivo local comparten las sesiones del conector:
 usá un archivo separado por cliente. El aislamiento no reemplaza la confianza en el CLI
 instalado ni en la política de red y acceso a archivos del equipo.
+
+El diseño aplica tres criterios de [P-Stack de Lauren Tan](https://github.com/cursor/plugins/blob/main/pstack/skills/poteto-mode/SKILL.md): el encargo incluye un criterio comprobable, los detalles voluminosos quedan en la sesión y repetir una petición no repite el trabajo. La prueba cruza el transporte real; el resumen del agente no sustituye una prueba independiente.
 
 Para verificar el transporte sin un modelo ni tocar el hub activo:
 `node scripts/e2e-delegation.mjs`. Arranca agent-rack real en loopback con un CLI sintético.

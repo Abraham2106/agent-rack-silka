@@ -9,7 +9,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createDelegation } from '../src/silka/delegation.mjs';
 import { registerDelegationTools, supportsSandboxedCodex } from '../src/silka/delegation-bridge.mjs';
 
-const args = { workspace: 'alaira', role: 'review', task: 'Revisar un catálogo sintético.',
+const args = { workspace: 'sample-api', role: 'review', task: 'Revisar un catálogo sintético.',
   access: 'read-only', acceptance: 'Citar la prueba.', idempotencyKey: 'review-1' };
 const sessionId = 'session-123456';
 
@@ -23,7 +23,7 @@ function fixture(t, { uncertain = false } = {}) {
   const options = {
     file,
     resolveWorkspace(alias) {
-      if (alias !== 'alaira') throw Object.assign(new Error('invalid alias'), { code: 'E_SCOPE' });
+      if (alias !== 'sample-api') throw Object.assign(new Error('invalid alias'), { code: 'E_SCOPE' });
       return root;
     },
     selectAgent(workspace, role, access) {
