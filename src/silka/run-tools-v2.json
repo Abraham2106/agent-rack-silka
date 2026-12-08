@@ -43,8 +43,12 @@
                 "source": {
                   "enum": [
                     "participant",
-                    "runtime"
+                    "runtime",
+                    "system"
                   ]
+                },
+                "kind": {
+                  "const": "project-ready"
                 },
                 "text": {
                   "type": "string",
@@ -148,7 +152,7 @@
                   "if": {
                     "properties": {
                       "source": {
-                        "const": "participant"
+                        "enum": ["participant", "system"]
                       }
                     }
                   },
@@ -159,6 +163,15 @@
                       ]
                     }
                   }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "source": { "const": "system" }
+                    }
+                  },
+                  "then": { "required": ["kind"] },
+                  "else": { "not": { "required": ["kind"] } }
                 }
               ]
             }

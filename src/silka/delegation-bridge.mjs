@@ -268,7 +268,8 @@ export async function startDelegationBridge(configFile) {
   let runTools;
   if (settings.persistentRuns === true) {
     const { createRunTools } = await import('./run-connector.mjs');
-    runTools = createRunTools({ settings, projects, connectorId, schema, projectSessionIdProp, sessionIdProp });
+    runTools = createRunTools({ settings, projects, ensureReady: () => hub.connect(),
+      connectorId, schema, projectSessionIdProp, sessionIdProp });
   }
   registerDelegationTools(server, delegation, projects, runTools);
   // MCP stdio does not report stdin EOF as a transport close. Once the
