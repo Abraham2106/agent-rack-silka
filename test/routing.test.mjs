@@ -165,9 +165,14 @@ test('silka routing show imprime la tabla efectiva desde la CLI', async () => {
   const repo = initTempRepo();
   writeRouting(repo, { rules: { planificar: { grande: { agent: 'codex', models: ['m-plan'] } } } });
   const cli = fileURLToPath(new URL('../src/silka/cli.mjs', import.meta.url));
+  const config = path.join(repo, 'agent-rack.test.json');
+  fs.writeFileSync(config, JSON.stringify({
+    allowedWorkspaces: [repo],
+    agents: { codex: { name: 'Codex fixture', command: 'node' } },
+  }));
   const out = spawnSync(process.execPath, [cli, 'routing', 'show', '--workspace', repo], {
     encoding: 'utf8',
-    env: process.env,
+    env: { ...process.env, SILKA_CONFIG: config },
   });
   assert.equal(out.status, 0, out.stderr);
   assert.match(out.stdout, /planificar\/grande: agente=codex modelos=m-plan/);

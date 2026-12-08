@@ -8,7 +8,7 @@ import { gitRun } from '../src/silka/tasks/git.mjs';
 import { inferSetupCommands } from '../src/silka/tasks/infer-setup.mjs';
 import { runSetupWithEvidence, tryLinkNodeModules } from '../src/silka/tasks/setup.mjs';
 import { createTaskManager } from '../src/silka/tasks/manager.mjs';
-import { isNodeModulesLink, prepareWorktreeRemoval } from '../src/silka/tasks/worktree-cleanup.mjs';
+import { isNodeModulesLink, prepareWorktreeRemoval, removeLinkedNodeModules } from '../src/silka/tasks/worktree-cleanup.mjs';
 import { removeTaskWorktree } from '../src/silka/tasks/worktree.mjs';
 import { STATES } from '../src/silka/tasks/states.mjs';
 
@@ -44,12 +44,29 @@ test('setup link: enlace y borrado seguro dejan node_modules principal intacto',
     assert.equal(link.linked, true);
     assert.ok(isNodeModulesLink(path.join(wt, 'node_modules')));
     assert.ok(fs.existsSync(path.join(wt, 'node_modules', '.silka-sentinel')));
-    prepareWorktreeRemoval(repo, wt);
+    const removal = prepareWorktreeRemoval(repo, wt);
+    assert.equal(removal.removed, true, removal.error);
+    assert.equal(removal.mainNodeModulesIntact, true);
     assert.ok(!fs.existsSync(path.join(wt, 'node_modules')));
     assert.ok(fs.existsSync(sentinel), 'el junction no debe vaciar node_modules del repo');
     assert.ok(fs.readFileSync(sentinel, 'utf8').includes('keep-me'));
     return true;
   }, { tag: 'link' });
+});
+
+test('cleanup removes a dangling POSIX symlink but leaves a material directory intact', { skip: process.platform === 'win32' }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-cleanup-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const entry = path.join(dir, 'node_modules');
+  fs.symlinkSync(path.join(dir, 'missing'), entry, 'dir');
+  assert.equal(isNodeModulesLink(entry), true);
+  assert.equal(removeLinkedNodeModules(dir).removed, true);
+  assert.throws(() => fs.lstatSync(entry), { code: 'ENOENT' });
+  fs.mkdirSync(entry);
+  const sentinel = path.join(entry, 'sentinel');
+  fs.writeFileSync(sentinel, 'keep it');
+  assert.equal(removeLinkedNodeModules(dir).removed, false);
+  assert.equal(fs.readFileSync(sentinel, 'utf8'), 'keep it');
 });
 
 test('fallo de setup queda en evidence como kind setup', async () => {

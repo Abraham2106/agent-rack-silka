@@ -60,6 +60,8 @@ cd agent-rack-silka
 npm run setup
 ```
 
+En Linux, instalá primero Python 3, Make y un compilador C/C++ (en Debian/Ubuntu: `python3` y `build-essential`). El setup compila `node-pty` solo si no se puede cargar. Para un checkout limpio de CI sin CLI de agentes, corré `npm ci` y luego `npm run setup:native` antes de arrancar el hub.
+
 El setup instala dependencias si faltan, detecta los CLIs y genera la configuración local. Si usás Claude Code, reinicialo después del setup. Para abrir la terminal de Silka:
 
 ```bash
@@ -327,7 +329,7 @@ npm run silka -- connect claude --with-graph
   - En Windows lee el `.cmd` de npm en el PATH para encontrar el `.exe` o `.js` real. Así el prompt llega intacto (saltos de línea, comillas, `&`, `%`) y sigue funcionando aunque el CLI se actualice y cambie de ruta.
   - La salida cruda de la última corrida queda en `~/.config/silka/logs/last-<agente>.log` (y la anterior en `.1`), con tokens redactados. No se escribe dentro del repo.
 - `agent-rack.config.json` lo genera el setup con rutas absolutas locales (está en `.gitignore`). Hay un ejemplo en [`agent-rack.config.example.json`](agent-rack.config.example.json).
-- `.npmrc` trae `ignore-scripts=true` porque el postinstall de agent-rack es solo para Unix. `node-pty` ya incluye binarios precompilados.
+- `.npmrc` mantiene desactivados los scripts de instalación por defecto. En Linux, el setup prueba el `node-pty` que usa agent-rack y recompila solo ese paquete cuando hace falta; no habilita los demás scripts.
 
 ## Diagnóstico: `silka doctor`
 

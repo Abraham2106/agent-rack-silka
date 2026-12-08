@@ -142,7 +142,13 @@ try {
       clientName: 'silka-e2e-hub-ready',
     });
   };
-  hub = spawn(process.execPath, [cli, 'hub'], { cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+  // On POSIX the teardown kills the hub's process group, not the test
+  // runner's group. Without a new group, agent-rack survives the wrapper
+  // and keeps its inherited stderr pipe open after the assertions passed.
+  hub = spawn(process.execPath, [cli, 'hub'], {
+    cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true,
+    detached: process.platform !== 'win32',
+  });
   hub.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-1800); });
   const hubReady = await waitForHubReady({
     probe: probeHubReady,

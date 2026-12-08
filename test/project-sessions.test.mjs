@@ -47,7 +47,7 @@ function clientFor(directory, root) {
 
 test('pathsEqual normalizes slashes and trailing separators, case only on win32', () => {
   assert.equal(pathsEqual('/a/b/', '/a/b'), true);
-  assert.equal(pathsEqual('a\\b\\', 'a/b'), true);
+  assert.equal(pathsEqual('a\\b\\', 'a/b'), process.platform === 'win32');
   assert.equal(pathsEqual('/a/b', '/a/c'), false);
   if (process.platform === 'win32') {
     assert.equal(pathsEqual('C:\\RepoA\\', 'c:/repoa'), true);

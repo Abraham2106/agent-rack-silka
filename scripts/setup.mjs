@@ -21,6 +21,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ensureLinuxPty } from './setup-native.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CONFIG = path.join(ROOT, 'agent-rack.config.json');
@@ -74,6 +75,12 @@ if (!fs.existsSync(SERVER)) {
   if (r.status !== 0 || !fs.existsSync(SERVER)) { console.error(red('npm install falló.')); process.exit(1); }
 }
 ok('agent-rack instalado');
+try {
+  ensureLinuxPty(ROOT);
+} catch (err) {
+  console.error(red(err.message));
+  process.exit(1);
+}
 
 // connect.mjs → hub.mjs → agent-rack. Tiene que ir después del npm install.
 const { connectHarness } = await import('../src/silka/connect.mjs');

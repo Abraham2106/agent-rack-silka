@@ -21,8 +21,14 @@ export function nodeLockfilesMatch(repoRoot, worktreePath) {
 
 /** node_modules es enlace o junction (no un directorio material). */
 export function isNodeModulesLink(nmPath) {
-  if (!fs.existsSync(nmPath)) return false;
-  const st = fs.lstatSync(nmPath);
+  let st;
+  try {
+    // lstat examines the entry even when a symbolic link's target is gone.
+    st = fs.lstatSync(nmPath);
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false;
+    throw err;
+  }
   if (st.isSymbolicLink()) return true;
   if (process.platform === 'win32') {
     try {
@@ -40,11 +46,13 @@ export function removeLinkedNodeModules(worktreePath) {
   const nm = path.join(path.resolve(worktreePath), 'node_modules');
   if (!isNodeModulesLink(nm)) return { removed: false };
   try {
-    const st = fs.lstatSync(nm);
-    if (st.isSymbolicLink() && st.isFile()) {
-      fs.unlinkSync(nm);
-    } else {
+    if (process.platform === 'win32') {
+      // Directory junctions are reparse points. Preserve the known Windows
+      // removal path; never recurse into the link's target.
       fs.rmdirSync(nm);
+    } else {
+      // POSIX rmdir rejects symlinks, even ones that target a directory.
+      fs.unlinkSync(nm);
     }
     return { removed: true, path: nm };
   } catch (err) {
