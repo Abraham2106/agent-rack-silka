@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { withFileLock } from './lock.mjs';
+import { withFileLock, writeDurableJson } from './lock.mjs';
 import { openCodeSessionId, openCodeMessageId } from './opencode-observer.mjs';
 import { redactSecrets } from './redact.mjs';
 
@@ -25,15 +25,6 @@ function assertUuid(id) {
 }
 function recordOf(table, key) {
   return Object.hasOwn(table, key) ? table[key] : undefined;
-}
-function save(file, data) {
-  const tmp = file + '.' + randomUUID() + '.tmp';
-  try {
-    const fd = fs.openSync(tmp, 'wx', 0o600);
-    try { fs.writeFileSync(fd, JSON.stringify(data)); fs.fsyncSync(fd); }
-    finally { fs.closeSync(fd); }
-    fs.renameSync(tmp, file);
-  } finally { fs.rmSync(tmp, { force: true }); }
 }
 function position(after, id, count) {
   if (after === undefined) return 0;
@@ -66,7 +57,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         throw fail('E_STATE', 'Seguimiento de corridas inválido.');
       }
       const { value, changed } = fn(db);
-      if (changed) save(file, db);
+      if (changed) writeDurableJson(file, db);
       return value;
     });
   }

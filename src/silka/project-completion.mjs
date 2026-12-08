@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { withFileLock } from './lock.mjs';
+import { withFileLock, writeDurableJson } from './lock.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const terminal = new Set(['completed', 'failed', 'cancelled']);
@@ -25,15 +25,7 @@ function makeState(file, binding, statuses = terminal) {
           throw fail('E_STATE: registro inválido o ligado a otro turno, sesión o destino.');
         }
         const { value, next } = fn(current);
-        if (next) {
-          const tmp = file + '.' + randomUUID() + '.tmp';
-          try {
-            const fd = fs.openSync(tmp, 'wx', 0o600);
-            try { fs.writeFileSync(fd, JSON.stringify(next)); fs.fsyncSync(fd); }
-            finally { fs.closeSync(fd); }
-            fs.renameSync(tmp, file);
-          } finally { fs.rmSync(tmp, { force: true }); }
-        }
+        if (next) writeDurableJson(file, next);
         return value;
       });
     },
