@@ -80,6 +80,48 @@ Un buen prompt de delegación tiene cuatro cosas: **tarea, alcance, entrega y pr
 
 Para ver los agentes en vivo desde otra terminal: `npx agent-rack watch`.
 
+## Delegación abstracta desde otro cliente
+
+El puente restringido recibe tareas por alias y rol, sin publicar el hub ni ofrecer acceso a
+transcripts, ejecución arbitraria, Shell o herramientas de mezcla. Reutiliza las sesiones de
+agent-rack y la selección de modelos de `.silka/routing.json`. El puente normal no cambia. Está pensado para cualquier proyecto registrado.
+
+1. Configurá Silka como siempre en el equipo que ejecuta los agentes. Conservá el hub en loopback.
+2. Creá un archivo **local**, fuera de Git, por cliente. Por ejemplo:
+   `{"workspaces":{"api":"C:/proyectos/api","web":"C:/proyectos/web"}}`. Cada raíz debe existir y estar autorizada
+   en `allowedWorkspaces` del hub. No pongás claves en ese archivo.
+3. En el cliente que puede lanzar procesos en ese equipo, registrá un MCP **stdio** con comando
+   `node` y argumentos `["/ruta/a/silka/src/silka/cli.mjs","delegation-mcp","/ruta/al/archivo-local.json"]`.
+   Ejecutalo con tu cuenta local o a través de un host conectado y autenticado. No publica
+   un MCP remoto ni instala un conector de ChatGPT en la nube.
+
+| Herramienta | Entrada | Resultado |
+|---|---|---|
+| `silka_delegate` | `workspace`, `role` (`plan`, `implement`, `review`), `task`, `access`, `acceptance`, `idempotencyKey` | ID completo, estado y agente elegido. |
+| `silka_delegation_status` | `sessionId` | Estado, turno y, al cerrar, resumen, archivos, pruebas y bloqueos reportados por el agente. No es verificación independiente. |
+| `silka_delegation_send` | `sessionId`, `text` | Continúa la misma conversación cuando el turno anterior terminó. |
+
+Para una tarea repetida tras una desconexión, reenviá **la misma clave y la misma entrada**.
+Si cambian los datos, Silka rechaza la clave; si el hub no confirmó el primer lanzamiento,
+devuelve `E_LAUNCH_UNKNOWN` y no lo repite. Antes de usar otra clave verificá en el hub si
+el intento original arrancó. El registro local conserva la relación clave/sesión, no el prompt.
+Reabrir el cliente no mata la sesión. Si el hub la pierde o la expira, el estado es `unavailable`;
+el conector no reconstruye conversaciones ni cambia de agente automáticamente.
+
+La primera versión solo admite configuraciones de Codex compatibles con el sandbox nativo.
+`review` exige `read-only`; `workspace-write` debe pedirse explícitamente y no puede superar
+la política del hub. Para escritura registrá un worktree dedicado; el conector usa la raíz que registraste. Si el rol apunta a un agente sin sandbox, el conector prueba Codex o
+rechaza. No ejecuta mezcla, push ni apertura de PR automáticamente. El proceso MCP es local
+y los clientes que comparten el mismo archivo local comparten las sesiones del conector:
+usá un archivo separado por cliente. El aislamiento no reemplaza la confianza en el CLI
+instalado ni en la política de red y acceso a archivos del equipo.
+
+El diseño aplica tres criterios de [P-Stack de Lauren Tan](https://github.com/cursor/plugins/blob/main/pstack/skills/poteto-mode/SKILL.md): el encargo incluye un criterio comprobable, los detalles voluminosos quedan en la sesión y repetir una petición no repite el trabajo. La prueba cruza el transporte real; el resumen del agente no sustituye una prueba independiente.
+
+Para verificar el transporte sin un modelo ni tocar el hub activo:
+`node scripts/e2e-delegation.mjs`. Arranca agent-rack real en loopback con un CLI sintético.
+
+
 ## Tres modos
 
 ### Claude manager
