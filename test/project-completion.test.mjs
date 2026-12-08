@@ -177,3 +177,45 @@ test('different watcher state files share a single GitHub POST for one run recei
   assert.equal(replay.status, 'failed');
   assert.equal(count, 1);
 });
+test('a recovery reader cannot reserve publication before the designated publisher', async (t) => {
+  const opts = fixture(t);
+  const signal = 'silka:completed 00000000-0000-4000-8000-000000000004';
+  const make = () => githubCompletionPublisher(opts, {
+    deliveryDirectory: path.join(path.dirname(opts.stateFile), 'shared'),
+  });
+  let posts = 0;
+  let posted;
+  const reader = make();
+  const writer = make();
+  for (const publisher of [reader, writer]) {
+    publisher.find = async () => posted;
+    publisher.publish = async () => { posts++; return (posted = 81); };
+  }
+  assert.equal(await reader.deliver(signal, { mayPost: false }), undefined);
+  assert.equal(posts, 0);
+  assert.equal(await writer.deliver(signal, { mayPost: true }), 81);
+  assert.equal(await reader.deliver(signal, { mayPost: false }), 81);
+  assert.equal(posts, 1);
+});
+
+test('the shared claim reconciles an accepted POST after its response is lost', async (t) => {
+  const opts = fixture(t);
+  const signal = 'silka:completed 00000000-0000-4000-8000-000000000004';
+  const make = () => githubCompletionPublisher(opts, {
+    deliveryDirectory: path.join(path.dirname(opts.stateFile), 'shared'),
+  });
+  const publisher = make();
+  let posts = 0;
+  publisher.find = async () => undefined;
+  publisher.publish = async () => { posts++; throw Error('lost response'); };
+  await assert.rejects(publisher.deliver(signal, { mayPost: true }), /lost response/);
+  const restarted = make();
+  restarted.find = async () => undefined;
+  restarted.publish = () => assert.fail('must not repeat an uncertain POST');
+  assert.equal(await restarted.deliver(signal, { mayPost: true }), undefined);
+  restarted.find = async () => 81;
+  assert.equal(await restarted.deliver(signal, { mayPost: false }), 81);
+  restarted.find = () => assert.fail('must use the durable receipt');
+  assert.equal(await restarted.deliver(signal, { mayPost: false }), 81);
+  assert.equal(posts, 1);
+});

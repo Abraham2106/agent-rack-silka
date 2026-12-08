@@ -64,22 +64,24 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
       const key = createHash('sha256').update(JSON.stringify([repo.toLowerCase(), pr, signal])).digest('hex');
       const file = path.join(deliveryDirectory, key + '.json');
       fs.mkdirSync(deliveryDirectory, { recursive: true, mode: 0o700 });
-      const state = makeState(file, key, new Set(['message']), signal.split(' ')[1]);
+      const eventId = signal.split(' ')[1];
+      const state = makeState(file, key, new Set(['message']), eventId);
       const current = state.readSent();
       if (current) return current.commentId;
+      const pending = { version: 1, binding: key, eventId, status: 'message', phase: 'pending' };
       const decision = state.mutate((existing) => {
-        if (existing) return { value: { post: false, existing } };
-        const next = { version: 1, binding: key, eventId: signal.split(' ')[1], status: 'message', phase: 'pending' };
-        return { value: { post: mayPost, existing: next }, next };
+        // A reconciliation-only caller must not take the publisher's claim.
+        if (existing || !mayPost) return { value: { post: false, existing } };
+        return { value: { post: true }, next: pending };
       });
-      if (decision.existing.phase === 'sent') return decision.existing.commentId;
+      if (decision.existing?.phase === 'sent') return decision.existing.commentId;
       // Reconcile historical deliveries before POST; a lost response is never retried blindly.
       const found = await publisher.find(signal);
       const id = positive(found) || !decision.post ? found : await publisher.publish(signal);
-      if (!positive(id)) return undefined;
+      if (!positive(id)) return state.readSent()?.commentId;
       return state.mutate((existing) => {
-        if (existing.phase === 'sent' && existing.commentId !== id) throw fail('E_STATE: inconsistent GitHub receipt.');
-        return { value: id, next: existing.phase === 'sent' ? undefined : { ...existing, phase: 'sent', commentId: id } };
+        if (existing?.phase === 'sent' && existing.commentId !== id) throw fail('E_STATE: inconsistent GitHub receipt.');
+        return { value: id, next: existing?.phase === 'sent' ? undefined : { ...pending, phase: 'sent', commentId: id } };
       });
     },
     async checkTarget() {
