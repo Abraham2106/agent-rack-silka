@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { withFileLock } from './lock.mjs';
+import { openCodeSessionId, openCodeMessageId } from './opencode-observer.mjs';
 import { redactSecrets } from './redact.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -45,7 +46,7 @@ function position(after, id, count) {
   return n;
 }
 
-export function createPersistentRuns({ directory, authorize, observe, actor, now = () => new Date().toISOString() }) {
+export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, actor, now = () => new Date().toISOString() }) {
   const file = path.join(directory, 'runs.json');
   function tx(fn) {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -74,7 +75,7 @@ export function createPersistentRuns({ directory, authorize, observe, actor, now
   }
   function append(db, run, view, receipt) {
     const eventId = randomUUID();
-    db.events[eventId] = { runId: run.id, at: now(), actor: view.source === 'runtime' ? 'rack' : actor, view: { eventId, ...view }, receipt };
+    db.events[eventId] = { runId: run.id, at: now(), actor: view.source === 'runtime' ? (receipt.binding.adapter === 'opencode' ? 'opencode' : 'rack') : actor, view: { eventId, ...view }, receipt };
     run.events.push(eventId);
     return eventId;
   }
@@ -153,11 +154,15 @@ export function createPersistentRuns({ directory, authorize, observe, actor, now
       });
     },
     async observe(args) {
-      fields(args, ['runId', 'projectSessionId', 'sessionId', 'turn']);
-      const { runId, projectSessionId, sessionId, turn } = args;
+      fields(args, ['runId', 'projectSessionId', 'sessionId', 'turn', 'messageId'], ['runId', 'projectSessionId', 'sessionId']);
+      const { runId, projectSessionId, sessionId, turn, messageId } = args;
       assertUuid(projectSessionId);
-      if (typeof sessionId !== 'string' || !session.test(sessionId) || !integer(turn) || turn < 1) throw input();
-      const key = hash([projectSessionId, sessionId, turn]);
+      const external = Object.hasOwn(args, 'messageId');
+      if (typeof sessionId !== 'string' || (external
+        ? !openCodeSessionId.test(sessionId) || typeof messageId !== 'string' || !openCodeMessageId.test(messageId) || Object.hasOwn(args, 'turn')
+        : !session.test(sessionId) || !integer(turn) || turn < 1)) throw input();
+      const key = hash(external ? ['opencode', projectSessionId, sessionId, messageId] : [projectSessionId, sessionId, turn]);
+      const resultOf = (old) => ({ state: 'terminal', eventId: old.view.eventId, status: old.receipt.status ?? old.receipt.rackStatus });
       function binding(db) {
         const run = runOf(db, runId);
         if (run.projectId !== projectSessionId) throw unavailable();
@@ -168,20 +173,31 @@ export function createPersistentRuns({ directory, authorize, observe, actor, now
         return { run, attempt, old };
       }
       const existing = tx((db) => ({ value: binding(db).old }));
-      if (existing) return { state: 'terminal', eventId: existing.view.eventId, status: existing.receipt.rackStatus };
-      const observed = await observe(projectSessionId, sessionId);
-      if (observed?.sessionId !== sessionId || (observed.turn != null && (!integer(observed.turn) || observed.turn < 1))
-          || (observed.turn ?? 1) > turn || ['unavailable', 'launch-unknown'].includes(observed.status)) {
-        throw fail('E_STATUS', 'Silka no confirmó ese turno.');
+      if (existing) return resultOf(existing);
+      let observed, atTarget, exitCode = null;
+      if (external) {
+        if (!observeOpenCode) throw fail('E_POLICY', 'La observación de OpenCode no está configurada.');
+        observed = await observeOpenCode(projectSessionId, sessionId, messageId);
+        if (observed?.state !== 'pending' && (observed?.state !== 'terminal' || !terminal.has(observed.status))) {
+          throw fail('E_STATUS', 'OpenCode no confirmó el turno.');
+        }
+        atTarget = true;
+      } else {
+        observed = await observe(projectSessionId, sessionId);
+        if (observed?.sessionId !== sessionId || (observed.turn != null && (!integer(observed.turn) || observed.turn < 1))
+            || (observed.turn ?? 1) > turn || ['unavailable', 'launch-unknown'].includes(observed.status)) {
+          throw fail('E_STATUS', 'Silka no confirmó ese turno.');
+        }
+        atTarget = observed.turn === turn;
+        const exit = observed.evidence?.observed?.exitCode;
+        exitCode = integer(exit) ? exit : null;
       }
-      const finished = observed.turn === turn && terminal.has(observed.status);
-      const exit = observed.evidence?.observed?.exitCode;
-      const exitCode = integer(exit) ? exit : null;
+      const finished = atTarget && terminal.has(observed.status);
       const execution = exitCode === null ? 'terminal_unknown' : 'exited';
       return tx((db) => {
         const { run, attempt: bound, old } = binding(db);
-        if (old) return { value: { state: 'terminal', eventId: old.view.eventId, status: old.receipt.rackStatus } };
-        if (observed.turn !== turn) return { value: { state: 'pending' } };
+        if (old) return { value: resultOf(old) };
+        if (!atTarget) return { value: { state: 'pending' } };
         const attempt = bound ?? { runId, attemptId: randomUUID() };
         if (!finished) {
           if (!bound) db.attempts[key] = attempt;
@@ -189,11 +205,11 @@ export function createPersistentRuns({ directory, authorize, observe, actor, now
         }
         const receipt = {
           receiptId: randomUUID(), projectId: run.projectId, runId,
-          taskId: hash([projectSessionId, sessionId]), attemptId: attempt.attemptId,
-          binding: { adapter: 'agent-rack', sessionId, turn }, observedAt: now(),
-          rackStatus: observed.status, execution, exitCode,
+          taskId: hash(external ? ['opencode', projectSessionId, sessionId] : [projectSessionId, sessionId]), attemptId: attempt.attemptId,
+          binding: external ? { adapter: 'opencode', sessionId, messageId } : { adapter: 'agent-rack', sessionId, turn },
+          observedAt: now(), ...(external ? { status: observed.status } : { rackStatus: observed.status }), execution, exitCode,
         };
-        const text = 'Estado terminal en Rack: ' + observed.status
+        const text = (external ? 'Estado terminal en OpenCode: ' : 'Estado terminal en Rack: ') + observed.status
           + (exitCode === null ? '; código de salida no confirmado.' : '; código de salida ' + exitCode + '.');
         const eventId = append(db, run, { source: 'runtime', text,
           receipt: { execution, exitCode, verification: 'not_verified' } }, receipt);
