@@ -78,3 +78,15 @@ test('HL-08 hub caído del todo: error claro, sin bucle', async () => {
   await assert.rejects(link.listSessions(), /No hay hub/);
   assert.equal(opens, 1);
 });
+
+test('closing during connect disposes the late connection instead of leaking it', async () => {
+  let finish, closes = 0;
+  const opening = new Promise((resolve) => { finish = resolve; });
+  const link = createHubLink(() => opening);
+  const connecting = link.connect();
+  const rejected = assert.rejects(connecting, /cerrado/);
+  await link.close();
+  finish({ close: async () => { closes++; } });
+  await rejected;
+  assert.equal(closes, 1);
+});
