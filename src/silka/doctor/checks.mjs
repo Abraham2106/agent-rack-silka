@@ -17,6 +17,7 @@ export { findInPath };
 
 const HUB_RE = /cli\.mjs"?\s+hub\s*$/i;
 const BRIDGE_RE = /cli\.mjs"?\s+bridge\s*$/i;
+const DELEGATION_MCP_RE = /cli\.mjs"?\s+delegation-mcp\s+\S[^\r\n]*$/i;
 const LARGE_NOTES_BYTES = 5 * 1024 * 1024;
 const LARGE_LOGS_BYTES = 200 * 1024 * 1024;
 const LARGE_REGISTRY_ENTRIES = 50;
@@ -62,7 +63,8 @@ export function listProcesses() {
 
 /** Procesos node que corren `cli.mjs <rol>` (hub o bridge). */
 export function findRoleProcesses(procs, role) {
-  const re = role === 'hub' ? HUB_RE : BRIDGE_RE;
+  const re = { hub: HUB_RE, bridge: BRIDGE_RE, 'delegation-mcp': DELEGATION_MCP_RE }[role];
+  if (!re) return [];
   return procs.filter((p) => /^node(\.exe)?$/i.test(p.name) && re.test(p.commandLine || ''));
 }
 
@@ -271,6 +273,8 @@ export async function checkRunningCodeAge(ctx) {
   const procs = ctx.listProcesses();
   const roles = [
     { role: 'bridge', id: 'bridge', label: 'MCP bridge', fix: 'Reconnect the MCP bridge or open a new session' },
+    { role: 'delegation-mcp', id: 'delegation-mcp-code', label: 'delegation MCP',
+      fix: 'Reconnect the project MCP or restart its run watcher separately' },
     { role: 'hub', id: 'hub-code', label: 'hub', fix: 'Restart the hub with silka hub' },
   ];
   for (const r of roles) {
@@ -288,7 +292,7 @@ export async function checkRunningCodeAge(ctx) {
     if (stale.length) {
       out.push(point({
         id: r.id, name: `${r.label} with current code`, status: STATUS.WARN,
-        cause: `Running an older version of Silka (PIDs ${stale.join(', ')})`,
+        cause: `Started before the latest Silka source change; may be stale (PIDs ${stale.join(', ')})`,
         fix: r.fix,
       }));
     } else {

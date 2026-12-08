@@ -159,3 +159,20 @@ test('SZ-01 notes and small logs are ok', () => {
   fs.writeFileSync(path.join(ctx.configDir, 'notes.jsonl'), '{}\n');
   for (const p of checkSizes(ctx)) assert.equal(p.status, 'ok');
 });
+
+test('stale delegation MCP clients are diagnosed separately without exposing the profile path', async () => {
+  const checks = await checkRunningCodeAge({
+    lastChangeMs: () => 100_000,
+    listProcesses: () => [
+      { pid: 31, name: 'node.exe', commandLine: '"C:/Program Files/node.exe" "C:/Agent Rack/src/silka/cli.mjs" delegation-mcp "C:/private/work profile.json"' },
+      { pid: 32, name: 'node', commandLine: 'node /silka/src/silka/cli.mjs bridge' },
+      { pid: 33, name: 'node', commandLine: 'node arbitrary.mjs delegation-mcp /config.json' },
+      { pid: 34, name: 'node', commandLine: 'node /silka/src/silka/cli.mjs delegation-mcp /private/work profile.json' },
+    ],
+    startOf: async (pid) => [31, 34].includes(pid) ? 10_000 : 110_000,
+  });
+  const delegation = checks.find(({id}) => id === 'delegation-mcp-code');
+  assert.equal(delegation.status, 'aviso');
+  assert.match(delegation.cause, /31, 34/);
+  assert.doesNotMatch(JSON.stringify(checks), /private|profile.json|33/);
+});
