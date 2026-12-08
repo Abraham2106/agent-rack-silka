@@ -19,12 +19,12 @@
 
 ## Un proyecto, varias sesiones
 
-Imaginá que abrís **Catarina** desde OpenCode. Otra persona o cliente conectado a tu computadora encuentra la sesión en Silka y delega dos tareas: una para la API y otra para la web. Ambas parten del mismo commit, cada una trabaja en su propia rama y el checkout que tenías abierto sigue intacto.
+Imaginá que abrís un proyecto desde OpenCode. Otro cliente autorizado en esa computadora encuentra la sesión en Silka y delega dos tareas: una para la API y otra para la web. Ambas parten del mismo commit, cada una trabaja en su propia rama y el checkout que tenías abierto sigue intacto.
 
 ```mermaid
 flowchart LR
-    A["OpenCode abre Catarina"] --> B["Silka fija el commit base"]
-    C["Otro cliente encuentra Catarina"] --> B
+    A["OpenCode abre el proyecto"] --> B["Silka fija el commit base"]
+    C["Otro cliente encuentra la sesión"] --> B
     B --> D["Tarea API · worktree propio"]
     B --> E["Tarea web · worktree propio"]
     D --> F["Estado, archivos y pruebas reportadas"]
@@ -157,13 +157,13 @@ Ejemplo de [configuración local de MCP en OpenCode](https://opencode.ai/docs/mc
 }
 ```
 
-1. En OpenCode pedí: «Abrí Catarina en Silka». La llamada sería
-   `silka_project_open({workspace:"catarina", name:"Catarina"})`.
+1. En OpenCode pedí: «Abrí Proyecto demo en Silka». La llamada sería
+   `silka_project_open({workspace:"demo", name:"Proyecto demo"})`.
    Levanta el hub si hace falta, registra el cliente MCP como origen y fija el commit actual.
    Si el cliente ya conoce el ID de su sesión, puede pasar `sourceSessionId` para distinguir dos
    sesiones del mismo origen y nombre. Reabrir con la misma identidad conserva el commit inicial.
 2. En Dot, con acceso a la computadora y el conector configurado, buscá
-   `silka_project_find({name:"Catarina", origin:"opencode"})`. Los nombres no son IDs:
+   `silka_project_find({name:"Proyecto demo", origin:"opencode"})`. Los nombres no son IDs:
    si hay varios resultados, elegí el correcto por origen y commit. Un cliente no puede
    descubrir ni consultar una sesión cuyo checkout no tenga autorizado.
 3. Pasá el `projectSessionId` a `silka_delegate` en vez de pasar el alias de workspace.
