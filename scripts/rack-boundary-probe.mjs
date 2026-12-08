@@ -6,6 +6,8 @@ import { isMainThread } from 'node:worker_threads';
 const source = new URL('../src/silka/', import.meta.url).href;
 let config;
 if (isMainThread && process.env.SILKA_BOUNDARY_TRACE) {
+  const exitTrace = process.env.SILKA_BOUNDARY_EXIT_TRACE;
+  if (exitTrace) process.once('exit', (code) => fs.appendFileSync(exitTrace, code + '\n'));
   register(import.meta.url, { parentURL: import.meta.url, data: {
     trace: process.env.SILKA_BOUNDARY_TRACE,
     lane: process.env.SILKA_BOUNDARY_LANE,

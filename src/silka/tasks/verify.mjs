@@ -45,63 +45,40 @@ export function spawnShellCommand(cwd, cmd, { timeoutMs = 120_000, env = {}, she
   });
 }
 
-/** SEC-07: solo comandos declarados en la tarea, nunca sugerencias del agente. */
-export function runVerifyCommands(cwd, commands, { timeoutMs = 120_000, env = {}, shell = null } = {}) {
-  const logs = [];
+// SEC-07: execute declared commands, never suggestions from an agent.
+function runCommands(cwd, commands, options, record) {
+  const blocks = [], items = [];
   let ok = true;
   for (const cmd of commands || []) {
-    const r = spawnShellCommand(cwd, cmd, { timeoutMs, env, shell });
-    const block = [
-      `$ ${cmd}`,
-      `exit: ${r.status ?? '?'}`,
-      String(r.stdout || ''),
-      String(r.stderr || ''),
-    ].join('\n');
-    logs.push(block);
-    if (r.status !== 0) {
-      ok = false;
-      break;
+    const started = record ? Date.now() : 0;
+    const r = spawnShellCommand(cwd, cmd, options);
+    const durationMs = record ? Date.now() - started : 0;
+    const block = [`$ ${cmd}`, `exit: ${r.status ?? '?'}`, String(r.stdout || ''), String(r.stderr || '')].join('\n');
+    blocks.push(block);
+    ok = r.status === 0;
+    if (record) {
+      const { repoRoot, taskId, kind } = record;
+      const ref = writeTaskLog(repoRoot, taskId, kind + '-' + items.length, block);
+      items.push({ kind, cmd, exitCode: r.status ?? null, durationMs, ok, ref });
     }
+    if (!ok) break;
   }
-  return { ok, log: logs.join('\n---\n') };
+  const log = blocks.join('\n---\n');
+  if (!record) return { ok, log };
+  const { repoRoot, taskId, kind } = record;
+  return { ok, items, [kind + 'Ref']: writeTaskLog(repoRoot, taskId, kind, log), log };
 }
 
-/** Ejecuta verify con evidencia por comando (comando, salida, duración, ref). */
-export function runVerifyWithEvidence(repoRoot, taskId, cwd, commands, { timeoutMs = 120_000, env = {}, shell = null } = {}) {
-  const items = [];
-  const blocks = [];
-  let allOk = true;
-  let idx = 0;
-  for (const cmd of commands || []) {
-    const started = Date.now();
-    const r = spawnShellCommand(cwd, cmd, { timeoutMs, env, shell });
-    const durationMs = Date.now() - started;
-    const block = [
-      `$ ${cmd}`,
-      `exit: ${r.status ?? '?'}`,
-      String(r.stdout || ''),
-      String(r.stderr || ''),
-    ].join('\n');
-    blocks.push(block);
-    const ref = writeTaskLog(repoRoot, taskId, `verify-${idx}`, block);
-    const itemOk = r.status === 0;
-    items.push({
-      kind: 'verify',
-      cmd,
-      exitCode: r.status ?? null,
-      durationMs,
-      ok: itemOk,
-      ref,
-    });
-    if (!itemOk) {
-      allOk = false;
-      break;
-    }
-    idx += 1;
-  }
-  const combined = blocks.join('\n---\n');
-  const verifyRef = writeTaskLog(repoRoot, taskId, 'verify', combined);
-  return { ok: allOk, items, verifyRef, log: combined };
+export function runVerifyCommands(cwd, commands, options) {
+  return runCommands(cwd, commands, options);
+}
+
+export function runVerifyWithEvidence(repoRoot, taskId, cwd, commands, options) {
+  return runCommands(cwd, commands, options, { repoRoot, taskId, kind: 'verify' });
+}
+
+export function runSetupCommands(repoRoot, taskId, cwd, commands, options) {
+  return runCommands(cwd, commands, options, { repoRoot, taskId, kind: 'setup' });
 }
 
 export function assertVerifyDeclared(commands, { allowNoVerify } = {}) {

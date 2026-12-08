@@ -50,7 +50,9 @@ const home = path.join(temp, 'home');
 const cli = path.join(root, 'src', 'silka', 'cli.mjs');
 const preload = ['--import', new URL('./rack-boundary-probe.mjs', import.meta.url).href];
 const traceFor = (lane) => path.join(temp, 'loaded-' + lane + '.txt');
-const tracedEnv = (lane) => ({ ...env, SILKA_BOUNDARY_LANE: lane, SILKA_BOUNDARY_TRACE: traceFor(lane) });
+const bridgeExitTrace = path.join(temp, 'bridge-exit.txt');
+const tracedEnv = (lane) => ({ ...env, SILKA_BOUNDARY_LANE: lane, SILKA_BOUNDARY_TRACE: traceFor(lane),
+  SILKA_BOUNDARY_EXIT_TRACE: lane === 'bridge' ? bridgeExitTrace : '' });
 const loaded = async (lane) => new Set((await fs.readFile(traceFor(lane), 'utf8')).trim().split('\n'));
 
 async function port() {
@@ -196,6 +198,7 @@ try {
   assert.equal(initial.result.summary, 'turn one');
   assert.deepEqual(initial.result.tests, ['sample-api']);
   await client.close();
+  assert.equal(await fs.readFile(bridgeExitTrace, 'utf8'), '0\n', 'bridge exits normally on stdin EOF');
   client = await open();
   const replay = await call('silka_delegate', spec);
   assert.equal(replay.sessionId, first.sessionId);

@@ -555,3 +555,23 @@ test('follow-up intent is reserved before launch and only its own confirmed sess
   await restarted.delegate(args, () => ({ followupId: 'followup-one' }));
   assert.equal(calls.filter(([name]) => name === 'agent_session_create').length, 1);
 });
+
+test('runtime observation preserves scope and normalizes failed exit without reading artifacts', async (t) => {
+  const f = fixture(t);
+  const upstream = f.options.callHub;
+  f.options.callHub = async (name, payload) => {
+    const row = await upstream(name, payload);
+    return name === 'agent_session_status' && row.status === 'completed' ? { ...row, exitCode: 7 } : row;
+  };
+  f.options.taskChanges = () => assert.fail('wake must not read worktree changes');
+  f.options.readVerification = () => assert.fail('wake must not inspect verification');
+  const api = createDelegation(f.options);
+  await api.delegate(args);
+  assert.deepEqual(await api.observeRuntime({ sessionId }), { sessionId, status: 'running', turn: 1 });
+  f.complete();
+  assert.deepEqual(await api.observeRuntime({ sessionId }), {
+    sessionId, status: 'failed', turn: 1, evidence: { observed: { exitCode: 7 } },
+  });
+  f.move();
+  await assert.rejects(api.observeRuntime({ sessionId }), { code: 'E_SCOPE' });
+});

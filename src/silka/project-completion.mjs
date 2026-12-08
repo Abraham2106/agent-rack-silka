@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { withFileLock } from './lock.mjs';
+import { withFileLock, writeDurableJson } from './lock.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const terminal = new Set(['completed', 'failed', 'cancelled']);
@@ -12,28 +12,32 @@ const fail = (message) => new Error(message);
 
 export { parseCompletionArgs } from './completion-args.mjs';
 
-function makeState(file, binding, statuses = terminal) {
+function makeState(file, binding, statuses = terminal, expectedEventId) {
+  function read() {
+    let current;
+    try { current = JSON.parse(fs.readFileSync(file, 'utf8')); }
+    catch (err) { if (err.code !== 'ENOENT') throw fail('E_STATE: no se pudo leer el registro local.'); }
+    if (current && (current.version !== 1 || current.binding !== binding || typeof current.eventId !== 'string' || !uuid.test(current.eventId)
+      || (expectedEventId !== undefined && current.eventId !== expectedEventId)
+      || !['pending', 'sent'].includes(current.phase) || !statuses.has(current.status)
+      || (current.phase === 'sent' && !positive(current.commentId)))) {
+      throw fail('E_STATE: registro inválido o ligado a otro turno, sesión o destino.');
+    }
+    return current;
+  }
+
   return {
+    readSent() {
+      // An exact sent receipt is terminal; its writer only uses atomic rename.
+      try {
+        const value = read();
+        if (value?.phase === 'sent') return value;
+      } catch { /* retry under lock */ }
+    },
     mutate(fn) {
       return withFileLock(file + '.lock', () => {
-        let current;
-        try { current = JSON.parse(fs.readFileSync(file, 'utf8')); }
-        catch (err) { if (err.code !== 'ENOENT') throw fail('E_STATE: no se pudo leer el registro local.'); }
-        if (current && (current.version !== 1 || current.binding !== binding || !uuid.test(current.eventId)
-          || !['pending', 'sent'].includes(current.phase) || !statuses.has(current.status)
-          || (current.phase === 'sent' && !positive(current.commentId)))) {
-          throw fail('E_STATE: registro inválido o ligado a otro turno, sesión o destino.');
-        }
-        const { value, next } = fn(current);
-        if (next) {
-          const tmp = file + '.' + randomUUID() + '.tmp';
-          try {
-            const fd = fs.openSync(tmp, 'wx', 0o600);
-            try { fs.writeFileSync(fd, JSON.stringify(next)); fs.fsyncSync(fd); }
-            finally { fs.closeSync(fd); }
-            fs.renameSync(tmp, file);
-          } finally { fs.rmSync(tmp, { force: true }); }
-        }
+        const { value, next } = fn(read());
+        if (next) writeDurableJson(file, next);
         return value;
       });
     },
@@ -79,7 +83,7 @@ export async function watchCompletion(opts, { status, publisher, now = Date.now,
   const target = messageId ? { messageId } : { turn };
   const binding = JSON.stringify([projectSessionId, sessionId, messageId ?? turn, repo, pr, ...(runId ? [runId] : [])]);
   const state = makeState(stateFile, binding);
-  const existing = state.mutate((value) => ({ value }));
+  const existing = state.readSent() ?? state.mutate((value) => ({ value }));
   if (existing?.phase === 'sent') return existing;
   publisher ??= githubCompletionPublisher(opts);
   if (!existing) await publisher.checkTarget?.();
@@ -133,8 +137,8 @@ export async function publishRunMessage(opts, publisher = githubCompletionPublis
     throw fail('E_INPUT: mensaje de corrida inválido.');
   }
   const binding = JSON.stringify([projectSessionId, runId, eventId, repo, pr, 'message']);
-  const state = makeState(stateFile, binding, new Set(['message']));
-  const existing = state.mutate((value) => ({ value }));
+  const state = makeState(stateFile, binding, new Set(['message']), eventId);
+  const existing = state.readSent() ?? state.mutate((value) => ({ value }));
   if (existing?.phase === 'sent') return existing;
   if (!existing) await publisher.checkTarget?.();
   const { current, post } = state.mutate((value) => {
