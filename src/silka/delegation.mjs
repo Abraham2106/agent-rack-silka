@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { withFileLock, writeAtomic } from './lock.mjs';
 import { redactSecrets } from './redact.mjs';
 import { pathKey, pathsEqual } from './paths.mjs';
+import { followUpEnvelope, taskEnvelope } from './task-envelope.mjs';
 
 const aliasPattern = /^[a-z][a-z0-9-]{0,63}$/;
 const idPattern = /^[A-Za-z0-9_-]{8,128}$/;
@@ -11,7 +12,6 @@ const keyPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
 const roles = Object.freeze({ plan: 'planificar', implement: 'implementar', review: 'revisar' });
 const accessModes = ['read-only', 'workspace-write'];
 const terminal = new Set(['completed', 'failed', 'cancelled']);
-const format = 'Devolvé solo JSON: {"summary":"breve","files":["ruta relativa"],"tests":["prueba y resultado"],"blockers":["bloqueo"]}. No incluyás texto de archivos, credenciales ni rutas absolutas. No hagás push ni merge.';
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const safeText = (value, size) => typeof value === 'string' ? redactSecrets(value).replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, size) : '';
@@ -260,7 +260,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       try {
         info = await callHub('agent_session_create', {
           agent: ownEntry.agent, model: ownEntry.model, mode: spec.access, workspace: metadata.worktreePath ?? root,
-          prompt: stamp('Tarea:\n' + spec.task + '\n\nCriterio de aceptación:\n' + spec.acceptance + '\n\n' + format),
+          prompt: stamp(taskEnvelope(spec)),
         });
       } catch (err) {
         if (err?.code === 'E_NOT_SENT') {
@@ -377,7 +377,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       if (info.status === 'cancelled') throw fail('E_CANCELLED', 'La sesión fue cancelada; no se puede continuar.');
       if (info.status === 'unavailable') throw fail('E_EXPIRED', 'La sesión ya no está en el hub.');
       if (!terminal.has(info.status) || !info.supportsFollowUp) throw fail('E_NOT_READY', 'La sesión todavía no admite otro turno.');
-      await callHub('agent_session_send', { sessionId: id, message: stamp(text + '\n\n' + format) });
+      await callHub('agent_session_send', { sessionId: id, message: stamp(followUpEnvelope(text)) });
       return { sessionId: id, accepted: true };
     },
   };
