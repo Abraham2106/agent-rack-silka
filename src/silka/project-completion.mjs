@@ -1,5 +1,7 @@
 import fs from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { silkaConfigDir } from './paths.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -44,7 +46,8 @@ function makeState(file, binding, statuses = terminal, expectedEventId) {
   };
 }
 
-export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execFile), env = process.env } = {}) {
+export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execFile), env = process.env,
+  deliveryDirectory = path.join(silkaConfigDir(), 'persistent-runs', 'github-delivery') } = {}) {
   const endpoint = `repos/${repo}/issues/${pr}/comments`;
   async function api(...args) {
     try {
@@ -54,7 +57,31 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
       return JSON.parse(stdout);
     } catch { throw fail('E_GITHUB: operation not confirmed; check local gh access.'); }
   }
-  return {
+  const publisher = {
+    async deliver(signal, { mayPost }) {
+      // Both watch-completion and watch-runs may observe the same event.
+      // Reserve by destination and the opaque marker, never by caller state path.
+      const key = createHash('sha256').update(JSON.stringify([repo.toLowerCase(), pr, signal])).digest('hex');
+      const file = path.join(deliveryDirectory, key + '.json');
+      fs.mkdirSync(deliveryDirectory, { recursive: true, mode: 0o700 });
+      const state = makeState(file, key, new Set(['message']), signal.split(' ')[1]);
+      const current = state.readSent();
+      if (current) return current.commentId;
+      const decision = state.mutate((existing) => {
+        if (existing) return { value: { post: false, existing } };
+        const next = { version: 1, binding: key, eventId: signal.split(' ')[1], status: 'message', phase: 'pending' };
+        return { value: { post: mayPost, existing: next }, next };
+      });
+      if (decision.existing.phase === 'sent') return decision.existing.commentId;
+      // Reconcile historical deliveries before POST; a lost response is never retried blindly.
+      const found = await publisher.find(signal);
+      const id = positive(found) || !decision.post ? found : await publisher.publish(signal);
+      if (!positive(id)) return undefined;
+      return state.mutate((existing) => {
+        if (existing.phase === 'sent' && existing.commentId !== id) throw fail('E_STATE: inconsistent GitHub receipt.');
+        return { value: id, next: existing.phase === 'sent' ? undefined : { ...existing, phase: 'sent', commentId: id } };
+      });
+    },
     async checkTarget() {
       const target = await api(`repos/${repo}/pulls/${pr}`);
       if (target?.number !== pr || target?.state !== 'open'
@@ -76,6 +103,7 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
       return matches[0]?.id;
     },
   };
+  return publisher;
 }
 
 export async function watchCompletion(opts, { status, publisher, now = Date.now, sleep = delay } = {}) {
@@ -152,7 +180,8 @@ export async function publishRunMessage(opts, publisher = githubCompletionPublis
 
 async function deliverSignal(state, current, post, publisher, prefix) {
   const signal = prefix + current.eventId;
-  const commentId = post ? await publisher.publish(signal) : await publisher.find(signal);
+  const commentId = publisher.deliver ? await publisher.deliver(signal, { mayPost: post })
+    : post ? await publisher.publish(signal) : await publisher.find(signal);
   if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
   return state.mutate((value) => {
     if (value?.eventId !== current.eventId || (value.phase === 'sent' && value.commentId !== commentId)) {

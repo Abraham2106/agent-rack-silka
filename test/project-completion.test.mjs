@@ -144,3 +144,36 @@ test('bound sent completion and message replay do not take a lock or use the net
   await assert.rejects(publishRunMessage(message, offline), /E_STATE/);
   assert.equal(locks, 4);
 });
+
+test('different watcher state files share a single GitHub POST for one run receipt', async (t) => {
+  const opts = fixture(t);
+  opts.runId = '00000000-0000-4000-8000-000000000003';
+  const eventId = '00000000-0000-4000-8000-000000000004';
+  const postReady = Promise.withResolvers(), unblocked = Promise.withResolvers();
+  let actual = null, count = 0;
+  const exec = async (_, args) => {
+    if (args.at(-1).endsWith('pulls/7')) return { stdout: '{"number":7,"state":"open","base":{"repo":{"full_name":"owner/repo"}}}' };
+    if (args.at(-1) === 'user') return { stdout: '{"login":"owner"}' };
+    if (args.includes('POST')) {
+      count++;
+      if (count > 1) return { stdout: '{"id":82}' };
+      postReady.resolve();
+      await unblocked.promise;
+      actual = { id: 81, body: args.at(-1).slice(5), user: { login: 'owner' } };
+      return { stdout: '{"id":81}' };
+    }
+    return { stdout: JSON.stringify([actual ? [actual] : []]) };
+  };
+  const make = () => githubCompletionPublisher(opts, { exec, deliveryDirectory: path.join(path.dirname(opts.stateFile), 'shared') });
+  const status = async () => ({ state: 'terminal', status: 'failed', eventId });
+  const first = watchCompletion(opts, { status, publisher: make() });
+  await postReady.promise;
+  try {
+    await assert.rejects(watchCompletion({ ...opts, stateFile: opts.stateFile + '.second' }, { status, publisher: make() }), /E_DELIVERY_UNKNOWN/);
+  } finally { unblocked.resolve(); }
+  assert.equal((await first).commentId, 81);
+  const replay = await watchCompletion({ ...opts, stateFile: opts.stateFile + '.second' }, { status, publisher: make() });
+  assert.equal(replay.commentId, 81);
+  assert.equal(replay.status, 'failed');
+  assert.equal(count, 1);
+});
