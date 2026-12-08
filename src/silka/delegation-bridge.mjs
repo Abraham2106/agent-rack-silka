@@ -16,6 +16,7 @@ import { pathsEqual, silkaConfigDir } from './paths.mjs';
 import { stampPrompt } from './mark.mjs';
 import { redactSecrets } from './redact.mjs';
 import { readTrustedVerification } from './evidence.mjs';
+import { createOpenCodeObserver, openCodeMessageId } from './opencode-observer.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 
 const schema = (name, description, properties, required = Object.keys(properties)) => ({ name, description, inputSchema: {
@@ -71,7 +72,7 @@ export function stampForServer(server, prompt, depth) {
 }
 
 
-export function registerDelegationTools(server, delegation, projects, runs) {
+export function registerDelegationTools(server, delegation, projects, runs, openCodeEnabled = false) {
   const actions = new Map([
     [tools[0].name, delegation.delegate], [tools[1].name, delegation.status], [tools[2].name, delegation.send],
   ]);
@@ -107,10 +108,11 @@ export function registerDelegationTools(server, delegation, projects, runs) {
     const contract = JSON.parse(fs.readFileSync(new URL('./run-tools-v2.json', import.meta.url), 'utf8'));
     exposed.push(...contract.tools,
       schema('silka_run_open', 'Abre una corrida en un proyecto autorizado.', { projectSessionId: projectSessionIdProp }),
-      schema('silka_run_observe', 'Registra un final confirmado por Rack.', {
+      schema('silka_run_observe', openCodeEnabled ? 'Observa un turno de Rack o un mensaje de usuario de OpenCode.' : 'Registra un final confirmado por Rack.', {
         runId: projectSessionIdProp, projectSessionId: projectSessionIdProp, sessionId: sessionIdProp,
         turn: { type: 'integer', minimum: 1 },
-      }));
+        ...(openCodeEnabled ? { messageId: { type: 'string', pattern: openCodeMessageId.source } } : {}),
+      }, openCodeEnabled ? ['runId', 'projectSessionId', 'sessionId'] : undefined));
     runActions.set('silka_run_open', runs.open);
     runActions.set('silka_run_inbox', runs.inbox);
     runActions.set('silka_run_send', runs.send);
@@ -270,13 +272,16 @@ export async function startDelegationBridge(configFile) {
     return group;
   };
 
+  const openCode = settings.persistentRuns === true && settings.openCodeUrl !== undefined
+    ? createOpenCodeObserver(settings.openCodeUrl) : undefined;
   const runs = settings.persistentRuns === true ? createPersistentRuns({
     directory: path.join(silkaConfigDir(), 'persistent-runs'),
     authorize: projects.requireProject,
     observe: (projectId, sessionId) => projects.delegation(projectId).status({ sessionId }),
+    observeOpenCode: openCode && ((id, sid, mid) => openCode(projects.requireProject(id).root, sid, mid)),
     actor: connectorId,
   }) : undefined;
-  registerDelegationTools(server, delegation, projects, runs);
+  registerDelegationTools(server, delegation, projects, runs, Boolean(openCode));
   server.onclose = () => { void hub.close(); };
   await server.connect(new StdioServerTransport());
 }
