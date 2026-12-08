@@ -1,6 +1,6 @@
 # ADR-02: separar lo reportado, lo observado y lo verificado
 
-**Estado:** propuesto. Este PR especifica el contrato y la prueba comparativa; no cambia el runtime ni reporta resultados medidos.
+**Estado:** implementación candidata. El contrato tiene pruebas deterministas; el protocolo con juez independiente sigue pendiente.
 
 ## ADR
 
@@ -18,11 +18,15 @@ La primera versión es aditiva: conservar `status`, `result` y `changes` para lo
 
 | Grupo | Campos mínimos o referencia | Semántica |
 | --- | --- | --- |
-| `reported` | Referencia a `result` y fuente `worker`, o ausencia explícita | Resumen, archivos y tests declarados por el worker. `structured` describe el formato, no la veracidad. No copiar el texto en ambos grupos. |
+| `reported` | Referencia a `result` con fuente `worker` (estructurado) o `hub_summary` (origen no confirmado), o ausencia explícita | Resumen, archivos y tests declarados por el worker. `structured` describe el formato, no la veracidad. No copiar el texto en ambos grupos. |
 | `observed` | Estado del hub; `exitCode` entero o `null`; para proyectos, rama, base fijada y resumen de Git o «no disponible» | El código de salida solo aparece si lo aporta el runtime; `null` se muestra como «desconocido». Un diff legible demuestra cambios, no su corrección. |
 | `verification` | `outcome`: `passed`, `failed` o `not_verified`; fuente confiable y evidencia referenciada si existen | Solo un verificador elegido por la aplicación/usuario o una aprobación humana explícita pueden emitir un resultado. Deben identificar sesión, turno o artefacto, y criterio comprobado. Un estado del hub o texto del worker no bastan. |
 
 Una comprobación válida queda ligada a la huella del artefacto inspeccionado (incluye archivos nuevos que forman parte de la entrega), o a una identidad equivalente inmutable. Si el artefacto cambia y no hay comprobación vigente, la ficha vuelve a `not_verified`; la evidencia histórica conserva su contexto. Un verificador caído o no ejecutado no equivale a una prueba fallida. Si hay discrepancia entre el reporte y Git, conservar ambas fuentes sin sobrescribir una con la otra. Si desaparece el worktree, no informar «sin cambios». Preservar el registro y los controles de acceso existentes. La ficha no comparte el transcript ni amplía el alcance del worker.
+
+### Entrada de un verificador local
+
+El bridge no registra pruebas desde MCP ni ejecuta comandos sugeridos por el worker. Un verificador de confianza fuera del worktree puede registrar un JSON versión 1 en el directorio de configuración local de Silka: `delegation/shared/<projectSessionId>/verification/<sessionId>.json`. Debe escribirlo atómicamente y el usuario debe mantener ese directorio fuera del alcance de escritura del worker. El registro incluye `sessionId`, `turn` (positivo), `criterionDigest` (SHA-256 UTF-8 del criterio recortado), `artifact` (SHA-256 calculado por `projectArtifactIdentity(project, task)`), `outcome` (`passed` o `failed`), `source` (`verifier` o `human`) y `ref` (referencia corta, no un transcript). La primera versión se limita a tareas de proyecto. Tareas antiguas sin hash del criterio, sin registro actual o con un artefacto no disponible quedan en `not_verified`. Los archivos ignorados por Git no forman parte del artefacto; si un criterio depende de ellos se requiere otro mecanismo de verificación.
 
 ### Pruebas de aceptación del contrato
 
@@ -49,3 +53,7 @@ Una comprobación válida queda ligada a la huella del artefacto inspeccionado (
 **Criterio previo de adopción.** B debe tener cero falsos «verificado» y mejorar A en al menos dos casos de clasificación sin perder ningún acierto por error de procedencia. Debe conservar las pruebas del contrato y el coste medianamente acotado en el replay: como máximo 1 KiB adicional de cuerpo por ficha y no más de 10 ms adicionales de p50 local. Mostrar también la tabla pareada y los errores de ambos formatos aunque el resultado sea nulo. Si A ya acierta y B no muestra valor medible, no promover esta ficha por el argumento de claridad solamente.
 
 **Fuera de alcance.** Resolver la propagación del código de salida desde agent-rack, decidir permisos, incorporar nuevos tipos de worker o probar el traspaso entre clientes. El contrato sí debe reflejar honradamente cuando esos datos no están disponibles.
+
+### Piloto local (no es la ablación ciega)
+
+`node scripts/bench-project-evidence.mjs` compara solo la observación de Git con dos implementaciones sobre el mismo fixture, 20 pares con orden alternado y el mismo resultado. En Linux, la mediana fue 16,34 ms con la lectura anterior y 8,37 ms con la nueva (~1,95×), de cuatro a dos procesos Git. No mide la ejecución del modelo, la respuesta completa de Silka ni el criterio de adopción del protocolo. El E2E con hub local, Git y worker sintético aceptó una comprobación externa del contenido y la invalidó al editar el artefacto posteriormente.

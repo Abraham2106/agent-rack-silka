@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { criterionDigest, delegationEvidence } from './evidence.mjs';
 import { withFileLock, writeAtomic } from './lock.mjs';
 import { redactSecrets } from './redact.mjs';
 import { pathKey, pathsEqual } from './paths.mjs';
@@ -85,7 +86,7 @@ function metadataOf(entry) {
 }
 
 export function createDelegation({ file, sharedFile = null, launchPollMs = 100, launchWaitMs = 10_000,
-  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask }) {
+  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity }) {
   if (!Number.isFinite(launchPollMs) || launchPollMs <= 0) throw new RangeError('launchPollMs must be a finite positive number');
   if (!Number.isFinite(launchWaitMs) || launchWaitMs < 0) throw new RangeError('launchWaitMs must be a finite non-negative number');
   const inflight = new Map();
@@ -138,8 +139,8 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       if (info?.sessionId !== id || typeof info.status !== 'string') throw fail('E_HUB', 'Respuesta de estado inesperada.');
       // A non-zero exit over a completed claim is a failure, whatever the
       // agent said in its summary.
-      if (typeof info.exitCode === 'number' && info.exitCode !== 0 && info.status === 'completed') {
-        return { ...info, status: 'failed' };
+      if (Number.isSafeInteger(info.exitCode) && info.exitCode !== 0 && info.status === 'completed') {
+        return { ...info, hubStatus: info.status, status: 'failed' };
       }
       return info;
     } catch (error) {
@@ -165,7 +166,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       if (entries[key]) return { value: { entry: entries[key], created: false } };
       const selected = selectAgent(root, roles[spec.role], spec.access);
       const entry = { fingerprint, workspace: spec.workspace, root, agent: selected.agent, model: selected.model,
-        status: 'launch-unknown' };
+        status: 'launch-unknown', criterionDigest: criterionDigest(spec.acceptance) };
       entries[key] = entry;
       return { value: { entry, created: true }, write: true };
     });
@@ -294,7 +295,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         const sharedReserved = sharedLedger((entries) => {
           if (entries[sharedKey]) return { value: { entry: entries[sharedKey], created: false } };
           const entry = { fingerprint: sharedFingerprint, root, agent: ownEntry.agent, model: ownEntry.model,
-            status: 'launch-unknown' };
+            status: 'launch-unknown', criterionDigest: ownEntry.criterionDigest };
           entries[sharedKey] = entry;
           return { value: { entry, created: true }, write: true };
         });
@@ -352,15 +353,18 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       const id = entry.sessionId;
       const info = await lookup(id);
       const failedByExitCode = info.status === 'failed'
-        && typeof info.exitCode === 'number' && info.exitCode !== 0;
-      return { sessionId: id, status: info.status, ...(info.turnCount ? { turn: info.turnCount } : {}),
+        && Number.isSafeInteger(info.exitCode) && info.exitCode !== 0;
+      const receipt = { sessionId: id, status: info.status, ...(info.turnCount ? { turn: info.turnCount } : {}),
         ...(typeof info.supportsFollowUp === 'boolean' ? { supportsFollowUp: info.supportsFollowUp } : {}),
         ...(typeof info.followUpMode === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(info.followUpMode)
-          ? { followUpMode: info.followUpMode } : {}),
-        ...(terminal.has(info.status) ? { result: failedByExitCode
-          ? { summary: safeText(info.summary, 1200), files: [], tests: [], blockers: [], structured: false }
-          : parseResult(info.summary),
-          ...(taskChanges ? { changes: taskChanges(entry) } : {}) } : {}) };
+          ? { followUpMode: info.followUpMode } : {}) };
+      if (!terminal.has(info.status)) return receipt;
+      const result = failedByExitCode
+        ? { summary: safeText(info.summary, 1200), files: [], tests: [], blockers: [], structured: false }
+        : parseResult(info.summary);
+      const changes = taskChanges?.(entry);
+      return { ...receipt, result, ...(changes ? { changes } : {}),
+        evidence: delegationEvidence({ info, entry, result, changes, readVerification, artifactIdentity }) };
     },
     async send(args) {
       const entry = sessionId(args, ['sessionId', 'text']);
