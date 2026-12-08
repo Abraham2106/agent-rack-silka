@@ -152,23 +152,20 @@ Claude Code coordinates and workers run in their own worktrees using Codex's nat
 
 ### Let your agent set up Silka + Persistent Runs + Dot
 
-**Once per project:** tell your coding agent where Silka should **publish** and tell Dot where to **listen**. Use the same open GitHub PR for both. It can be a dedicated notification PR, separate from the code under review, and reused across runs. Connecting the local MCP does not activate Dot's listener.
+Want a notification? Tell Dot **once**: "Listen for Silka messages on `owner/repo#PR`." Use an open PR you control. Wait until Dot confirms that it's listening before running the setup below. Skip GitHub entirely if you only want local runs.
 
 Paste this into the coding agent already working in your project:
 
 ```text
-Set up Silka, Persistent Runs, and Dot notifications for this project. Do the setup rather than sending me a tutorial.
-
-1. Find the current Git root and the Silka version used by your MCP client. Reuse the existing hub, authorized workspace, and Silka project session. Inspect the installed CLI and MCP tools before configuring anything. Preserve local changes.
-2. Enable Persistent Runs in the private connector profile. Verify that the same run and its inbox survive reconnecting. Keep IDs and cursors yourself; don't ask me to copy them.
-3. Use the notification PR already chosen for this project, or ask me for owner/repo#PR once if there isn't one. Configure that destination in Silka's private profile and reuse or start one local watcher for it. Do not create a PR per task. Keep secrets out of Git.
-4. Track the exact session and turn using the supported connector. For an existing OpenCode session, bind its exact user message; don't substitute a new agent. If your harness can't identify the turn, tell me what's missing instead of guessing. Only Silka should publish the event marker, not the task text or receipt. Verify that the run recovers after reconnecting; do not send a test notification without my approval.
-5. Tell me what is connected, what you verified, and whether I still need to turn on Dot's listener. Don't claim you can activate it from this coding session.
+Set up Silka and Persistent Runs for this project. Keep my local changes.
+Use owner/repo#PR for Dot notifications, or skip notifications if I didn't give you a PR.
+Reuse the existing hub and project. Leave Silka running and tell me what's ready.
+Don't start a worker yet or ask me to copy IDs.
 ```
 
-If the listener is not active, send this **once to Dot**: “Listen for Silka notifications on `owner/repo#PR` and keep listening for future runs.” Use the same PR as above. After Dot confirms, your day-to-day prompt goes **only to your coding agent**: “Do this task and let Dot know when the turn ends.” Silka tracks delivery per run; completion is not proof that the work passed verification.
+For the setup agent: enable Persistent Runs in the private connector profile and open or find the authorized project. If a PR was supplied, configure the same project and PR in `runCompletion` with `wakeOnMessages: true`, reconnect the MCP client, and ensure one `silka project watch-runs --config <profile>` is running. Call `silka_run_setup({projectSessionId})`. Silka saves the setup run and queues the ready notice; don't draft a message or post a comment yourself.
 
-The local watcher must be running to publish; Dot's listener does not start it. For manual setup and supported turn bindings, see [recoverable follow-up](docs/adr/ADR-07-recoverable-run-followup.md#setup).
+After setup, tell **Dot**: "Use Silka to work on this project." Dot can use `silka_project_find` and `silka_run_find_setup` without replaying the notice. Dot needs access to the host's authorized Silka connector. A PR comment wakes Dot if listening; it doesn't provide host access, check which worker is installed, or authorize any work. The setup chat isn't a worker session. [Advanced setup and recovery](docs/adr/ADR-07-recoverable-run-followup.md#setup).
 
 ## Three ways to use Silka
 

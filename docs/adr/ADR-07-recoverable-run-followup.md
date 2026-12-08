@@ -15,3 +15,17 @@ Compare the existing manual watcher per turn with the registered follow-up, on t
 
 ## Setup
 Set `persistentRuns: true` and `runCompletion: {projectSessionId, repo, pr}` in the private MCP profile. Run `silka project watch-runs --config <profile>` once per host (or `--once` for an external supervisor). A run-scoped `silka_delegate` registers the Rack first turn; `silka_run_follow` explicitly registers an OpenCode user message if OpenCode observation is enabled. Clearing or changing the profile does not move an existing delivery to a new PR. No GitHub requests are made while a turn is pending. Reusing a legacy delegation key does not silently adopt an earlier delegation; the ledger must carry the matching follow-up identity.
+
+## Setup discovery
+After a connector checks project authorization and reaches the local hub,
+`silka_run_setup({projectSessionId})` records one setup run and one system
+notice in the same transaction. Repeated calls, including from another
+authorized connector, return the same run and event. `silka_run_find_setup`
+reads the binding without creating anything or contacting GitHub. It can be
+used even if the ready notice was never published.
+
+If the project has a private, opted-in message-wake target, setup queues the
+event for the existing watcher. A target set later can queue an unsent setup
+event, but changing targets never redirects an event that was already queued.
+The public marker includes only the event ID. This is not an execution receipt,
+a test of provider credentials or proof that Dot is listening.

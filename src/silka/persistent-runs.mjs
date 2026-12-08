@@ -56,6 +56,10 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (!db.followups || typeof db.followups !== 'object' || Array.isArray(db.followups)) {
         throw fail('E_STATE', 'Invalid run follow-up state.');
       }
+      if (!Object.hasOwn(db, 'setups')) db.setups = {};
+      if (!db.setups || typeof db.setups !== 'object' || Array.isArray(db.setups)) {
+        throw fail('E_STATE', 'Invalid project setup state.');
+      }
       const { value, changed } = fn(db);
       if (changed) writeDurableJson(file, db);
       return value;
@@ -87,6 +91,25 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     db.operations[key] = { fingerprint, value: result.value };
     return result;
   }
+  function setupOf(db, projectSessionId) {
+    const setup = recordOf(db.setups, projectSessionId);
+    if (!setup) return undefined;
+    const run = recordOf(db.runs, setup.runId);
+    const event = recordOf(db.events, setup.eventId);
+    if (run?.projectId !== projectSessionId || event?.runId !== setup.runId
+        || event.view?.source !== 'system' || event.view?.kind !== 'project-ready') {
+      throw fail('E_STATE', 'Invalid project setup binding.');
+    }
+    return setup;
+  }
+  function queueDotMessage(db, run, eventId) {
+    if (completionTarget?.wakeOnMessages !== true || completionTarget.projectSessionId !== run.projectId) return false;
+    const { projectSessionId, repo, pr } = completionTarget;
+    const id = hash(['dot-message', projectSessionId, run.id, eventId]);
+    if (recordOf(db.followups, id)) return false; // Keep the original destination.
+    db.followups[id] = { id, runId: run.id, projectSessionId, repo, pr, eventId };
+    return true;
+  }
   function registerFollowup(runId, target) {
     if (!completionTarget) throw fail('E_POLICY', 'The local profile has no follow-up target.');
     const { projectSessionId, repo, pr } = completionTarget;
@@ -104,6 +127,33 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     });
   }
   return {
+    setup(args) {
+      fields(args, ['projectSessionId']);
+      const { projectSessionId } = args;
+      assertUuid(projectSessionId);
+      authorize(projectSessionId);
+      return tx((db) => {
+        const old = setupOf(db, projectSessionId);
+        if (old) {
+          const queued = queueDotMessage(db, db.runs[old.runId], old.eventId);
+          return { value: old, changed: queued };
+        }
+        const runId = randomUUID();
+        const run = db.runs[runId] = { id: runId, projectId: projectSessionId, events: [] };
+        const eventId = append(db, run, { source: 'system', kind: 'project-ready', to: 'dot',
+          text: 'Persistent Runs is configured for this project.' });
+        const setup = db.setups[projectSessionId] = { runId, eventId };
+        queueDotMessage(db, run, eventId);
+        return { value: setup, changed: true };
+      });
+    },
+    findSetup(args) {
+      fields(args, ['projectSessionId']);
+      const { projectSessionId } = args;
+      assertUuid(projectSessionId);
+      authorize(projectSessionId);
+      return tx((db) => ({ value: setupOf(db, projectSessionId) ?? null }));
+    },
     reserveDelegation(runId, projectSessionId, idempotencyKey) {
       if (projectSessionId !== completionTarget?.projectSessionId) throw unavailable();
       if (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(idempotencyKey)) throw input();
@@ -171,11 +221,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         return once(db, runId, 'send', operation, [text, to ?? null, replyTo ?? null], () => {
           const eventId = append(db, run, { source: 'participant', text: redactSecrets(text),
             ...(to ? { to } : {}), ...(replyTo ? { replyTo } : {}) });
-          if (to === 'dot' && completionTarget?.wakeOnMessages === true && completionTarget.projectSessionId === run.projectId) {
-            const { projectSessionId, repo, pr } = completionTarget;
-            const id = hash(['dot-message', projectSessionId, runId, eventId]);
-            db.followups[id] = { id, runId, projectSessionId, repo, pr, eventId };
-          }
+          if (to === 'dot') queueDotMessage(db, run, eventId);
           return { value: { eventId }, changed: true };
         });
       });

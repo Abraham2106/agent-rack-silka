@@ -86,3 +86,37 @@ test('an opted-in question only emits an opaque message ID, never the question o
   assert.equal(make().evidence({ eventId }).state, 'unavailable'); // no forged execution evidence
   assert.equal(make().inbox({ runId }).items.find((item) => item.eventId === eventId).text, question.text);
 });
+
+test('setup is discoverable without GitHub and queues only one native ready notice', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-project-setup-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const projectSessionId = '00000000-0000-4000-8000-000000000001';
+  const args = { projectSessionId };
+  const target = { ...args, repo: 'fixture/silka', pr: 4, wakeOnMessages: true };
+  const make = (completionTarget, allowed = true, actor = 'fixture') => createPersistentRuns({
+    directory, completionTarget, actor,
+    authorize(id) {
+      if (!allowed || id !== projectSessionId) throw Object.assign(new Error('Unavailable'), { code: 'E_NOT_FOUND' });
+    },
+  });
+  assert.equal(make().findSetup(args), null);
+  assert.throws(() => make(target).setup({ ...args, pr: 99 }), { code: 'E_INPUT' });
+  const setup = make().setup(args);
+  assert.deepEqual(make(undefined, true, 'dot').findSetup(args), setup);
+  assert.throws(() => make(undefined, false).findSetup(args), { code: 'E_NOT_FOUND' });
+  assert.throws(() => make(target, false).setup(args), { code: 'E_NOT_FOUND' });
+  assert.deepEqual(make(target).followups().targets, []);
+  assert.deepEqual(make(target).setup(args), setup);
+  assert.deepEqual(make(target, true, 'reconnected').setup(args), setup);
+  assert.equal(make().inbox({ runId: setup.runId }).items.length, 1);
+  assert.equal(make().evidence({ eventId: setup.eventId }).state, 'unavailable');
+  const other = { ...target, pr: 5 };
+  assert.deepEqual(make(other).setup(args), setup);
+  assert.deepEqual(make(other).followups().targets, []);
+  const posted = [];
+  const sweep = () => runFollowupPass({ target, directory, call: () => make(target).followups(),
+    publisher: { publish: async (body) => { posted.push(body); return 123; } },
+  });
+  assert.deepEqual(await sweep(), await sweep());
+  assert.deepEqual(posted, ['silka:message ' + setup.eventId]);
+});
