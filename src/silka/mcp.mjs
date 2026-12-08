@@ -9,10 +9,10 @@ import { managerNotes, notesSummary } from './notes.mjs';
 export async function startMcp() {
   const server = new McpServer({ name: 'silka', version: '0.1.0' });
   server.registerTool('silka_notes', {
-    description: 'Devuelve las notas no leídas que el usuario dejó en silka para el manager. Por defecto las marca como leídas.',
+    description: 'Read unread user notes for the manager. Marks them as read by default.',
     inputSchema: {
-      sessionId: z.string().optional().describe('Si se indica, solo las notas de esa sesión (acepta un id corto).'),
-      markRead: z.boolean().optional().describe('Marca como leídas las notas devueltas. Por defecto true.'),
+      sessionId: z.string().optional().describe('If set, return only this session\'s notes. A unique short prefix is accepted.'),
+      markRead: z.boolean().optional().describe('Mark returned notes as read (default: true).'),
     },
   }, async ({ sessionId, markRead }) => {
     const body = sessionId

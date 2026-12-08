@@ -49,7 +49,7 @@ function nowIso() {
 function recordTransition(task, to, cause) {
   const from = task.state;
   if (!canTransition(from, to)) {
-    throw silkaError('E_POLICY', `Transición inválida: ${from} → ${to}`);
+    throw silkaError('E_POLICY', `Invalid transition: ${from} → ${to}`);
   }
   task.state = to;
   task.version = (Number(task.version) || 0) + 1;
@@ -63,14 +63,14 @@ function depsMerged(store, task) {
   if (!deps.length) return true;
   return deps.every((depId) => {
     const dep = store.tasks.find((t) => t.id === depId);
-    return dep && dep.state === STATES.MEZCLADA;
+    return dep && dep.state === STATES.MERGED;
   });
 }
 
 function depsDiscarded(store, task) {
   return (task.dependsOn || []).some((depId) => {
     const dep = store.tasks.find((t) => t.id === depId);
-    return dep && (dep.state === STATES.DESCARTADA || dep.state === STATES.BLOQUEADA);
+    return dep && (dep.state === STATES.DISCARDED || dep.state === STATES.BLOCKED);
   });
 }
 
@@ -92,7 +92,7 @@ function agentPrompt(task) {
   return [
     task.title,
     task.deliver ? `Entregar: ${task.deliver}` : '',
-    task.scope?.length ? `Ámbito: ${task.scope.join(', ')}` : '',
+    task.scope?.length ? `Scope: ${task.scope.join(', ')}` : '',
     task.prompt || '',
   ].filter(Boolean).join('\n');
 }
@@ -106,21 +106,21 @@ function parseHubJson(result) {
   }
 }
 
-/** Aviso al agente cuando su entrega no se pudo mezclar (conflicto, verify sobre main, etc.). */
+/** I warn the agent when his delivery could not be merged (conflict, verify on main, etc.). */
 function mergeRepairMessage(detail) {
-  const kind = detail?.kind || 'mezcla';
+  const kind = detail?.kind || 'merge';
   const head = kind === 'conflict'
-    ? `Tu entrega choca con lo que ya está en main (archivos: ${(detail.paths || []).join(', ') || '?'}).`
-    : `La mezcla de tu entrega con main falló (${kind}).`;
+    ? `Your changes conflict with main (files: ${(detail.paths || []).join(', ') || '?'}).`
+    : `Merging your changes into main failed (${kind}).`;
   const body = String(detail?.log || detail?.stderr || '').slice(-4000);
   const how = kind === 'conflict'
-    ? 'Corre `git rebase main` en este directorio, resuelve los conflictos y termina el rebase. No cambies de rama.'
-    : 'Corrige tu trabajo para que pase sobre main y vuelve a entregar. No cambies de rama.';
+    ? 'Run `git rebase main` in this directory, resolve the conflicts and finish the rebase. Do not change branch.'
+    : 'Fix your changes against main and resubmit.';
   return [head, how, body]
     .filter(Boolean).join('\n\n');
 }
 
-/** Evidencia de cómo terminó la sesión del agente; null si la tarea no tiene sesión del hub. */
+/** Evidence of how the agent's session ended; null if the task does not have a hub session. */
 function sessionEvidence(task) {
   if (!task.sessionId || !task.sessionOutcome) return null;
   const outcome = task.sessionOutcome;
@@ -128,10 +128,10 @@ function sessionEvidence(task) {
   return {
     kind: 'session',
     ok,
-    cmd: '(sesión del agente)',
+    cmd: '(agent session)',
     detail: ok
-      ? 'la sesión terminó bien'
-      : `la sesión del agente terminó: ${outcome}${task.sessionOutcomeDetail ? ` (${task.sessionOutcomeDetail})` : ''}`,
+      ? 'the session ended well'
+      : `The agent's session ended: ${outcome}${task.sessionOutcomeDetail ? ` (${task.sessionOutcomeDetail})` : ''}`,
     outcome,
     sessionId: task.sessionId,
     exitCode: null,
@@ -140,17 +140,17 @@ function sessionEvidence(task) {
   };
 }
 
-/** Evidencia de que hubo entrega: sin archivos cambiados falla, salvo allowEmptyDiff. */
+/** Evidence of delivery: no changed files fail, except allowEmptyDiff. */
 function diffEvidence(diff, task) {
   const n = (diff?.files || []).length;
   const ok = n > 0 || Boolean(task.allowEmptyDiff);
   return {
     kind: 'diff',
     ok,
-    cmd: '(cambios en el worktree)',
+    cmd: '(changes in worktree)',
     detail: n > 0
-      ? `${n} archivo(s) cambiado(s)`
-      : (ok ? 'sin cambios (allowEmptyDiff)' : 'el agente no cambió ningún archivo'),
+      ? `${n} file(s) changed`
+      : (ok ? 'No change (allowEmptyDiff)' : 'the agent did not change any files'),
     files: n,
     exitCode: null,
     durationMs: 0,
@@ -158,7 +158,7 @@ function diffEvidence(diff, task) {
   };
 }
 
-/** Un reclamo de arranque vence a los 10 min aunque su proceso siga vivo (p. ej. un bridge colgado). */
+/** A start claim is over 10 min even if the process is still alive (e.g. a hanging bridge). */
 const START_CLAIM_TTL_MS = 10 * 60_000;
 
 function processAlive(pid) {
@@ -186,8 +186,8 @@ export class TaskManager {
 
   card(taskId) {
     const task = getTask(this.repoRoot, taskId);
-    if (!task) throw silkaError('E_NOT_FOUND', `Tarea no encontrada: ${taskId}`);
-    if (!task.card) throw silkaError('E_NOT_FOUND', `La tarea ${taskId} aún no tiene ficha.`);
+    if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
+    if (!task.card) throw silkaError('E_NOT_FOUND', `The ${taskId} task has not yet been checked.`);
     return task.card;
   }
 
@@ -196,9 +196,9 @@ export class TaskManager {
   }
 
   /**
-   * Registra las tareas del plan. Un id ya usado da E_CONFLICT con un mensaje claro; si la tarea
-   * vieja está descartada y se pide `replace` (`--reemplazar`, `replaceDiscarded`), la vieja se
-   * conserva renombrada (`<id>~reemplazada-<n>`, con su historial) y el id queda libre.
+   * Record the tasks of the plan. An id already used gives E_CONFLICT with a clear message; if the task
+   * old is discarded and is ordered `replace` (`--replace-discarded`, `replaceDiscarded`), the old
+   * conserva renombrada (`<id>~reemplazada-<n>`with his record) and the id is free.
    */
   registerPlan(specs, { cause, replace = false, manual = true } = {}) {
     const normalized = specs.map((s) => normalizeTaskInput(s, {
@@ -210,32 +210,32 @@ export class TaskManager {
     mutateTaskStore(this.repoRoot, (store) => {
       const seen = new Set();
       for (const spec of normalized) {
-        if (seen.has(spec.id)) throw silkaError('E_CONFLICT', `El plan repite el id ${spec.id}: cada tarea necesita un id propio.`);
+        if (seen.has(spec.id)) throw silkaError('E_CONFLICT', `The plan repeats the ${spec.id} id: each task needs an id of its own.`);
         seen.add(spec.id);
         const old = store.tasks.find((t) => t.id === spec.id);
-        if (old && old.state === STATES.DESCARTADA && replace) {
+        if (old && old.state === STATES.DISCARDED && replace) {
           let n = 1;
           while (store.tasks.some((t) => t.id === `${spec.id}~reemplazada-${n}`)) n += 1;
           old.id = `${spec.id}~reemplazada-${n}`;
           old.replacedBy = spec.id;
-        } else if (old && old.state === STATES.DESCARTADA) {
-          throw silkaError('E_CONFLICT', `El id ${spec.id} es de una tarea descartada; los ids no se reusan solos. `
-            + `Usa otro id (p. ej. ${spec.id}-2) o relánzala reemplazando la descartada: `
-            + '`silka task run --reemplazar` o `replaceDiscarded: true` en silka.launch.');
+        } else if (old && old.state === STATES.DISCARDED) {
+          throw silkaError('E_CONFLICT', `ID ${spec.id} belongs to a discarded task; IDs are not reused automatically. `
+            + `Use another ID (for example, ${spec.id}-2) or replace the discarded task: `
+            + '`silka task run --replace-discarded` or `replaceDiscarded: true` in silka.launch.');
         } else if (old) {
-          throw silkaError('E_CONFLICT', `Ya hay una tarea ${spec.id} (estado: ${old.state}). Usa otro id; `
-            + 'solo una tarea descartada se puede reemplazar.');
+          throw silkaError('E_CONFLICT', `A task ${spec.id} already exists (state: ${old.state}). Use a different id; `
+            + 'only a discarded task can be replaced.');
         }
         const needsDeps = (spec.dependsOn || []).length > 0;
         const row = {
           ...spec,
-          // Cómo arranca la tarea cuando le toque cupo: 'hub' (el supervisor crea la sesión del
-          // agente) o 'manual' (turno a mano). Antes lo decidía quien llamara a schedule(): la mezcla,
-          // que corre aparte con preferManual, pasaba las tareas en espera a trabajando sin agente.
+          // How to start the task when you touch the quota: 'hub' (the supervisor creates the session of the
+          // agent) or 'manual' (hand-held turn).
+          // who ran away with preferManual, passed the tasks while waiting to work without agent.
           startMode: manual ? 'manual' : 'hub',
-          state: needsDeps ? STATES.ESPERANDO_DEPS : STATES.PLANIFICADA,
+          state: needsDeps ? STATES.WAITING_FOR_DEPENDENCIES : STATES.PLANNED,
           version: 1,
-          transitions: [{ at: nowIso(), from: null, to: needsDeps ? STATES.ESPERANDO_DEPS : STATES.PLANIFICADA, cause: cause || 'plan' }],
+          transitions: [{ at: nowIso(), from: null, to: needsDeps ? STATES.WAITING_FOR_DEPENDENCIES : STATES.PLANNED, cause: cause || 'plan' }],
           createdAt: nowIso(),
           sessionAlive: false,
           pendingDiscard: false,
@@ -253,7 +253,7 @@ export class TaskManager {
       if (this.maxConcurrent) store.maxConcurrentTasks = this.maxConcurrent;
       return store;
     });
-    // Restos del worktree o la rama de la tarea reemplazada no deben impedir crear los nuevos.
+    // Remains of the worktree or the branch of the replaced task should not prevent the creation of new ones.
     if (replace) for (const row of created) removeTaskWorktree(this.repoRoot, row.id);
     return created;
   }
@@ -265,60 +265,60 @@ export class TaskManager {
   async launch(specs, opts = {}) {
     const manual = opts.manual ?? !opts.callHub;
     this.preferManual = manual;
-    // agent-memory: los aprendizajes conocidos entran una sola vez por workspace; no frena el lanzamiento.
+    // agent-memory: the known learners enter only once by workspace; it does not stop the launch.
     if (automaticMemoryEnabled(this.repoRoot)) {
       try { seedMemory(this.repoRoot); } catch { /* la memoria es opcional */ }
     }
     const rows = this.registerPlan(specs, { cause: opts.cause || 'launch', replace: Boolean(opts.replaceDiscarded), manual });
-    try { registerTaskRepo(this.repoRoot); } catch { /* el registro no frena el lanzamiento */ }
+    try { registerTaskRepo(this.repoRoot); } catch { /* the record does not stop the launch */ }
     this.schedule({ manual });
-    // BUG-05: con `deferStart` (el bridge y `silka task run`, que hablan con un hub vivo) el launch
-    // solo registra y crea los worktrees; el setup y la sesión del agente los hace el supervisor del
-    // hub (en proceso aparte). Antes el bridge los hacía aquí, síncronos y entre llamadas al hub: con
-    // setup lento se cortaba su conexión (ECONNRESET, reproducido con un solo hub).
+    // BUG-05: with `deferStart` (the bridge and `silka task run`, which speak with a live hub) the launch
+    // only records and creates the worktrees; the situp and the session of the agent are made by the supervisor of the
+    // The bridge used to make them here, synchronous and between calls to the hub:
+    // slow setup was cut off its connection (ECONOMRESET, reproduced with a single hub).
     if (opts.callHub && !opts.deferStart) await this.startPendingSessions(opts);
     return rows.map((t) => launchPayload(getTask(this.repoRoot, t.id) || t));
   }
 
   async startPendingSessions({ callHub, defaultAgent = 'codex', defaultModel = '', log = () => {}, jobs } = {}) {
-    // Solo tareas que siguen vivas: antes arrancaba sesiones de tareas ya descartadas.
-    const startable = new Set([STATES.PLANIFICADA, STATES.ESPERANDO_DEPS]);
+    // Only tasks that are still alive: before it started sessions of tasks already discarded.
+    const startable = new Set([STATES.PLANNED, STATES.WAITING_FOR_DEPENDENCIES]);
     const pending = this.list().filter((t) => t.awaitingHubSession && t.worktreePath && startable.has(t.state));
     const started = [];
     for (const task of pending) {
-      // BUG-05 (hallado al reproducirlo): el launch del bridge y el supervisor del hub arrancaban
-      // la misma tarea a la vez (setup doble, dos sesiones del agente). Cada proceso reclama la
-      // tarea antes de prepararla; si otro vivo la tiene reclamada, la deja.
+      // BUG-05 (found when replicating it): the bridge launch and the hub supervisor started
+      // the same task at once (double setup, two sessions of the agent).
+      // task before preparing it; if another alive has it claimed, it leaves it.
       if (!this.claimStart(task.id)) continue;
       let keepClaim = false;
       try {
-      // BUG-06: nunca se arranca un agente en un worktree perdido (git caería en otro repo).
+      // BUG-06: an agent is never started on a lost worktree (git would fall on another repo).
       if (!isValidWorktree(task.worktreePath)) {
-        this.blockTask(task.id, `worktree ausente o dañado: ${task.worktreePath}`);
-        log(`[silka] ${task.id} bloqueada: su worktree no es válido.`);
+        this.blockTask(task.id, `worktree missing or damaged: ${task.worktreePath}`);
+        log(`[silka] ${task.id} blocked: your worktree is not valid.`);
         continue;
       }
-      // BUG-11: en el hub, el setup (p. ej. npm install) corre en un proceso aparte; la sesión
-      // del agente se crea en un ciclo posterior, cuando el setup ya terminó.
+      // BUG-11: in the hub, the setup (e.g. npm install) runs in a separate process; session
+      // the agent is created in a later cycle, when the setup is over.
       if (!task.setupDoneAt && jobs) {
         if (!jobs.busy(this.repoRoot, task)) jobs.start('setup', this.repoRoot, task.id);
         keepClaim = true;
         continue;
       }
-      // Setup al crear el worktree, antes del agente: así trabaja con sus dependencias.
+      // Setup by creating the worktree, before the agent: this is how he works with his dependencies.
       if (!task.setupDoneAt && !this.prepareWorktree(task.id)) {
-        log(`[silka] ${task.id}: el setup falló; queda en verificacion_fallida.`);
+        log(`[silka] ${task.id}: the setup failed; it is in failed verification.`);
         continue;
       }
       if (sessionLimitActive()) continue;
-      // agent-memory: solo entradas vigentes del alcance de esta tarea, antes del encargo.
-      // role-skills: skills del rol de la tarea y su alcance, con tope propio (nunca impiden lanzar).
+      // agent-memory: only existing entries from the scope of this task, before the order.
+      // Role-skills: skills of the role of the task and its scope, with its own top (never prevent launching).
       const prompt = (automaticMemoryEnabled(this.repoRoot) ? memoryPrefix(this.repoRoot, task.scope) : '')
         + skillsPrefix(this.repoRoot, { taskRole: task.role, scope: task.scope })
         + agentPrompt(task);
-      if (!prompt.trim()) throw silkaError('E_POLICY', `La tarea ${task.id} no tiene prompt.`);
-      // model-routing: explícito de la tarea, luego la tabla .silka/routing.json, luego el defecto.
-      // Una tabla inválida falla esta tarea (queda en startError) sin lanzarla con esa tabla.
+      if (!prompt.trim()) throw silkaError('E_POLICY', `The ${task.id} task has no prompt.`);
+      // model-routing: explicit task, then the .silka/routing.json table, then the default.
+      // An invalid table fails this task (it is left in startError) without throwing it with that table.
       const routing = resolveRouting(task, { routing: loadRouting(this.repoRoot), defaultAgent, defaultModel });
       const payload = {
         agent: routing.agent,
@@ -329,17 +329,17 @@ export class TaskManager {
       // eslint-disable-next-line no-await-in-loop
       const created = parseHubJson(await callHub('agent_session_create', payload));
       const sessionId = String(created.sessionId || '');
-      if (!sessionId) throw silkaError('E_HUB', `El hub no devolvió sessionId para ${task.id}.`);
+      if (!sessionId) throw silkaError('E_HUB', `The hub did not return sessionId for ${task.id}.`);
       let orphan = false;
       mutateTaskStore(this.repoRoot, (store) => {
         const row = store.tasks.find((t) => t.id === task.id);
-        // Se descartó (o bloqueó) mientras se creaba la sesión: esa sesión no debe vivir.
+        // It was discarded (or blocked) while the session was being created: that session should not live.
         if (!row || !startable.has(row.state)) {
           orphan = true;
           return store;
         }
         row.sessionId = sessionId;
-        // Qué rol, agente y modelo corrieron y por qué regla (ficha, FR-MR-03).
+        // What role, agent and model they ran and why rule (card, FR-MR-03).
         row.routing = routing;
         row.awaitingHubSession = false;
         row.sessionAlive = true;
@@ -347,11 +347,11 @@ export class TaskManager {
         delete row.startingBy;
         delete row.sessionOutcome;
         delete row.sessionOutcomeDetail;
-        recordTransition(row, STATES.TRABAJANDO, 'inicio_sesion_hub');
+        recordTransition(row, STATES.WORKING, 'inicio_sesion_hub');
         return store;
       });
       if (orphan) {
-        log(`[silka] ${task.id} cambió de estado mientras arrancaba; se cancela su sesión ${sessionId}.`);
+        log(`[silka] ${task.id} changed status while it was starting; its ${sessionId} session is cancelled.`);
         // eslint-disable-next-line no-await-in-loop
         await callHub('agent_session_cancel', { sessionId }).catch(() => {});
         continue;
@@ -359,14 +359,14 @@ export class TaskManager {
       started.push(task.id);
       noteSessionCapacity(log);
       } catch (err) {
-        // Una tarea que no arranca no bloquea a las demás; el motivo queda en la tarea.
-        // silkaError devuelve un objeto plano ({ code, message }), no un Error: sin esto el log decía [object Object].
+        // A task that does not start does not block others; the reason remains in the task.
+        // silkaError returns a flat object ({code, message}), not an Error: without this the log said [object object].
         const msg = err instanceof Error ? err.message : String(err?.message ?? err);
         const limit = isSessionLimitError(msg);
         if (limit) noteSessionLimit(log, msg);
         const stored = msg.slice(0, 500);
-        // Mismo error que la vez anterior: no se repite en el log (BUG-10).
-        if (!limit && task.startError !== stored) log(`[silka] no arrancó ${task.id}: ${msg}`);
+        // Same error as the previous time: not repeated in the log (BUG-10).
+        if (!limit && task.startError !== stored) log(`[silka] did not start ${task.id}: ${msg}`);
         if (task.startError !== stored) {
           mutateTaskStore(this.repoRoot, (store) => {
             const row = store.tasks.find((t) => t.id === task.id);
@@ -382,8 +382,8 @@ export class TaskManager {
   }
 
   /**
-   * Reclama arrancar la tarea (setup + sesión) para este proceso. Falla si otro proceso vivo la
-   * tiene reclamada hace menos de START_CLAIM_TTL_MS, o si ya no está pendiente de arrancar.
+   * It claims to start the task (setup + session) for this process. It fails if another process lives the
+   * has claimed less than START_CLAIM_TTL_MS, or if it is no longer pending to start.
    */
   claimStart(taskId) {
     let ok = false;
@@ -407,22 +407,22 @@ export class TaskManager {
     });
   }
 
-  /** Bloquea una tarea con un motivo visible (p. ej. worktree perdido). */
+  /** It blocks a task with a visible motive (e.g. worktree lost). */
   blockTask(taskId, reason) {
     mutateTaskStore(this.repoRoot, (store) => {
       const row = store.tasks.find((t) => t.id === taskId);
-      if (!row || row.state === STATES.BLOQUEADA || !canTransition(row.state, STATES.BLOQUEADA)) return store;
+      if (!row || row.state === STATES.BLOCKED || !canTransition(row.state, STATES.BLOCKED)) return store;
       row.blockedReason = reason;
       row.awaitingHubSession = false;
-      recordTransition(row, STATES.BLOQUEADA, 'worktree_invalido');
+      recordTransition(row, STATES.BLOCKED, 'worktree_invalido');
       return store;
     });
   }
 
   /**
-   * Setup del worktree al crearlo, antes de arrancar al agente. Guarda la evidencia y la
-   * huella del lockfile; verify solo lo repite si esa huella cambia. Si falla, la tarea no
-   * arranca: queda en verificacion_fallida con el error íntegro en su ficha.
+   * worktree Setup when creating it, before starting the agent. Save the evidence and the
+   * log print; check only again if that print changes. If it fails, the task does not
+   * start: it is in failed verification with the complete error on its card.
    */
   prepareWorktree(taskId) {
     const task = getTask(this.repoRoot, taskId);
@@ -462,24 +462,24 @@ export class TaskManager {
     });
     mutateTaskStore(this.repoRoot, (store) => {
       const row = store.tasks.find((t) => t.id === taskId);
-      if (!row || !canTransition(row.state, STATES.VERIFICACION_FALLIDA)) return store;
+      if (!row || !canTransition(row.state, STATES.VERIFICATION_FAILED)) return store;
       row.card = card;
       row.setupEvidence = sr.items;
       row.awaitingHubSession = false;
-      row.startError = `setup falló: ${(sr.items.find((i) => !i.ok)?.cmd) || 'sin detalle'}`;
-      recordTransition(row, STATES.VERIFICACION_FALLIDA, 'setup_fallido');
+      row.startError = `setup failed: ${(sr.items.find((i) => !i.ok)?.cmd) || 'no details'}`;
+      recordTransition(row, STATES.VERIFICATION_FAILED, 'setup_fallido');
       return store;
     });
     recordDeliveryMetricIfClosed(this.repoRoot, taskId);
-    // agent-memory: la ficha fallida registra su causa; el aprendizaje queda pendiente (no se inyecta).
-    if (automaticMemoryEnabled(this.repoRoot)) noteTaskFailure(this.repoRoot, task, `setup falló: ${sr.items.find((i) => !i.ok)?.cmd || 'sin detalle'}`);
+    // agent-memory: the failed file records its cause; the learning is pending (not injected).
+    if (automaticMemoryEnabled(this.repoRoot)) noteTaskFailure(this.repoRoot, task, `setup failed: ${sr.items.find((i) => !i.ok)?.cmd || 'no details'}`);
     return false;
   }
 
   transition(taskId, to, cause) {
     mutateTaskStore(this.repoRoot, (store) => {
       const task = store.tasks.find((t) => t.id === taskId);
-      if (!task) throw silkaError('E_NOT_FOUND', `Tarea no encontrada: ${taskId}`);
+      if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
       recordTransition(task, to, cause);
       return store;
     });
@@ -489,7 +489,7 @@ export class TaskManager {
   setSessionAlive(taskId, alive) {
     withTaskStore(this.repoRoot, (store) => {
       const task = store.tasks.find((t) => t.id === taskId);
-      if (!task) throw silkaError('E_NOT_FOUND', `Tarea no encontrada: ${taskId}`);
+      if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
       const next = Boolean(alive);
       if (task.sessionAlive === next) return;
       task.sessionAlive = next;
@@ -498,13 +498,13 @@ export class TaskManager {
   }
 
   /**
-   * BUG-09: guarda cómo terminó la sesión del agente (completed, failed, cancelled o
-   * desaparecida). Solo mientras la tarea está trabajando: es el dato de ese turno.
+   * BUG-09: save how the agent's session ended (completed, failed, cancelled or
+   * Only while the task is working: it is the data of that turn.
    */
   recordSessionOutcome(taskId, outcome, detail = '') {
     mutateTaskStore(this.repoRoot, (store) => {
       const row = store.tasks.find((t) => t.id === taskId);
-      if (!row || row.state !== STATES.TRABAJANDO) return store;
+      if (!row || row.state !== STATES.WORKING) return store;
       row.sessionOutcome = String(outcome || 'desaparecida');
       if (detail) row.sessionOutcomeDetail = String(detail).slice(0, 300);
       else delete row.sessionOutcomeDetail;
@@ -523,25 +523,25 @@ export class TaskManager {
       const block = (task, reason, cause) => {
         if (activeStates.has(task.state)) active -= 1;
         task.blockedReason = reason;
-        recordTransition(task, STATES.BLOQUEADA, cause);
+        recordTransition(task, STATES.BLOCKED, cause);
         changed = true;
       };
       for (const task of store.tasks) {
         if (active + pickList.length >= limit) break;
-        if (task.state === STATES.BLOQUEADA || task.state === STATES.DESCARTADA) continue;
+        if (task.state === STATES.BLOCKED || task.state === STATES.DISCARDED) continue;
         if (task.worktreePath) continue;
         if (depsDiscarded(store, task)) {
-          block(task, 'Una dependencia fue descartada', 'dependencia_descartada');
+          block(task, 'A dependency was discarded', 'dependencia_descartada');
           continue;
         }
         const waveBlock = integrationBlockedReason(this.repoRoot, task);
         if (waveBlock) {
-          if (task.state !== STATES.BLOQUEADA) {
+          if (task.state !== STATES.BLOCKED) {
             block(task, waveBlock, 'oleada_integración');
           }
           continue;
         }
-        const waiting = task.state === STATES.ESPERANDO_DEPS || task.state === STATES.PLANIFICADA;
+        const waiting = task.state === STATES.WAITING_FOR_DEPENDENCIES || task.state === STATES.PLANNED;
         if (!waiting) continue;
         if ((task.dependsOn || []).length && !depsMerged(store, task)) continue;
         pickList.push({ id: task.id, ports: task.ports, manual: task.startMode ? task.startMode === 'manual' : manual });
@@ -552,7 +552,7 @@ export class TaskManager {
     for (const pick of pickList) {
       const baseCommit = currentCommit(this.repoRoot);
       const wt = createTaskWorktree(this.repoRoot, pick.id, baseCommit, { denylist: silkaSecretDenylist() });
-      // FR-TK-13 / FR-TK-14: con receta, se copian los no versionados y se reserva el rango de puertos.
+      // FR-TK-13 / FR-TK-14: with a prescription, the unversioned ones are copied and the range of ports is reserved.
       const { recipe } = this.recipeFor();
       if (recipe) copyWorkspaceFiles(this.repoRoot, wt.worktreePath, recipe);
       const portCount = pick.ports > 0 ? pick.ports : (recipe ? recipe.ports : 0);
@@ -565,7 +565,7 @@ export class TaskManager {
         task.branch = wt.branch;
         task.allocatedPorts = ports;
         if (pick.manual) {
-          recordTransition(task, STATES.TRABAJANDO, 'inicio_worktree');
+          recordTransition(task, STATES.WORKING, 'inicio_worktree');
         } else {
           task.awaitingHubSession = true;
         }
@@ -582,12 +582,12 @@ export class TaskManager {
     return portsEnv(task?.allocatedPorts);
   }
 
-  /** silka.json del repo (FR-TK-12). `recipe` es null si no hay archivo o si no valida. */
+  /** silka.json of the repo (FR-TK-12). `recipe` is null if there is no file or if it is not valid. */
   recipeFor() {
     return readRecipe(this.repoRoot);
   }
 
-  /** Setup de la tarea: el de la receta si lo declara para esta plataforma; si no, el de siempre. */
+  /** Stup of the task: the recipe if you declare it for this platform; if not, the usual. */
   setupSpecFor(task) {
     const { recipe } = this.recipeFor();
     if (recipe?.setup != null) {
@@ -596,7 +596,7 @@ export class TaskManager {
     return setupForTask(task, this.repoRoot);
   }
 
-  /** Variables de entorno de la tarea (FR-TK-14): puertos y SILKA_* para setup, run, verify y agente. */
+  /** Tasks environment variables (FR-TK-14): ports and SILKA_* for setup, run, verify and agent. */
   envFor(task) {
     const ports = task?.allocatedPorts || [];
     const branch = gitRun(this.repoRoot, ['symbolic-ref', '--short', '-q', 'HEAD'], { repoRoot: this.repoRoot });
@@ -613,17 +613,17 @@ export class TaskManager {
     };
   }
 
-  /** `silka workspace run <tarea> <nombre>`: lanza un comando `run` de la receta en el worktree. */
+  /** `silka workspace run <task> <name>`: launches a `run` command from the recipe in the worktree. */
   startTaskRun(taskId, name) {
     const task = getTask(this.repoRoot, taskId);
-    if (!task?.worktreePath) throw silkaError('E_POLICY', `La tarea ${taskId} no tiene worktree.`);
+    if (!task?.worktreePath) throw silkaError('E_POLICY', `The ${taskId} task does not have worktree.`);
     const { recipe } = this.recipeFor();
-    if (!recipe) throw silkaError('E_POLICY', `No hay ${RECIPE_FILE} válido en el repo.`);
+    if (!recipe) throw silkaError('E_POLICY', `There is no ${RECIPE_FILE} valid on the repo.`);
     if (!Object.prototype.hasOwnProperty.call(recipe.run, name)) {
-      throw silkaError('E_NOT_FOUND', `La receta no define el run "${name}".`);
+      throw silkaError('E_NOT_FOUND', `The recipe does not define the run "${name}."`);
     }
     const command = commandsFor(recipe.run[name]).join(' && ');
-    if (!command) throw silkaError('E_POLICY', `El run "${name}" no tiene comando para esta plataforma.`);
+    if (!command) throw silkaError('E_POLICY', `The run "${name}" has no command for this platform.`);
     return startWorkspaceRun({
       repoRoot: this.repoRoot,
       wt: task.worktreePath,
@@ -635,10 +635,10 @@ export class TaskManager {
     });
   }
 
-  /** `silka workspace stop <tarea> [nombre]`: detiene uno o todos los runs de la tarea. */
+  /** `silka workspace stop <task> [name]`: Stop one or all of the task runs. */
   stopTaskRun(taskId, name = null) {
     const task = getTask(this.repoRoot, taskId);
-    if (!task?.worktreePath) throw silkaError('E_POLICY', `La tarea ${taskId} no tiene worktree.`);
+    if (!task?.worktreePath) throw silkaError('E_POLICY', `The ${taskId} task does not have worktree.`);
     const ports = task.allocatedPorts || [];
     if (name) return [stopWorkspaceRun(task.worktreePath, name, { ports })];
     return stopAllWorkspaceRuns(task.worktreePath, { ports });
@@ -650,13 +650,13 @@ export class TaskManager {
   }
 
   /**
-   * `archive` de la tarea (FR-TK-15): detiene el árbol de procesos de sus runs, corre el `archive`
-   * de la receta y solo después quita el worktree y libera los puertos.
+   * `archive` of the task (FR-TK-15): stop the process tree of your runs, run the `archive`
+   * from the recipe and only then remove the worktree and release the ports.
    */
   archiveTaskWorkspace(taskId) {
     const task = getTask(this.repoRoot, taskId);
-    if (!task) throw silkaError('E_NOT_FOUND', `Tarea no encontrada: ${taskId}`);
-    if (task.sessionAlive) throw silkaError('E_POLICY', `La tarea ${taskId} tiene una sesión viva; no se archiva.`);
+    if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
+    if (task.sessionAlive) throw silkaError('E_POLICY', `The ${taskId} task has a living session; it is not archived.`);
     const wt = task.worktreePath;
     const { recipe } = this.recipeFor();
     const stops = wt ? stopAllWorkspaceRuns(wt, { ports: task.allocatedPorts || [] }) : [];
@@ -669,12 +669,12 @@ export class TaskManager {
 
   async runAgentTurn(taskId, workFn, { agentNotes } = {}) {
     const task = getTask(this.repoRoot, taskId);
-    if (!task) throw silkaError('E_NOT_FOUND', `Tarea no encontrada: ${taskId}`);
-    if (task.state !== STATES.TRABAJANDO && task.state !== STATES.RECHAZADA) {
-      throw silkaError('E_POLICY', `La tarea ${taskId} no está en trabajo (estado: ${task.state}).`);
+    if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
+    if (task.state !== STATES.WORKING && task.state !== STATES.REJECTED) {
+      throw silkaError('E_POLICY', `The ${taskId} task is not at work (status: ${task.state}).`);
     }
-    if (task.state === STATES.RECHAZADA) {
-      this.transition(taskId, STATES.TRABAJANDO, 'rechazo_reanuda');
+    if (task.state === STATES.REJECTED) {
+      this.transition(taskId, STATES.WORKING, 'rechazo_reanuda');
     }
     this.setSessionAlive(taskId, true);
     try {
@@ -685,21 +685,21 @@ export class TaskManager {
     return this.finishAgentTurn(taskId, { agentNotes });
   }
 
-  /** ¿Toca cerrar el turno (verificar y hacer la ficha) ahora que la sesión terminó? */
+  /** Can the turn be closed (verify and build the card) now that the session is over? */
   needsFinishAfterSession(taskId) {
     const task = getTask(this.repoRoot, taskId);
     if (!task) return false;
-    if (task.state === STATES.LISTA || task.state === STATES.VERIFICACION_FALLIDA) return false;
-    if (task.state === STATES.REPARANDO && !task.pendingRepair) return false;
+    if (task.state === STATES.READY_FOR_REVIEW || task.state === STATES.VERIFICATION_FAILED) return false;
+    if (task.state === STATES.REPAIRING && !task.pendingRepair) return false;
     if (task.sessionAlive) return false;
-    if (task.state === STATES.VERIFICANDO && task.card) return false;
-    return task.state === STATES.TRABAJANDO || task.state === STATES.VERIFICANDO;
+    if (task.state === STATES.VERIFYING && task.card) return false;
+    return task.state === STATES.WORKING || task.state === STATES.VERIFYING;
   }
 
   tryFinishAfterSession(taskId, { agentNotes, jobs } = {}) {
     if (!this.needsFinishAfterSession(taskId)) return false;
     if (jobs) {
-      // BUG-11: en el hub, el verify corre en un proceso aparte; la ficha llega en otro ciclo.
+      // BUG-11: in the hub, verify runs in a separate process; the card arrives in another cycle.
       const task = getTask(this.repoRoot, taskId);
       if (jobs.busy(this.repoRoot, task)) return false;
       return jobs.start('verify', this.repoRoot, taskId);
@@ -710,32 +710,32 @@ export class TaskManager {
 
   verifyTask(taskId, opts = {}) {
     const task = getTask(this.repoRoot, taskId);
-    if (!task) throw silkaError('E_NOT_FOUND', `Tarea no encontrada: ${taskId}`);
+    if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
     if (task.sessionAlive) {
-      throw silkaError('E_POLICY', 'La sesión del agente sigue viva; cancela antes de verificar.');
+      throw silkaError('E_POLICY', 'The agent\'s session is still alive; cancel before checking.');
     }
-    if (task.state === STATES.LISTA || task.state === STATES.VERIFICACION_FALLIDA) return task.card;
+    if (task.state === STATES.READY_FOR_REVIEW || task.state === STATES.VERIFICATION_FAILED) return task.card;
     return this.finishAgentTurn(taskId, { agentNotes: opts.agentNotes, force: opts.force });
   }
 
   finishAgentTurn(taskId, { agentNotes, force } = {}) {
     const task = getTask(this.repoRoot, taskId);
-    if (!task?.worktreePath) throw silkaError('E_POLICY', 'La tarea no tiene worktree.');
-    if (!force && (task.state === STATES.LISTA || task.state === STATES.VERIFICACION_FALLIDA)) return task.card;
+    if (!task?.worktreePath) throw silkaError('E_POLICY', 'The task does not have worktree.');
+    if (!force && (task.state === STATES.READY_FOR_REVIEW || task.state === STATES.VERIFICATION_FAILED)) return task.card;
 
     let runVerify = false;
-    let agotadoCause = null;
+    let exhaustedVerificationReason = null;
     mutateTaskStore(this.repoRoot, (store) => {
       const row = store.tasks.find((t) => t.id === taskId);
       if (!row) return store;
-      if (!force && (row.state === STATES.LISTA || row.state === STATES.VERIFICACION_FALLIDA)) return store;
-      if (row.state === STATES.VERIFICANDO && row.card) return store;
-      if (row.state === STATES.VERIFICANDO) {
+      if (!force && (row.state === STATES.READY_FOR_REVIEW || row.state === STATES.VERIFICATION_FAILED)) return store;
+      if (row.state === STATES.VERIFYING && row.card) return store;
+      if (row.state === STATES.VERIFYING) {
         runVerify = true;
         return store;
       }
-      if (row.state !== STATES.TRABAJANDO) return store;
-      recordTransition(row, STATES.VERIFICANDO, 'fin_turno_agente');
+      if (row.state !== STATES.WORKING) return store;
+      recordTransition(row, STATES.VERIFYING, 'fin_turno_agente');
       row.verifyStartedAt = new Date().toISOString();
       row.sessionAlive = false;
       runVerify = true;
@@ -750,16 +750,16 @@ export class TaskManager {
     let verifyRef = writeTaskLog(this.repoRoot, taskId, 'verify', '');
     let allOk = true;
 
-    // BUG-06: un worktree perdido nunca se verifica (los comandos correrían en otro repo).
+    // BUG-06: a lost worktree is never verified (the commands would run on another repo).
     const worktreeOk = isValidWorktree(current.worktreePath);
-    // Sin worktree válido, git correría en otro repo: diff vacío.
+    // Without valid worktree, git would run on another repo: empty diff.
     const diff = worktreeOk
       ? diffSummary(current.worktreePath, current.baseCommit, { repoRoot: this.repoRoot })
       : { files: [], added: 0, removed: 0, statText: '' };
 
-    // BUG-09: antes la ficha salía "pass" con la sesión caída y sin un solo cambio, porque solo
-    // miraba el verify (y `npm test` pasa sobre un worktree intacto). Ahora cuentan también cómo
-    // terminó la sesión y que haya diff; si alguno falla, el verify ni se corre.
+    // BUG-09: first the card was "pass" with the session down and without a single change, because only
+    // look at the verify (and `npm test` passes over an intact worktree). Now they also tell how
+    // the session is over and there is diff; if any fails, check it or run.
     const sessionItem = sessionEvidence(current);
     if (sessionItem) evidence.push(sessionItem);
     if (worktreeOk) evidence.push(diffEvidence(diff, current));
@@ -771,18 +771,18 @@ export class TaskManager {
       evidence.push({
         kind: 'setup',
         ok: false,
-        cmd: '(comprobación del worktree)',
-        detail: `worktree ausente o dañado: ${current.worktreePath}; no se verifica fuera de él`,
+        cmd: '(worktree test)',
+        detail: `worktree missing or damaged: ${current.worktreePath}; not verified outside`,
         exitCode: null,
         durationMs: 0,
         ref: null,
       });
       allOk = false;
     } else if (!preOk) {
-      // Sesión caída o sin cambios: no hay entrega que verificar; no se corre setup ni verify.
+      // Fallen or no change session: no delivery to be verified; no setup is run or checked.
     } else if (current.setupDoneAt && current.setupLockHash === lockfileHash(current.worktreePath)) {
-      // Setup hecho al crear el worktree y el lockfile no cambió: no se repite.
-      evidence.push({ kind: 'setup', ok: true, cmd: '(setup al crear el worktree; lockfile sin cambios)', exitCode: 0, durationMs: 0, ref: null });
+      // Setup made when creating the worktree and the lockfile did not change: it is not repeated.
+      evidence.push({ kind: 'setup', ok: true, cmd: '(setup at worktree creation; lockfile unchanged)', exitCode: 0, durationMs: 0, ref: null });
     } else {
       const setupSpec = this.setupSpecFor(current);
       const sr = runSetupWithEvidence(this.repoRoot, taskId, current.worktreePath, setupSpec, {
@@ -801,7 +801,7 @@ export class TaskManager {
         env,
         shell: this.recipeFor().recipe?.shell ?? null,
       });
-      // Se suma a la del setup (antes la sobrescribía y la ficha perdía el setup).
+      // It adds to the setup (before the overwriting and the card lost the setup).
       evidence = evidence.concat(vr.items);
       verifyRef = vr.verifyRef;
       allOk = allOk && vr.ok;
@@ -826,13 +826,13 @@ export class TaskManager {
       if (!row) return store;
       row.card = card;
       delete row.verifyStartedAt;
-      if (row.state === STATES.VERIFICANDO) {
+      if (row.state === STATES.VERIFYING) {
         if (allOk) {
-          recordTransition(row, STATES.LISTA, 'verify_ok');
+          recordTransition(row, STATES.READY_FOR_REVIEW, 'verify_ok');
         } else {
           const maxRepairs = Number.isInteger(row.maxRepairs) ? row.maxRepairs : 2;
           const repairs = Number(row.repairCount) || 0;
-          // Una sesión que falló, se canceló o desapareció no se reanuda sola: decide el humano.
+          // A session that failed, was cancelled or disappeared does not resume by itself: the human decides.
           if (sessionOk && repairs < maxRepairs && row.sessionId) {
             const repairId = `${row.id}-repair-${repairs + 1}`;
             const enriched = evidence.map((e) => {
@@ -849,22 +849,22 @@ export class TaskManager {
               id: repairId,
               message: buildRepairMessage({ evidence: enriched, verifyRef }),
             };
-            recordTransition(row, STATES.REPARANDO, 'verify_falló');
+            recordTransition(row, STATES.REPAIRING, 'verify_falló');
           } else {
-            recordTransition(row, STATES.VERIFICACION_FALLIDA, 'verify_agotado');
-            agotadoCause = evidence.find((e) => e && !e.ok)?.cmd || 'verificación fallida';
+            recordTransition(row, STATES.VERIFICATION_FAILED, 'verify_agotado');
+            exhaustedVerificationReason = evidence.find((e) => e && !e.ok)?.cmd || 'verification failed';
           }
         }
       }
       return store;
     });
     recordDeliveryMetricIfClosed(this.repoRoot, taskId);
-    // agent-memory: fuera de la escritura del store (mismo lock); nunca lanza.
-    if (agotadoCause && automaticMemoryEnabled(this.repoRoot)) noteTaskFailure(this.repoRoot, task, `verificación agotada: ${agotadoCause}`);
+    // agent-memory: out of the store writing (same lock); never launches.
+    if (exhaustedVerificationReason && automaticMemoryEnabled(this.repoRoot)) noteTaskFailure(this.repoRoot, task, `Verification retries exhausted: ${exhaustedVerificationReason}`);
     return card;
   }
 
-  /** Despacha reparación a la misma sesión (idempotente si el hub reinicia). */
+  /** Dispatch repair to the same session (idempotent if the hub restarts). */
   async dispatchPendingRepairs({ callHub, log = () => {} } = {}) {
     if (!callHub) return 0;
     let n = 0;
@@ -872,12 +872,12 @@ export class TaskManager {
       const pr = task.pendingRepair;
       if (!pr?.message || !task.sessionId) continue;
       if (task.repairDispatchId === pr.id) continue;
-      // BUG-06: sin worktree válido, reanudar al agente lo dejaría trabajando en otro repo.
+      // BUG-06: Without worktree valid, resume the agent would leave him working on another repo.
       if (!isValidWorktree(task.worktreePath)) {
-        this.blockTask(task.id, `worktree ausente o dañado: ${task.worktreePath}`);
+        this.blockTask(task.id, `worktree missing or damaged: ${task.worktreePath}`);
         continue;
       }
-      // Reanudar la sesión también cuenta para el tope de agent-rack (BUG-10).
+      // Resuming the session also counts for the agent-rack (BUG-10) cap.
       if (sessionLimitActive()) continue;
       try {
         // eslint-disable-next-line no-await-in-loop
@@ -896,7 +896,7 @@ export class TaskManager {
         delete row.pendingRepair;
         delete row.sessionOutcome;
         delete row.sessionOutcomeDetail;
-        recordTransition(row, STATES.TRABAJANDO, 'reparación_auto');
+        recordTransition(row, STATES.WORKING, 'reparación_auto');
         row.sessionAlive = true;
         return store;
       });
@@ -907,16 +907,16 @@ export class TaskManager {
 
   markMerged(taskId, cause = 'mezcla') {
     const task = getTask(this.repoRoot, taskId);
-    if (!task) throw silkaError('E_NOT_FOUND', `Tarea no encontrada: ${taskId}`);
+    if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
     if (task.sessionAlive) {
-      throw silkaError('E_POLICY', 'No se puede mezclar mientras la sesión sigue viva.');
+      throw silkaError('E_POLICY', 'Cannot merge while the session is still active.');
     }
     const cur = getTask(this.repoRoot, taskId);
-    if (cur.state === STATES.LISTA) {
-      this.transition(taskId, STATES.APROBADA, 'aprobación_previa_mezcla');
-      this.transition(taskId, STATES.COLA_MEZCLA, 'cola_mezcla');
+    if (cur.state === STATES.READY_FOR_REVIEW) {
+      this.transition(taskId, STATES.APPROVED, 'aprobación_previa_mezcla');
+      this.transition(taskId, STATES.QUEUED_FOR_MERGE, 'cola_mezcla');
     }
-    this.transition(taskId, STATES.MEZCLADA, cause);
+    this.transition(taskId, STATES.MERGED, cause);
     this.cleanupTask(taskId);
     this.schedule({ manual: this.preferManual });
     return getTask(this.repoRoot, taskId);
@@ -924,11 +924,11 @@ export class TaskManager {
 
   completeMerge(taskId, cause = 'cola_mezcla_ok') {
     const task = getTask(this.repoRoot, taskId);
-    if (!task) throw silkaError('E_NOT_FOUND', `Tarea no encontrada: ${taskId}`);
-    if (task.state !== STATES.COLA_MEZCLA) {
-      throw silkaError('E_POLICY', `completeMerge requiere en_cola_mezcla (estado: ${task.state}).`);
+    if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
+    if (task.state !== STATES.QUEUED_FOR_MERGE) {
+      throw silkaError('E_POLICY', `completeMerge requires en_cola_mezcla (state: ${task.state}).`);
     }
-    this.transition(taskId, STATES.MEZCLADA, cause);
+    this.transition(taskId, STATES.MERGED, cause);
     this.cleanupTask(taskId);
     this.schedule({ manual: this.preferManual });
     return getTask(this.repoRoot, taskId);
@@ -936,16 +936,16 @@ export class TaskManager {
 
   failMerge(taskId, detail, { callHub } = {}) {
     const task = getTask(this.repoRoot, taskId);
-    if (!task) throw silkaError('E_NOT_FOUND', `Tarea no encontrada: ${taskId}`);
-    if (task.state !== STATES.COLA_MEZCLA) return task;
+    if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
+    if (task.state !== STATES.QUEUED_FOR_MERGE) return task;
     mutateTaskStore(this.repoRoot, (store) => {
       const row = store.tasks.find((t) => t.id === taskId);
-      if (!row || row.state !== STATES.COLA_MEZCLA) return store;
+      if (!row || row.state !== STATES.QUEUED_FOR_MERGE) return store;
       row.mergeFailure = detail;
-      recordTransition(row, STATES.REPARANDO, 'mezcla_falló');
-      // La mezcla corre en un proceso aparte sin conexión al hub: en vez de mandarle el aviso al
-      // agente desde ahí, queda como reparación pendiente y el supervisor de tareas la despacha
-      // (manda el mensaje y la tarea vuelve a trabajando; al terminar se verifica de nuevo).
+      recordTransition(row, STATES.REPAIRING, 'mezcla_falló');
+      // The merge runs in a separate process without connection to the hub: instead of sending the warning to the
+      // from there, it remains as repair pending and the task supervisor has sent it
+      // (send the message and the task back to work; when it is finished it is verified again).
       const maxRepairs = Number.isInteger(row.maxRepairs) ? row.maxRepairs : 2;
       const repairs = Number(row.repairCount) || 0;
       if (row.sessionId && repairs < maxRepairs) {
@@ -958,7 +958,7 @@ export class TaskManager {
 
   requestDiscard(taskId, cause = 'descartar') {
     const task = getTask(this.repoRoot, taskId);
-    if (!task) throw silkaError('E_NOT_FOUND', `Tarea no encontrada: ${taskId}`);
+    if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
     if (task.sessionAlive) {
       mutateTaskStore(this.repoRoot, (store) => {
         const row = store.tasks.find((t) => t.id === taskId);
@@ -969,7 +969,7 @@ export class TaskManager {
     }
     mutateTaskStore(this.repoRoot, (store) => {
       const row = store.tasks.find((t) => t.id === taskId);
-      recordTransition(row, STATES.DESCARTADA, cause);
+      recordTransition(row, STATES.DISCARDED, cause);
       return store;
     });
     this.cleanupTask(taskId);
@@ -981,7 +981,7 @@ export class TaskManager {
     if (!task?.pendingDiscard || task.sessionAlive) return task;
     mutateTaskStore(this.repoRoot, (store) => {
       const row = store.tasks.find((t) => t.id === taskId);
-      recordTransition(row, STATES.DESCARTADA, 'descartar_pendiente');
+      recordTransition(row, STATES.DISCARDED, 'descartar_pendiente');
       row.pendingDiscard = false;
       return store;
     });
@@ -992,9 +992,9 @@ export class TaskManager {
   cleanupTask(taskId) {
     const task = getTask(this.repoRoot, taskId);
     if (!task || task.sessionAlive) return;
-    // Tarea mezclada o descartada: sus notas de sesión ya no sirven (FR-SN-03).
+    // Merged or discarded task: your session notes no longer serve (FR-SN-03).
     if (task.sessionId) {
-      try { deleteSessionNotes(task.sessionId); } catch { /* las notas son volátiles: si falla, el prune las recoge */ }
+      try { deleteSessionNotes(task.sessionId); } catch { /* the notes are volatile: if it fails, the prune collects them */ }
     }
     releasePorts(this.repoRoot, taskId);
     if (task.worktreePath) removeTaskWorktree(this.repoRoot, taskId, task.worktreePath);

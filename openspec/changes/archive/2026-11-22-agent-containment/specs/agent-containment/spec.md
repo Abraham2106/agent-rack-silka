@@ -1,43 +1,43 @@
 ## ADDED Requirements
 
 ### Requirement: SEC-15 Los agentes no crean agentes
-The system SHALL impedir que una sesión lanzada por Silka para una tarea cree otras sesiones de agente. El entorno
-del agente MUST NOT exponer el MCP ni la CLI de agent-rack, y el hub SHALL rechazar `agent_session_create`
-pedido desde una sesión de tarea por encima de la profundidad permitida (por defecto 1).
+The system SHALL prevent a session launched by Silka for a task from creating other agent sessions.
+of the agent MUST NOT to expose the MCP and the CLI of agent-rack, and the Hub SHALL reject `agent_session_create`
+order from a task session above the permitted depth (default 1).
 
 #### Scenario: Agente intenta lanzar otro agente (AC-01)
-- **WHEN** un agente de una tarea pide crear una sesión de agente
-- **THEN** la creación se rechaza con `E_POLICY`, no arranca ningún agente y el intento queda auditado
+- **WHEN** an agent of a task asks to create an agent session
+- **THEN** creation is rejected with `E_POLICY`, no agent starts and the attempt is audited
 
 #### Scenario: Profundidad configurable (AC-02)
-- **WHEN** la configuración permite profundidad 2
-- **THEN** un agente de tarea puede crear una sesión, pero esa sesión ya no puede crear otra
+- **WHEN** configuration allows depth 2
+- **THEN** a task agent can create one session, but that session can no longer create another
 
-### Requirement: SEC-16 Cada tarea ve solo su estado
-The system SHALL limitar a cada agente al estado de su propia tarea. Un agente MUST NOT leer ni escribir el estado,
-las fichas ni los logs de otras tareas; solo el hub escribe el estado de las tareas (I-6).
+### Requirement: SEC-16 Each task sees only its status
+The system SHALL limit each agent to the state of its own task.
+the fact sheets and the log of other tasks; only the hub writes the state of the tasks (I-6).
 
-#### Scenario: Leer otra tarea (AC-03)
-- **WHEN** un agente pide el estado o la ficha de otra tarea
-- **THEN** recibe `E_POLICY` y no ve su contenido
+#### Scenario: Reading another task's data (AC-03)
+- **WHEN** an agent asks for the status or file of another task
+- **THEN** receives `E_POLICY` and does not see its content
 
-### Requirement: SEC-17 Lista de denegación de secretos
-The system SHALL mantener una lista de denegación de archivos sensibles (por defecto `.env*` salvo `.env.example`,
-`~/.ssh/**`, `*.pem`, `*.key`, `id_*`). Esos archivos MUST NOT copiarse al worktree del agente ni incluirse en su
-contexto, y una ficha cuyo diff los toque SHALL marcarse con riesgo alto (aprobación humana, SEC-08).
+### Requirement: SEC-17 Secrets Denial List
+The system SHALL maintain a list of sensitive files (by default `.env*` except `.env.example`,
+`~/.ssh/**`, `*.pem`, `*.key`, `id_*`). Esos archivos MUST NOT copiarse al worktree of the staff member and not included in his / her
+context, and a card whose diff touches SHALL be marked with high risk (human approval, SEC-08).
 
-#### Scenario: Secreto fuera del worktree (AC-04)
-- **WHEN** se crea el worktree de una tarea en un repo con `.env`
-- **THEN** el worktree no contiene `.env` y el paquete de contexto no lo menciona por contenido
+#### Scenario: Secret outside the worktree (AC-04)
+- **WHEN** is created the worktree of a task in a repo with `.env`
+- **THEN** worktree does not contain `.env` and the context package does not mention it by content
 
-#### Scenario: Cambio a un archivo denegado (AC-05)
-- **WHEN** el diff de una tarea toca un archivo de la lista
-- **THEN** la ficha queda en riesgo alto y no se puede aprobar como manager
+#### Scenario: Change to a file denied (AC-05)
+- **WHEN** the diff of a task touches a file from the list
+- **THEN** the file is at high risk and cannot be approved as manager
 
 ### Requirement: FR-AC-01 Intentos bloqueados visibles
-The system SHALL auditar cada intento bloqueado por SEC-15, SEC-16 o SEC-17 con sesión, tarea, acción y hora, y
+The system SHALL audible every attempt blocked by SEC-15, SEC-16 or SEC-17 with session, task, action and time; and
 SHALL avisar al manager.
 
 #### Scenario: Aviso al manager (AC-06)
-- **WHEN** se bloquea un intento
-- **THEN** queda en el registro de auditoría y el manager recibe un aviso con la tarea y la acción
+- **WHEN** locks an attempt
+- **THEN** remains in the audit record and the manager receives a notice with the task and action

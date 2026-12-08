@@ -11,18 +11,18 @@ function observeV2(page, messageId) {
   const messages = page?.data;
   if (!Array.isArray(messages) || messages.some((m) => typeof m?.id !== 'string'
     || !openCodeMessageId.test(m.id) || typeof m.type !== 'string' || !Number.isFinite(m.time?.created))) {
-    throw failure('E_OPENCODE', 'Historial V2 de OpenCode no reconocido.');
+    throw failure('E_OPENCODE', 'Unrecognized OpenCode V2 history.');
   }
   // V2 stores an idle record at the end of an execution, including prompts
   // steered into the same execution. A later user message is not a boundary.
   // The V2 page is newest-first (including messages in the same millisecond).
   const ordered = [...messages].reverse();
   const index = ordered.findIndex((m) => m.id === messageId && m.type === 'user');
-  if (index === -1) throw failure('E_NOT_FOUND', 'El mensaje de usuario no est� en el historial reciente de esta sesi�n.');
+  if (index === -1) throw failure('E_NOT_FOUND', 'The user message is not in the recent history for this session.');
   const boundary = ordered.slice(index + 1).find((m) => m.type === 'idle');
   if (!boundary) return { state: 'pending' };
   const status = v2Outcome.get(boundary.outcome);
-  if (!status) throw failure('E_OPENCODE', 'Cierre V2 de OpenCode no reconocido.');
+  if (!status) throw failure('E_OPENCODE', 'Unrecognized OpenCode V2 completion.');
   return { state: 'terminal', status };
 }
 
@@ -32,7 +32,7 @@ export function createOpenCodeObserver(origin, { fetchImpl = fetch, env = proces
   if (typeof origin !== 'string' || endpoint?.protocol !== 'http:'
     || !['127.0.0.1', '[::1]'].includes(endpoint.hostname) || !endpoint.port
     || endpoint.username || endpoint.password || endpoint.pathname !== '/' || endpoint.search || endpoint.hash) {
-    throw failure('E_INPUT', 'openCodeUrl requiere un origen HTTP de loopback con puerto expl�cito.');
+    throw failure('E_INPUT', 'openCodeUrl requires a loopback HTTP origin with an explicit port.');
   }
   const headers = { accept: 'application/json' };
   if (env.OPENCODE_SERVER_PASSWORD) {
@@ -49,34 +49,34 @@ export function createOpenCodeObserver(origin, { fetchImpl = fetch, env = proces
       if (!response.ok) {
         await response.body?.cancel();
         if (response.status === 404 && optionalRoute) return undefined;
-        if (response.status === 404) throw failure('E_NOT_FOUND', 'OpenCode no confirm� la sesi�n solicitada.');
+        if (response.status === 404) throw failure('E_NOT_FOUND', 'OpenCode did not confirm the requested session.');
         if (response.status === 401 || response.status === 403) {
-          throw failure('E_OPENCODE', 'OpenCode rechaz� la autenticaci�n del observador local.');
+          throw failure('E_OPENCODE', 'OpenCode rejected authentication for the local observer.');
         }
-        throw failure('E_OPENCODE', 'El servidor local de OpenCode no confirm� la consulta.');
+        throw failure('E_OPENCODE', 'The local OpenCode server did not confirm the request.');
       }
       if (!/^application\/json\b/i.test(response.headers.get('content-type') ?? '')) {
         await response.body?.cancel();
         if (optionalRoute) return undefined;
-        throw failure('E_OPENCODE', 'Respuesta inesperada del servidor local de OpenCode.');
+        throw failure('E_OPENCODE', 'Unexpected response from the local OpenCode server.');
       }
       const chunks = [];
       let bytes = 0;
       for await (const chunk of response.body) {
         bytes += chunk.byteLength;
-        if (bytes > 8 * 1024 * 1024) throw failure('E_OPENCODE', 'Respuesta de OpenCode demasiado grande.');
+        if (bytes > 8 * 1024 * 1024) throw failure('E_OPENCODE', 'OpenCode response is too large.');
         chunks.push(chunk);
       }
       return JSON.parse(Buffer.concat(chunks).toString('utf8'));
     } catch (err) {
       if (['E_NOT_FOUND', 'E_OPENCODE'].includes(err?.code)) throw err;
-      throw failure('E_OPENCODE', 'No se pudo consultar el servidor local de OpenCode.');
+      throw failure('E_OPENCODE', 'Could not reach the local OpenCode server.');
     }
   }
 
   return async function observe(root, sessionId, messageId) {
     if (!openCodeSessionId.test(sessionId) || !openCodeMessageId.test(messageId)) {
-      throw failure('E_INPUT', 'La observaci�n requiere IDs de sesi�n y mensaje de usuario de OpenCode.');
+      throw failure('E_INPUT', 'Observation requires an OpenCode session ID and user message ID.');
     }
     const sessionPath = '/session/' + sessionId;
     const scope = '?directory=' + encodeURIComponent(root);
@@ -86,7 +86,7 @@ export function createOpenCodeObserver(origin, { fetchImpl = fetch, env = proces
     let canonical;
     try { canonical = fs.realpathSync(directory); } catch { /* checked below */ }
     if (info?.id !== sessionId || !canonical || !pathsEqual(root, canonical)) {
-      throw failure('E_NOT_FOUND', 'La sesi�n de OpenCode no corresponde al workspace autorizado.');
+      throw failure('E_NOT_FOUND', 'The OpenCode session does not belong to the authorized workspace.');
     }
     if (v2 !== undefined) {
       try {
@@ -103,18 +103,18 @@ export function createOpenCodeObserver(origin, { fetchImpl = fetch, env = proces
     }
     const status = await get('/session/status' + scope);
     if (!status || typeof status !== 'object' || Array.isArray(status)) {
-      throw failure('E_OPENCODE', 'Estado de OpenCode no reconocido.');
+      throw failure('E_OPENCODE', 'Unrecognized OpenCode status.');
     }
     const phase = Object.hasOwn(status, sessionId) ? status[sessionId]?.type : 'idle';
     // V1 omits idle sessions. Absence is not itself evidence of a completed turn.
     const messages = await get(sessionPath + '/message' + scope + '&limit=128');
     if (!Array.isArray(messages) || messages.some((m) => m?.info?.sessionID !== sessionId
       || !openCodeMessageId.test(m.info.id) || !['assistant', 'user'].includes(m.info.role))) {
-      throw failure('E_OPENCODE', 'Mensajes de OpenCode no reconocidos.');
+      throw failure('E_OPENCODE', 'Unrecognized OpenCode messages.');
     }
     // V1 returns the page in chronological order. Use parentID, not a guessed turn count.
     const userIndex = messages.findIndex(({ info }) => info.id === messageId && info.role === 'user');
-    if (userIndex === -1) throw failure('E_NOT_FOUND', 'El mensaje de usuario no est� en el historial reciente de esta sesi�n.');
+    if (userIndex === -1) throw failure('E_NOT_FOUND', 'The user message is not in the recent history for this session.');
     const nextUser = messages.findIndex(({ info }, i) => i > userIndex && info.role === 'user');
     const replies = messages.slice(userIndex + 1, nextUser === -1 ? undefined : nextUser);
     const last = replies.at(-1);

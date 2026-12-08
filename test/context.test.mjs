@@ -9,7 +9,7 @@ import { applySectionBudget } from '../src/silka/context/budget.mjs';
 import { getContextRef, resetContextRefStore } from '../src/silka/context/ref-store.mjs';
 import { createApiDispatcher } from '../src/silka/codemode/api-dispatch.mjs';
 
-test('T-CX-01 mismo commit → mismo paquete y orden', () => {
+test('T-CX-01 same commit → same package and order', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-cx-'));
   const sha = repoPackageSha(root);
   const a = assembleTaskContext(root, { title: 'A', prompt: 'uno' });
@@ -20,10 +20,16 @@ test('T-CX-01 mismo commit → mismo paquete y orden', () => {
   assert.deepEqual(b.assemblyOrder, ASSEMBLY_ORDER);
   const pkg2 = ensureRepoPackage(root);
   assert.equal(pkg2.cached, true);
+  assert.match(pkg2.text, /## Structure\n[\s\S]*## Conventions\n[\s\S]*## Verification\n/);
+  fs.writeFileSync(a.packagePath, '## Estructura\nsample-tree\n\n## Convenciones\nlegacy-rule\n\n## Verificacion\nsample-command');
+  const legacy = assembleTaskContext(root, { title: 'Legacy' });
+  assert.match(legacy.text, /## Structure\nsample-tree/);
+  assert.match(legacy.text, /## Verification\nsample-command/);
+  assert.match(legacy.text, /## Conventions\nlegacy-rule/);
   assert.ok(a.packagePath.endsWith(`${sha.slice(0, 40)}.md`));
 });
 
-test('T-CX-02 presupuesto omite secciones enteras con puntero', () => {
+test('T-CX-02 budget omits whole sections with a pointer', () => {
   resetContextRefStore();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-cx-b-'));
   const sections = [

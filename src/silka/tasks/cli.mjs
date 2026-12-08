@@ -31,7 +31,7 @@ export function taskVerify(taskId, workspace = process.cwd()) {
   return card;
 }
 
-/** `silka workspace run|stop|ls|archive <tarea> [nombre]` (FR-TK-15). */
+/** `silka workspace run|stop|ls|archive <task> [name]` (FR-TK-15). */
 export function taskWorkspaceCommand(action, taskId, name, workspace = process.cwd()) {
   const mgr = createTaskManager(workspace);
   let out;
@@ -39,7 +39,7 @@ export function taskWorkspaceCommand(action, taskId, name, workspace = process.c
   else if (action === 'stop') out = mgr.stopTaskRun(taskId, name || null);
   else if (action === 'ls') out = mgr.listTaskRuns(taskId);
   else if (action === 'archive') out = mgr.archiveTaskWorkspace(taskId);
-  else throw new Error(`acción de workspace desconocida: ${action}`);
+  else throw new Error(`Unknown workspace action: ${action}`);
   console.log(JSON.stringify(out, null, 2));
   return out;
 }
@@ -48,7 +48,7 @@ export function taskList(workspace = process.cwd()) {
   const mgr = createTaskManager(workspace);
   const tasks = mgr.list();
   if (!tasks.length) {
-    console.log('Sin tareas en .silka/tasks-v1/');
+    console.log('No tasks in .silka/tasks-v1/');
     return [];
   }
   for (const t of tasks) {

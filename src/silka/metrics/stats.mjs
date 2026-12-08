@@ -15,7 +15,7 @@ export function filterMetrics(rows, { agent, model } = {}) {
   });
 }
 
-/** FR-ME-03: éxito a la primera, tokens y tiempo medianos. */
+/** FR-ME-03: first-try success, median tokens and median time. */
 export function aggregateAgentStats(workspace, { agent, model } = {}) {
   const rows = filterMetrics(readMetrics(workspace), { agent, model });
   const firstPass = rows.filter((r) => r.firstPass === true).length;

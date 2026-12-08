@@ -2,7 +2,7 @@
   "name": "agent-rack-silka",
   "version": "0.1.0",
   "private": true,
-  "description": "Claude manda, Codex / OpenCode / Cursor trabajan: agent-rack listo para Windows, macOS y Linux con setup de un comando.",
+  "description": "Coordinate Claude, Codex, OpenCode, and Cursor with Agent Rack on Windows, macOS, and Linux.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -19,7 +19,9 @@
     "silka": "node src/silka/cli.mjs",
     "spec:validate": "openspec validate --specs --strict",
     "e2e:worktree": "node scripts/e2e-worktree-session.mjs",
-    "e2e:contencion": "node scripts/e2e-contencion.mjs",
+    "e2e:containment": "node scripts/e2e-containment.mjs",
+    "e2e:task-cycle": "node scripts/e2e-task-cycle.mjs",
+    "e2e:contencion": "node scripts/e2e-containment.mjs",
     "e2e:ciclo": "node scripts/e2e-task-cycle.mjs",
     "evals": "node evals/run.mjs",
     "evals:smoke": "node evals/run.mjs --smoke"

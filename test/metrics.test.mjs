@@ -9,7 +9,7 @@ import { aggregateAgentStats } from '../src/silka/metrics/stats.mjs';
 import { estimateTokensFromText, tokensFromAgentReport } from '../src/silka/metrics/tokens.mjs';
 import { baselineComparisonTable } from '../src/silka/metrics/baseline.mjs';
 import { createApiDispatcher } from '../src/silka/codemode/api-dispatch.mjs';
-import { SIN_DATO } from '../src/silka/metrics/fields.mjs';
+import { NO_DATA } from '../src/silka/metrics/fields.mjs';
 import { createTaskManager } from '../src/silka/tasks/manager.mjs';
 import { gitRun } from '../src/silka/tasks/git.mjs';
 import { claimMergeLease } from '../src/silka/merge/owner.mjs';
@@ -31,7 +31,7 @@ function initTempRepo() {
   return dir;
 }
 
-test('T-ME-01 registra fuente y sin dato en null', () => {
+test('T-ME-01 records source and no data in null', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-me-'));
   for (const agent of ['codex', 'cursor', 'opencode']) {
     const row = appendMetric(root, {
@@ -40,7 +40,7 @@ test('T-ME-01 registra fuente y sin dato en null', () => {
       model: null,
       turns: null,
     });
-    assert.equal(row.sources.tokensIn, SIN_DATO);
+    assert.equal(row.sources.tokensIn, NO_DATA);
     assert.equal(row.tokensIn, null);
   }
   const file = metricsFile(root);
@@ -48,7 +48,7 @@ test('T-ME-01 registra fuente y sin dato en null', () => {
   assert.equal(readMetrics(root).length, 3);
 });
 
-test('tokens reales vs estimación marcada', () => {
+test('actual tokens vs marked estimate', () => {
   const fromCodex = tokensFromAgentReport('codex', { usage: { input_tokens: 42, output_tokens: 7 } });
   assert.equal(fromCodex.tokensIn, 42);
   assert.match(fromCodex.sources.tokensIn, /codex/);
@@ -57,7 +57,7 @@ test('tokens reales vs estimación marcada', () => {
   assert.equal(est.sources.tokensIn, 'estimacion:chars/4');
 });
 
-test('T-ME-02 baseline tabla comparable para 5 PRs', () => {
+test('T-ME-02 comparable baseline table for 5 PRs', () => {
   const cases = Array.from({ length: 5 }, (_, i) => ({
     id: `pr-${i + 1}`,
     legacyTokens: 90_000,
@@ -71,7 +71,7 @@ test('T-ME-02 baseline tabla comparable para 5 PRs', () => {
   assert.ok(table.nfrTok01.meetsNfrTok01Batch);
 });
 
-test('agents.stats vía Code Mode', async () => {
+test('agents.stats via Code Mode', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-me-stats-'));
   appendMetric(root, {
     id: 'a1',
@@ -100,7 +100,7 @@ test('buildTaskMetric conserva campos', () => {
   assert.equal(row.sources.verify, 'task:verify');
 });
 
-test('FR-ME-01 cierra tarea y escribe metrics.jsonl sin estimar tokens', async () => {
+test('FR-ME-01 closes task and writes metrics.jsonl without estimating tokens', async () => {
   const repo = initTempRepo();
   const mgr = createTaskManager(repo);
   await mgr.launch([
@@ -113,12 +113,12 @@ test('FR-ME-01 cierra tarea y escribe metrics.jsonl sin estimar tokens', async (
   assert.equal(rows.length, 1);
   assert.equal(rows[0].id, 'me-close');
   assert.equal(rows[0].tokensIn, null);
-  assert.equal(rows[0].sources.tokensIn, SIN_DATO);
+  assert.equal(rows[0].sources.tokensIn, NO_DATA);
   assert.equal(rows[0].verify, true);
   assert.equal(rows[0].sources.verify, 'task:card');
 });
 
-test('FR-ME-01 mezcla exitosa añade línea con mergeBroke false', async () => {
+test('FR-ME-01 successful merge adds line with mergeBroke false', async () => {
   const repo = initTempRepo();
   const mgr = createTaskManager(repo);
   await mgr.launch([
@@ -128,7 +128,7 @@ test('FR-ME-01 mezcla exitosa añade línea con mergeBroke false', async () => {
     fs.writeFileSync(path.join(cwd, 'f.mjs'), 'export const x = 3;\n');
   });
   const task = getTask(repo, 'me-merge');
-  assert.equal(task.state, STATES.LISTA);
+  assert.equal(task.state, STATES.READY_FOR_REVIEW);
   const svc = createReviewService(repo, { actor: 'human' });
   svc.approve('me-merge', { version: task.version });
   const token = claimMergeLease(repo).fencingToken;
@@ -139,5 +139,5 @@ test('FR-ME-01 mezcla exitosa añade línea con mergeBroke false', async () => {
   const mergeRow = rows.find((r) => r.mergeBroke === false);
   assert.ok(mergeRow);
   assert.equal(mergeRow.sources.mergeBroke, 'cola_mezcla');
-  assert.equal(mergeRow.sources.tokensIn, SIN_DATO);
+  assert.equal(mergeRow.sources.tokensIn, NO_DATA);
 });

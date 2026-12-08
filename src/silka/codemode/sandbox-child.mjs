@@ -1,8 +1,8 @@
 import { formatRuntimeError } from './errors.mjs';
 
-// SEC-02: el permission model de Node 22 no corta la red. Además de denegar los módulos
-// (sandbox-hook), se quitan los globales que la abren y los accesos a bindings internos.
-// Se reemplazan por funciones que fallan con E_POLICY (un "is not defined" no explica el porqué).
+// SEC-02: the Node 22 mode permission does not cut the network. In addition to denying the modules
+// (sandbox-holk), you remove the globals that open it and you access them to internal bindings.
+// They are replaced by functions that fail with E_POLICY (a "is not defined" does not explain why).
 const networkDenied = (name) => function denied() {
   const err = new Error(`E_POLICY: '${name}' (red) no permitido en Code Mode`);
   err.code = 'E_POLICY';
@@ -18,11 +18,11 @@ for (const name of ['binding', '_linkedBinding', 'dlopen']) {
   try { Object.defineProperty(process, name, { value: undefined, configurable: false, writable: false }); } catch { /* */ }
 }
 
-/** Los Error no sobreviven al IPC (se serializan sin message): se envían como objeto plano. */
+/** Error does not survive the IPC (they are serialized without message): they are sent as a flat object. */
 function plainError(err) {
-  // Un acceso denegado por el permission model es una violación de política (FR-CM-05: E_POLICY).
+  // An access denied by the permission model is a policy violation (FR-CM-05: E_POLICY).
   if (err?.code === 'ERR_ACCESS_DENIED') {
-    return { code: 'E_POLICY', message: `E_POLICY: acceso a ${err.permission || 'recurso del sistema'} no permitido en Code Mode (${err.message})` };
+    return { code: 'E_POLICY', message: `E_POLICY: access to ${err.permission || 'system resource'} not allowed in Code Mode (${err.message})` };
   }
   const base = formatRuntimeError(err);
   return { ...base, code: base?.code, message: base?.message ?? String(err) };

@@ -1,5 +1,5 @@
 import { charTokens } from '../codemode/token-metrics.mjs';
-import { SIN_DATO } from './fields.mjs';
+import { NO_DATA } from './fields.mjs';
 
 const EVENT_MAP = {
   codex: 'codex:turn.completed',
@@ -7,7 +7,7 @@ const EVENT_MAP = {
   cursor: 'cursor:result',
 };
 
-/** Tokens reales del agente si los trae el evento; si no, null (nunca en silencio). */
+/** The agent's real tokens if the event reports them; if not, null (never in silence). */
 export function tokensFromAgentReport(agent, event) {
   const src = EVENT_MAP[agent] || `${agent}:evento`;
   if (!event || typeof event !== 'object') {
@@ -15,7 +15,7 @@ export function tokensFromAgentReport(agent, event) {
       tokensIn: null,
       tokensOut: null,
       tokensCache: null,
-      sources: { tokensIn: SIN_DATO, tokensOut: SIN_DATO, tokensCache: SIN_DATO },
+      sources: { tokensIn: NO_DATA, tokensOut: NO_DATA, tokensCache: NO_DATA },
     };
   }
   const usage = event.usage || event.tokens || event;
@@ -27,9 +27,9 @@ export function tokensFromAgentReport(agent, event) {
     tokensOut,
     tokensCache,
     sources: {
-      tokensIn: tokensIn == null ? SIN_DATO : src,
-      tokensOut: tokensOut == null ? SIN_DATO : src,
-      tokensCache: tokensCache == null ? SIN_DATO : src,
+      tokensIn: tokensIn == null ? NO_DATA : src,
+      tokensOut: tokensOut == null ? NO_DATA : src,
+      tokensCache: tokensCache == null ? NO_DATA : src,
     },
   };
 }
@@ -42,7 +42,7 @@ function pickNumber(obj, keys) {
   return null;
 }
 
-/** Estimación explícita (chars/4), nunca mezclada con medición real. */
+/** explicit estimate (chars/4), never mixed with real measurement. */
 export function estimateTokensFromText(text, field = 'tokensIn') {
   const n = charTokens(text);
   return {

@@ -1,0 +1,13 @@
+Task I (wave integration): that a project with many dependent tasks does not accumulate errors between parts that pass their tests separately.
+
+Context: `src/silka/tasks/` (plan, manager, supervisor, verify, accept, repair, risk), `src/silka/merge/` (queue, journal, fencing, CAS), `src/silka/review/`, `src/silka/codemode/` (silka.d.ts 1.1.0, api-schema, api-dispatch). Reuse; do not duplicate git helpers (no hooks) or verify (literal arguments on Windows, harnessFreeEnv).
+
+1. Waves. A plan groups tasks by level of dependencies (wave 0 = without dependencies, wave n = depends on the n-1 or above), with option to declare `waves` by hand. The plan supports `integration: { verify?: [...], accept?: [...], maxRepairs?: n }`; if `verify` is missing, it is inferred as in wave A on the target branch.
+2. When ALL tasks of a wave have been merged by F4's queue, Silka runs integration at the tip of the target branch in a worktree. The next wave does not start until integration passes: its tasks are blocked with a visible reason.
+3. Culprit. If integration fails, Silka looks for the first merge of the wave that breaks it, testing that wave's merge commits in order (linear, in worktrees). The culprit gets a linked repair task (same agent session if still alive; otherwise a new one with the full error and the diff of its merge), which enters through the normal flow: verify, card, inbox and queue. Never reverse or rewrite the target branch (FR-MQ-06): the fix always lands as a new commit. If no culprit is identified (failure from the combination only), a "failed integration" wave card with evidence, high risk, for the manager or a human.
+4. Visibility. `silka.plan.status(planId)` in Code Mode (waves, status of each, integration evidence, blockages) and `silka plan status <id>` on CLI. silka.d.ts → 1.2.0, compatible.
+5. Recovery. If the hub restarts during an integration or a culprit search, it resumes without repeating already-recorded work.
+
+Tests in `test/integration-waves.test.mjs` (node: test, temporary repo git, hub and fake agent, no new dependencies) added to the `test` script: two passing waves; a wave where two tasks pass separately and break together, with the culprit identified and the next wave blocked until repair; no-culprit verdict → wave card; mid-run reboot; the target branch is never rewritten (the previous SHAs remain ancestors).
+
+Rules: It works alone in this worktree (`swarm/int` branch), without committing or changing branches. It runs `npm test` and `node --check`; if the terminal fails, say it. Do not touch the hub of port 8987. It ends with a final message of 8 lines or less with the REAL result and what is missing.

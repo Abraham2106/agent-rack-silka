@@ -10,7 +10,7 @@ export function parseCompletionArgs([projectSessionId, sessionId, ...args]) {
   for (let i = 0; i < args.length; i += 2) {
     const [key, value] = [args[i], args[i + 1]];
     if (!['--config', '--repo', '--pr', '--state', '--timeout-ms', '--turn', '--run', '--message'].includes(key)
-        || !value || value.startsWith('--') || fields.has(key)) throw fail('E_INPUT: opciones de activación inválidas.');
+        || !value || value.startsWith('--') || fields.has(key)) throw fail('E_INPUT: invalid completion options.');
     fields.set(key, value);
   }
   const profile = fields.get('--config'), repo = fields.get('--repo'), stateFile = fields.get('--state');
@@ -24,7 +24,7 @@ export function parseCompletionArgs([projectSessionId, sessionId, ...args]) {
   if (!uuid.test(projectSessionId ?? '') || !validTarget || !profile || !stateFile
       || !repoPattern.test(repo ?? '') || ['.', '..'].includes(repo.split('/')[1])
       || (runId !== undefined && !uuid.test(runId)) || !positive(pr) || !positive(turn) || !positive(timeoutMs) || timeoutMs > 86_400_000) {
-    throw fail('E_INPUT: IDs completos, --config, --repo, --pr y --state válidos son requeridos.');
+    throw fail('E_INPUT: full IDs and valid --config, --repo, --pr and --state options are required.');
   }
   return { projectSessionId, sessionId, ...(messageId ? { messageId } : { turn }), profile, ...(runId ? { runId } : {}), repo: repo.toLowerCase(), pr, stateFile: path.resolve(stateFile), timeoutMs };
 }

@@ -1,5 +1,5 @@
-// Comprobaciones de `silka doctor`. Cada una recibe un contexto (ver makeContext) y devuelve uno o
-// varios puntos. Solo leen: ninguna escribe, mata procesos ni cambia configuración (DR-04).
+// `silka doctor` checks. Each one receives a context (see makeContext) and returns one or
+// Several points. They only read: none write, kill processes or change settings (DR-04).
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -23,7 +23,7 @@ const LARGE_REGISTRY_ENTRIES = 50;
 
 const norm = (p) => path.resolve(String(p)).replaceAll('\\', '/').replace(/\/$/, '').toLowerCase();
 
-/** ¿La carpeta `target` cae dentro de alguna de las permitidas (misma regla que agent-rack)? */
+/** Does the `target` folder fall into any of the allowed ones (same rule as agent-rack)? */
 export function coversPath(allowed, target) {
   const t = norm(target);
   return (Array.isArray(allowed) ? allowed : []).some((w) => {
@@ -32,7 +32,7 @@ export function coversPath(allowed, target) {
   });
 }
 
-/** Procesos vivos con su línea de comando. En Windows, PowerShell; en el resto, ps. */
+/** Live processes with your command line. In Windows, PowerShell; in the rest, ps. */
 export function listProcesses() {
   if (process.platform === 'win32') {
     try {
@@ -66,7 +66,7 @@ export function findRoleProcesses(procs, role) {
   return procs.filter((p) => /^node(\.exe)?$/i.test(p.name) && re.test(p.commandLine || ''));
 }
 
-/** Hora (ms) del último cambio de src/silka en git; null si no hay repo o git falla. */
+/** Time (ms) of last change of src/silka in git; null if no repo or git fails. */
 export function lastSilkaChangeMs(root) {
   try {
     const out = execFileSync('git', ['log', '-1', '--format=%ct', '--', 'src/silka'], {
@@ -79,7 +79,7 @@ export function lastSilkaChangeMs(root) {
   }
 }
 
-/** ¿Hay algo escuchando en el puerto? Solo conecta y cierra; no envía nada. */
+/** Is there anything listening in the port? Just connect and close; it sends nothing. */
 export function probePort(port, timeoutMs = 1500) {
   return new Promise((resolve) => {
     const sock = net.connect({ host: '127.0.0.1', port });
@@ -90,7 +90,7 @@ export function probePort(port, timeoutMs = 1500) {
   });
 }
 
-/** Tamaño de un árbol de archivos (sin seguir enlaces). Tope de profundidad para no recorrer de más. */
+/** Size of a file tree (without following links). Deep cover not to override. */
 export function dirBytes(dir, depth = 6) {
   let total = 0;
   let entries;
@@ -104,7 +104,7 @@ export function dirBytes(dir, depth = 6) {
     try {
       if (e.isDirectory() && depth > 0) total += dirBytes(full, depth - 1);
       else if (e.isFile()) total += fs.statSync(full).size;
-    } catch { /* archivo que desaparece */ }
+    } catch { /* file that disappears */ }
   }
   return total;
 }
@@ -120,8 +120,8 @@ function fileBytes(file) {
 const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
 /**
- * Contexto por defecto. Las pruebas sustituyen piezas (procesos, puerto, config, repos) para no
- * depender del equipo; la CLI usa estos valores reales.
+ * Default context. The tests replace parts (processes, port, config, repos) for not
+ * depending on the equipment; the CLI uses these real values.
  */
 export async function makeContext(overrides = {}) {
   const hub = await import('../hub.mjs');
@@ -148,7 +148,7 @@ export async function makeContext(overrides = {}) {
   return { ...base, ...overrides };
 }
 
-// Registro de repos sin filtrar (para contar las entradas que ya no existen).
+// Record of unfiltered repos (to count entries that no longer exist).
 function listRegistry() {
   try {
     const parsed = JSON.parse(fs.readFileSync(path.join(silkaConfigDir(), 'task-repos.json'), 'utf8'));
@@ -166,12 +166,12 @@ export function checkNode(ctx) {
   if (major >= 20) return point({ id: 'node', name: `Node ${ctx.nodeVersion}`, status: STATUS.OK });
   return point({
     id: 'node', name: `Node ${ctx.nodeVersion}`, status: STATUS.FAIL,
-    cause: 'Silka necesita Node 20 o superior',
-    fix: 'instala Node 20 o superior y vuelve a abrir la terminal',
+    cause: 'Silka requires Node 20 or later',
+    fix: 'Install Node 20 or later and reopen your terminal',
   });
 }
 
-/** agent-rack instalado y el agent-rack.config.json del repo presente y legible. */
+/** agent-rack installed and agent-rack.config.json of the present and legible repo. */
 export function checkAgentRack(ctx) {
   const out = [];
   let version = null;
@@ -180,32 +180,32 @@ export function checkAgentRack(ctx) {
     version = JSON.parse(fs.readFileSync(req.resolve('agent-rack/package.json'), 'utf8')).version;
   } catch {
     return point({
-      id: 'agent-rack', name: 'agent-rack instalado', status: STATUS.FAIL,
-      cause: 'no se encuentra el paquete agent-rack en node_modules',
-      fix: 'corre: npm install (o npm run setup)',
+      id: 'agent-rack', name: 'Agent Rack installation', status: STATUS.FAIL,
+      cause: 'Agent Rack is missing from node_modules',
+      fix: 'Run npm install or npm run setup',
     });
   }
-  out.push(point({ id: 'agent-rack', name: `agent-rack ${version} instalado`, status: STATUS.OK }));
+  out.push(point({ id: 'agent-rack', name: `Agent Rack ${version} installed`, status: STATUS.OK }));
   try {
     ctx.loadConfig();
-    out.push(point({ id: 'config', name: 'agent-rack.config.json legible', status: STATUS.OK }));
+    out.push(point({ id: 'config', name: 'agent-rack.config.json is readable', status: STATUS.OK }));
   } catch (err) {
     out.push(point({
       id: 'config', name: 'agent-rack.config.json', status: STATUS.FAIL,
       cause: err instanceof Error ? err.message : String(err),
-      fix: 'corre: npm run setup para generar la configuración',
+      fix: 'Run npm run setup to generate the configuration',
     }));
   }
   return out;
 }
 
 /**
- * La carpeta de worktrees de Silka debe estar en allowedWorkspaces del agent-rack que corre
- * (BUG-08). Se mira la config efectiva que escribió el último hub para este puerto.
+ * worktrees's Silka folder should be in allowedWorkspaces of the agent-rack running
+ * (BUG-08). See the effective config that the last hub wrote for this port.
  */
 export function checkWorktreesAllowed(ctx) {
   const id = 'worktrees-allowed';
-  const name = 'carpeta de worktrees permitida';
+  const name = 'Allowed worktree root';
   let port;
   try {
     port = ctx.loadConfig().port;
@@ -217,8 +217,8 @@ export function checkWorktreesAllowed(ctx) {
   if (!fs.existsSync(effective)) {
     return point({
       id, name, status: STATUS.WARN,
-      cause: `aún no hay configuración efectiva para el puerto ${port}: el hub no ha arrancado`,
-      fix: 'arranca el hub con: silka hub',
+      cause: `No effective configuration for port ${port}; the hub has not started`,
+      fix: 'Start the hub with silka hub',
     });
   }
   let allowed = [];
@@ -230,8 +230,8 @@ export function checkWorktreesAllowed(ctx) {
   if (coversPath(allowed, wt)) return point({ id, name, status: STATUS.OK });
   return point({
     id, name, status: STATUS.FAIL,
-    cause: `agent-rack no permite ${wt}; ninguna tarea aislada podrá arrancar ("is not within allowedWorkspaces")`,
-    fix: 'reinicia el hub con silka hub para que regenere la configuración efectiva',
+    cause: `Agent Rack does not allow ${wt}; isolated tasks cannot start ("is not within allowedWorkspaces")`,
+    fix: 'Restart the hub with silka hub to regenerate its effective configuration',
   });
 }
 
@@ -242,42 +242,42 @@ export async function checkHubs(ctx) {
   if (hubs.length === 0) {
     return point({
       id: 'hub', name: 'hub', status: STATUS.WARN,
-      cause: 'no hay ningún hub en marcha',
-      fix: 'si vas a usar Silka, arráncalo con: silka hub',
+      cause: 'No hub is running',
+      fix: 'Start the hub with silka hub',
     });
   }
   if (hubs.length > 1) {
     return point({
       id: 'hub', name: 'hub', status: STATUS.FAIL,
-      cause: `hay ${hubs.length} hubs vivos (pids ${hubs.map((h) => h.pid).join(', ')}); se pisan al supervisar las tareas`,
-      fix: 'cierra los sobrantes a mano (deja el que figura en hub-<puerto>.owner.json)',
+      cause: `${hubs.length} hubs are running (PIDs ${hubs.map((h) => h.pid).join(', ')}) and may interfere with each other`,
+      fix: 'Stop the extra hubs and keep the one listed in hub-<port>.owner.json',
     });
   }
   let port = ctx.defaultPort;
-  try { port = ctx.loadConfig().port; } catch { /* sin config: puerto por defecto */ }
+  try { port = ctx.loadConfig().port; } catch { /* use the default port if no configuration is available */ }
   const responds = await ctx.probePort(port);
-  if (responds) return point({ id: 'hub', name: `un hub vivo (pid ${hubs[0].pid}) respondiendo en ${port}`, status: STATUS.OK });
+  if (responds) return point({ id: 'hub', name: `One hub responding on port ${port} (PID ${hubs[0].pid})`, status: STATUS.OK });
   return point({
     id: 'hub', name: `hub (pid ${hubs[0].pid})`, status: STATUS.FAIL,
-    cause: `el proceso del hub está vivo pero no responde en el puerto ${port}`,
-    fix: 'ciérralo a mano y arráncalo de nuevo con: silka hub',
+    cause: `The hub is running but does not respond on port ${port}`,
+    fix: 'Stop the hub and start it again with silka hub',
   });
 }
 
-/** Hubs y bridges vivos que arrancaron antes del último cambio de src/silka (código viejo). */
+/** Live hubs and brigs that were started before the last change of src/silka (old code). */
 export async function checkRunningCodeAge(ctx) {
   const out = [];
   const lastChange = ctx.lastChangeMs();
   const procs = ctx.listProcesses();
   const roles = [
-    { role: 'bridge', id: 'bridge', label: 'bridge MCP', fix: 'reconecta el MCP o abre una sesión nueva' },
-    { role: 'hub', id: 'hub-code', label: 'hub', fix: 'reinicia el hub con silka hub' },
+    { role: 'bridge', id: 'bridge', label: 'MCP bridge', fix: 'Reconnect the MCP bridge or open a new session' },
+    { role: 'hub', id: 'hub-code', label: 'hub', fix: 'Restart the hub with silka hub' },
   ];
   for (const r of roles) {
     const alive = findRoleProcesses(procs, r.role);
     if (alive.length === 0) continue;
     if (!lastChange) {
-      out.push(point({ id: r.id, name: `${r.label} con código actual`, status: STATUS.WARN, cause: 'no se pudo leer la fecha del último cambio en git', fix: 'comprueba a mano que el repo tiene historial' }));
+      out.push(point({ id: r.id, name: `${r.label} with current code`, status: STATUS.WARN, cause: 'Could not read the date of the last Git change', fix: 'Check that the repository has a Git history' }));
       continue;
     }
     const stale = [];
@@ -287,60 +287,60 @@ export async function checkRunningCodeAge(ctx) {
     }
     if (stale.length) {
       out.push(point({
-        id: r.id, name: `${r.label} con código actual`, status: STATUS.WARN,
-        cause: `arrancó antes del último cambio de Silka (pids ${stale.join(', ')}) y corre código anterior`,
+        id: r.id, name: `${r.label} with current code`, status: STATUS.WARN,
+        cause: `Running an older version of Silka (PIDs ${stale.join(', ')})`,
         fix: r.fix,
       }));
     } else {
-      out.push(point({ id: r.id, name: `${r.label} con código actual (${alive.length})`, status: STATUS.OK }));
+      out.push(point({ id: r.id, name: `${r.label} with current code (${alive.length})`, status: STATUS.OK }));
     }
   }
-  if (out.length === 0) out.push(point({ id: 'bridge', name: 'bridges y hub con código actual (ninguno en marcha)', status: STATUS.OK }));
+  if (out.length === 0) out.push(point({ id: 'bridge', name: 'No bridges or hub running', status: STATUS.OK }));
   return out;
 }
 
-/** Cada CLI de agente configurada: instalada y con sesión iniciada (si se puede comprobar). */
+/** Each configured agent CLI: installed and session started (if you can check). */
 export function checkAgentClis(ctx) {
   let config;
   try {
     config = ctx.loadConfig().config;
   } catch {
-    return point({ id: 'agent-clis', name: 'CLIs de agentes', status: STATUS.WARN, cause: 'sin configuración no se pueden revisar las CLI', fix: 'corrige agent-rack.config.json (ver el punto de configuración)' });
+    return point({ id: 'agent-clis', name: 'Agent CLIs', status: STATUS.WARN, cause: 'Cannot check the CLIs without configuration', fix: 'Fix agent-rack.config.json (see the configuration check)' });
   }
   const out = [];
   const detected = detectAgents(entriesFromConfig(config.agents), { env: ctx.env, home: ctx.home });
   for (const { agent, bin, installed, authFile, session } of detected) {
     const id = `cli-${agent}`;
     if (!installed) {
-      out.push(point({ id, name: `CLI de ${agent}`, status: STATUS.FAIL, cause: `no se encuentra "${bin ?? '(sin comando)'}" en PATH`, fix: `instala la CLI de ${agent} y abre una terminal nueva` }));
+      out.push(point({ id, name: `${agent} CLI`, status: STATUS.FAIL, cause: `Cannot find "${bin ?? '(no command)'}" on PATH`, fix: `Install the ${agent} CLI and open a new terminal` }));
     } else if (session === null) {
-      out.push(point({ id, name: `CLI de ${agent} instalada`, status: STATUS.WARN, cause: 'no se puede comprobar la sesión desde Silka', fix: `comprueba a mano que ${agent} tiene sesión iniciada` }));
+      out.push(point({ id, name: `${agent} CLI installed`, status: STATUS.WARN, cause: 'Silka cannot check sign-in for this CLI', fix: `Check whether you are signed into ${agent}` }));
     } else if (session) {
-      out.push(point({ id, name: `CLI de ${agent} instalada y con sesión`, status: STATUS.OK }));
+      out.push(point({ id, name: `${agent} CLI installed and signed in`, status: STATUS.OK }));
     } else {
-      out.push(point({ id, name: `CLI de ${agent} sin sesión`, status: STATUS.FAIL, cause: `no hay credenciales de ${agent} (${authFile})`, fix: `inicia sesión en ${agent} desde su terminal` }));
+      out.push(point({ id, name: `${agent} CLI not signed in`, status: STATUS.FAIL, cause: `No credentials found for ${agent} (${authFile})`, fix: `Sign into ${agent} from your terminal` }));
     }
   }
-  return out.length ? out : point({ id: 'agent-clis', name: 'CLIs de agentes', status: STATUS.WARN, cause: 'no hay agentes en la configuración', fix: 'añade un agente en agent-rack.config.json' });
+  return out.length ? out : point({ id: 'agent-clis', name: 'Agent CLIs', status: STATUS.WARN, cause: 'No agents are configured', fix: 'Add an agent in agent-rack.config.json' });
 }
 
-/** Repos del registro: entradas que ya no existen o no tienen tareas. */
+/** Registration reviews: entries that no longer exist or have no tasks. */
 export function checkRepoRegistry(ctx) {
   const entries = ctx.repos();
   const stale = entries.filter((repo) => !fs.existsSync(path.join(repo, '.silka', 'tasks-v1')));
   if (stale.length === 0 && entries.length <= LARGE_REGISTRY_ENTRIES) {
-    return point({ id: 'registry', name: `registro de repos (${entries.length})`, status: STATUS.OK });
+    return point({ id: 'registry', name: `Repository registry (${entries.length})`, status: STATUS.OK });
   }
   const cause = stale.length
-    ? `${stale.length} de ${entries.length} repos del registro ya no existen o no tienen tareas`
-    : `el registro tiene ${entries.length} repos`;
+    ? `${stale.length} of ${entries.length} registered repositories are missing or have no tasks`
+    : `The registry lists ${entries.length} repositories`;
   return point({
-    id: 'registry', name: `registro de repos (${entries.length})`, status: STATUS.WARN,
-    cause, fix: 'el hub ignora esas entradas; para limpiar, borra las líneas sobrantes de task-repos.json en la config de Silka',
+    id: 'registry', name: `Repository registry (${entries.length})`, status: STATUS.WARN,
+    cause, fix: 'The hub ignores those entries. Remove obsolete entries from task-repos.json in the Silka config directory',
   });
 }
 
-/** Worktrees huérfanos y enlaces de node_modules rotos, en los repos registrados. */
+/** Orphan worktrees and broken-mode node links, in the registered repos. */
 export function checkWorktrees(ctx) {
   let orphans = 0;
   const brokenLinks = [];
@@ -357,15 +357,15 @@ export function checkWorktrees(ctx) {
   }
   return [
     orphans
-      ? point({ id: 'worktrees', name: `worktrees huérfanos (${orphans})`, status: STATUS.WARN, cause: `${orphans} carpeta(s) de worktree sin tarea que las use`, fix: 'revisa con: silka task ls; los que sobren se quitan con git worktree remove, soltando antes node_modules (cmd /c rmdir node_modules, sin /s)' })
-      : point({ id: 'worktrees', name: 'worktrees huérfanos (ninguno)', status: STATUS.OK }),
+      ? point({ id: 'worktrees', name: `Orphaned worktrees (${orphans})`, status: STATUS.WARN, cause: `${orphans} worktree directories are not linked to any task`, fix: 'Check with silka task ls. Before running git worktree remove, detach the node_modules junction with rmdir (never use /s)' })
+      : point({ id: 'worktrees', name: 'Orphaned worktrees (none)', status: STATUS.OK }),
     brokenLinks.length
-      ? point({ id: 'node-modules-links', name: `enlaces de node_modules (${brokenLinks.length} rotos)`, status: STATUS.WARN, cause: `enlace de node_modules roto en ${brokenLinks.length} worktree(s)`, fix: 'quita el enlace roto sin borrar el destino: cmd /c rmdir <worktree>\\node_modules (sin /s)' })
-      : point({ id: 'node-modules-links', name: 'enlaces de node_modules (ninguno roto)', status: STATUS.OK }),
+      ? point({ id: 'node-modules-links', name: `node_modules links (${brokenLinks.length} broken)`, status: STATUS.WARN, cause: `Broken node_modules links in ${brokenLinks.length} worktrees`, fix: 'Remove the broken junction with rmdir without /s; do not delete its target' })
+      : point({ id: 'node-modules-links', name: 'node_modules links (all valid)', status: STATUS.OK }),
   ];
 }
 
-/** Enlace (junction o symlink) cuyo destino ya no existe. */
+/** Link (junction or symlink) whose destination no longer exists. */
 export function isBrokenLink(nm) {
   let st;
   try { st = fs.lstatSync(nm); } catch { return false; }
@@ -374,22 +374,22 @@ export function isBrokenLink(nm) {
   try { return Boolean(fs.readlinkSync(nm)); } catch { return false; }
 }
 
-/** Tamaño de notas, logs del hub y logs de tareas. */
+/** Size of notes, hub logs and task logs. */
 export function checkSizes(ctx) {
   const out = [];
   const notes = fileBytes(path.join(ctx.configDir, 'notes.jsonl'));
   out.push(notes > LARGE_NOTES_BYTES
-    ? point({ id: 'notes', name: `notas (${mb(notes)})`, status: STATUS.WARN, cause: 'el archivo de notas pasa de 5 MB', fix: 'archiva o borra notas viejas de notes.jsonl' })
-    : point({ id: 'notes', name: `notas (${mb(notes)})`, status: STATUS.OK }));
+    ? point({ id: 'notes', name: `Notes (${mb(notes)})`, status: STATUS.WARN, cause: 'The notes file exceeds 5 MB', fix: 'Archive or remove old entries from notes.jsonl' })
+    : point({ id: 'notes', name: `Notes (${mb(notes)})`, status: STATUS.OK }));
   let logs = dirBytes(path.join(ctx.configDir, 'logs'));
   for (const repo of ctx.repos()) logs += dirBytes(path.join(repo, '.silka', 'tasks-v1', 'logs'));
   out.push(logs > LARGE_LOGS_BYTES
-    ? point({ id: 'logs', name: `logs (${mb(logs)})`, status: STATUS.WARN, cause: 'los logs pasan de 200 MB', fix: 'borra los logs de tareas viejas (carpeta logs de cada repo y de la config de Silka)' })
+    ? point({ id: 'logs', name: `logs (${mb(logs)})`, status: STATUS.WARN, cause: 'Logs exceed 200 MB', fix: 'Remove old task logs from the repository and Silka config log directories' })
     : point({ id: 'logs', name: `logs (${mb(logs)})`, status: STATUS.OK }));
   return out;
 }
 
-/** Todas las comprobaciones, en el orden en que se muestran. */
+/** All the checks, in the order in which they are shown. */
 export function defaultChecks() {
   return [
     checkNode,

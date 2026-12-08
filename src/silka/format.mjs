@@ -87,7 +87,7 @@ function linesFromItem(item) {
   return [];
 }
 
-/** Una línea corta por paso. El JSON crudo de Codex no se muestra. */
+/** One short line per step. Raw Codex JSON is not shown. */
 export function activityFromEvent(event) {
   if (!event || typeof event !== 'object') return [];
   if (event.type === 'status') {
@@ -130,7 +130,7 @@ function continuesCut(prev, next) {
   return /[\p{L}\p{N}]$/u.test(prev) && /^[\p{L}\p{N}]/u.test(next);
 }
 
-/** Une fragmentos ✎ cortados a media palabra hasta el fin de esa ráfaga. */
+/** Unite fragments, cut in half a word to the end of that blast. */
 export function groupActivity(lines) {
   const out = [];
   let buf = '';
@@ -186,7 +186,7 @@ export function originLabel(origin) {
   return from ? String(from) : 'tú';
 }
 
-/** Aplana las sesiones con las hijas debajo de su padre, cuando el origen o el steer lo permiten. */
+/** It lists the sessions with the child sessions under their parent, when the origin or the steer allows it. */
 export function nestSessions(sessions, origins = {}, meta = {}) {
   const list = Array.isArray(sessions) ? sessions : [];
   const byId = new Map(list.map((session) => [session.sessionId, session]));

@@ -3,8 +3,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 /**
- * Receta del workspace (`silka.json` en la raíz del repo, versionado). Describe cómo se prepara,
- * se levanta y se cierra un worktree de tarea. Sin el archivo, Silka se comporta como antes.
+ * Workspace recipe (`silka.json` at the root of the repo, versioned). Describe how it is prepared,
+ * A task worktree is lifted and closed. Without the file, Silka behaves as before.
  *
  * Forma:
  *   {
@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
  *     "run":     { "dev": "npm run dev", "api": { "win": "...", "posix": "..." } },
  *     "archive": "...",                        (mismas variantes que setup)
  *     "copy":    [".env*"],                    (patrones; ver workspace.mjs)
- *     "ports":   10,                           (tamaño del rango contiguo por tarea)
+ *     "ports": 10, (size of the adjoining range per task)
  *     "runMode": "concurrent" | "exclusive",
  *     "shell":   "pwsh" | "cmd" | "bash",
  *     "automaticMemory": true | false
@@ -26,39 +26,39 @@ export const SHELLS = Object.freeze(['pwsh', 'cmd', 'bash']);
 const KEYS = Object.freeze(['setup', 'run', 'archive', 'copy', 'ports', 'runMode', 'shell', 'automaticMemory']);
 const NAME_RE = /^[A-Za-z0-9][\w-]{0,40}$/;
 
-/** Un comando o lista de comandos; variantes `win`/`posix` opcionales. */
+/** A command or command list; optional `win` / `posix` variants. */
 function checkCommandSpec(value, where, errors) {
   if (value == null) return;
   if (typeof value === 'string') {
-    if (!value.trim()) errors.push(`${where}: el comando está vacío`);
+    if (!value.trim()) errors.push(`${where}: command is empty`);
     return;
   }
   if (Array.isArray(value)) {
-    if (!value.every((c) => typeof c === 'string' && c.trim())) errors.push(`${where}: cada comando debe ser texto no vacío`);
+    if (!value.every((c) => typeof c === 'string' && c.trim())) errors.push(`${where}: each command must be non-empty text`);
     return;
   }
   if (typeof value === 'object') {
     const keys = Object.keys(value);
     const bad = keys.filter((k) => k !== 'win' && k !== 'posix');
     if (bad.length) errors.push(`${where}: variantes desconocidas (${bad.join(', ')}); solo win y posix`);
-    if (!keys.length) errors.push(`${where}: el objeto de variantes está vacío`);
+    if (!keys.length) errors.push(`${where}: the object of variants is empty`);
     for (const k of keys) checkCommandSpec(value[k], `${where}.${k}`, errors);
     return;
   }
-  errors.push(`${where}: se esperaba texto, lista o { win, posix }`);
+  errors.push(`${where}: text, list or {win, posix} was expected`);
 }
 
 /**
- * Valida la receta cruda. Devuelve la receta normalizada y la lista de errores (vacía si es válida).
- * Las claves desconocidas son error: un typo (p. ej. "runmode") no debe pasar en silencio.
+ * Valid the raw recipe. Return the standard recipe and list of errors (empty if valid).
+ * The unknown keys are error: a type (e.g. "runmode") should not pass in silence.
  */
 export function validateRecipe(raw) {
   const errors = [];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { recipe: null, errors: ['silka.json debe ser un objeto JSON'] };
+    return { recipe: null, errors: ['silka.json must contain a JSON object'] };
   }
   for (const key of Object.keys(raw)) {
-    if (!KEYS.includes(key)) errors.push(`clave desconocida: ${key}`);
+    if (!KEYS.includes(key)) errors.push(`unknown key: ${key}`);
   }
   checkCommandSpec(raw.setup, 'setup', errors);
   checkCommandSpec(raw.archive, 'archive', errors);
@@ -66,10 +66,10 @@ export function validateRecipe(raw) {
   const run = {};
   if (raw.run != null) {
     if (typeof raw.run !== 'object' || Array.isArray(raw.run)) {
-      errors.push('run: se esperaba un objeto nombre -> comando');
+      errors.push('run: expected an object that maps names to commands');
     } else {
       for (const [name, cmd] of Object.entries(raw.run)) {
-        if (!NAME_RE.test(name)) errors.push(`run: nombre no válido "${name}" (letras, números, - y _)`);
+        if (!NAME_RE.test(name)) errors.push(`run: invalid name "${name}" (letters, numbers, - and _)`);
         checkCommandSpec(cmd, `run.${name}`, errors);
         run[name] = cmd;
       }
@@ -79,7 +79,7 @@ export function validateRecipe(raw) {
   let copy = [];
   if (raw.copy != null) {
     if (!Array.isArray(raw.copy) || !raw.copy.every((p) => typeof p === 'string' && p.trim())) {
-      errors.push('copy: se esperaba una lista de patrones de texto');
+      errors.push('copy: a list of text patterns was expected');
     } else {
       copy = raw.copy.map((p) => p.trim());
     }
@@ -88,17 +88,17 @@ export function validateRecipe(raw) {
   let ports = DEFAULT_PORT_COUNT;
   if (raw.ports != null) {
     if (!Number.isInteger(raw.ports) || raw.ports < 1 || raw.ports > 100) {
-      errors.push('ports: se esperaba un entero entre 1 y 100');
+      errors.push('ports: an integer between 1 and 100 was expected');
     } else {
       ports = raw.ports;
     }
   }
 
   const runMode = raw.runMode ?? 'concurrent';
-  if (!RUN_MODES.includes(runMode)) errors.push(`runMode: debe ser ${RUN_MODES.join(' o ')}`);
+  if (!RUN_MODES.includes(runMode)) errors.push(`runMode must be ${RUN_MODES.join(' or ')}`);
 
   const shell = raw.shell ?? null;
-  if (shell !== null && !SHELLS.includes(shell)) errors.push(`shell: debe ser ${SHELLS.join(', ')}`);
+  if (shell !== null && !SHELLS.includes(shell)) errors.push(`shell must be ${SHELLS.join(', ')}`);
 
   if (Object.hasOwn(raw, 'automaticMemory') && typeof raw.automaticMemory !== 'boolean') {
     errors.push('automaticMemory: se esperaba true o false');
@@ -120,8 +120,8 @@ export function validateRecipe(raw) {
 }
 
 /**
- * Lee `silka.json` de la raíz del repo. `present: false` si no existe (comportamiento de antes).
- * Un archivo que no parsea o no valida no se ignora en silencio: `errors` lo dice.
+ * Read `silka.json` from the root of the repo. `present: false` if it does not exist (behavior of before).
+ * A file that does not stop or is not valid is not ignored in silence: `errors` says so.
  */
 export function readRecipe(repoRoot) {
   const file = path.join(path.resolve(repoRoot), RECIPE_FILE);
@@ -130,7 +130,7 @@ export function readRecipe(repoRoot) {
   try {
     raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (err) {
-    return { present: true, recipe: null, errors: [`silka.json no es JSON válido: ${err.message}`], file };
+    return { present: true, recipe: null, errors: [`silka.json is not valid JSON: ${err.message}`], file };
   }
   const { recipe, errors } = validateRecipe(raw);
   return { present: true, recipe, errors, file };
@@ -143,8 +143,8 @@ export function automaticMemoryEnabled(repoRoot) {
 }
 
 /**
- * Elige la variante de un comando para la plataforma: `{win, posix}` -> la que toca. Un valor
- * sin variantes vale para todas. Devuelve `null` si no hay nada para esta plataforma.
+ * Choose the variant of a command for the platform: `{win, posix}` - > the one that touches.
+ * without variants is valid for all. Return `null` if there is nothing for this platform.
  */
 export function pickVariant(value, platform = process.platform) {
   if (value == null) return null;
@@ -153,7 +153,7 @@ export function pickVariant(value, platform = process.platform) {
   return value[key] ?? null;
 }
 
-/** Lista de comandos (texto o lista) ya elegida para la plataforma. */
+/** List of commands (text or list) already chosen for the platform. */
 export function commandsFor(value, platform = process.platform) {
   const picked = pickVariant(value, platform);
   if (picked == null) return [];
@@ -161,9 +161,9 @@ export function commandsFor(value, platform = process.platform) {
 }
 
 /**
- * Sustituye `${NAME}` por el valor de `env` ANTES de lanzar el shell. Así `${SILKA_PORT}` se expande
- * igual en pwsh, cmd y bash (cada shell tiene una sintaxis distinta para variables). Un nombre que
- * no está en `env` se deja tal cual.
+ * It replaces `${NAME}` with the value of `env` BEFORE launching the shell. So `${SILKA_PORT}` expands
+ * same in pwsh, cmd and bash (each shell has a different syntax for variables).
+ * is not in `env` is left as.
  */
 export function expandCommand(cmd, env = {}) {
   return String(cmd).replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (whole, name) =>
@@ -171,7 +171,7 @@ export function expandCommand(cmd, env = {}) {
 }
 
 let gitBashCache;
-/** Ruta de bash.exe de Git for Windows. Evita el bash de WSL (System32). */
+/** bash.exe path from Git for Windows. Avoid WSL's bash (System32). */
 function gitBashPath() {
   if (gitBashCache !== undefined) return gitBashCache;
   gitBashCache = null;
@@ -192,7 +192,7 @@ function windowsPowerShell() {
 }
 
 /**
- * Cómo lanzar `cmd` con el shell declarado. Devuelve { file, args, verbatim } para spawn.
+ * How to launch `cmd` with the declared shell. Returns {file, args, verbatism} for spawn.
  * Windows: pwsh (pwsh o powershell.exe), cmd o bash de Git. Posix: sh/bash.
  */
 export function shellInvocation(shell, cmd, platform = process.platform) {
@@ -206,10 +206,10 @@ export function shellInvocation(shell, cmd, platform = process.platform) {
     }
     if (chosen === 'bash') {
       const bash = gitBashPath();
-      if (!bash) throw new Error('shell bash: no encuentro bash.exe de Git for Windows (no uso el de WSL)');
+      if (!bash) throw new Error('shell bash: I do not find bash.exe from Git for Windows (I do not use WSL)');
       return { file: bash, args: ['-c', cmd], verbatim: false };
     }
-    throw new Error(`shell desconocido: ${chosen}`);
+    throw new Error(`unknown shell: ${chosen}`);
   }
   if (chosen === 'cmd' || chosen === 'pwsh') {
     throw new Error(`shell ${chosen} solo existe en Windows en esta receta`);
@@ -217,15 +217,15 @@ export function shellInvocation(shell, cmd, platform = process.platform) {
   return { file: 'bash', args: ['-c', cmd], verbatim: false };
 }
 
-/** Shell efectivo de la receta (la declarada o el de la plataforma). */
+/** The effective Shell of the recipe (the declared or the platform). */
 export function effectiveShell(recipe, platform = process.platform) {
   if (recipe?.shell) return recipe.shell;
   return platform === 'win32' ? 'cmd' : 'bash';
 }
 
 /**
- * Variables estándar de una tarea (FR-TK-14). `SILKA_PORT` es el primer puerto del rango; los
- * `SILKA_PORT_n` que ya existían se conservan.
+ * Standard task variables (FR-TK-14). `SILKA_PORT` is the first port of the range; the
+ * `SILKA_PORT_n` that already existed are preserved.
  */
 export function workspaceEnv({ taskId, worktreePath, rootPath, workspaceName, defaultBranch, ports = [] }) {
   const env = {};

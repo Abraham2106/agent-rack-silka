@@ -3,7 +3,7 @@ import path from 'node:path';
 import { appendNote } from './notes.mjs';
 import { silkaDataDir } from './paths.mjs';
 
-// Contención de agentes (SEC-15..17): cada intento bloqueado queda auditado y avisa al manager.
+// Containment of agents (SEC-15.. 17): each blocked attempt is audited and the manager is informed.
 
 const TASK_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 
@@ -12,8 +12,8 @@ export function auditFile() {
 }
 
 /**
- * Id de la tarea de un agente: lo fija el shim (SILKA_TASK_ID) a partir de su carpeta de
- * trabajo, que es `<silka>/wt/<repo>-<hash>/<id>` (ver worktreesBase). Vacío = no es una tarea.
+ * Go of an agent's task: it is fixed by the shim (SILKA_TASK_ID) from its folder
+ * work, which is `<silka>/wt/<repo>-<hash>/<id>` (see worktreesBase). Empty = is not a task.
  */
 export function taskIdFromWorktree(cwd) {
   if (!cwd) return '';
@@ -29,7 +29,7 @@ export function callerTaskId(env = process.env) {
   return TASK_ID_RE.test(id) ? id : '';
 }
 
-/** Registra un intento bloqueado y avisa al manager con una nota ligada a la tarea. */
+/** Record a blocked attempt and notify the manager with a note linked to the task. */
 export function auditBlocked({ taskId = '', action, rule, message, now = new Date() }) {
   const row = {
     at: now.toISOString(),
@@ -41,37 +41,37 @@ export function auditBlocked({ taskId = '', action, rule, message, now = new Dat
   try {
     fs.mkdirSync(path.dirname(auditFile()), { recursive: true });
     fs.appendFileSync(auditFile(), `${JSON.stringify(row)}\n`);
-  } catch { /* la auditoría no debe tumbar la respuesta */ }
+  } catch { /* the audit should not knock down the response */ }
   try {
     appendNote({
-      sessionId: `task:${taskId || 'sin-tarea'}`,
-      text: `[contención ${row.rule}] ${row.action}: ${row.message}`,
+      sessionId: `task:${taskId || 'no-task'}`,
+      text: `[${row.rule} containment] ${row.action}: ${row.message}`,
       kind: 'contencion',
     });
-  } catch { /* el aviso es mejor esfuerzo */ }
+  } catch { /* the notice is best-effort */ }
   return row;
 }
 
 /**
- * Guarda para el código de Code Mode dentro de una tarea: una tarea solo toca su propio id.
- * Devuelve null si la llamada es válida; si no, el motivo (el llamador lo lanza como E_POLICY).
+ * Save for Code Mode code within a task: a task only touches its own id.
+ * Returns null if the call is valid; if not, the reason (the caller throws it as E_POLICY).
  */
 export function taskScopeViolation(method, args, ownTaskId) {
   if (!ownTaskId) return null;
   const pick = (value) => String(value ?? '');
   if (method === 'card' || method.startsWith('review.') || method.startsWith('workspace.')) {
     const target = pick(args?.[0]);
-    if (target && target !== ownTaskId) return `la tarea ${ownTaskId} no puede usar ${method} sobre ${target}`;
+    if (target && target !== ownTaskId) return `${ownTaskId} task cannot use ${method} over ${target}`;
     return null;
   }
   if (method === 'get') {
     const ref = pick(args?.[0]);
-    // log:<tarea>#etiqueta nombra su tarea: solo los de la propia. Los ctx:<id> son opacos y no
-    // dicen de qué tarea son, así que una tarea no los lee.
+    // log:<task># labels name your own task only. Ctx:<id> refs are opaque and do not
+    // say which task they belong to, so a task must not read them.
     if (ref.startsWith('log:') && !ref.startsWith(`log:${ownTaskId}#`)) {
-      return `la tarea ${ownTaskId} no puede leer un log de otra tarea`;
+      return `${ownTaskId} task cannot read a log of another task`;
     }
-    if (ref.startsWith('ctx:')) return `la tarea ${ownTaskId} no puede leer contextos (ctx:)`;
+    if (ref.startsWith('ctx:')) return `${ownTaskId} task cannot read contexts (ctx:)`;
   }
   return null;
 }

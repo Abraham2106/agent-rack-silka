@@ -1,100 +1,100 @@
 # Evals de Silka
 
-Este documento explica cómo se aplican evals de calidad en Silka: qué medimos, con qué casos, cómo se
-califican, cómo se usan como puerta de merge y qué parte está implementada hoy. El código vive en
+This document explains how quality evals are applied in Silka: what we measure, with what cases, how do we use the
+they qualify, how they are used as a merge door and which part is implemented today.
 [`evals/`](../evals/README.md).
 
-## Benchmark de tokens y evals de calidad
+## Benchmark of tokens and quality evals
 
 Son dos cosas distintas y se complementan:
 
 | | Benchmark de tokens | Evals de calidad |
 |---|---|---|
-| Pregunta | ¿Cuánto ahorra el manager al delegar con Silka? | ¿La salida (una clasificación, un resumen) es correcta? |
-| Código | `scripts/benchmark/` | `evals/` |
+| Pregunta | How much does the manager save by delegating with Silka? | Is the output (a classification, a summary) correct? |
+| Code | `scripts/benchmark/` | `evals/` |
 | Documento | [`docs/benchmarks/README.md`](benchmarks/README.md) | este |
-| Coste | Consume cuota real (`--confirmar-gasto`) | Por defecto ninguno (modelo fake) |
-| Qué mide | Tokens del manager y calidad de las tareas delegadas | Precisión de casos con respuesta esperada |
+| Coste | Consume cuota real (`--confirmar-gasto`) | By default none (model fake) |
+| What is it? | Tokens of the manager and quality of delegated tasks | Accuracy of cases with expected response |
 
-El benchmark de tokens no se duplica aquí. Una tarea del benchmark que rompa la calidad debería
-aparecer después como caso de eval, y un ahorro de tokens nunca compensa una precisión bajo el piso.
+The tokens' benchmark does not double here. A Benchmark task that breaks quality should
+then appear as a case of eval, and a saving of tokens never compensates for a precision under the floor.
 
 ## Base conceptual
 
-Estos siete puntos resumen las ideas de un curso sobre evals que tomamos como guía. Se aplican así en Silka:
+These seven points summarize the ideas of a course on evals that we take as a guide. They are thus applied in Silka:
 
-**(a) Piso de precisión según el coste del error.** Antes de medir, se decide cuánta precisión exige la
-decisión. Una clasificación de riesgo que manda un cambio peligroso sin revisión humana tiene un piso
-alto (0.9 o más). Un resumen que el revisor lee de todos modos puede tener uno menor.
-*En Silka:* el piso es `--piso` del runner (por defecto 0.9) y se aplica por suite.
-*Estado:* implementado.
+** (a) Precision floor according to the cost of the error.** Before measuring, it is decided how much accuracy requires the
+A risk classification that sends a dangerous change without human review has a floor
+High (0.9 or more). A summary that the reviewer reads anyway may have a minor.
+* In Silka: * the floor is `--threshold` of the runner (by default 0.9) and is applied per suite.
+*Status:* implemented.
 
-**(b) Modelo más barato que supere el piso, medido por coste por tarea completada.** No se elige el
-modelo más capaz, sino el más barato que pase el piso. El coste se mide por tarea completa, no por llamada.
-*En Silka:* el runner registra tokens y coste **si el proveedor los reporta**; si no, escribe "sin dato".
-El enrutado de modelos por tarea es la propuesta [`openspec/changes/model-routing`](../openspec/changes/model-routing).
-*Estado:* registro implementado; comparar modelos y enrutar, **después**.
+** (b) Cheapest model above the floor, measured by cost per complete task. ** Not chosen
+the most capable model, but the cheapest that passes the floor. The cost is measured by complete task, not by call.
+* In Silka: * the runner records tokens and cost **if the provider reports them**; if not, it writes 'sin dato'.
+The routing of models by task is the proposal [`openspec/changes/model-routing`](../openspec/changes/model-routing).
+**Status:** the evaluation runner is implemented. Model and routing comparisons are future work.
 
-**(c) Conjunto pequeño con datos propios y respuestas esperadas.** Unos cinco a diez casos bien
-elegidos valen más que cien genéricos. Los casos salen de reglas reales del repo, no de ejemplos inventados.
-*En Silka:* [`evals/cases/riesgo.jsonl`](../evals/cases/riesgo.jsonl) (10 casos de `src/silka/tasks/risk.mjs`)
-y [`evals/cases/resumen.jsonl`](../evals/cases/resumen.jsonl) (5 casos de resumen de cambios).
-*Estado:* implementado. Los casos de resumen son entradas de ejemplo; todavía no vienen de tareas reales.
+** (c) Small set with own data and expected answers. ** About five to ten cases well
+The cases come from real rules of the repo, not from invented examples.
+*En Silka:* [`evals/cases/risk.jsonl`](../evals/cases/risk.jsonl) (10 cases from `src/silka/tasks/risk.mjs`)
+y [`evals/cases/summaries.jsonl`](../evals/cases/summaries.jsonl) (5 cases of change summary).
+* Status: * implemented. Summary cases are example entries; they still do not come from actual tasks.
 
-**(d) Campos exactos con código, texto libre con juez y rúbrica.** Si la respuesta es un campo cerrado
-(nivel de riesgo, una lista de razones), se compara con código: es barato, determinista y no discute.
-Si es texto libre, un juez califica cada criterio de una rúbrica.
+** (d) Exact fields with code, free text with judge and rubrica.** If the answer is a closed field
+(risk level, a list of reasons), is compared to code: it is cheap, determinist and does not discuss.
+If it is free text, a judge qualifies each criterion of a heading.
 *En Silka:* [`evals/graders/exact.mjs`](../evals/graders/exact.mjs) y
 [`evals/graders/rubric.mjs`](../evals/graders/rubric.mjs), con la interfaz `judge(output, rubric)`.
-El juez por defecto es simulado y determinista (busca palabras de cada criterio). El juez real con
-OpenCode (`--juez opencode`, modelo `opencode/hy4-flash-free`) es opcional y nunca obligatorio.
-*Estado:* implementado, con el juez simulado. El juez real está escrito, pero no se ha ejecutado contra la red.
+The default judge is simulated and determinist (he seeks words from each criterion).
+OpenCode (`--judge opencode`, `opencode/hy4-flash-free` model) is optional and never required.
+* State: * implemented, with the simulated judge. The royal judge is written, but has not been executed against the network.
 
-**(e) Arreglar el prompt con los casos fallidos antes de subir de modelo.** Cuando un caso falla, el
-primer paso es mirar el prompt y las instrucciones, no cambiar de modelo. El informe indica qué caso falló
-y en qué campo.
-*En Silka:* el informe lista los fallos con su id y, en los exactos, el campo, el valor esperado y el obtenido.
-*Estado:* el informe está implementado; el flujo de revisión de prompts es una práctica, no código.
+** (e) Fix the prompt with failed cases before uploading model.** When a case fails, the
+first step is to look at the prompt and the instructions, do not change the model. The report indicates which case failed
+and in which field.
+* In Silka: * the report lists the errors with its id and, in the exact, the field, the expected value and the obtained value.
+* Status: * the report is implemented; the flow of the review of the prompts is a practice, not a code.
 
-**(f) Bloquear un merge si el smoke eval puntúa bajo.** El subconjunto `smoke: true` es corto y rápido.
-Si su precisión queda bajo el piso, el pull request no se puede fusionar.
-*En Silka:* `npm run evals:smoke` sale con 1 bajo el piso. El workflow
-[`.github/workflows/evals-smoke.yml`](../.github/workflows/evals-smoke.yml) lo corre en cada pull request
-con el modelo fake: sin red, sin secretos y sin coste.
-*Estado:* el workflow está en el repo; todavía no se ha ejecutado en GitHub. La puerta de merge
-solo se activa cuando el repo lo tenga como check obligatorio en la configuración de ramas.
+** (f) Block a merge if the smoke eval scores babe.** The `smoke: true` subset is short and fast.
+If its accuracy is under the floor, the request press cannot be merged.
+* In Silka: * `npm run evals:smoke` comes out with 1 under the floor.
+[`.github/workflows/evals-smoke.yml`](../.github/workflows/evals-smoke.yml) runs it on every pull request
+with fake model: no network, no secrets and no cost.
+* State: * the workflow is on the repo; it has not yet been executed on GitHub. The gate of merge
+only activated when the repo has it as a mandatory check in the branch configuration.
 
-**(g) Suite completa por la Batch API cuando nadie espera.** Las evals completas, con modelos reales,
-se envían en lote a la Message Batches API. Es más barato y el resultado llega después.
-*En Silka:* [`evals/batch.mjs`](../evals/batch.mjs) arma la petición con todos los casos. Con `--dry-run`
-muestra el JSON sin enviarlo. Sin `ANTHROPIC_API_KEY` sale con 0 y un aviso. Con la clave, crea el lote.
-*Estado:* esqueleto. Crear el lote no se ha probado contra la API. Consultar el estado y descargar
-resultados, y volcarlos al informe, queda **después**.
+** (g) Suite complete by the Battle API when no one waits. ** Full evals, with real models,
+are sent in batch to the Message Batches API. It is cheaper and the result comes later.
+*En Silka:* [`evals/batch.mjs`](../evals/batch.mjs) the request with all the cases. `--dry-run`
+shows the JSON without sending it. Without `ANTHROPIC_API_KEY` comes out with 0 and a notice. With the key, create the batch.
+* Status:* skeleton. Creating the batch has not been tested against the API. Check the status and download
+resultados, y volcarlos al informe, queda **after**.
 
-## Qué está implementado hoy y qué se aplicará después
+## What is implemented today and what will be implemented next
 
 **Implementado hoy**
-- Runner `evals/run.mjs` con suites `exact` y `rubric`, `--smoke`, `--piso`, `--modelo`, `--json`.
+- Runner `evals/run.mjs` con suites `exact` y `rubric`, `--smoke`, `--threshold`, `--model`, `--json`.
 - Informe en `evals/reports/` (ignorado por git salvo `.gitkeep`).
-- Modelo `fake` determinista por defecto. Su función es probar el runner y las reglas, no medir un LLM.
-- Juez simulado con rúbrica. Juez real con OpenCode escrito, no probado con red.
-- Casos de `riesgo` (risk.mjs) y de `resumen` (texto libre).
-- Pruebas en `test/evals.test.mjs`, que corren en `npm test`.
-- `batch.mjs` con `--dry-run` y aviso sin clave.
-- Workflow de smoke en pull requests.
+- `fake` model by default determinist. Its function is to test the runner and rules, not to measure a LLM.
+- Judge simulated with heading. Judge real with OpenCode written, not tested with network.
+- `riesgo` (risk.mjs) and `resumen` cases (free text).
+- `test/evals.test.mjs` tests, which run in `npm test`.
+- `batch.mjs` with `--dry-run` and no key notice.
+- Smoke workflow in pull requests.
 
-**Se aplicará después**
-- Casos de la ficha de tarea (campos exactos de la ficha generada) y de la clasificación real con modelo.
-- Resumen de cambios generado por Silka, en lugar de entradas de ejemplo.
-- Casos del revisor de [`review-guardrails`](../openspec/changes/review-guardrails) y del enrutado de
-  [`model-routing`](../openspec/changes/model-routing), cuando esos cambios existan.
-- Comparación de modelos por coste por tarea completada (punto b).
-- Consulta y volcado de resultados del lote de la Batch API (punto g).
-- Smoke eval con el juez real como check obligatorio, si el coste lo justifica.
+**It will apply after **
+- Cases for the task card (exact fields of the generated card) and real classification with a model.
+- Silka-generated change summary, instead of example inputs.
+- Reviewer cases from [`review-guardrails`](../openspec/changes/review-guardrails) and model routing from
+  [`model-routing`](../openspec/changes/model-routing), once those changes are available.
+- Comparison of models by cost per completed task (point b).
+- Check and download Batch API results (point g).
+- Smoke eval with the real judge as a required check, if the cost justifies it.
 
-## Cómo añadir un caso
+## How to add a case
 
-Cada línea de `evals/cases/*.jsonl` es un caso. Ejemplo de campos exactos:
+Each line of `evals/cases/*.jsonl` is a case. Example of exact fields:
 
 ```json
 {"id":"riesgo-011","suite":"exact","tipo":"riesgo","smoke":true,
@@ -102,19 +102,19 @@ Cada línea de `evals/cases/*.jsonl` es un caso. Ejemplo de campos exactos:
  "esperado":{"level":"alto","requiresHuman":true,"reasons":["archivos_sensibles"]}}
 ```
 
-Ejemplo de texto libre con rúbrica:
+Example of free text with a rubric:
 
 ```json
 {"id":"resumen-006","suite":"rubric","tipo":"resumen","entrada":{"archivos":["x.mjs"],"motivo":"...","verify":"npm test"},
  "rubrica":{"minimo":0.8,"criterios":[{"id":"archivos","descripcion":"Nombra los archivos cambiados","palabras":["x.mjs"]}]}}
 ```
 
-Reglas: el `id` es único en toda la carpeta; `esperado` solo lista los campos que importan; los campos
-no listados se ignoran. Un caso que pida un `tipo` distinto de los existentes falla con un mensaje claro
-hasta que el modelo fake lo soporte. Antes de añadir un caso de riesgo, lee `src/silka/tasks/risk.mjs` y
-comprueba a mano que el resultado esperado se cumple de verdad.
+Rules: `id` is unique throughout the folder; `esperado` only lists the fields that matter.
+A case with a `tipo` other than the existing ones fails with a clear message
+before adding a risk case, read `src/silka/tasks/risk.mjs` and
+verify by hand that the expected result is actually met.
 
-## Cómo leer el informe
+## How to read the report
 
 ```
 evals · modelo fake · juez simulado · piso 0.90
@@ -125,32 +125,32 @@ informe: .../evals/reports/2026-11-22_23-43-56.json
 resultado: OK (salida 0)
 ```
 
-- `ok/total` y la precisión por suite. `BAJO PISO` marca la suite que no llega al piso.
-- `fallos:` lista los casos que fallaron, como `exact/riesgo-003`. En el JSON, cada caso tiene
-  `diferencias` (campo, esperado, obtenido) o `error` si el modelo no respondió.
-- `coste: sin dato` es lo correcto cuando el proveedor no reporta uso. Nunca se estima.
-- Códigos de salida: `0` sobre el piso, `1` bajo el piso, `2` error de uso o de configuración.
+- `ok/total` and accuracy per suite. `BELOW THRESHOLD` marks a suite below the floor.
+- `failures:` lists the cases that failed, such as `exact/riesgo-003`. In the JSON, each case has
+  `diferencias` (field, expected, obtained) or `error` if the model did not respond.
+- `coste: sin dato` is correct when the provider reports no usage. It is never estimated.
+- Output codes: `0` on the floor, `1` under the floor, `2` error of use or configuration.
 
-## Cómo fijar el piso
+## How to fix the floor
 
-El piso sale de la pregunta (a): cuánto cuesta un error. Va en `--piso` y, para el smoke de pull requests,
-en el workflow. Un piso alto con pocos casos hace que un solo fallo bloquee. Por eso el smoke debe ser
-pequeño y estable, y la suite completa, la que decide cambios de modelo, debe ser más amplia.
-`--piso 1.01` es un atajo para comprobar que el bloqueo funciona: siempre sale con 1.
+The floor comes out of the question: how much is a mistake. It goes in `--threshold` and, for pull requests,
+In the workflow. A high floor with few cases causes a single failure to block. That's why the smoke must be
+small and stable, and the complete suite, which decides model changes, must be wider.
+`--threshold 1.01` is a shortcut to check that the lock works: it always comes out with 1.
 
-## Cómo se conecta con CI y con la Batch API
+## How it connects to CI and the Battle API
 
-- **CI (smoke bloqueante):** `npm run evals:smoke` en cada pull request. Sale con 1 si cae bajo el piso.
-  Modelo fake, sin secretos. Es el mismo comando que se corre en local.
-- **Batch API (suite completa):** `node evals/batch.mjs` cuando haya `ANTHROPIC_API_KEY`. Con
-  `--dry-run` se revisa la petición antes de enviarla. El lote no bloquea un pull request: su resultado
+- **CI (blocker smoke): ** `npm run evals:smoke` in each request. It comes out with 1 if it falls under the floor.
+  Fake model, no secrets.
+- **Batch API (full suite): ** `node evals/batch.mjs` when there is `ANTHROPIC_API_KEY`.
+  `--dry-run` is reviewed before sending it. The batch does not block a pull request: its result
   llega cuando termina.
 
-## Límites
+## Limits
 
-- Con el modelo fake, los casos de riesgo están sincronizados con `risk.mjs` por construcción: prueban que
-  las reglas no cambian sin aviso, no que un LLM las aplique bien.
-- El juez simulado busca palabras; no entiende el texto. Por eso el juez real existe, aunque hoy no esté probado.
-- Diez casos por suite no dan una cifra estadísticamente sólida. Sirven para detectar regresiones grandes.
-- Un informe sin `coste` no permite comparar modelos por precio: hasta tener datos del proveedor, la
-  comparación de costes queda pendiente.
+- With the fake model, risk cases are synchronized with `risk.mjs` by construction: they prove that
+  the rules do not change without notice, not that a LLM applies them well.
+- The simulated judge seeks words; he does not understand the text. That is why the royal judge exists, even if it is not proven today.
+- Ten cases per suite do not give a statistically solid figure. They serve to detect large regressions.
+- A report without `coste` does not allow to compare models by price: until you have data from the provider, the
+  cost comparison is pending.

@@ -72,7 +72,7 @@ async function finishAndApprove(repo, id, turnFn, overrides = {}) {
   }
   await mgr.runAgentTurn(id, turnFn);
   const task = mgr.list().find((t) => t.id === id);
-  assert.equal(task.state, STATES.LISTA);
+  assert.equal(task.state, STATES.READY_FOR_REVIEW);
   const svc = createReviewService(repo, { actor: 'human' });
   svc.approve(id, { version: task.version });
   return getTask(repo, id);
@@ -99,7 +99,7 @@ async function mergeAll(repo) {
   }
 }
 
-test('I-WV-01 dos oleadas con integración pasan en secuencia', async () => {
+test('I-WV-01 two waves with integration pass in sequence', async () => {
   const repo = initTempRepo();
   const doc = parsePlanDocument({
     planId: 'pl-two-waves',
@@ -130,7 +130,7 @@ test('I-WV-01 dos oleadas con integración pasan en secuencia', async () => {
   assert.equal(planEnd.waves[1].status, 'passed');
 });
 
-test('I-WV-02 culpable en oleada combinada y oleada siguiente bloqueada', async () => {
+test('I-WV-02 culprit in combined wave and next wave blocked', async () => {
   const repo = initTempRepo();
   const doc = parsePlanDocument({
     planId: 'pl-culprit',
@@ -158,11 +158,11 @@ test('I-WV-02 culpable en oleada combinada y oleada siguiente bloqueada', async 
   assert.equal(plan.wavesState[0].culpritTaskId, 'cb');
 
   const next = getTask(repo, 'c-next');
-  assert.equal(next.state, STATES.BLOQUEADA);
-  assert.ok(next.blockedReason?.includes('oleada 0'));
+  assert.equal(next.state, STATES.BLOCKED);
+  assert.ok(next.blockedReason?.includes('wave 0'));
 });
 
-test('I-WV-03 fallo sin culpable genera ficha de oleada en bandeja', async () => {
+test('I-WV-03 no-culprit verdict creates a high-risk wave card in the inbox', async () => {
   const repo = initTempRepo();
   fs.writeFileSync(
     path.join(repo, 'integration-check.mjs'),
@@ -190,7 +190,7 @@ test('I-WV-03 fallo sin culpable genera ficha de oleada en bandeja', async () =>
   assert.equal(inbox.find((i) => i.id === 'wave:pl-noculp:0').risk, 'alto');
 });
 
-test('I-WV-04 reinicio a mitad de integración retoma sin duplicar', async () => {
+test('I-WV-04 mid-integration reboot, no duplication', async () => {
   const repo = initTempRepo();
   const doc = parsePlanDocument({
     planId: 'pl-resume',
@@ -224,7 +224,7 @@ test('I-WV-04 reinicio a mitad de integración retoma sin duplicar', async () =>
   assert.equal(end.wavesState[0].status, 'passed');
 });
 
-test('I-WV-05 la rama destino no se reescribe: SHAs previos siguen siendo ancestros', async () => {
+test('I-WV-05 the target branch is not rewritten: previous SHAs remain ancestors', async () => {
   const repo = initTempRepo();
   const doc = parsePlanDocument({
     planId: 'pl-ancestors',

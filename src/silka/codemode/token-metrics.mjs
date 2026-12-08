@@ -10,7 +10,7 @@ function serializeTool(tool) {
   });
 }
 
-/** Escenario simulado: lanzar 5 tareas, esperar, estado ×5 (MCP clásico). */
+/** Simulated scenario: launch 5 tasks, wait, status × 5 (MCP classic). */
 export function simulatedMcpBatchPayload(toolDefs) {
   const byName = new Map(toolDefs.map((t) => [t.name, t]));
   const create = byName.get('agent_session_create') || { name: 'agent_session_create', description: '', inputSchema: {} };
@@ -22,12 +22,12 @@ export function simulatedMcpBatchPayload(toolDefs) {
 const CODE_MODE_TOOLS = [
   {
     name: 'silka_search',
-    description: 'Devuelve firmas TypeScript de la API silka según la consulta.',
+    description: 'Returns TypeScript signatures of the silka API based on the query.',
     inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
   },
   {
     name: 'silka_execute',
-    description: 'Ejecuta un programa corto contra la API silka en un sandbox y devuelve su retorno.',
+    description: 'Runs a short program against the silka API in a sandbox and returns its result.',
     inputSchema: {
       type: 'object',
       properties: {

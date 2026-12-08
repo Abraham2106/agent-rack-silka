@@ -1,97 +1,97 @@
 # merge-queue Specification
 
 ## Purpose
-Cola de mezcla con un solo escritor: integra lo aprobado en la rama destino una tarea a la vez, re-verificada sobre el estado real, devolviendo fallos al agente sin reescribir historia.
+Single-writer merge queue: integrate the approved in the target branch one task at a time, re- verified on the real state, returning the agent's faults without rewriting history.
 
 ## Requirements
 
-### Requirement: FR-MQ-01 Dueño único y fencing
-The system SHALL permitir un solo dueño de la cola (hub con lease vigente y fencing token creciente); operaciones con token obsoleto abortan.
+### Requirement: FR-MQ-01 Single owner and fencing
+The system SHALL allow a single owner of the queue (hub with current lease and increasing fencing token); operations with obsolete token abort.
 
-#### Scenario: Dos hubs (T-MQ-03)
-- **WHEN** dos hubs intentan mezclar a la vez
-- **THEN** solo el del token vigente completa la mezcla
+#### Scenario: Two hubs (T-MQ-03)
+- **WHEN** two hubs try to merge at the same time
+- **THEN** only the current token completes the merge
 
-### Requirement: FR-MQ-02 Orden FIFO (pendiente reorden manual)
-The system SHALL ordenar por momento de aprobación en FIFO; nadie se adelanta salvo acción explícita del humano. **Pendiente:** reorden manual del humano.
+### Requirement: FR-MQ-02 FIFO order (manual reordering pending)
+The system SHALL order for the moment of approval in FIFO; no one is advanced except for explicit action of the human. **Apending: ** manual reorder of the human
 
 #### Scenario: Secuencia aprobada (T-MQ-01)
-- **WHEN** dos tareas se aprueban en orden
-- **THEN** la cola las procesa en ese orden FIFO
+- **WHEN** two tasks are approved in order
+- **THEN** the queue processes them in that order FIFO
 
-### Requirement: FR-MQ-03 Pasos con diario
-The system SHALL anotar en `.silka/merge-journal.jsonl` antes y después de cada paso: rebase de `silka/<id>`, verify en worktree, fast-forward de la rama destino.
+### Requirement: FR-MQ-03 Journaled steps
+The system SHALL record in `.silka/merge-journal.jsonl` before and after each step: `silka/<id>`, verify en worktree, fast-forward of the target branch.
 
-#### Scenario: Diario en caída (T-MQ-02)
+#### Scenario: Journal after a crash (T-MQ-02)
 - **WHEN** el hub muere entre pasos
-- **THEN** al reiniciar el diario permite reanudar sin doble mezcla
+- **THEN** when reboot the journal allows to resume without double merging
 
-### Requirement: FR-MQ-04 Fallos a reparación
-The system SHALL enviar conflicto de rebase o verify fallido a "reparando" con error íntegro al agente y continuar la cola con la siguiente tarea.
+### Requirement: FR-MQ-04 Failed to repair
+The system SHALL send out a conflict of rebase or verify failed to "repairing" the agent with complete error and continue the line with the next task.
 
-#### Scenario: Dos tareas que rompen juntas (T-MQ-01)
-- **WHEN** la segunda mezcla falla verify sobre el estado combinado
-- **THEN** esa tarea vuelve a reparando y la rama destino queda verde
+#### Scenario: Two tasks that break together (T-MQ-01)
+- **WHEN** the second merge fails to verify on the combined state
+- **THEN** that task is rerepaired and the target branch is green
 
-### Requirement: FR-MQ-05 Árbol del builder sucio
-The system SHALL no tocar el árbol del builder con cambios sin commitear; actualiza referencia solo si el árbol está limpio, si no avisa.
+### Requirement: FR-MQ-05 Tree of the dirty builder
+The system SHALL NOT touch the building tree with uncommitted changes; it updates reference only if the tree is clean, if it does not notice.
 
 #### Scenario: Main sucio (T-MQ-04)
-- **WHEN** la rama destino tiene cambios locales sin commit
-- **THEN** la mezcla no toca el árbol y se avisa
+- **WHEN** the target branch has local uncommitted changes
+- **THEN** the merge does not touch the tree and is warned
 
-### Requirement: FR-MQ-06 Sin push ni reescritura
-The system SHALL nunca hacer push, force-push ni reescribir historia de la rama destino.
+### Requirement: FR-MQ-06 No push or history rewrite
+The system SHALL never push, push or rewrite the history of the target branch.
 
 #### Scenario: Ancestros preservados (I-WV-05)
-- **WHEN** se mezclan varias tareas
-- **THEN** los SHA anteriores de la rama destino siguen siendo ancestros
+- **WHEN** multiple tasks are merged
+- **THEN** the previous SHA of the target branch remain ancestors
 
-### Requirement: FR-MQ-07 Recuperación ante caídas
-The system SHALL al arrancar leer el diario y reanudar o revertir el paso a medias con pasos idempotentes y CAS en `update-ref`.
+### Requirement: FR-MQ-07 Falling Recovery
+The system SHALL when you start reading the journal and resume or reverse the partial step with idempotent steps and CAS in `update-ref`.
 
-#### Scenario: Inyección de fallo (T-MQ-02)
-- **WHEN** se mata el hub entre pasos
-- **THEN** no hay doble mezcla ni rama destino rota al reiniciar
+#### Scenario: Injection of failure (T-MQ-02)
+- **WHEN** the hub is killed between steps
+- **THEN** no double merge or broken target branch when restart
 
-### Requirement: FR-MQ-08 Cierre de mezcla
-The system SHALL al mezclar registrar métrica, eliminar worktree y rama, y desbloquear tareas que dependían (FR-TK-03).
+### Requirement: FR-MQ-08 Merge closure
+The system SHALL when merging record metric, remove worktree and branch, and unlock tasks that depended (FR-TK-03).
 
 #### Scenario: Desbloqueo (T-TK-02)
-- **WHEN** una tarea dependiente esperaba la mezcla
-- **THEN** puede iniciar tras FR-MQ-08
+- **WHEN** a dependent task was waiting for the merge
+- **THEN** it can start after FR-MQ-08 is satisfied
 
 ### Requirement: FR-MQ-09 Visibilidad de cola
-The system SHALL exponer posición y paso actual en TUI y API (`silka.merge.queue()`, `status(id)`).
+The system SHALL presents current position and step in TUI and API (`silka.merge.queue()`, `status(id)`).
 
 #### Scenario: API de cola (T-MQ-01)
-- **WHEN** se consulta `merge.queue` desde Code Mode
-- **THEN** se ve la cola y el estado de cada ítem
+- **WHEN** a Code Mode program calls `merge.queue`
+- **THEN** is seen the queue and status of each item
 
 ### Requirement: NFR-QUA-02 Roturas al mezclar
-The system SHALL detectar siempre antes de actualizar la rama cuando una mezcla rompe; objetivo menor a 1 de cada 5 aprobadas rompe sin detección.
+The system SHALL always detect before updating the branch when a merge breaks; target less than 1 in 5 approved breaks without detection.
 
-#### Scenario: Detección en cola (T-MQ-01)
+#### Scenario: Tail detection (T-MQ-01)
 - **WHEN** verify post-rebase falla
-- **THEN** la rama destino no recibe el fast-forward roto
+- **THEN** the target branch does not receive the broken fast-forward
 
-### Requirement: NFR-REL-01 Corrección ante caídas
-The system SHALL garantizar que matar el hub en cualquier paso no deja la rama destino no verificada ni mezcla dos veces.
+### Requirement: NFR-REL-01 Crash recovery
+The system SHALL ensures that killing the hub at any step does not leave the target branch unchecked or merged twice.
 
 #### Scenario: T-MQ-02
 - **WHEN** se interrumpe durante verify o update-ref
-- **THEN** la recuperación deja un estado consistente
+- **THEN** recovery leaves a consistent state
 
-### Requirement: NFR-PERF-03 Rendimiento de la cola
-The system SHALL completar cada tarea en aproximadamente el tiempo de verify más rebase y actualización (< 5 s de overhead).
+### Requirement: NFR-PERF-03 Tail performance
+The system SHALL complete each task in approximately the time to verify more overhead and update (< 5 s).
 
-#### Scenario: Paso típico (T-MQ-01)
-- **WHEN** verify es rápido en pruebas
-- **THEN** el overhead de cola permanece bajo el umbral
+#### Scenario: Typical step (T-MQ-01)
+- **WHEN** verify is fast in tests
+- **THEN** the queue overhead remains below the threshold
 
 ### Requirement: SEC-10 CAS en update-ref
-The system SHALL usar compare-and-swap al actualizar la rama destino; si la ref cambió, abortar y reintentar el ciclo.
+The system SHALL use compare-and-swap when updating the target branch; if the ref changed, abort and retry the cycle.
 
 #### Scenario: Rama movida (T-MQ-05)
-- **WHEN** alguien mueve la rama destino a mano durante la mezcla
-- **THEN** CAS detecta el cambio y se reintenta
+- **WHEN** someone moves the target branch by hand during merging
+- **THEN** CAS detects change and reattempts

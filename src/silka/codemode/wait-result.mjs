@@ -13,7 +13,7 @@ function continuesFragment(prev, next) {
   return tail.length > 0 && tail.length <= 3 && /^[\p{L}\p{N}]/u.test(n);
 }
 
-/** Une ráfagas ✎ del stderr del shim (deltas de Cursor). */
+/** Unite bursts of the sim stderr (Cursor deltas). */
 export function mergePencilParts(parts) {
   const out = [];
   let buf = '';
@@ -39,7 +39,7 @@ export function mergePencilParts(parts) {
   return out;
 }
 
-/** Fin de turno en el buffer del hub (shim → claude_stream_json). */
+/** End of turn at the hub buffer (shim → claude_stream_json). */
 export function isTurnResultEvent(event) {
   if (!event || event.type !== 'text') return false;
   const kind = String(event.metadata?.type || '');
@@ -54,7 +54,7 @@ export function isTurnResultEvent(event) {
   }
 }
 
-/** Eventos del turno `turnCount` (el más reciente si ya terminó o sigue en curso). */
+/** Events of the `turnCount` (the most recent if already completed or still in progress). */
 export function eventsForTurn(events, turnCount) {
   const list = Array.isArray(events) ? events : [];
   const turn = Math.max(1, Number(turnCount) || 1);
@@ -95,7 +95,7 @@ function textFromAgentEvents(events) {
             if (msg) textBlocks.push(msg);
             continue;
           }
-        } catch { /* no es JSON del protocolo */ }
+        } catch { /* is not JSON protocol */ }
       }
       if (!/^→\s|^✗\s|^Tool Call:/i.test(body)) textBlocks.push(body);
     } else if (event?.type === 'status') {
@@ -114,7 +114,7 @@ function textFromAgentEvents(events) {
 }
 
 /**
- * @param {object[]} events — página completa o tail de agent_session_logs
+ * @param {object[]} events — full page or tail from agent_session_logs
  * @param {number} [turnCount]
  */
 export function lastAgentMessageFromEvents(events, turnCount = 1) {
@@ -129,7 +129,7 @@ export function lastAgentMessageFromEvents(events, turnCount = 1) {
   return { lastMessage: '', noText: true };
 }
 
-/** Añade lastMessage, noText y turn a la tarjeta de sesión (wait / waitAll). */
+/** Add lastMessage, noText and turn to the session card (wait / waitAll). */
 export function enrichWaitCard(card, events) {
   const turn = Math.max(1, Number(card?.turnCount) || 1);
   const { lastMessage, noText } = lastAgentMessageFromEvents(events, turn);

@@ -1,6 +1,6 @@
-// Sigue en vivo lo que hace un agente de Cursor CLI leyendo su chat local (solo lectura).
+// It continues live what a Cursor CLI agent does reading his local chat (read only).
 //   node scripts/cursor-peek.mjs [chatId]
-// Sin chatId toma el chat de Cursor modificado más recientemente.
+// Without chatId take the most recently modified Cursor chat.
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,7 +23,7 @@ function latestChat(wanted) {
 }
 
 const chat = latestChat(process.argv[2]);
-if (!chat) { console.error('No encontré chats de Cursor en ' + base); process.exit(1); }
+if (!chat) { console.error('I did not find Cursor chats in ' + base); process.exit(1); }
 let cwd = '';
 try { cwd = JSON.parse(fs.readFileSync(path.join(chat.dir, 'meta.json'), 'utf8')).cwd ?? ''; } catch { /* sin meta */ }
 console.log(`\x1b[35mcursor\x1b[0m chat ${chat.id.slice(0, 8)}  ${cwd}\n`);

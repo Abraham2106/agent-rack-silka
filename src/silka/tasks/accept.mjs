@@ -16,7 +16,7 @@ function realPathSafe(p) {
 function assertInsideRoot(rootReal, targetReal, label) {
   const rel = path.relative(rootReal, targetReal);
   if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-    throw silkaError('E_POLICY', `Ruta fuera del worktree: ${label}`);
+    throw silkaError('E_POLICY', `Path outside the worktree: ${label}`);
   }
 }
 
@@ -25,7 +25,7 @@ function resolveInWorktree(worktree, relPath) {
   const abs = path.resolve(root, String(relPath));
   const rel = path.relative(root, abs);
   if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-    throw silkaError('E_POLICY', `Ruta fuera del worktree: ${relPath}`);
+    throw silkaError('E_POLICY', `Path outside the worktree: ${relPath}`);
   }
   const rootReal = realPathSafe(root);
   if (fs.existsSync(abs)) {
@@ -41,7 +41,7 @@ function checkGrep(worktree, { pattern, path: relPath, absent } = {}) {
   const re = new RegExp(pattern, 'm');
   const found = re.test(text);
   const ok = absent ? !found : found;
-  return { ok, detail: absent ? `sin coincidencia: ${pattern}` : `grep: ${pattern}` };
+  return { ok, detail: absent ? `no match: ${pattern}` : `grep: ${pattern}` };
 }
 
 function checkFile(worktree, { path: relPath, exists } = {}) {
@@ -53,7 +53,7 @@ function checkFile(worktree, { path: relPath, exists } = {}) {
 }
 
 /**
- * SEC-07: solo criterios declarados; grep/file sin shell.
+ * SEC-07: only declared criteria; grep/file checks do not run a shell.
  * @returns {{ ok: boolean, items: object[] }}
  */
 export function runAcceptCriteria(repoRoot, taskId, worktree, criteria, { timeoutMs, env } = {}) {

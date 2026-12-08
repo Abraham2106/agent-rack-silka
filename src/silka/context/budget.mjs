@@ -1,8 +1,8 @@
 import { storeContextBody } from './ref-store.mjs';
 
 /**
- * Recorta por secciones enteras (FR-CX-05). Las de menor prioridad primero.
- * @param {{ id: string, title: string, body: string, priority: number }[]} sections mayor = más importante
+ * Cut by whole sections (FR-CX-05).
+ * @param {{ id: string, title: string, body: string, priority: number }[]} sections higher values have priority
  */
 export function applySectionBudget(workspace, sections, budgetBytes) {
   const ordered = [...sections].sort((a, b) => a.priority - b.priority);
@@ -20,7 +20,7 @@ export function applySectionBudget(workspace, sections, budgetBytes) {
   const bodies = kept.sort((a, b) => b.priority - a.priority);
   const lines = bodies.map((s) => `## ${s.title}\n${s.body}`);
   if (pointer) {
-    lines.push(`## Contenido omitido\nRecupera la versión completa con silka.get('${pointer.ref}') (${pointer.bytes} bytes).`);
+    lines.push(`## Omitted content\nRecover the full version with silka.get('${pointer.ref}') (${pointer.bytes} bytes).`);
   }
   return {
     text: lines.join('\n\n'),

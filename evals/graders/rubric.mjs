@@ -1,91 +1,91 @@
-// Calificador de texto libre con rúbrica. Interfaz: judge(output, rubric) -> { score, criterios }.
+// Free text caliber with heading. Interface: judge (output, rubric) - > {score, criteria}.
 //
-// - judge()          juez simulado y determinista: cada criterio se cumple si la salida contiene
-//                    alguna de sus "palabras" (sin distinguir mayúsculas). Corre sin red ni coste.
-// - juezOpenCode()   juez real opcional: pide a un LLM (OpenCode, modelo gratuito) que marque cada
-//                    criterio. Solo se usa con --juez opencode; si OpenCode no está, falla con claro error.
+// - judge () simulated and determinist judge: each criterion is met if the output contains
+//                    one of his "words" (without distinguishing capital letters).
+// - juezOpenCode () optional real judge: ask a LLM (OpenCode, free model) to mark each
+//                    criterion. It is only used with --juez opencode; if OpenCode is not present, it fails with clear error.
 //
-// Rúbrica: { minimo?: number (0..1, por defecto 1), criterios: [{ id, descripcion, palabras? }] }
+// Heading: {minimum?: number (0.. 1, default 1), criteria: [{id, description, words?}}
 
-import { ejecutarOpenCode } from '../lib/opencode.mjs';
+import { runOpenCode } from '../lib/opencode.mjs';
 
-export const MODELO_JUEZ_GRATIS = 'opencode/hy4-flash-free';
+export const DEFAULT_JUDGE_MODEL = 'opencode/hy4-flash-free';
 
-/** Juez simulado: determinista, para pruebas y para el modo por defecto. */
-export function juezSimulado(salida, rubrica) {
-  const texto = String(salida ?? '').toLowerCase();
-  const criterios = (rubrica?.criterios ?? []).map((c) => ({
+/** Simulated judge: determinist, for testing and for default mode. */
+export function judgeWithKeywords(output, rubric) {
+  const text = String(output ?? '').toLowerCase();
+  const criteria = (rubric?.criterios ?? []).map((c) => ({
     id: c.id,
-    ok: (c.palabras ?? []).some((p) => texto.includes(String(p).toLowerCase())),
+    ok: (c.palabras ?? []).some((p) => text.includes(String(p).toLowerCase())),
   }));
-  const aciertos = criterios.filter((c) => c.ok).length;
+  const passedCount = criteria.filter((c) => c.ok).length;
   return {
     juez: 'simulado',
-    score: criterios.length ? aciertos / criterios.length : 0,
-    criterios,
+    score: criteria.length ? passedCount / criteria.length : 0,
+    criterios: criteria,
   };
 }
 
-/** Interfaz pública que usa el runner. Por defecto, el juez simulado. */
+/** Public interface using the runner. By default, the simulated judge. */
 export async function judge(output, rubric) {
-  return juezSimulado(output, rubric);
+  return judgeWithKeywords(output, rubric);
 }
 
-/** Decide si un resultado de juez alcanza el mínimo de la rúbrica. */
-export function aprueba(resultado, rubrica) {
-  return resultado.score >= (rubrica?.minimo ?? 1);
+/** Decide whether a judge's result reaches the minimum of the heading. */
+export function meetsThreshold(result, rubric) {
+  return result.score >= (rubric?.minimo ?? 1);
 }
 
-/** Texto de la petición al juez real. Sin datos del caso más allá de la rúbrica y la salida. */
-export function promptJuez(salida, rubrica) {
-  const lista = (rubrica?.criterios ?? []).map((c) => `- ${c.id}: ${c.descripcion}`).join('\n');
+/** Text of the petition to the royal judge. No case data beyond the heading and exit. */
+export function buildJudgePrompt(output, rubric) {
+  const caseList = (rubric?.criterios ?? []).map((c) => `- ${c.id}: ${c.descripcion}`).join('\n');
   return [
     'Eres un juez estricto. Evalúa la respuesta según cada criterio de la rúbrica.',
     'Criterios:',
-    lista,
+    caseList,
     'Respuesta a evaluar (entre <<< y >>>):',
-    `<<<${String(salida ?? '')}>>>`,
+    `<<<${String(output ?? '')}>>>`,
     'Responde solo con JSON de esta forma: {"criterios":[{"id":"<id>","ok":true|false}]}',
   ].join('\n');
 }
 
-/** Recoge todos los textos de un objeto JSON anidado (la salida de OpenCode llega como eventos). */
-function textos(valor, acumulado = []) {
-  if (typeof valor === 'string') acumulado.push(valor);
-  else if (Array.isArray(valor)) valor.forEach((v) => textos(v, acumulado));
-  else if (valor && typeof valor === 'object') Object.values(valor).forEach((v) => textos(v, acumulado));
-  return acumulado;
+/** Collect all the texts of a nested JSON object (the output of OpenCode comes as events). */
+function collectText(value, collected = []) {
+  if (typeof value === 'string') collected.push(value);
+  else if (Array.isArray(value)) value.forEach((v) => collectText(v, collected));
+  else if (value && typeof value === 'object') Object.values(value).forEach((v) => collectText(v, collected));
+  return collected;
 }
 
 /**
- * Interpreta la salida de `opencode run --format json`: busca el JSON de criterios entre los textos.
- * Lanza error si no lo encuentra; nunca inventa un veredicto.
+ * It interprets the output of `opencode run --format json`: it seeks the JSON criteria between the texts.
+ * He makes a mistake if he doesn't find it; he never makes up a verdict.
  */
-export function parsearVeredictoOpenCode(stdout, rubrica) {
-  const fragmentos = [];
-  for (const linea of String(stdout ?? '').split(/\r?\n/)) {
-    if (!linea.trim()) continue;
+export function parseOpenCodeVerdict(stdout, rubric) {
+  const fragments = [];
+  for (const line of String(stdout ?? '').split(/\r?\n/)) {
+    if (!line.trim()) continue;
     try {
-      textos(JSON.parse(linea), fragmentos);
+      collectText(JSON.parse(line), fragments);
     } catch {
-      fragmentos.push(linea);
+      fragments.push(line);
     }
   }
-  const buscar = /\{[^{}]*"criterios"[\s\S]*?\]\s*\}/;
-  const hallado = fragmentos.map((f) => f.match(buscar)).find(Boolean);
-  if (!hallado) throw new Error('el juez no devolvió un veredicto con "criterios"');
-  const veredicto = JSON.parse(hallado[0]);
-  const porId = new Map(veredicto.criterios.map((c) => [c.id, c.ok === true]));
-  const criterios = (rubrica?.criterios ?? []).map((c) => ({ id: c.id, ok: porId.get(c.id) === true }));
-  const aciertos = criterios.filter((c) => c.ok).length;
-  return { juez: MODELO_JUEZ_GRATIS, score: criterios.length ? aciertos / criterios.length : 0, criterios };
+  const verdictPattern = /\{[^{}]*"criterios"[\s\S]*?\]\s*\}/;
+  const match = fragments.map((f) => f.match(verdictPattern)).find(Boolean);
+  if (!match) throw new Error('the judge did not return a verdict with "criterios"');
+  const verdict = JSON.parse(match[0]);
+  const byId = new Map(verdict.criterios.map((c) => [c.id, c.ok === true]));
+  const criteria = (rubric?.criterios ?? []).map((c) => ({ id: c.id, ok: byId.get(c.id) === true }));
+  const passedCount = criteria.filter((c) => c.ok).length;
+  return { juez: DEFAULT_JUDGE_MODEL, score: criteria.length ? passedCount / criteria.length : 0, criterios: criteria };
 }
 
 /**
- * Juez real opcional con OpenCode. No es obligatorio: si `opencode` no está en el PATH,
- * lanza un error claro y el runner marca el caso como error (no como acierto).
+ * Optional real judge with OpenCode. It is not required: if `opencode` is not in the PATH,
+ * It makes a clear mistake and the runner marks the case as a mistake (not as a right one).
  */
-export async function juezOpenCode(salida, rubrica) {
-  const r = await ejecutarOpenCode(promptJuez(salida, rubrica), { modelo: MODELO_JUEZ_GRATIS });
-  return parsearVeredictoOpenCode(r.stdout, rubrica);
+export async function judgeWithOpenCode(output, rubric) {
+  const r = await runOpenCode(buildJudgePrompt(output, rubric), { modelo: DEFAULT_JUDGE_MODEL });
+  return parseOpenCodeVerdict(r.stdout, rubric);
 }

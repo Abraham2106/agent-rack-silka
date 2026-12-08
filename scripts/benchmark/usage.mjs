@@ -1,6 +1,6 @@
-// Tokens del manager tal como los reporta el proveedor (TB-02). Nunca se estiman por caracteres:
-// si la salida no trae uso, todo queda en null con fuente "sin dato" y el informe no calcula ahorro.
-import { SIN_DATO } from '../../src/silka/metrics/fields.mjs';
+// Tokens of the manager as reported by the provider (TB-02). They are never estimated by characters:
+// If the output reports no usage, everything stays null with the source 'sin dato' and the report calculates no savings.
+import { NO_DATA } from '../../src/silka/metrics/fields.mjs';
 
 export const USAGE_SOURCE = 'claude-cli:usage';
 
@@ -9,7 +9,7 @@ const EMPTY = Object.freeze({
   tokensOut: null,
   tokensCache: null,
   costUsd: null,
-  sources: { tokensIn: SIN_DATO, tokensOut: SIN_DATO, tokensCache: SIN_DATO, costUsd: SIN_DATO },
+  sources: { tokensIn: NO_DATA, tokensOut: NO_DATA, tokensCache: NO_DATA, costUsd: NO_DATA },
 });
 
 function num(v) {
@@ -17,7 +17,7 @@ function num(v) {
   return Number.isFinite(n) ? n : null;
 }
 
-/** Busca el mensaje final con uso: objeto único (`--output-format json`) o lista (stream-json). */
+/** Find the final message with usage: single object (`--output-format json`) or list (stream-json). */
 function resultObject(parsed) {
   if (Array.isArray(parsed)) {
     const result = [...parsed].reverse().find((e) => e && typeof e === 'object' && e.type === 'result');
@@ -27,9 +27,9 @@ function resultObject(parsed) {
 }
 
 /**
- * Lee el uso del manager de la salida de `claude -p --output-format json`.
- * tokensIn suma entrada sin caché, escritura de caché y lectura de caché: es todo lo que el
- * manager procesó como entrada. tokensCache es solo la lectura de caché.
+ * Read the manager's usage from the `claude -p --output-format json` output.
+ * tokensIn adds cache-free entry, cache writing and cache reading: it is all that the
+ * manager processed as input. tokensCache is just cache reading.
  */
 export function managerUsageFromClaudeJson(stdout) {
   let parsed;
@@ -60,7 +60,7 @@ export function managerUsageFromClaudeJson(stdout) {
       tokensIn: USAGE_SOURCE,
       tokensOut: USAGE_SOURCE,
       tokensCache: USAGE_SOURCE,
-      costUsd: cost == null ? SIN_DATO : USAGE_SOURCE,
+      costUsd: cost == null ? NO_DATA : USAGE_SOURCE,
     },
   };
 }
@@ -68,12 +68,12 @@ export function managerUsageFromClaudeJson(stdout) {
 export const OPENCODE_USAGE_SOURCE = 'opencode:step_finish.tokens';
 
 /**
- * Lee el uso del manager de `opencode run --format json` (un evento JSON por línea).
- * Cada evento `step_finish` trae el uso del proveedor en part.tokens ({input, output, reasoning,
- * cache: {read, write}}) y el costo en part.cost. Se suman los pasos del turno.
- * tokensIn = input + caché escrita + caché leída (mismo criterio que el camino de Claude);
- * tokensOut = output + reasoning (en la salida real el razonamiento viene aparte del output).
- * Si no hay ningún paso con uso, o un paso trae un campo que falta, el dato queda en null: sin dato.
+ * Read the manager's usage from `opencode run --format json` (one JSON event per line).
+ * Each `step_finish` event carries the provider's usage in part.tokens ({input, output, reasoning,
+ * cache: {read, write}}) and the cost in part.cost. Add the steps of the turn.
+ * tokensIn = input + cache written + cache read (same criterion as the Claude path);
+ * tokensOut = output + reasoning (in real output, reasoning is separate from output).
+ * If no step has usage, or a step lacks a field, the data stays null: no data ('sin dato').
  */
 export function opencodeUsageFromJsonl(stdout) {
   const parts = [];
@@ -115,7 +115,7 @@ export function opencodeUsageFromJsonl(stdout) {
       tokensIn: OPENCODE_USAGE_SOURCE,
       tokensOut: OPENCODE_USAGE_SOURCE,
       tokensCache: OPENCODE_USAGE_SOURCE,
-      costUsd: cost == null ? SIN_DATO : OPENCODE_USAGE_SOURCE,
+      costUsd: cost == null ? NO_DATA : OPENCODE_USAGE_SOURCE,
     },
   };
 }

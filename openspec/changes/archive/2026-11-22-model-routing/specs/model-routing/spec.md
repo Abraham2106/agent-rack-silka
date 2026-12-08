@@ -1,42 +1,42 @@
 ## ADDED Requirements
 
 ### Requirement: FR-MR-01 Tabla versionada de enrutado
-The system SHALL leer `.silka/routing.json`, que asigna agente y modelo por rol (`planificar`, `implementar`,
-`revisar`) y por tamaño (`chica`, `media`, `grande`), y SHALL usar valores por defecto documentados si falta. Un
-archivo inválido MUST rechazarse con el campo en falla, sin lanzar la tarea.
+The system SHALL read `.silka/routing.json`, which assigns agent and model by role (`planificar` and `implementar`),
+`revisar`) and by size (`chica`, `media` and `grande`.), and SHALL use documented default values if missing.
+MUST reject an invalid file with the field failing, without launching the task.
 
-#### Scenario: Sin archivo (MR-01)
+#### Scenario: No file (MR-01)
 - **WHEN** no existe `.silka/routing.json`
-- **THEN** se usan los valores por defecto y el comportamiento es el actual
+- **THEN** are used the default values and the behavior is the current
 
-#### Scenario: Archivo inválido (MR-02)
-- **WHEN** el archivo nombra un rol desconocido
-- **THEN** la carga falla con un mensaje que nombra el rol y ninguna tarea se lanza con esa tabla
+#### Scenario: Invalid file (MR-02)
+- **WHEN** file names an unknown role
+- **THEN** the load fails with a message that names the role and no task is launched with that table
 
-### Requirement: FR-MR-02 Resolución en el encargo
-The system SHALL resolver agente y modelo de una tarea en este orden: valor explícito de la tarea, regla de la
-tabla para su rol y tamaño, y por último `defaultAgent` y `defaultModel`.
+### Requirement: FR-MR-02 Resolution in the order
+The system SHALL solve agent and model of a task in this order: explicit value of the task, rule of the
+table for its role and size, and finally `defaultAgent` and `defaultModel`.
 
-#### Scenario: Explícito gana (MR-03)
-- **WHEN** una tarea pide el modelo X y la tabla dice Y
-- **THEN** la sesión se crea con X
+#### Scenario: Explicit wins (MR-03)
+- **WHEN** a task asks for the X model and the table says Y
+- **THEN** session is created with X
 
-#### Scenario: Por tamaño (MR-04)
-- **WHEN** una tarea de tamaño `chica` y rol `implementar` no pide modelo
-- **THEN** la sesión usa el modelo que la tabla asigna a ese par
+#### Scenario: By size (MR-04)
+- **WHEN** a `chica` size task and `implementar` role does not order model
+- **THEN** the session uses the model that the table assigns to that pair
 
-### Requirement: FR-MR-03 Registro en la ficha
-The system SHALL guardar en cada ficha el rol, el agente, el modelo y la regla que los eligió (`explícito`,
+### Requirement: FR-MR-03 Registration on the card
+The system SHALL save the role, agent, model and rule that has chosen them (`explícito`,
 `tabla` o `defecto`).
 
-#### Scenario: Ficha con modelo (MR-05)
-- **WHEN** una tarea termina
-- **THEN** su ficha muestra agente, modelo y la regla usada
+#### Scenario: Fiche with model (MR-05)
+- **WHEN** a task finishes
+- **THEN** the card shows the agent, model and rule used
 
-### Requirement: FR-MR-04 Modelo no disponible
-The system SHALL saltar un modelo que `models.mjs` marque como no disponible y usar el siguiente de la lista de la
-regla, anotándolo en la ficha. Si ninguno sirve, MUST usar el defecto y avisar.
+### Requirement: FR-MR-04 Model not available
+The system SHALL jump a model that `models.mjs` marks as not available and use the next one from the list of the
+rule, by writing it down on the card. If none of them serve, MUST use the default and warn.
 
-#### Scenario: Caída al siguiente (MR-06)
-- **WHEN** el primer modelo de una regla está marcado no disponible
-- **THEN** se usa el segundo y la ficha dice que hubo caída
+#### Scenario: Fall to the next (MR-06)
+- **WHEN** the first model of a rule is not available
+- **THEN** is used the second and the file says there was a fall

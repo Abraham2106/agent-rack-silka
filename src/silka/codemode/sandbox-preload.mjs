@@ -1,7 +1,7 @@
-// Se carga con --import antes del código del sandbox.
-// Usa module.registerHooks (síncrono, en el MISMO hilo). module.register corre los hooks en un
-// worker thread, y el permission model sin --allow-worker lo bloquea (ERR_ACCESS_DENIED
-// 'WorkerThreads'); habilitar workers abriría esa vía al código del modelo.
+// It is loaded with --import before the sandbox code.
+// Use module.registerHooks (synchronous, in the MISMO thread). module.register runs the hooks in a
+// worker threat, and the permission model without --allow-worker blocks it (ERR_ACCESS_DENIED
+// 'WorkerThreads '); enabling workers would give model code that path.
 import { registerHooks } from 'node:module';
 import { DENIED, deniedError, bareName } from './sandbox-hook.mjs';
 

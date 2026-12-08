@@ -1,7 +1,7 @@
-// Escenarios de openspec/specs/isolated-tasks/spec.md sin cobertura en
+// openspec/specs/isolated-tasks/spec.md scenarios without coverage in
 // tasks.test.mjs ni worktree-guard.test.mjs: la mitad "dependencia descartada" de
 // FR-TK-03, NFR-DISK-01 (T-TK-05), FR-TK-08/09 (T-CC-09) y SEC-06 (T-TK-04)
-// sobre las operaciones git del gestor, no solo sobre gitRun.
+// on the git operations of the manager, not only on gitRun.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -31,26 +31,26 @@ function baseTask(overrides = {}) {
   return { title: 't', scope: 'src/', deliver: 'x', verify: OK, ...overrides };
 }
 
-test('T-TK-02 (FR-TK-03): descartar la dependencia bloquea y avisa a la tarea dependiente', async () => {
+test('T-TK-02 (FR-TK-03): Discard the dependence blocks and warns the dependent task', async () => {
   const repo = initRepo();
   const mgr = createTaskManager(repo);
   await mgr.launch([
     baseTask({ id: 'tk-base', title: 'base' }),
     baseTask({ id: 'tk-hijo', title: 'hijo', dependsOn: ['tk-base'] }),
   ]);
-  assert.equal(mgr.list().find((t) => t.id === 'tk-hijo').state, STATES.ESPERANDO_DEPS);
+  assert.equal(mgr.list().find((t) => t.id === 'tk-hijo').state, STATES.WAITING_FOR_DEPENDENCIES);
 
   mgr.requestDiscard('tk-base');
   mgr.schedule({ manual: true });
 
   const hijo = mgr.list().find((t) => t.id === 'tk-hijo');
-  assert.equal(hijo.state, STATES.BLOQUEADA);
-  assert.match(hijo.blockedReason || '', /descartad/i, 'el motivo es visible en la tarea');
-  assert.ok(hijo.transitions.some((tr) => tr.to === STATES.BLOQUEADA && tr.cause === 'dependencia_descartada'));
+  assert.equal(hijo.state, STATES.BLOCKED);
+  assert.match(hijo.blockedReason || '', /dependency was discarded/i, 'el motivo es visible en la tarea');
+  assert.ok(hijo.transitions.some((tr) => tr.to === STATES.BLOCKED && tr.cause === 'dependencia_descartada'));
   assert.equal(hijo.worktreePath, null, 'no se crea worktree para la tarea bloqueada');
 });
 
-test('T-TK-05 (NFR-DISK-01): sesión viva conserva su worktree y el exceso avisa', async () => {
+test('T-TK-05 (NFR-DISK-01): live session keeps your worktree and excess notice', async () => {
   const repo = initRepo();
   const mgr = createTaskManager(repo, { maxConcurrentTasks: 1 });
   await mgr.launch([
@@ -62,7 +62,7 @@ test('T-TK-05 (NFR-DISK-01): sesión viva conserva su worktree y el exceso avisa
   const wt = mgr.list().find((t) => t.id === 'tk-viva').worktreePath;
   mgr.setSessionAlive('tk-viva', true);
   mgr.cleanupTask('tk-viva');
-  assert.ok(fs.existsSync(wt), 'no se elimina el worktree mientras la sesión sigue viva');
+  assert.ok(fs.existsSync(wt), 'the worktree is not removed while the session is still alive');
 
   const logs = [];
   assert.deepEqual(warnLiveWorktreeBudget(repo, { log: (m) => logs.push(m) }), { alive: 1, limit: 1 });
@@ -79,7 +79,7 @@ test('T-TK-05 (NFR-DISK-01): sesión viva conserva su worktree y el exceso avisa
   fs.rmSync(extra, { recursive: true, force: true });
 });
 
-test('T-CC-09 (FR-TK-08): el excedente de maxConcurrentTasks entra en cola y avanza al liberar cupo', async () => {
+test('T-CC-09 (FR-TK-08): the surplus of maxConcurrentTasks comes into line and advances when releasing quota', async () => {
   const repo = initRepo();
   const mgr = createTaskManager(repo, { maxConcurrentTasks: 2 });
   const ids = ['tk-1', 'tk-2', 'tk-3', 'tk-4'];
@@ -88,26 +88,26 @@ test('T-CC-09 (FR-TK-08): el excedente de maxConcurrentTasks entra en cola y ava
   assert.equal(readTaskStore(repo).maxConcurrentTasks, 2);
   for (const id of ids.slice(0, 2)) {
     const row = mgr.list().find((t) => t.id === id);
-    assert.equal(row.state, STATES.TRABAJANDO);
+    assert.equal(row.state, STATES.WORKING);
     assert.ok(row.worktreePath);
   }
   for (const id of ids.slice(2)) {
     const row = mgr.list().find((t) => t.id === id);
-    assert.equal(row.state, STATES.PLANIFICADA);
+    assert.equal(row.state, STATES.PLANNED);
     assert.equal(row.worktreePath, null, 'sin worktree hasta que haya cupo');
   }
 
   await mgr.runAgentTurn('tk-1', async (cwd) => { fs.writeFileSync(path.join(cwd, 'tk-1.txt'), 'ok'); });
-  assert.equal(mgr.list().find((t) => t.id === 'tk-1').state, STATES.LISTA);
+  assert.equal(mgr.list().find((t) => t.id === 'tk-1').state, STATES.READY_FOR_REVIEW);
   mgr.markMerged('tk-1');
 
   const rows = mgr.list();
   assert.ok(rows.find((t) => t.id === 'tk-3').worktreePath, 'la siguiente de la cola ocupa el cupo');
-  assert.equal(rows.find((t) => t.id === 'tk-3').state, STATES.TRABAJANDO);
+  assert.equal(rows.find((t) => t.id === 'tk-3').state, STATES.WORKING);
   assert.equal(rows.find((t) => t.id === 'tk-4').worktreePath, null, 'la cuarta sigue esperando');
 });
 
-test('T-CC-09 (FR-TK-09): dos tareas paralelas reciben SILKA_PORT_n distintos y libres', async () => {
+test('T-CC-09 (FR-TK-09): two parallel tasks receive separate and free SILKA_PORT_<n>', async () => {
   const repo = initRepo();
   const mgr = createTaskManager(repo, { maxConcurrentTasks: 2 });
   const ids = ['tk-p1', 'tk-p2'];
@@ -129,7 +129,7 @@ test('T-CC-09 (FR-TK-09): dos tareas paralelas reciben SILKA_PORT_n distintos y 
   for (const row of rows) assert.deepEqual(file.allocated[row.id], row.allocatedPorts);
 });
 
-test('T-TK-04 (SEC-06): el hub no corre hooks del agente al crear, verificar y mezclar', async () => {
+test('T-TK-04 (SEC-06): the hub does not run agent hooks when creating, verifying and merging', async () => {
   const repo = initRepo();
   const hooks = path.join(repo, '.git', 'hooks');
   fs.mkdirSync(hooks, { recursive: true });
@@ -137,11 +137,11 @@ test('T-TK-04 (SEC-06): el hub no corre hooks del agente al crear, verificar y m
   fs.writeFileSync(hook, '#!/bin/sh\necho hook > HOOK_EJECUTADO.txt\n');
   if (process.platform !== 'win32') fs.chmodSync(hook, 0o755);
 
-  // Control: con hooks habilitados el post-checkout sí dispara; así la prueba no es vacía.
+  // Control: with hooks enabled the post-check does fire; so the test is not empty.
   const controlWt = path.join(os.tmpdir(), `silka-control-hooks-${Date.now()}`);
   const control = spawnSync('git', ['-c', `core.hooksPath=${hooks}`, 'worktree', 'add', '-b', 'control-hooks', controlWt, 'HEAD'], { cwd: repo, encoding: 'utf8' });
   assert.equal(control.status, 0, control.stderr);
-  assert.ok(fs.existsSync(path.join(controlWt, 'HOOK_EJECUTADO.txt')), 'el hook del agente sí se dispara con hooks habilitados');
+  assert.ok(fs.existsSync(path.join(controlWt, 'HOOK_EJECUTADO.txt')), 'the agent hook does fire with hooks enabled');
   spawnSync('git', ['worktree', 'remove', '--force', controlWt], { cwd: repo, encoding: 'utf8' });
   spawnSync('git', ['branch', '-D', 'control-hooks'], { cwd: repo, encoding: 'utf8' });
 
@@ -151,8 +151,8 @@ test('T-TK-04 (SEC-06): el hub no corre hooks del agente al crear, verificar y m
   await mgr.runAgentTurn('tk-hooks', async (cwd) => {
     fs.writeFileSync(path.join(cwd, 'cambio.txt'), 'x');
   });
-  assert.equal(fs.existsSync(path.join(wt, 'HOOK_EJECUTADO.txt')), false, 'post-checkout no corrió al crear el worktree');
-  assert.equal(fs.existsSync(path.join(repo, 'HOOK_EJECUTADO.txt')), false, 'nada se ejecutó en el repo principal');
+  assert.equal(fs.existsSync(path.join(wt, 'HOOK_EJECUTADO.txt')), false, 'post-checkout did not run when creating the worktree');
+  assert.equal(fs.existsSync(path.join(repo, 'HOOK_EJECUTADO.txt')), false, 'nothing ran in the main repo');
   mgr.markMerged('tk-hooks');
   assert.equal(fs.existsSync(path.join(repo, 'HOOK_EJECUTADO.txt')), false);
 });

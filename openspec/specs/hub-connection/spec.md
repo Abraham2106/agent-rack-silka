@@ -1,42 +1,42 @@
 # hub-connection Specification
 
 ## Purpose
-Enlace resiliente con el hub: el TUI, el bridge MCP y los comandos reconectan tras 401, cortes SSE o reinicios del hub sin quedar en "fetch failed" permanente ni duplicar escrituras.
+Resilient link with the hub: the TUI, el bridge MCP and the commands reconnect after 401, cuts SSE or rebeginnings of the hub without being left in permanent fetch failed or duplicating scriptures.
 
 ## Requirements
 
-### Requirement: FR-HC-01 Reconexión con token vigente
-The system SHALL reabrir la conexión al hub con el token vigente cuando el hub reinicia o el SSE cae; el bridge puede levantar el hub si murió.
+### Requirement: FR-HC-01 Reconexion with current token
+The system SHALL reopen the connection to the hub with the existing token when the hub restarts or the SSE falls; the bridge can lift the hub if it died.
 
 #### Scenario: Hub reiniciado (HL-01)
-- **WHEN** la primera petición falla por conexión rechazada tras reinicio
-- **THEN** la siguiente petición reconecta y completa con éxito
+- **WHEN** first request fails by connection rejected after reboot
+- **THEN** the following request reconnects and completes successfully
 
-### Requirement: FR-HC-02 Política de reintento
-The system SHALL reintentar una vez solo si la petición no llegó al hub o es de lectura; una escritura cortada a mitad no se reintenta para evitar duplicados.
+### Requirement: FR-HC-02 Reattempt policy
+The system SHALL retry once only if the request did not reach the hub or was a read; a half-cut writing is not retried to avoid duplicates.
 
 #### Scenario: Escritura cortada (HL-02)
 - **WHEN** `sendInput` falla a mitad por reset
-- **THEN** no se reintenta automáticamente y el error indica que no se reintenta
+- **THEN** is not automatically retried and the error indicates that it is not retried
 
 #### Scenario: Lectura cortada (HL-03)
-- **WHEN** `listSessions` falla por reset en lectura
-- **THEN** se reintenta en conexión nueva
+- **WHEN** `listSessions` fails by reset in reading
+- **THEN** is retried in new connection
 
-### Requirement: FR-HC-03 Errores legibles
-The system SHALL traducir errores de red (p. ej. fetch failed) a mensajes con código y dirección cuando estén disponibles.
+### Requirement: FR-HC-03 Readable errors
+The system SHALL translate network errors (e.g. fetch failed) to messages with code and address when available.
 
 #### Scenario: Mensaje descriptivo (HL-07)
 - **WHEN** ocurre ECONNREFUSED
-- **THEN** el mensaje incluye código y host:puerto
+- **THEN** message includes code and host: port
 
-### Requirement: FR-HC-04 Cola de despacho ante hub caído
-The system SHALL devolver a la cola de despacho un mensaje no entregado al hub en lugar de marcarlo fallido permanentemente.
+### Requirement: FR-HC-04 Log of office before fallen hub
+The system SHALL return a message that did not reach the hub to the dispatch queue instead of permanently marking it as failed.
 
 #### Scenario: callTool lectura vs escritura (HL-04)
-- **WHEN** callTool de lectura falla por red
-- **THEN** se reintenta; cuando es escritura cortada, no
+- **WHEN** callTool reading fails by network
+- **THEN** is retried; when it is cut, no
 
 #### Scenario: Hub inexistente (HL-08)
-- **WHEN** no hay hub disponible
-- **THEN** error claro sin bucle infinito de reconexión
+- **WHEN** no hub is available
+- **THEN** clear error without infinite reconnection loop

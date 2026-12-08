@@ -1,104 +1,104 @@
 # context-metrics Specification
 
 ## Purpose
-Contexto por referencia y métricas por tarea: cada agente arranca con contexto exacto, estable y cacheable; cada tarea deja datos medibles para tokens, calidad y línea base.
+Context by reference and metric by task: each agent starts with exact, stable and cacheable context; each task leaves measurable data for tokens, quality and base line.
 
 ## Requirements
 
 ### Requirement: FR-CX-01 Paquete de repo cacheado
-The system SHALL construir un paquete de repo por commit base, cacheado en `.silka/context/<sha>.md`, con estructura, convenciones, comandos de verify y bloque de estado.
+The system SHALL build a base commit-by-base repo package, cached in `.silka/context/<sha>.md`, with structure, conventions, verify commands and status block.
 
 #### Scenario: Mismo commit (T-CX-01)
-- **WHEN** dos tareas usan el mismo commit base
+- **WHEN** two tasks use the same base commit
 - **THEN** comparten el mismo paquete (mismo hash) y orden
 
-### Requirement: FR-CX-02 Orden estable del contexto
-The system SHALL ensamblar en orden fijo: paquete de repo → convenciones → estado → encargo, sin marcas de tiempo en la parte estable.
+### Requirement: FR-CX-02 Stable Context Order
+The system SHALL assemble in fixed order: repo package → conventions → state → ordered, no time marks on the stable part.
 
-#### Scenario: Orden y caché (T-CX-01)
-- **WHEN** se arma el contexto de dos tareas
-- **THEN** el prefijo estable es idéntico en orden y contenido
+#### Scenario: Order and cache (T-CX-01)
+- **WHEN** is the context of two tasks
+- **THEN** the stable prefix is identical in order and content
 
 ### Requirement: FR-CX-03 Punteros en el encargo
-The system SHALL incluir en el encargo punteros a archivos y símbolos según `scope`, con ruta y motivo, no el contenido completo.
+The system SHALL include in the order pointers to files and symbols according to `scope`, with path and reason, not the full content.
 
-#### Scenario: Contexto ensamblado (T-CX-01)
-- **WHEN** se lanza una tarea con scope definido
-- **THEN** el encargo termina con punteros, no blobs enteros
+#### Scenario: Assembled context (T-CX-01)
+- **WHEN** launches a task with defined scope
+- **THEN** the order ends with pointers, not whole blobs
 
-### Requirement: FR-CX-04 Recuperación por referencia
-The system SHALL permitir recuperar por `silka.get(ref)` todo lo no copiado al contexto, completo y sin pérdida.
+### Requirement: FR-CX-04 Recovery by reference
+The system SHALL allow to recover by `silka.get(ref)` everything not copied to the context, complete and without loss.
 
 #### Scenario: Referencia out (T-CM-03)
-- **WHEN** una salida grande se referencia
-- **THEN** `silka.get` devuelve el contenido íntegro
+- **WHEN** a large output is referred to
+- **THEN** `silka.get` returns the full content
 
 ### Requirement: FR-CX-05 Presupuesto del paquete
-The system SHALL omitir secciones enteras de menor prioridad si el paquete supera presupuesto, con puntero a la versión completa, sin cortes a mitad de sección.
+The system SHALL omit lower priority entire sections if the package exceeds budget, with pointer to the full version, without cutting to half section.
 
 #### Scenario: Sobre presupuesto (T-CX-02)
 - **WHEN** el paquete excede el presupuesto
-- **THEN** faltan secciones enteras y hay puntero a la versión completa
+- **THEN** missing whole sections and there is a pointer to the full version
 
 ### Requirement: FR-CX-06 Proveedores opcionales
-The system SHALL conectar proveedores de contexto (p. ej. Graphify) detrás de `ContextProvider` y permitir apagarlos.
+The system SHALL connect context provider (e.g. Graphify) behind `ContextProvider` and allows them to be turned off.
 
-#### Scenario: Ensamblado sin proveedor
-- **WHEN** no hay proveedor activo
-- **THEN** el contexto se arma solo con paquete local
+#### Scenario: Context assembly without a provider
+- **WHEN** no provider is active
+- **THEN** context is only armed with local package
 
-### Requirement: FR-ME-01 Registro por tarea
-The system SHALL anexar por tarea a `.silka/metrics.jsonl` id, agente, modelo, tokens, turnos, duración, verify, aprobación a primera, rotura al mezclar, interrupciones y fuente de cada número.
+### Requirement: FR-ME-01 Registration per task
+The system SHALL attach by task to `.silka/metrics.jsonl` id, agent, model, tokens, turns, duration, verify, first-try approval, merge breakage, interruptions and source of each number.
 
-#### Scenario: Fuente explícita (T-ME-01)
-- **WHEN** un dato no lo reporta la CLI
-- **THEN** queda `null` con fuente "sin dato"
+#### Scenario: Extensive source (T-ME-01)
+- **WHEN** data is not reported by CLI
+- **THEN** the value remains `null` with the source label `sin dato`
 
-### Requirement: FR-ME-02 Sin estimación silenciosa
+### Requirement: FR-ME-02 No silent estimate
 The system SHALL never estimar en silencio un dato faltante (ADR-0010).
 
 #### Scenario: Null con fuente (T-ME-01)
-- **WHEN** falta un campo en el reporte del agente
-- **THEN** el JSONL registra null y la fuente correspondiente
+- **WHEN** missing a field in the agent's report
+- **THEN** the JSONL records null and the corresponding source
 
 ### Requirement: FR-ME-03 Agregados por agente
-The system SHALL exponer `silka.agents.stats(agent?, model?)` y vista `m` del TUI con éxito a la primera, tokens medianos y tiempo mediano.
+The system SHALL expose `silka.agents.stats(agent?, model?)` and the TUI `m` view: first-try success, median tokens and median time.
 
 #### Scenario: Stats API (test/codemode.test.mjs)
 - **WHEN** se consulta `agents.stats`
-- **THEN** devuelve agregados sin error de no implementado
+- **THEN** returns unimplemented aggregates without error
 
-### Requirement: FR-ME-04 Línea base
-The system SHALL ofrecer procedimiento de línea base: N PRs reales con y sin Code Mode y paquete de contexto, comparando tokens y tasa de verify.
+### Requirement: FR-ME-04 Base line
+The system SHALL offer base line procedure: N PRs real with and without Code Mode and context package, comparing tokens and check rate.
 
 #### Scenario: Tabla comparable (T-ME-02)
-- **WHEN** se ejecuta el procedimiento sobre 5 PRs
-- **THEN** produce tabla comparable de tokens y tasa de verify
+- **WHEN** runs the procedure on 5 PRs
+- **THEN** produces comparable tokens table and check rate
 
-### Requirement: NFR-TOK-02 Acierto de caché del prefijo
-The system SHALL registrar cuando el proveedor informa acierto de caché del prefijo estable como métrica de seguimiento de FR-CX-02.
+### Requirement: NFR-TOK-02 Prefix cache
+The system SHALL record when the provider reports the correct cache of the stable prefix as the FR-CX-02 tracking metric.
 
-#### Scenario: Registro de caché (T-CX-01)
-- **WHEN** el proveedor reporta hit de caché
-- **THEN** la métrica queda registrada si el proveedor lo soporta
+#### Scenario: Cache record (T-CX-01)
+- **WHEN** the provider reports cache hit
+- **THEN** the metric is recorded if the provider supports it
 
 ### Requirement: NFR-QUA-01 Calidad intacta (contexto)
-The system SHALL mantener la tasa de verify aprobados sin bajar frente a la línea base al usar el paquete de contexto.
+The system SHALL keep the approved check rate without lowering in front of the base line when using the context package.
 
-#### Scenario: Línea base (T-ME-02)
-- **WHEN** se compara con y sin paquete en la línea base
-- **THEN** la tasa de verify no empeora
+#### Scenario: Base line (T-ME-02)
+- **WHEN** is compared with and without package on the base line
+- **THEN** the check rate does not worsen
 
-### Requirement: SEC-11 Redacción en paquete y métricas
-The system SHALL pasar paquete de repo y métricas por el redactor de secretos antes de escribirse.
+### Requirement: SEC-11 in package and metric
+The system SHALL redact secrets from repository context packages and metrics before writing them.
 
 #### Scenario: Convenciones citadas (T-CX-01)
-- **WHEN** se genera el paquete
-- **THEN** las convenciones se citan del repo, no se inventan
+- **WHEN** is generated the package
+- **THEN** conventions are quoted from the repo, not invented
 
-### Requirement: SEC-05 Referencias opacas en contexto
-The system SHALL resolver solo ids opacos emitidos por Silka, sin rutas arbitrarias en referencias de contexto.
+### Requirement: SEC-05 opaque references in context
+The system SHALL resolve only opaque ids issued by Silka, without arbitrary paths in context references.
 
 #### Scenario: Puntero a completo (T-CX-02)
-- **WHEN** se omite una sección por presupuesto
-- **THEN** el puntero usa id opaco de Silka, no ruta del usuario
+- **WHEN** is omitted one section per budget
+- **THEN** the pointer uses id opaque Silka, not a user path

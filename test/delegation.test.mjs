@@ -346,7 +346,7 @@ test('exitCode non-zero over a completed claim reports failed with an unparsed r
 
 test('session root comparison ignores root case on win32', async (t) => {
   if (process.platform !== 'win32') {
-    t.skip('root grafía case only differs on win32');
+    t.skip('root spelling differs only on win32');
     return;
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-delegation-case-'));
@@ -522,9 +522,9 @@ test('isDefinitiveNotSentCreateError only accepts ECONNREFUSED on create (item 4
   );
 });
 
-test('shared key ignores root case grafía on win32 (item 5)', async (t) => {
+test('shared key ignores root case writing on win32 (item 5)', async (t) => {
   if (process.platform !== 'win32') {
-    t.skip('root grafía case only differs on win32');
+    t.skip('root spelling differs only on win32');
     return;
   }
   const hub = fakeHub(t);

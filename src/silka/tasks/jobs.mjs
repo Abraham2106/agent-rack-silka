@@ -1,7 +1,7 @@
-// Lanzador de setup y verify en proceso aparte (BUG-11). El supervisor del hub ya no ejecuta
-// comandos de la tarea dentro de su ciclo: lanza job-worker.mjs, sigue con lo demás y en ciclos
-// siguientes ve el resultado en el store. Así el ciclo dura milisegundos aunque el verify tarde
-// minutos, y el vigilante de 2 min (ciclo colgado) no lo confunde con un cuelgue.
+// Setup and check-out launcher in separate process (BUG-11). Hub supervisor no longer runs
+// task commands within your cycle: launches job-worker.mjs, continues with the rest and in cycles
+// next you see the result in the store. Thus the cycle lasts milliseconds although the check it late
+// minutes, and the 2-minute watchman (hanging cycle) does not confuse him with a hanging.
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,9 +9,9 @@ import { pidAlive } from '../hub.mjs';
 import { readProcessStartMs } from '../lock.mjs';
 
 const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'job-worker.mjs');
-/** Un trabajo que pasa de esto se mata: cada comando ya tiene su propio tope (verifyTimeoutMs). */
+/** A work that passes through this is killed: each command already has its own top (verifyTimeoutMs). */
 const JOB_MAX_MS = 30 * 60_000;
-/** Reintentos de un trabajo cuyo proceso murió sin dejar resultado. */
+/** Reattempts to a work whose process died without results. */
 const MAX_ATTEMPTS = 3;
 
 const keyOf = (repoRoot, taskId) => `${path.resolve(repoRoot).toLowerCase()}|${taskId}`;
@@ -19,16 +19,16 @@ const keyOf = (repoRoot, taskId) => `${path.resolve(repoRoot).toLowerCase()}|${t
 export function createJobRunner({ log = () => {}, maxMs = JOB_MAX_MS, workerPath = WORKER } = {}) {
   const running = new Map();
   const attempts = new Map();
-  // Caché del chequeo de pid + hora de inicio (en Windows cuesta lanzar PowerShell).
+  // Pid + time check-up cache (Windows costs to launch PowerShell).
   const ownerChecked = new Map();
 
-  /** ¿Sigue vivo el proceso que el store dice que está trabajando? (p. ej. tras reiniciar el hub) */
+  /** Is the process that the store says is working still alive? (e.g. after restart the hub) */
   function storedJobAlive(job) {
     if (!job || !Number.isInteger(job.pid) || !pidAlive(job.pid)) return false;
     const cacheKey = `${job.pid}:${job.startedAt}`;
     if (!ownerChecked.has(cacheKey)) {
       const live = readProcessStartMs(job.pid);
-      // Sin dato de hora de inicio se confía en el pid; con dato, debe coincidir (contra reuso de pid).
+      // No starting time data is trusted in the pid; with data, it must match (against reuse of pid).
       ownerChecked.set(cacheKey, !Number.isFinite(live) || !Number.isFinite(job.startedAt) || Math.abs(live - job.startedAt) < 1500);
     }
     return ownerChecked.get(cacheKey);
@@ -39,14 +39,14 @@ export function createJobRunner({ log = () => {}, maxMs = JOB_MAX_MS, workerPath
     return storedJobAlive(task.job);
   }
 
-  /** ¿Hay en curso un trabajo con esta clave? (p. ej. la mezcla de un repo, de a una por repo) */
+  /** Is a work with this key in progress? (e.g. the merge of a repo, one per repo) */
   function busyKey(key) {
     return running.has(key);
   }
 
   /**
    * Lanza `job-worker.mjs <kind> <repoRoot> <taskId> ...args`. `key` agrupa trabajos que no pueden
-   * correr a la vez (por defecto, uno por tarea).
+   * run at the same time (by default, one per task).
    */
   function start(kind, repoRoot, taskId, { key: customKey, args = [] } = {}) {
     const key = customKey || keyOf(repoRoot, taskId);
@@ -63,8 +63,8 @@ export function createJobRunner({ log = () => {}, maxMs = JOB_MAX_MS, workerPath
     let stderr = '';
     child.stderr?.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
     const timer = setTimeout(() => {
-      log(`[silka] ${kind} de ${taskId} pasó de ${Math.round(maxMs / 60_000)} min; se corta.`);
-      try { child.kill(); } catch { /* ya terminó */ }
+      log(`[silka] ${kind} ${taskId} passed from ${Math.round(maxMs / 60_000)} min; it is cut.`);
+      try { child.kill(); } catch { /* It's over. */ }
     }, maxMs);
     timer.unref?.();
     const done = new Promise((resolve) => {
@@ -73,16 +73,16 @@ export function createJobRunner({ log = () => {}, maxMs = JOB_MAX_MS, workerPath
         running.delete(key);
         if (code === 0) attempts.delete(`${key}|${kind}`);
         else {
-          const last = n >= MAX_ATTEMPTS ? ' No se reintenta más.' : '';
-          log(`[silka] ${kind} de ${taskId} terminó con error (código ${code}).${last} ${stderr.trim().split('\n').slice(-3).join(' | ')}`);
+          const last = n >= MAX_ATTEMPTS ? ' No more retrying.' : '';
+          log(`[silka] ${kind} de ${taskId} ended with error (code ${code}).${last} ${stderr.trim().split('\n').slice(-3).join(' | ')}`);
         }
         resolve(code);
       };
       child.once('exit', (code) => finish(code ?? 1));
-      child.once('error', (err) => { log(`[silka] no se pudo lanzar ${kind} de ${taskId}: ${err.message}`); finish(1); });
+      child.once('error', (err) => { log(`[silka] ${kind} could not be released from ${taskId}: ${err.message}`); finish(1); });
     });
     running.set(key, { kind, child, startedAt: Date.now(), done });
-    log(`[silka] ${kind} de ${taskId} en proceso aparte (pid ${child.pid}).`);
+    log(`[silka] ${kind} for ${taskId} in a separate process (pid ${child.pid}).`);
     return true;
   }
 
@@ -91,7 +91,7 @@ export function createJobRunner({ log = () => {}, maxMs = JOB_MAX_MS, workerPath
     busyKey,
     start,
     get size() { return running.size; },
-    /** Espera a que terminen los trabajos en curso (pruebas y cierre ordenado). */
+    /** Wait for the work in progress to be completed (tests and orderly closure). */
     async idle() {
       while (running.size) {
         // eslint-disable-next-line no-await-in-loop

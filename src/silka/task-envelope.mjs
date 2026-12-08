@@ -1,8 +1,8 @@
 // Output contract only. Worker eligibility and runtime access are checked at launch.
-const resultFormat = 'Resultado JSON: {"summary":"","files":[],"tests":[],"blockers":[]}. Usá rutas relativas; no incluyás contenido de archivos ni secretos. No hagás push ni merge.';
+const resultFormat = 'JSON result: {"summary":"","files":[],"tests":[],"blockers":[]}. Use relative paths. Do not include file contents or secrets. Do not push or merge.';
 
 export function taskEnvelope({ task, acceptance }) {
-  return `Tarea:\n${task}\n\nCriterio de aceptación:\n${acceptance}\n\n${resultFormat}`;
+  return `Task:\n${task}\n\nAcceptance criterion:\n${acceptance}\n\n${resultFormat}`;
 }
 
 export function followUpEnvelope(text) {

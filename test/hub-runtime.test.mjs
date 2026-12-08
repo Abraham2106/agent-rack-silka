@@ -1,6 +1,6 @@
-// Punto 4 del plan: `silka hub` se cerraba solo en una terminal. Causas reproducidas:
-// el runtime de agent-rack quedaba de antes con un pid ahora de otro proceso, o agent-rack seguía
-// vivo sin hub (huérfano); en ambos casos `silka hub` decía "ya está en marcha" y salía.
+// Point 4 of the plan: `silka hub` was closed only in one terminal.
+// the runtime of agent-rack was left before with a pid now from another process, or agent-rack continued
+// I live without a hub (orphan); in both cases `silka hub` said "it's already on" and it was coming out.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { liveParentCommandLine, runtimeAlive } from '../src/silka/hub.mjs';
@@ -8,23 +8,23 @@ import { liveParentCommandLine, runtimeAlive } from '../src/silka/hub.mjs';
 const created = '2026-11-21T22:26:12.079Z';
 const createdMs = Date.parse(created);
 
-test('runtimeAlive: el pid de un runtime viejo que ahora es de otro proceso no cuenta', () => {
-  // explorer.exe (o cualquiera) con ese pid, arrancado después de escrito el runtime.
+test('runtimeAlive: the pid of an old runtime that is now from another process does not count', () => {
+  // explorer.exe (or any one) with that pid, ripped off after writing the runtime.
   assert.equal(runtimeAlive({ pid: process.pid, createdAt: created }, { startOf: () => createdMs + 3_600_000 }), false);
-  // ...o mucho antes (días): tampoco es el agent-rack que escribió el archivo.
+  // ... or long before (days): it is not the agent-rack that wrote the file either.
   assert.equal(runtimeAlive({ pid: process.pid, createdAt: '2026-11-21T22:26:13.000Z' }, { startOf: () => createdMs - 86_400_000 }), false);
 });
 
-test('runtimeAlive: el agent-rack que escribió el runtime sí cuenta', () => {
+test('runtimeAlive: the agent-rack that wrote the runtime does count', () => {
   assert.equal(runtimeAlive({ pid: process.pid, createdAt: '2026-11-21T22:26:14.000Z' }, { startOf: () => createdMs - 2_000 }), true);
-  assert.equal(runtimeAlive({ pid: 999999, createdAt: created }, { startOf: () => createdMs }), false, 'pid muerto');
+  assert.equal(runtimeAlive({ pid: 999999, createdAt: created }, { startOf: () => createdMs }), false, 'dead pid');
   assert.equal(runtimeAlive(null), false);
-  // Sin hora de inicio disponible se confía en el pid, como antes.
+  // No starting time available is trusted in the pid, as before.
   assert.equal(runtimeAlive({ pid: process.pid, createdAt: '2026-11-21T22:26:15.000Z' }, { startOf: () => null }), true);
 });
 
-test('liveParentCommandLine: ve el proceso padre vivo (para no adoptar el agent-rack de otro hub)', () => {
+test('liveParentCommandLine: see the father-alive process (so as not to adopt the agent-rack of another hub)', () => {
   const parent = liveParentCommandLine(process.pid);
-  assert.ok(parent.length > 0, 'el padre de esta prueba está vivo');
+  assert.ok(parent.length > 0, 'the parent of this test is alive');
   assert.equal(liveParentCommandLine(999999), '');
 });

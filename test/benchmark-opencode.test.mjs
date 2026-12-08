@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { opencodeUsageFromJsonl } from '../scripts/benchmark/usage.mjs';
 import { countSilkaCalls, opencodeSilkaHint, silkaCallsLimit } from '../scripts/benchmark/run.mjs';
-import { SIN_DATO } from '../src/silka/metrics/fields.mjs';
+import { NO_DATA } from '../src/silka/metrics/fields.mjs';
 
-// Línea real de `opencode run --format json` (corrida mínima con opencode/hy4-flash-free).
+// `opencode run --format json` real line (minimum run with opencode/hy4-flash-free).
 const STEP_FINISH_REAL = JSON.stringify({
   type: 'step_finish',
   timestamp: 1795387970412,
@@ -22,7 +22,7 @@ function stepWith(tokens, cost = 0) {
   return JSON.stringify({ type: 'step_finish', part: { id: 'p', type: 'step-finish', cost, tokens } });
 }
 
-test('OpenCode: el uso sale de step_finish y se suma por pasos', () => {
+test('OpenCode: usage comes from step_finish and is summed across steps', () => {
   const stdout = [
     '{"type":"step_start","part":{}}',
     stepWith({ input: 100, output: 10, reasoning: 2, cache: { read: 50, write: 5 } }, 0.001),
@@ -36,7 +36,7 @@ test('OpenCode: el uso sale de step_finish y se suma por pasos', () => {
   assert.equal(u.sources.tokensIn, 'opencode:step_finish.tokens');
 });
 
-test('OpenCode: la línea real de una corrida mínima se lee tal cual', () => {
+test('OpenCode: the real line of a minimal run is read as-is', () => {
   const u = opencodeUsageFromJsonl(STEP_FINISH_REAL);
   assert.equal(u.tokensIn, 15360 + 0 + 1792);
   assert.equal(u.tokensOut, 3 + 13);
@@ -45,27 +45,27 @@ test('OpenCode: la línea real de una corrida mínima se lee tal cual', () => {
   assert.equal(u.sources.costUsd, 'opencode:step_finish.tokens');
 });
 
-test('OpenCode: sin ningún step_finish con uso el dato queda sin dato, nunca estimado', () => {
+test('OpenCode: without any step_finish with usage, data stays no-data, never estimated', () => {
   for (const stdout of ['', 'no es json', '{"type":"text","part":{"text":"ok"}}']) {
     const u = opencodeUsageFromJsonl(stdout);
     assert.equal(u.tokensIn, null);
     assert.equal(u.tokensOut, null);
     assert.equal(u.tokensCache, null);
     assert.equal(u.costUsd, null);
-    assert.equal(u.sources.tokensIn, SIN_DATO);
-    assert.equal(u.sources.costUsd, SIN_DATO);
+    assert.equal(u.sources.tokensIn, NO_DATA);
+    assert.equal(u.sources.costUsd, NO_DATA);
   }
 });
 
-test('OpenCode: si falta un campo de uso en un paso, el total queda sin dato', () => {
+test('OpenCode: if a usage field is missing in one step, the total is left as "no data"', () => {
   const stdout = [stepWith({ input: 10, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }), stepWith({ input: 5, output: 1 })].join('\n');
   const u = opencodeUsageFromJsonl(stdout);
   assert.equal(u.tokensIn, null);
   assert.equal(u.tokensOut, null);
-  assert.equal(u.sources.tokensIn, SIN_DATO);
+  assert.equal(u.sources.tokensIn, NO_DATA);
 });
 
-test('OpenCode: el costo ausente queda sin dato aunque el uso exista', () => {
+test('OpenCode: the missing cost stays "no data" even if the usage exists', () => {
   const noCost = JSON.stringify({
     type: 'step_finish',
     part: { id: 'p', tokens: { input: 7, output: 2, reasoning: 0, cache: { read: 0, write: 0 } } },
@@ -73,10 +73,10 @@ test('OpenCode: el costo ausente queda sin dato aunque el uso exista', () => {
   const u = opencodeUsageFromJsonl(noCost);
   assert.equal(u.tokensIn, 7);
   assert.equal(u.costUsd, null);
-  assert.equal(u.sources.costUsd, SIN_DATO);
+  assert.equal(u.sources.costUsd, NO_DATA);
 });
 
-test('Silka en OpenCode: cuenta llamadas distintas a silka_execute', () => {
+test('Silka in OpenCode: counts distinct silka_execute calls', () => {
   const call = (id, tool) => JSON.stringify({ type: 'tool_use', part: { id, tool, state: { status: 'completed' } } });
   const stdout = [call('a', 'agent-rack_silka_execute'), call('a', 'agent-rack_silka_execute'), call('b', 'read'), call('c', 'agent-rack_silka_execute')].join('\n');
   assert.equal(countSilkaCalls(stdout), 2);
@@ -84,15 +84,15 @@ test('Silka en OpenCode: cuenta llamadas distintas a silka_execute', () => {
   assert.equal(countSilkaCalls(''), 0);
 });
 
-test('Silka en OpenCode: una corrida sin silka_execute se declara en el informe', () => {
+test('Silka in OpenCode: a run without silka_execution is reported in the report', () => {
   assert.deepEqual(silkaCallsLimit([{ silkaCalls: 1 }, { silkaCalls: 1 }]), []);
   const lim = silkaCallsLimit([{ silkaCalls: 0 }, { silkaCalls: 1 }, { silkaCalls: 0 }]);
   assert.equal(lim.length, 1);
-  assert.match(lim[0], /2 de 3 tareas/);
+  assert.match(lim[0], /2 of 3 tasks/);
   assert.deepEqual(silkaCallsLimit([{ silkaCalls: null }]), []);
 });
 
-test('Silka en OpenCode: la instrucción fija el agente, el modelo y el workspace', () => {
+test('Silka in OpenCode: the instruction sets the agent, model and workspace', () => {
   const hint = opencodeSilkaHint('C:\\tmp\\wt', 'opencode/hy4-flash-free');
   assert.match(hint, /silka_execute/);
   assert.match(hint, /agent: 'opencode'/);

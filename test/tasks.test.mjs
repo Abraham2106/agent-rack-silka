@@ -37,7 +37,7 @@ function baseTask(overrides = {}) {
   };
 }
 
-test('T-TK-01 tres tareas paralelas: fichas solo con sus archivos', async () => {
+test('T-TK-01 three parallel tasks: cards list only its own files', async () => {
   const repo = initTempRepo();
   const mgr = createTaskManager(repo, { maxConcurrentTasks: 5 });
   const specs = [
@@ -61,7 +61,7 @@ test('T-TK-01 tres tareas paralelas: fichas solo con sus archivos', async () => 
   }
 });
 
-test('T-TK-02 dependsOn: espera mezcla de dependencia', async () => {
+test('T-TK-02 dependsOn: waits for the dependency merge', async () => {
   const repo = initTempRepo();
   const mgr = createTaskManager(repo);
   await mgr.launch([
@@ -69,7 +69,7 @@ test('T-TK-02 dependsOn: espera mezcla de dependencia', async () => {
     baseTask({ id: 'tk-child', title: 'child', scope: 'src/child/', dependsOn: ['tk-dep'] }),
   ]);
   const childBefore = mgr.list().find((t) => t.id === 'tk-child');
-  assert.equal(childBefore.state, STATES.ESPERANDO_DEPS);
+  assert.equal(childBefore.state, STATES.WAITING_FOR_DEPENDENCIES);
   await mgr.runAgentTurn('tk-dep', async (cwd) => {
     fs.mkdirSync(path.join(cwd, 'src', 'dep'), { recursive: true });
     fs.writeFileSync(path.join(cwd, 'src', 'dep', 'x.txt'), 'x');
@@ -77,7 +77,7 @@ test('T-TK-02 dependsOn: espera mezcla de dependencia', async () => {
   mgr.markMerged('tk-dep');
   mgr.schedule();
   const childAfter = mgr.list().find((t) => t.id === 'tk-child');
-  assert.equal(childAfter.state, STATES.TRABAJANDO);
+  assert.equal(childAfter.state, STATES.WORKING);
 });
 
 test('T-TK-03 .github/workflows marca riesgo alto', async () => {
@@ -94,7 +94,7 @@ test('T-TK-03 .github/workflows marca riesgo alto', async () => {
   assert.ok(card.riskDetail.sensitiveFiles.some((f) => f.includes('.github/workflows')));
 });
 
-test('T-TK-04 SEC-06: hook escrito por agente no lo ejecuta el hub', () => {
+test('T-TK-04 SEC-06: Hook written by agent does not run the hub', () => {
   const repo = initTempRepo();
   const hooks = path.join(repo, '.git', 'hooks');
   fs.mkdirSync(hooks, { recursive: true });
@@ -116,7 +116,7 @@ test('T-TK-04 SEC-06: hook escrito por agente no lo ejecuta el hub', () => {
   assert.ok(!commit.stderr.includes('HOOK_RAN_SILKA'));
 });
 
-test('T-TK-05 sesión viva: no borrar worktree al pedir descartar', async () => {
+test('T-TK-05 live session: do not delete worktree when you ask to rule out', async () => {
   const repo = initTempRepo();
   const mgr = createTaskManager(repo);
   await mgr.launch([baseTask({ id: 'tk-live' })]);
@@ -129,7 +129,7 @@ test('T-TK-05 sesión viva: no borrar worktree al pedir descartar', async () => 
   assert.ok(!fs.existsSync(worktreePath(repo, 'tk-live')));
 });
 
-test('SEC-07 verify ignora comandos sugeridos por el agente', async () => {
+test('SEC-07 verify ignore commands suggested by the agent', async () => {
   const repo = initTempRepo();
   const evil = 'node -e "require(\\"fs\\").writeFileSync(\\"pwned.txt\\",\\"1\\")"';
   const mgr = createTaskManager(repo);
@@ -143,7 +143,7 @@ test('SEC-07 verify ignora comandos sugeridos por el agente', async () => {
   assert.ok(!fs.existsSync(path.join(repo, 'pwned.txt')));
 });
 
-test('E2E hub falso: launch, supervisor, ficha', async () => {
+test('E2E fake hub: launch, supervisor, card', async () => {
   const repo = initTempRepo();
   let status = 'running';
   const sessions = new Map();
@@ -169,7 +169,7 @@ test('E2E hub falso: launch, supervisor, ficha', async () => {
   await mgr.launch([baseTask({ id: 'tk-e2e', scope: 'src/hub/', title: 'hub' })], { callHub, manual: false });
   const live = mgr.list().find((t) => t.id === 'tk-e2e');
   assert.equal(live.sessionId, 'sess-e2e');
-  assert.equal(live.state, STATES.TRABAJANDO);
+  assert.equal(live.state, STATES.WORKING);
   status = 'completed';
   await superviseTasksOnce(client, { repoRoots: [repo] });
   const card = mgr.card('tk-e2e');
@@ -178,17 +178,17 @@ test('E2E hub falso: launch, supervisor, ficha', async () => {
   assert.ok(card.files[0].includes('src/hub/out.txt'));
 });
 
-test('transiciones inválidas rechazadas', async () => {
+test('invalid transitions rejected', async () => {
   const repo = initTempRepo();
   const mgr = createTaskManager(repo);
   await mgr.launch([baseTask({ id: 'tk-tr' })]);
   assert.throws(
-    () => mgr.transition('tk-tr', STATES.MEZCLADA, 'ilegal'),
+    () => mgr.transition('tk-tr', STATES.MERGED, 'ilegal'),
     (err) => isSilkaError(err) && err.code === 'E_POLICY',
   );
 });
 
-test('verify log por referencia y Code Mode card/plan', async () => {
+test('verify log by reference and Code Mode card/plan', async () => {
   const repo = initTempRepo();
   const planPath = path.join(repo, 'plan.json');
   fs.writeFileSync(planPath, JSON.stringify([baseTask({ id: 'tk-api', title: 'api' })]));
@@ -207,9 +207,9 @@ test('verify log por referencia y Code Mode card/plan', async () => {
   assert.equal(plan.length, 1);
   const launched = await dispatch(['launch'], [plan, { isolate: 'worktree', workspace: repo }]);
   const id = launched[0].id;
-  // BUG-05: el launch del bridge no arranca la sesión; queda planificada con su worktree y la
-  // arranca el supervisor del hub (aquí, a mano con el mismo callHub falso).
-  assert.equal(launched[0].state, STATES.PLANIFICADA);
+  // BUG-05: the bridge launch does not start the session; it is planned with its worktree and the
+  // It starts the hub supervisor (here, by hand with the same fake callHub).
+  assert.equal(launched[0].state, STATES.PLANNED);
   assert.equal(launched[0].sessionId, null);
   assert.ok(fs.existsSync(launched[0].worktreePath));
   const mgr = createTaskManager(repo);
@@ -229,7 +229,7 @@ test('verify log por referencia y Code Mode card/plan', async () => {
   assert.equal(log, disk);
 });
 
-test('E_TASK_INVALID si faltan campos', async () => {
+test('E_TASK_INVALID if fields are missing', async () => {
   const dispatch = createApiDispatcher({
     workspace: os.tmpdir(),
     callHub: async () => ({ content: [{ type: 'text', text: '{}' }] }),

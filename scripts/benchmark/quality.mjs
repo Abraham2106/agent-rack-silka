@@ -1,7 +1,7 @@
-// Calidad por tarea con la misma vara en los dos caminos (TB-03). La base son los campos de
-// src/silka/metrics (buildTaskMetric); repairs y outOfScope los aporta la corrida del benchmark.
+// Quality by task with the same yardstick on both paths (TB-03). The base is the fields of
+// src/silka/metrics (buildTaskMetric); the benchmark run provides repairs and outOfScope.
 import { buildTaskMetric } from '../../src/silka/metrics/record.mjs';
-import { SIN_DATO } from '../../src/silka/metrics/fields.mjs';
+import { NO_DATA } from '../../src/silka/metrics/fields.mjs';
 
 export const QUALITY_FIELDS = ['verify', 'firstPass', 'repairs', 'mergeBroke', 'outOfScope'];
 
@@ -17,8 +17,8 @@ function count(v) {
 }
 
 /**
- * Registra una tarea con buildTaskMetric y devuelve la calidad con exactamente QUALITY_FIELDS,
- * igual para ambos caminos. Un dato que falta queda en null (sin dato), nunca en 0.
+ * Record a task with buildTaskMetric and return quality with exactly QUALITY_FIELDS,
+ * the same for both paths. Missing data stays null ('sin dato'), never 0.
  */
 export function buildQualityRecord({ id, agent, model = null, verify, firstPass, mergeBroke, repairs, outOfScope }) {
   const metric = buildTaskMetric({ id, agent, model, verify: bool(verify), firstPass: bool(firstPass), mergeBroke: bool(mergeBroke) });
@@ -33,13 +33,13 @@ export function buildQualityRecord({ id, agent, model = null, verify, firstPass,
     verify: metric.sources.verify,
     firstPass: metric.sources.firstPass,
     mergeBroke: metric.sources.mergeBroke,
-    repairs: quality.repairs == null ? SIN_DATO : 'benchmark:reparaciones',
-    outOfScope: quality.outOfScope == null ? SIN_DATO : 'benchmark:git-diff',
+    repairs: quality.repairs == null ? NO_DATA : 'benchmark:reparaciones',
+    outOfScope: quality.outOfScope == null ? NO_DATA : 'benchmark:git-diff',
   };
   return { quality, sources };
 }
 
-/** Archivos cambiados fuera del alcance permitido por la tarea (prefijos de ruta). */
+/** Files changed out of the range allowed by the task (path prefixes). */
 export function outOfScopeCount(changedFiles, allowedPrefixes) {
   const allowed = allowedPrefixes.map((p) => p.replace(/\\/g, '/'));
   return changedFiles

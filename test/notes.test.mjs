@@ -23,7 +23,7 @@ function run(code, dir) {
   });
 }
 
-test('dos procesos no se pisan las notas', async () => {
+test('two processes do not step on notes', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-notes-'));
   const write = `
     import { appendNote } from ${JSON.stringify(notesUrl)};
@@ -40,7 +40,7 @@ test('dos procesos no se pisan las notas', async () => {
   assert.equal(ids.size, 40);
 });
 
-test('SN-01: dos sesiones escriben a la vez y cada nota queda en su archivo', async () => {
+test('SN-01: Two sessions write at once and each note is left in your file', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-notes-'));
   const writer = (sid) => `
     import { appendNote } from ${JSON.stringify(notesUrl)};

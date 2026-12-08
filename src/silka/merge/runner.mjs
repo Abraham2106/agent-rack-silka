@@ -35,8 +35,8 @@ function formatMergeError(kind, detail) {
   return { kind, ...detail };
 }
 
-// El aviso al agente tras una mezcla fallida ya no se manda desde aquí: failMerge deja una
-// reparación pendiente que despacha el supervisor de tareas (la mezcla corre en otro proceso).
+// The warning to the agent after a failed merge is no longer sent from here: failMerge leaves a
+// repair pending from the task supervisor (the merge runs in another process).
 
 function noteMergeBroken(repoRoot, taskId, verify = null) {
   recordMergeMetricForTask(repoRoot, taskId, { mergeBroke: true, verify });
@@ -46,7 +46,7 @@ export async function mergeOneTask(repoRoot, taskId, { fencingToken, callHub, ve
   assertFencing(repoRoot, fencingToken);
   const mgr = createTaskManager(repoRoot, { verifyTimeoutMs, preferManual: true });
   const task = getTask(repoRoot, taskId);
-  if (!task || task.state !== STATES.COLA_MEZCLA) return { skipped: true };
+  if (!task || task.state !== STATES.QUEUED_FOR_MERGE) return { skipped: true };
 
   const dest = mergeDestBranch(repoRoot);
   if (shouldDeferForDirtyBuilder(repoRoot, dest)) {
@@ -60,7 +60,7 @@ export async function mergeOneTask(repoRoot, taskId, { fencingToken, callHub, ve
   const branch = task.branch || branchName(taskId);
   const wt = task.worktreePath;
   if (!wt || !fs.existsSync(wt)) {
-    throw silkaError('E_TASK_INVALID', `Worktree ausente para ${taskId}`);
+    throw silkaError('E_TASK_INVALID', `Missing worktree for ${taskId}`);
   }
 
   writeMergeRuntime(repoRoot, { taskId, step: 'rebase', fencingToken });
@@ -119,7 +119,7 @@ export async function mergeOneTask(repoRoot, taskId, { fencingToken, callHub, ve
   });
   if (!setupRes.ok) {
     clearMergeRuntime(repoRoot);
-    const detail = formatMergeError('setup', { log: setupRes.log || 'setup falló' });
+    const detail = formatMergeError('setup', { log: setupRes.log || 'setup failed' });
     mgr.failMerge(taskId, detail, { callHub });
     noteMergeBroken(repoRoot, taskId);
     return { repaired: true, detail };

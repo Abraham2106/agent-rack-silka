@@ -1,6 +1,6 @@
-// Hallado con agent-rack real (e2e:ciclo con 6 tareas y tope de 4): las tareas en espera de cupo
-// no avanzaban cuando otra pasaba a revisión, y la mezcla (proceso aparte, preferManual) las habría
-// pasado a trabajando sin sesión de agente.
+// Found with real agent-rack (e2e: cycle with 6 tasks and top of 4): tasks pending quota
+// they did not advance when another was going to review, and the merge (separate process, preferManual) would have
+// passed to work without an agent session.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -44,33 +44,33 @@ function fakeHub() {
 
 const spec = (id) => ({ id, title: id, scope: 'f.txt', deliver: 'f', verify: 'node -e "0"', maxRepairs: 0 });
 
-test('una tarea que pasa a revisión libera cupo y la siguiente en espera arranca con su agente', async () => {
+test('a task that goes on to review releases quota and the next one on hold starts with your agent', async () => {
   const repo = initTempRepo();
   const hub = fakeHub();
   const mgr = createTaskManager(repo, { preferManual: false, maxConcurrentTasks: 1 });
   await mgr.launch([spec('q-1'), spec('q-2')], { callHub: createHubCallAdapter(hub.client), manual: false });
   const state = (id) => mgr.list().find((t) => t.id === id);
-  assert.equal(state('q-1').state, STATES.TRABAJANDO);
-  assert.equal(state('q-2').state, STATES.PLANIFICADA);
+  assert.equal(state('q-1').state, STATES.WORKING);
+  assert.equal(state('q-2').state, STATES.PLANNED);
   assert.equal(state('q-2').worktreePath, null);
   for (const s of hub.sessions.values()) s.status = 'completed';
   await superviseTasksOnce(hub.client, { repoRoots: [repo] }); // q-1 → lista
   await superviseTasksOnce(hub.client, { repoRoots: [repo] }); // q-2 toma el cupo
-  assert.equal(state('q-1').state, STATES.LISTA);
-  assert.equal(state('q-2').state, STATES.TRABAJANDO);
-  assert.ok(state('q-2').sessionId, 'arrancó con sesión del agente');
+  assert.equal(state('q-1').state, STATES.READY_FOR_REVIEW);
+  assert.equal(state('q-2').state, STATES.WORKING);
+  assert.ok(state('q-2').sessionId, 'it started with an agent session');
 });
 
-test('una tarea del hub nunca pasa a trabajando sin agente, la programe quien la programe', async () => {
+test('a task of the hub never goes to work without agent, the program who program it', async () => {
   const repo = initTempRepo();
   const mgr = createTaskManager(repo, { preferManual: false, maxConcurrentTasks: 1 });
   await mgr.launch([spec('q-a'), spec('q-b')], { manual: false });
-  // Como la mezcla: un manager con preferManual programa la cola.
+  // Like merge: a manager with preferManual schedules the queue.
   const mergeMgr = createTaskManager(repo, { preferManual: true });
   mergeMgr.requestDiscard('q-a');
   mergeMgr.schedule({ manual: true });
   const b = mgr.list().find((t) => t.id === 'q-b');
   assert.ok(b.worktreePath);
-  assert.equal(b.state, STATES.PLANIFICADA);
-  assert.equal(b.awaitingHubSession, true, 'espera al supervisor del hub para crear la sesión');
+  assert.equal(b.state, STATES.PLANNED);
+  assert.equal(b.awaitingHubSession, true, 'it waits for the hub supervisor to create the session');
 });

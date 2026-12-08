@@ -1,4 +1,4 @@
-// Pruebas de evals: deterministas, sin red, sin depender de tiempos ni de procesos del sistema.
+// Test of evals: determinists, without network, not dependent on times or system processes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -7,18 +7,18 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exact } from '../evals/graders/exact.mjs';
-import { juezSimulado, judge, aprueba, parsearVeredictoOpenCode } from '../evals/graders/rubric.mjs';
-import { cargarCasos, leerTodosLosCasos, validarCaso } from '../evals/lib/casos.mjs';
-import { ejecutar } from '../evals/lib/runner.mjs';
-import { getModelo } from '../evals/modelos.mjs';
-import { interpretarSalida } from '../evals/lib/opencode.mjs';
+import { judgeWithKeywords, judge, meetsThreshold, parseOpenCodeVerdict } from '../evals/graders/rubric.mjs';
+import { loadCases, readAllCases, validateCase } from '../evals/lib/cases.mjs';
+import { runEvaluation } from '../evals/lib/runner.mjs';
+import { getModel } from '../evals/models.mjs';
+import { parseOpenCodeOutput } from '../evals/lib/opencode.mjs';
 
 const RAIZ = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CASOS = join(RAIZ, 'evals', 'cases');
 const RUN = join(RAIZ, 'evals', 'run.mjs');
 const BATCH = join(RAIZ, 'evals', 'batch.mjs');
 
-function correr(script, args, env = {}) {
+function runCli(script, args, env = {}) {
   return spawnSync(process.execPath, [script, ...args], {
     encoding: 'utf8',
     env: { ...process.env, ...env },
@@ -27,11 +27,11 @@ function correr(script, args, env = {}) {
   });
 }
 
-function temporal() {
+function createTemporaryDirectory() {
   return mkdtempSync(join(tmpdir(), 'silka-evals-'));
 }
 
-test('exact: compara solo los campos declarados y sin importar el orden de las claves', () => {
+test('exact: compare only the fields declared and no matter the order of the keys', () => {
   const ok = exact({ level: 'alto', requiresHuman: true, reasons: ['a', 'b'], extra: 1 }, {
     level: 'alto',
     reasons: ['a', 'b'],
@@ -46,13 +46,13 @@ test('exact: compara solo los campos declarados y sin importar el orden de las c
   );
 });
 
-test('exact: un campo ausente en la salida no coincide con uno esperado', () => {
+test('exact: an absent field at the exit does not match an expected field', () => {
   const r = exact({}, { requiresHuman: false });
   assert.equal(r.ok, false);
   assert.equal(r.diferencias[0].obtenido, undefined);
 });
 
-test('rubric simulado: puntúa por criterios con palabras fijas y aprueba según el mínimo', () => {
+test('rubric simulated: scores by criteria with fixed words and approves according to minimum', () => {
   const rubrica = {
     minimo: 0.66,
     criterios: [
@@ -61,14 +61,14 @@ test('rubric simulado: puntúa por criterios con palabras fijas y aprueba según
       { id: 'c', descripcion: 'z', palabras: ['delta'] },
     ],
   };
-  const r = juezSimulado('Texto con ALFA y gamma', rubrica);
+  const r = judgeWithKeywords('Texto con ALFA y gamma', rubrica);
   assert.deepEqual(r.criterios.map((c) => c.ok), [true, true, false]);
   assert.equal(Number(r.score.toFixed(3)), 0.667);
-  assert.equal(aprueba(r, rubrica), true);
-  assert.equal(aprueba(r, { ...rubrica, minimo: 0.9 }), false);
+  assert.equal(meetsThreshold(r, rubrica), true);
+  assert.equal(meetsThreshold(r, { ...rubrica, minimo: 0.9 }), false);
 });
 
-test('rubric: la interfaz judge(output, rubric) es determinista y no usa red', async () => {
+test('rubric: the judge interface (output, rubric) is determinist and does not use network', async () => {
   const rubrica = { criterios: [{ id: 'a', descripcion: 'x', palabras: ['hola'] }] };
   const r1 = await judge('hola mundo', rubrica);
   const r2 = await judge('hola mundo', rubrica);
@@ -76,95 +76,95 @@ test('rubric: la interfaz judge(output, rubric) es determinista y no usa red', a
   assert.equal(r1.score, 1);
 });
 
-test('rubric: el veredicto de OpenCode se interpreta desde eventos JSON; sin veredicto falla', () => {
+test('rubric: the verdict of OpenCode is interpreted from JSON events; without verdict it fails', () => {
   const rubrica = { criterios: [{ id: 'a', descripcion: 'x' }, { id: 'b', descripcion: 'y' }] };
   const evento = JSON.stringify({ type: 'text', part: { text: '{"criterios":[{"id":"a","ok":true},{"id":"b","ok":false}]}' } });
-  const r = parsearVeredictoOpenCode(`${evento}\n`, rubrica);
+  const r = parseOpenCodeVerdict(`${evento}\n`, rubrica);
   assert.equal(r.score, 0.5);
-  assert.throws(() => parsearVeredictoOpenCode('{"type":"text"}\n', rubrica), /no devolvió un veredicto/);
+  assert.throws(() => parseOpenCodeVerdict('{"type":"text"}\n', rubrica), /did not return a verdict/);
 });
 
-test('casos: las dos suites existen, los ids son únicos y el subconjunto smoke es propio y no vacío', () => {
-  const todos = leerTodosLosCasos(CASOS);
+test('cases: the two suites exist, the ids are unique and the smoke subset is own and not empty', () => {
+  const todos = readAllCases(CASOS);
   const ids = new Set(todos.map((c) => c.id));
   assert.equal(ids.size, todos.length);
   for (const suite of ['exact', 'rubric']) {
     const del = todos.filter((c) => c.suite === suite);
-    const smoke = cargarCasos(CASOS, { suite, smoke: true });
+    const smoke = loadCases(CASOS, { suite, smoke: true });
     assert.ok(del.length >= 5 && del.length <= 10, `${suite} tiene ${del.length} casos`);
     assert.ok(smoke.length > 0 && smoke.length < del.length, `${suite} smoke=${smoke.length}`);
   }
 });
 
-test('casos: validarCaso rechaza casos mal formados', () => {
-  assert.throws(() => validarCaso({ id: 'x', suite: 'exact', tipo: 't', entrada: {} }), /necesita esperado/);
-  assert.throws(() => validarCaso({ id: 'x', suite: 'rubric', tipo: 't', entrada: {} }), /rubrica.criterios/);
-  assert.throws(() => validarCaso({ id: 'x', suite: 'otra', tipo: 't', entrada: {} }), /suite debe ser/);
+test('validateCase rejects malformed cases', () => {
+  assert.throws(() => validateCase({ id: 'x', suite: 'exact', tipo: 't', entrada: {} }), /needs esperado/);
+  assert.throws(() => validateCase({ id: 'x', suite: 'rubric', tipo: 't', entrada: {} }), /rubrica.criterios/);
+  assert.throws(() => validateCase({ id: 'x', suite: 'otra', tipo: 't', entrada: {} }), /suite must be/);
 });
 
-test('runner: con el modelo fake la suite completa queda sobre el piso por defecto', async () => {
-  const r = await ejecutar({ casosDir: CASOS, piso: 0.9, modelo: getModelo('fake') });
+test('runner: with the fake model the full suite passes the default floor', async () => {
+  const r = await runEvaluation({ casosDir: CASOS, piso: 0.9, modelo: getModel('fake') });
   assert.equal(r.resultado, 'ok');
   assert.equal(r.suites.exact.precision, 1);
   assert.equal(r.suites.rubric.precision, 1);
   assert.equal(r.coste.usd, 'sin dato');
 });
 
-test('runner: con un piso imposible marca bajo_piso', async () => {
-  const r = await ejecutar({ casosDir: CASOS, piso: 1.01, modelo: getModelo('fake') });
+test('runner: with an impossible floor, result stays below floor', async () => {
+  const r = await runEvaluation({ casosDir: CASOS, piso: 1.01, modelo: getModel('fake') });
   assert.equal(r.resultado, 'bajo_piso');
   assert.equal(r.suites.exact.bajo_piso, true);
 });
 
-test('runner: --smoke solo corre el subconjunto marcado', async () => {
-  const r = await ejecutar({ casosDir: CASOS, smoke: true, piso: 0, modelo: getModelo('fake') });
-  assert.equal(r.suites.exact.total, cargarCasos(CASOS, { suite: 'exact', smoke: true }).length);
-  assert.equal(r.suites.rubric.total, cargarCasos(CASOS, { suite: 'rubric', smoke: true }).length);
+test('runner: --smoke selects only marked cases', async () => {
+  const r = await runEvaluation({ casosDir: CASOS, smoke: true, piso: 0, modelo: getModel('fake') });
+  assert.equal(r.suites.exact.total, loadCases(CASOS, { suite: 'exact', smoke: true }).length);
+  assert.equal(r.suites.rubric.total, loadCases(CASOS, { suite: 'rubric', smoke: true }).length);
 });
 
-test('CLI: sale con 1 bajo el piso y con 0 sobre él, y guarda el informe en la carpeta indicada', () => {
-  const salida = temporal();
+test('CLI: exits 1 below the floor and 0 at or above it, and saves the report in the given output directory', () => {
+  const salida = createTemporaryDirectory();
   try {
-    const bajo = correr(RUN, ['--piso', '1.01', '--salida', salida]);
+    const bajo = runCli(RUN, ['--piso', '1.01', '--salida', salida]);
     assert.equal(bajo.status, 1, bajo.stdout + bajo.stderr);
-    assert.match(bajo.stdout, /BAJO PISO/);
+    assert.match(bajo.stdout, /BELOW THRESHOLD/);
 
-    const sobre = correr(RUN, ['--piso', '0.5', '--salida', salida]);
+    const sobre = runCli(RUN, ['--piso', '0.5', '--salida', salida]);
     assert.equal(sobre.status, 0, sobre.stdout + sobre.stderr);
-    assert.match(sobre.stdout, /resultado: OK \(salida 0\)/);
-    assert.match(sobre.stdout, /informe: /);
+    assert.match(sobre.stdout, /Result: OK \(exit 0\)/);
+    assert.match(sobre.stdout, /Report: /);
   } finally {
     rmSync(salida, { recursive: true, force: true });
   }
 });
 
-test('CLI: --smoke --json imprime un informe JSON solo con el subconjunto', () => {
-  const salida = temporal();
+test('CLI: --smoke --json reports only marked cases', () => {
+  const salida = createTemporaryDirectory();
   try {
-    const r = correr(RUN, ['--smoke', '--json', '--salida', salida]);
+    const r = runCli(RUN, ['--smoke', '--json', '--salida', salida]);
     assert.equal(r.status, 0, r.stderr);
-    const informe = JSON.parse(r.stdout);
-    assert.equal(informe.smoke, true);
-    assert.equal(informe.suites.exact.total, cargarCasos(CASOS, { suite: 'exact', smoke: true }).length);
+    const report = JSON.parse(r.stdout);
+    assert.equal(report.smoke, true);
+    assert.equal(report.suites.exact.total, loadCases(CASOS, { suite: 'exact', smoke: true }).length);
   } finally {
     rmSync(salida, { recursive: true, force: true });
   }
 });
 
-test('CLI: una opción desconocida o un modelo inexistente salen con 2', () => {
-  assert.equal(correr(RUN, ['--opcion-rara']).status, 2);
-  const salida = temporal();
+test('CLI: an unknown option or a non-existing model comes out with 2', () => {
+  assert.equal(runCli(RUN, ['--opcion-rara']).status, 2);
+  const salida = createTemporaryDirectory();
   try {
-    assert.equal(correr(RUN, ['--modelo', 'no-existe', '--salida', salida]).status, 2);
+    assert.equal(runCli(RUN, ['--modelo', 'no-existe', '--salida', salida]).status, 2);
   } finally {
     rmSync(salida, { recursive: true, force: true });
   }
 });
 
-test('batch --dry-run muestra una petición por caso y no hace red', () => {
-  // Un preload que hace fallar cualquier fetch: si el dry-run llamara a la red, el código no sería 0.
-  const sinRed = `data:text/javascript,globalThis.fetch=()=>{throw new Error("red bloqueada en test")}`;
-  const r = spawnSync(process.execPath, ['--import', sinRed, BATCH, '--dry-run'], {
+test('batch --dry-run shows one request per case and does not make network', () => {
+  // A preload that makes any case fail: if the dry-run called the network, the code would not be 0.
+  const noNetwork = `data:text/javascript,globalThis.fetch=()=>{throw new Error("network blocked during test")}`;
+  const r = spawnSync(process.execPath, ['--import', noNetwork, BATCH, '--dry-run'], {
     encoding: 'utf8',
     env: { ...process.env, ANTHROPIC_API_KEY: 'clave-de-prueba' },
     timeout: 60_000,
@@ -172,19 +172,19 @@ test('batch --dry-run muestra una petición por caso y no hace red', () => {
   });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const lote = JSON.parse(r.stdout.slice(0, r.stdout.lastIndexOf('}') + 1));
-  assert.equal(lote.requests.length, leerTodosLosCasos(CASOS).length);
+  assert.equal(lote.requests.length, readAllCases(CASOS).length);
   assert.equal(lote.requests[0].params.model, 'claude-haiku-5-5');
 });
 
-test('batch sin ANTHROPIC_API_KEY sale con 0 y un mensaje claro', () => {
+test('batch without ANTHROPIC_API_KEY comes out with 0 and a clear message', () => {
   const env = { ...process.env };
   delete env.ANTHROPIC_API_KEY;
   const r = spawnSync(process.execPath, [BATCH], { encoding: 'utf8', env, timeout: 60_000, windowsHide: true });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /sin ANTHROPIC_API_KEY/);
+  assert.match(r.stdout, /Missing ANTHROPIC_API_KEY/);
 });
 
-test('interpretarSalida lee el texto y suma el uso real de OpenCode (datos fijos)', () => {
+test('parseOpenCodeOutput reads the text and adds the reported usage of OpenCode (fixed data)', () => {
   const salida = [
     JSON.stringify({ type: 'step_start', part: {} }),
     JSON.stringify({ type: 'text', part: { text: 'hola ' } }),
@@ -193,13 +193,13 @@ test('interpretarSalida lee el texto y suma el uso real de OpenCode (datos fijos
     JSON.stringify({ type: 'step_finish', part: { tokens: { input: 20, output: 1, cache: { read: 0, write: 0 } }, cost: 0.5 } }),
     'línea que no es JSON',
   ].join('\n');
-  const r = interpretarSalida(salida);
+  const r = parseOpenCodeOutput(salida);
   assert.equal(r.texto, 'hola mundo');
   assert.deepEqual(r.uso, { tokens_entrada: 180, tokens_salida: 11, usd: 0.5 });
 });
 
-test('interpretarSalida devuelve uso null (sin dato) si el proveedor no reporta tokens', () => {
-  const r = interpretarSalida(JSON.stringify({ type: 'text', part: { text: 'ok' } }));
+test('parseOpenCodeOutput returns null usage (no data) if the provider does not report tokens', () => {
+  const r = parseOpenCodeOutput(JSON.stringify({ type: 'text', part: { text: 'ok' } }));
   assert.equal(r.texto, 'ok');
   assert.equal(r.uso, null);
 });

@@ -1,40 +1,27 @@
 # Silka (agent-rack-silka)
 
-Capa de orquestación sobre agent-rack: Claude (manager) delega trabajo de código a Codex, Cursor y OpenCode en
-worktrees aislados; Silka verifica con comandos propios, genera fichas, revisa en una bandeja y mezcla por una
-cola de un solo escritor. Plataforma principal: Windows. Responde en español.
+Silka orchestrates Agent Rack. Claude or another manager delegates coding work to Codex, Cursor, and OpenCode in isolated Git worktrees. Silka runs its own verification commands, presents review cards, and merges through a single-writer queue. Windows is a first-class platform. Use English for repository changes and respond in the user's language.
 
-## Dónde está cada cosa
+## Repository map
 
-- `src/silka/`: CLI (`cli.mjs`), hub y supervisores (`hub.mjs`, `tasks/supervisor.mjs`, `merge/`), tareas y
-  worktrees (`tasks/`), Code Mode (`codemode/`, contrato en `codemode/silka.d.ts`), TUI (`ui.mjs`, `ui/`).
-- Specs: `openspec/specs/` (fuente de verdad) y cambios propuestos en `openspec/changes/`. Por qué de cada
-  decisión: `docs/adr/`. Bugs y lecciones: `docs/bugs/`. Planes: `docs/plan/`.
-- Worktrees de tareas: fuera del repo, en `%LOCALAPPDATA%\silka\wt\<repo>-<hash>\<id>`.
-- Config y logs de Silka: `~/.config/silka/` (`hub.log`, `task-repos.json`). Estado de tareas:
-  `.silka/tasks-v1/tasks.json`.
+- `src/silka/`: CLI (`cli.mjs`), hub and supervisors (`hub.mjs`, `tasks/supervisor.mjs`, `merge/`), tasks and worktrees (`tasks/`), Code Mode (`codemode/`, contract in `codemode/silka.d.ts`), and terminal UI (`ui.mjs`, `ui/`).
+- Specs: `openspec/specs/` is the source of truth; proposals live in `openspec/changes/`. See `docs/adr/` for decisions, `docs/bugs/` for bugs and lessons, and `docs/plan/` for plans.
+- Task worktrees are outside the repository, in `%LOCALAPPDATA%\silka\wt\<repo>-<hash>\<id>`.
+- Silka configuration and logs live in `~/.config/silka/` (`hub.log`, `task-repos.json`). Task state: `.silka/tasks-v1/tasks.json`.
 
-## Comandos
+## Commands
 
-- Pruebas: `npm test` (todas las de `test/*.test.mjs`, aisladas de la config real por `test/setup-env.mjs`).
-- Prueba real del ciclo de tareas (agent-rack real, sesión de agente real): `npm run e2e:worktree`.
-- Specs: `npm run spec:validate` (OpenSpec, modo estricto).
-- Hub: `node src/silka/cli.mjs hub` · TUI: `node src/silka/cli.mjs ui` · sesiones: `node src/silka/cli.mjs ls`.
+- Tests: `npm test` runs `test/*.test.mjs`, isolated from user configuration by `test/setup-env.mjs`.
+- Live task-cycle test (real Agent Rack and agent session): `npm run e2e:worktree`.
+- Strict OpenSpec validation: `npm run spec:validate`.
+- Hub: `node src/silka/cli.mjs hub`. TUI: `node src/silka/cli.mjs ui`. Sessions: `node src/silka/cli.mjs ls`.
 
-## Reglas
+## Working on Silka
 
-- **No decir "comprobado"** en cambios al ciclo de tareas (worktrees, setup, supervisor, hub, config de
-  agent-rack) sin correr `npm run e2e:worktree`. Las pruebas usan hubs falsos y no cubren reinicios, tiempos
-  reales, `allowedWorkspaces` ni el tope de 5 sesiones. Si no se corrió la prueba real, decirlo.
-- **No usar Silka para desarrollar Silka** mientras no haya una versión estable etiquetada: los arreglos de la
-  plataforma se hacen directo.
-- **Windows:** antes de borrar un worktree, soltar el junction de `node_modules` desde PowerShell
-  (`cmd /c rmdir`, sin `/s`) y comprobar que el `node_modules` del repo sigue intacto. En heredocs de bash `\\`
-  se convierte en `\`: escribir JS con barras invertidas con la herramienta de edición, no con heredocs.
-- **Un solo hub.** Antes de lanzar tareas, comprobar que hay un hub y que no corre código viejo; el bridge MCP de
-  una sesión vieja también puede llevar código anterior a los últimos cambios.
-- **Salidas cortas:** no volcar logs, listas ni notas completas al contexto; resumir con scripts (conteos,
-  últimas líneas, primeros N).
-- **Commits:** uno por pieza, mensajes en español con el porqué, nunca `--no-verify`. **Push solo cuando el
-  usuario lo pida.** Repo público: revisar que no se suban rutas ni datos personales.
-- No tocar la config de agent-rack del usuario: el hub genera una config efectiva aparte.
+- For changes to task worktrees, setup, supervisors, the hub, or Agent Rack configuration, distinguish synthetic coverage from the live `npm run e2e:worktree` test. Fixtures do not cover all real restarts, timing, `allowedWorkspaces`, or the five-session cap. Say what was actually run.
+- Until a stable version is tagged, make Silka platform fixes directly rather than delegating development of Silka to Silka itself.
+- On Windows, detach the `node_modules` junction before removing a worktree. Verify the main checkout's dependencies remain intact; never use a recursive removal on the junction. Preserve literal backslashes when writing JavaScript.
+- Before launching tasks, check that exactly one hub is active and that it and the MCP bridge are running the intended revision.
+- Summarize long logs, lists, and notes. Read or quote the full content only when needed.
+- Use one focused commit per change, explain why in English, and do not bypass hooks. Push only when requested. Keep personal paths and data out of this public repository.
+- Do not edit the user's Agent Rack configuration. The hub generates a separate effective configuration.

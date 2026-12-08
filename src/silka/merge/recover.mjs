@@ -4,7 +4,7 @@ import { refSha } from './git-merge.mjs';
 import { assertFencing } from './owner.mjs';
 import { clearMergeRuntime, readMergeRuntime } from './state.mjs';
 
-/** Reanuda o limpia pasos a medias según el diario (FR-MQ-07). */
+/** Resume or clean partial steps from the journal (FR-MQ-07). */
 export function recoverIncompleteMerge(repoRoot, fencingToken) {
   assertFencing(repoRoot, fencingToken);
   const open = openJournalSteps(repoRoot);
@@ -19,7 +19,7 @@ export function recoverIncompleteMerge(repoRoot, fencingToken) {
           /* ya aplicado */
         }
       } catch {
-        /* se reintentará en el ciclo */
+        /* will be retried in the cycle */
       }
     }
   }

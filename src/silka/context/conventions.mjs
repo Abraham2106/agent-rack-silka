@@ -3,7 +3,7 @@ import path from 'node:path';
 
 const FILES = ['AGENTS.md', 'CLAUDE.md', 'CONTRIBUTING.md'];
 
-/** Cita convenciones del repo, sin generar texto nuevo (SEC-11). */
+/** Quote repository conventions without generating new text (SEC-11). */
 export function readConventionExcerpts(workspace, { maxBytes = 24_000 } = {}) {
   const root = path.resolve(workspace);
   const parts = [];
@@ -15,7 +15,7 @@ export function readConventionExcerpts(workspace, { maxBytes = 24_000 } = {}) {
       const slice = body.length > maxBytes ? `${body.slice(0, maxBytes)}\n…` : body;
       parts.push(`### ${name}\n${slice}`);
     } catch {
-      /* no existe */
+      /* does not exist */
     }
   }
   return parts.join('\n\n');

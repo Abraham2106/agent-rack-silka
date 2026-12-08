@@ -2,20 +2,20 @@
 
 ## Why
 
-Poner Silka en una máquina nueva exige varios pasos a mano: saber qué agentes hay, generar la config efectiva de
-agent-rack, registrar el bridge MCP. `silka doctor` ya diagnostica el entorno pero no lo prepara. Un comando que
-muestre qué cambiaría antes de tocar nada reduce errores sin arriesgar la config global del usuario.
+Putting Silka on a new machine requires several steps by hand: knowing what agents there are, generating the effective config of
+agent-rack, record the MCP bridge. `silka doctor` already diagnoses the environment but does not prepare it.
+show what would change before you touch anything reduces errors without risking the user's global config.
 
 ## What Changes
 
-- `silka setup`: detecta agentes instalados (codex, opencode, cursor) con la misma lógica que doctor.
-- Calcula lo que habría que escribir (config efectiva de Silka y entrada del bridge MCP) y muestra un diff.
-- Por defecto es `--dry-run` y no escribe nada; solo `--apply` escribe, y solo en la carpeta de config de Silka.
-- Idempotente: una segunda ejecución con `--apply` no cambia nada y lo dice.
-- Salida `--json` para el manager.
+- `silka setup`: detects installed agents (codex, opencode, cursor) with the same logic as doctor.
+- Calculates what would have to be written (effective Silka config and entry of the MCP bridge) and shows a diff.
+- By default is `--dry-run` and writes nothing; only `--apply` writes, and only in the Silka config folder.
+- Unpowerful: a second execution with `--apply` does not change anything and says so.
+- `--json` output for the manager.
 
-**Fuera de alcance:** instalar los CLIs de los agentes; editar la config global de agent-rack, de Claude o de
-cualquier agente; crear cuentas o iniciar sesión; actualizar versiones.
+**Out of scope: ** install the CLIs agents; edit the global config of agent-rack, Claude or
+any agent; create accounts or log in; update versions.
 
 ## Dependencias
 
@@ -25,7 +25,7 @@ Reutiliza `silka doctor` (ya archivado). No depende de `model-routing`, `role-sk
 
 ### New Capabilities
 
-- `setup`: preparación de la config efectiva de Silka y del bridge MCP, con vista previa y aplicación explícita.
+- `setup`: preparation of the effective config of Silka and the MCP bridge, with prior view and explicit application.
 
 ### Modified Capabilities
 
@@ -33,6 +33,6 @@ Reutiliza `silka doctor` (ya archivado). No depende de `model-routing`, `role-sk
 
 ## Impact
 
-- Módulo nuevo `src/silka/setup/` y subcomando en `src/silka/cli.mjs`; extrae de `src/silka/doctor/checks.mjs` la
-  detección de agentes para compartirla.
+- New `src/silka/setup/` module and subcommand in `src/silka/cli.mjs`; extract from `src/silka/doctor/checks.mjs`
+  detection of agents to share it.
 - Escribe solo bajo `~/.config/silka/`.

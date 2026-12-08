@@ -11,5 +11,5 @@ export function writeMergeRuntime(repoRoot, row) {
 }
 
 export function clearMergeRuntime(repoRoot) {
-  try { fs.rmSync(mergeStatePath(repoRoot), { force: true }); } catch { /* ya no está */ }
+  try { fs.rmSync(mergeStatePath(repoRoot), { force: true }); } catch { /* It's gone. */ }
 }

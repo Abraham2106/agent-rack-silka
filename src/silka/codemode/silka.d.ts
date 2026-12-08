@@ -1,5 +1,5 @@
 /**
- * Silka Code Mode API v1.4.0 (compatible con 1.0.x–1.3.x)
+ * Silka Code Mode API v1.4.0 (compatible with 1.0.x–1.3.x)
  * @module silka
  */
 
@@ -27,11 +27,11 @@ export interface TaskSpec {
   title: string;
   scope?: string | string[];
   deliver?: string;
-  /** Si falta, Silka infiere desde el worktree (verifySource: inferido). */
+  /** If missing, Silka infers from the worktree (verifySource: inferred). */
   verify?: string | string[];
   accept?: AcceptCriterion[];
   allowNoVerify?: boolean;
-  /** Sin esto, una tarea que no cambia ningún archivo reprueba la ficha (BUG-09). */
+  /** Without this, a task that does not change any file fails the card (BUG-09). */
   allowEmptyDiff?: boolean;
   maxRepairs?: number;
   agent?: string;
@@ -40,11 +40,11 @@ export interface TaskSpec {
   workspace?: string;
   dependsOn?: string[];
   /**
-   * Comandos de preparación del worktree (p. ej. `npm ci`). Si faltan, Silka infiere desde lockfiles del repo.
+   * worktree preparation commands (e.g. `npm ci`). If missing, Silka infers from the repo files.
    */
   setup?: string | string[];
   /**
-   * `link` reutiliza `node_modules` del repo cuando el lockfile coincide; `install` corre `setup` en el worktree.
+   * `link` reuses `node_modules` from the repo when the log matches; `install` runs `setup` on the worktree.
    */
   setupMode?: 'link' | 'install';
 }
@@ -81,12 +81,12 @@ export interface LaunchOptions {
   mode?: string;
   timeoutSeconds?: number;
   /**
-   * Con `worktree`, crea rama `silka/<id>` y worktree aislado por tarea (F2) en lugar de sesiones en el workspace actual.
+   * With `worktree`, create `silka/<id>` and worktree branch isolated by task (F2) instead of sessions in the current workspace.
    */
   isolate?: 'worktree';
-  /** Límite de tareas concurrentes cuando `isolate` es `worktree`. */
+  /** Concurrent task limit when `isolate` is `worktree`. */
   maxConcurrentTasks?: number;
-  /** Con `isolate: 'worktree'`: si un id es de una tarea descartada, la reemplaza (la vieja queda como `<id>~reemplazada-<n>`). */
+  /** With `isolate: 'worktree'`: if an id is of a discarded task, it replaces it (the old one is left as `<id>~reemplazada-<n>`). */
   replaceDiscarded?: boolean;
 }
 
@@ -104,11 +104,11 @@ export interface SessionCard {
   agentId?: string;
   summary?: string;
   workspace?: string;
-  /** Número de turno completado o en curso (desde el hub). */
+  /** Number of turn completed or in progress (from the hub). */
   turn?: number;
-  /** Último texto del agente en ese turno (desde eventos de sesión). */
+  /** Last agent text on that turn (from session events). */
   lastMessage?: string;
-  /** true si el turno terminó sin texto del agente. */
+  /** true if the turn ended without the agent's text. */
   noText?: boolean;
 }
 
@@ -150,23 +150,23 @@ export interface PlanStatus {
 
 export interface SilkaPlan {
   /**
-   * Construye un plan desde un archivo de tareas (F2).
+   * Build a plan from a task file (F2).
    */
   fromFile(path: string): Promise<TaskSpec[]>;
   /**
-   * Construye un plan desde una lista en memoria.
+   * Build a plan from a list in memory.
    */
   fromList(items: TaskSpec[]): Promise<TaskSpec[]>;
-  /** Estado de oleadas e integración (I). */
+  /** State of waves and integration (I). */
   status(planId: string): Promise<PlanStatus>;
 }
 
 export interface SilkaState {
-  /** Resumen compacto del workspace actual. */
+  /** Compact summary of the current workspace. */
   summary(): Promise<StateSummary>;
-  /** Cambios registrados desde una fecha ISO. */
+  /** Changes recorded from an ISO date. */
   changes(since?: string): Promise<string>;
-  /** Anota una decisión de proyecto. */
+  /** It notes a project decision. */
   decide(text: string): Promise<string>;
 }
 
@@ -179,31 +179,31 @@ export interface MemoryEntry {
   author: string;
   type: MemoryType;
   text: string;
-  /** Rutas o áreas a las que aplica la entrada (`*` = global). */
+  /** Scopes or areas to which the entry applies (`*` = global). */
   tags: string[];
   source: string;
   status: MemoryStatus;
 }
 
 export interface SilkaMemory {
-  /** Entradas de memoria (por defecto vigentes y pendientes). */
+  /** Memory inputs (by default in force and pending). */
   list(opts?: { all?: boolean; scope?: string }): Promise<MemoryEntry[]>;
-  /** Añade una entrada vigente con etiquetas de alcance. */
+  /** Add a valid entry with range tags. */
   add(entry: { type: MemoryType; text: string; tags?: string[] }): Promise<MemoryEntry>;
-  /** Confirma una propuesta pendiente (pasa a vigente). */
+  /** Confirms a pending proposal (it becomes current). */
   confirm(id: string): Promise<MemoryEntry>;
-  /** Marca una entrada como vencida (no se borra). */
+  /** Mark an entry as defeated (not deleted). */
   expire(id: string): Promise<MemoryEntry>;
-  /** Sustituye una entrada: la nueva vigente y la anterior marcada como reemplazada. */
+  /** It replaces one entry: the new entry in force and the previous one marked as replaced. */
   replace(id: string, text: string): Promise<MemoryEntry>;
 }
 
 export interface SilkaAgents {
-  /** Agentes disponibles en el hub. */
+  /** Agents available in the hub. */
   list(): Promise<AgentInfo[]>;
-  /** Modelos soportados para un agente. */
+  /** Models supported for an agent. */
   models(agent: string): Promise<ModelInfo[]>;
-  /** Estadísticas de uso (F5). */
+  /** Statistics of use (F5). */
   stats(agent: string, model: string): Promise<Record<string, unknown>>;
 }
 
@@ -221,17 +221,17 @@ export interface SilkaMerge {
 
 export interface SilkaWorkspace {
   /**
-   * Lanza un `run` de la receta (silka.json) en el worktree de la tarea. Con `runMode: exclusive`
-   * se rechaza si ya corre otro `run` del repo.
+   * Throw a `run` from the recipe (silka.json) in the worktree of the task. `runMode: exclusive`
+   * is rejected if another `run` is already running from the repo.
    */
   run(taskId: string, name: string): Promise<{ name: string; pid: number; command: string; startedAt: string }>;
-  /** Detiene uno o todos los `run` de la tarea, con su árbol de procesos. */
+  /** It stops one or all `run` of the task, with its process tree. */
   stop(taskId: string, name?: string): Promise<unknown>;
-  /** Estado de los `run` de la tarea (vivos o no). */
+  /** Status of the `run` task (alive or not). */
   runs(taskId: string): Promise<unknown[]>;
   /**
-   * Cierra la tarea: detiene sus `run`, corre el `archive` de la receta y quita el worktree.
-   * Solo la propia tarea puede usarlo (SEC-16).
+   * Close the task: stop your `run`, corre el `archive` from the recipe and remove the worktree.
+   * Only the task itself can use it (SEC-16).
    */
   archive(taskId: string): Promise<unknown>;
 }
@@ -246,37 +246,37 @@ export interface Silka {
   workspace: SilkaWorkspace;
 
   /**
-   * Lanza una o varias tareas en el hub (sesiones en segundo plano).
-   * Con `isolate: 'worktree'` devuelve las tareas recién creadas (estado `planificada`, con su
-   * worktree y sin `sessionId` aún): el hub prepara el worktree y arranca al agente en segundos.
+   * Launch one or more tasks in the hub (background sessions).
+   * With `isolate: 'worktree'` returns the newly created tasks (`planificada` state, with its
+   * worktree and without `sessionId` yet): the hub prepares the worktree, and starts the agent in seconds.
    */
   launch(planOrTask: TaskSpec | TaskSpec[], opts?: LaunchOptions): Promise<SessionCard | SessionCard[]>;
 
   /**
-   * Espera a que una sesión deje de estar ocupada.
+   * Wait till a session is over.
    */
   wait(id: string, opts?: WaitOptions): Promise<SessionCard>;
 
   /**
-   * Espera a varias sesiones; el bridge resuelve la espera larga.
+   * Wait for several sessions; the bridge solves the long wait.
    */
   waitAll(ids: string[], opts?: WaitOptions): Promise<SessionCard[]>;
 
-  /** Estado actual de una sesión. */
+  /** Current status of a meeting. */
   status(id: string): Promise<SessionCard>;
 
-  /** Ficha de entrega (F2). */
+  /** Delivery card (F2). */
   card(id: string): Promise<DeliveryCard>;
 
   /**
-   * Recupera una referencia emitida por Silka (`out:<id>`, etc.).
+   * Retrieves a reference issued by Silka (`out:<id>`, etc.).
    */
   get(ref: string): Promise<unknown>;
 
-  /** Envía texto a una sesión (cola o inmediato con now). */
+  /** Send text to a session (queued or immediately with now). */
   send(id: string, text: string, opts?: SendOptions): Promise<string>;
 
-  /** Cancela una sesión en el hub. */
+  /** Cancel a session at the hub. */
   cancel(id: string): Promise<SessionCard>;
 }
 

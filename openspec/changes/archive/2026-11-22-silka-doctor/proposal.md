@@ -2,25 +2,25 @@
 
 ## Why
 
-Varios fallos de hoy se habrían detectado en segundos con un diagnóstico: la carpeta de worktrees fuera de
-`allowedWorkspaces` (BUG-08), varios hubs a la vez (BUG-04), un bridge con código viejo, worktrees huérfanos o el
-registro de repos lleno de temporales. Hoy hay que investigar a mano cada vez.
+Several today's failures would have been detected in seconds with a diagnosis: the worktrees folder out of
+`allowedWorkspaces` (BUG-08), several hubs at a time (BUG-04, a bridge with old code, worktrees orphans or the
+We have to check by hand today.
 
 ## What Changes
 
-- Comando `silka doctor` que revisa el entorno y dice, por cada punto, si está bien, qué falla y cómo arreglarlo.
-- Puntos: versión de Node; agent-rack instalado y su config; carpeta de worktrees permitida; un solo hub vivo y
-  respondiendo; bridges vivos y si corren código anterior al último cambio; CLIs de los agentes instalados y con
-  sesión iniciada; worktrees huérfanos y enlaces de `node_modules`; registro de repos; tamaño de notas y logs.
-- Solo lee: nunca arregla nada por su cuenta. Con `--json` devuelve el resultado para que lo use el manager.
+- `silka doctor` command that reviews the environment and says, for each point, if okay, what fails and how to fix it.
+- Points: version of Node; agent-rack installed and its config; folder worktrees permitida; un solo hub vivo y
+  responding; live brigs and if they run code before the last change; CLIs of the installed agents and with
+  session started; worktrees orphans and `node_modules` links; search of repos; size of notes and logs.
+- Just read: never fix anything on your own. With `--json` you return the result for the manager to use.
 
-**Fuera de alcance:** arreglos automáticos (`--fix`); diagnóstico de los proyectos del usuario.
+**Out of scope: ** automatic arrangements (`--fix`); user project diagnosis.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `doctor`: diagnóstico de solo lectura del entorno de Silka con causa y arreglo sugerido por punto.
+- `doctor`: A diagnosis of the Silka environment only with cause and suggested fix per point.
 
 ### Modified Capabilities
 
@@ -28,5 +28,5 @@ registro de repos lleno de temporales. Hoy hay que investigar a mano cada vez.
 
 ## Impact
 
-- `src/silka/cli.mjs` (nuevo subcomando) y un módulo `src/silka/doctor/`.
-- Lee `hub.log`, el registro de repos, el runtime de agent-rack y la carpeta de worktrees; no escribe nada.
+- `src/silka/cli.mjs` (new subcommand) and a `src/silka/doctor/` module.
+- Lee `hub.log`, the search of the repos, the runtime of agent-rack and the folder worktrees; no escribe nada.

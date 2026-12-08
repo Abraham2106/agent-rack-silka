@@ -3,7 +3,7 @@ import test from 'node:test';
 import { originLabel as rowLabel, pad } from '../src/silka/format.mjs';
 import { originLabel } from '../src/silka/origin.mjs';
 
-test('pad deja un espacio y originLabel acorta el cliente', () => {
+test('ad leaves a space and originLabel shortens the client', () => {
   assert.equal(pad('codex', 8), 'codex   ');
   assert.equal(pad('demasiado-largo', 8).endsWith(' '), true);
   assert.equal(pad('demasiado-largo', 8).length, 8);

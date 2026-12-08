@@ -38,7 +38,7 @@ function baseTask(overrides = {}) {
   };
 }
 
-test('agente dice OK pero verify falla: no lista_para_revision', async () => {
+test('agent says OK but verify fails: not ready for review', async () => {
   const repo = initTempRepo();
   const mgr = createTaskManager(repo);
   await mgr.launch([baseTask({ id: 'tk-lie', verify: VERIFY_FAIL })]);
@@ -47,7 +47,7 @@ test('agente dice OK pero verify falla: no lista_para_revision', async () => {
     fs.writeFileSync(path.join(cwd, 'src', 'x.txt'), 'x');
   }, { agentNotes: 'tests OK, todo listo' });
   const task = mgr.list().find((t) => t.id === 'tk-lie');
-  assert.notEqual(task.state, STATES.LISTA);
+  assert.notEqual(task.state, STATES.READY_FOR_REVIEW);
   const card = mgr.card('tk-lie');
   assert.equal(card.gates, 'fail');
   assert.match(card.agentSays, /tests OK/);
@@ -71,7 +71,7 @@ test('verify inferido desde package.json', async () => {
   assert.match(task.verify[0], /npm run test/);
 });
 
-test('accept grep y file en evidence', async () => {
+test('accept grep and file in evidence', async () => {
   const repo = initTempRepo();
   const mgr = createTaskManager(repo);
   await mgr.launch([baseTask({
@@ -90,7 +90,7 @@ test('accept grep y file en evidence', async () => {
   assert.equal(card.evidence.filter((e) => e.kind === 'accept').length, 2);
 });
 
-test('reparación acotada y verificacion_fallida en bandeja', async () => {
+test('bounded repair and failed verification in inbox', async () => {
   const repo = initTempRepo();
   const sent = [];
   const sessions = new Map([['sess-r', { sessionId: 'sess-r', status: 'completed', workspace: repo }]]);
@@ -119,15 +119,15 @@ test('reparación acotada y verificacion_fallida en bandeja', async () => {
   sessions.get('sess-r').status = 'completed';
   await superviseTasksOnce(client, { repoRoots: [repo] });
   assert.equal(sent.length, 1);
-  assert.equal(mgr.list().find((t) => t.id === 'tk-rep').state, STATES.TRABAJANDO);
+  assert.equal(mgr.list().find((t) => t.id === 'tk-rep').state, STATES.WORKING);
   await mgr.runAgentTurn('tk-rep', async () => {});
   const failed = mgr.list().find((t) => t.id === 'tk-rep');
-  assert.equal(failed.state, STATES.VERIFICACION_FALLIDA);
+  assert.equal(failed.state, STATES.VERIFICATION_FAILED);
   const inbox = listInbox(repo);
-  assert.ok(inbox.some((i) => i.id === 'tk-rep' && i.state === STATES.VERIFICACION_FALLIDA));
+  assert.ok(inbox.some((i) => i.id === 'tk-rep' && i.state === STATES.VERIFICATION_FAILED));
 });
 
-test('reinicio hub: un solo send de reparación', async () => {
+test('Hub restart: a single repair send', async () => {
   const repo = initTempRepo();
   const sent = [];
   const client = {
@@ -149,7 +149,7 @@ test('reinicio hub: un solo send de reparación', async () => {
     const row = store.tasks.find((t) => t.id === 'tk-idem');
     row.sessionId = 'sess-idem';
     row.pendingRepair = { id: 'tk-idem-repair-1', message: 'falló verify' };
-    row.state = STATES.REPARANDO;
+    row.state = STATES.REPAIRING;
     return store;
   });
   const callHub = createHubCallAdapter(client);
@@ -160,7 +160,7 @@ test('reinicio hub: un solo send de reparación', async () => {
   assert.equal(sent.length, 1);
 });
 
-test('E_TASK_INVALID sin verify inferible', async () => {
+test('E_TASK_INVALID with no inferable verify', async () => {
   const repo = initTempRepo();
   const mgr = createTaskManager(repo);
   await assert.rejects(
@@ -189,13 +189,13 @@ test('allowNoVerify fuerza riesgo alto', async () => {
   assert.ok(card.riskDetail.requiresHuman);
 });
 
-test('verify: comando con comillas y exit 1 = fallido', () => {
+test('verify: command with quotes and exit 1 = failed', () => {
   const r = runVerifyCommands(process.cwd(), [VERIFY_FAIL]);
   assert.equal(r.ok, false);
   assert.match(r.log, /exit: 1/);
 });
 
-test('accept grep rechaza symlink fuera del worktree', async (t) => {
+test('accept grep rejects symlinks outside the worktree', async (t) => {
   const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-wt-'));
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-out-'));
   fs.writeFileSync(path.join(outside, 'secret.txt'), 'SECRET_OUT');

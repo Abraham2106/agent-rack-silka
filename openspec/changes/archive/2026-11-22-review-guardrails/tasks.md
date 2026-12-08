@@ -2,18 +2,18 @@
 
 ## 1. Entrada y revisor
 
-- [x] 1.1 Módulo `src/silka/review/auto.mjs` que arma el encargo con solo diff y spec, y verificar con `node --test test/review-auto.test.mjs` (RG-01)
-- [x] 1.2 Elegir un agente distinto del implementador (y el modelo del rol `revisar` si existe `routing`), y verificar con una prueba (RG-02)
+- [x] 1.1 `src/silka/review/auto.mjs` module that forces the order with only diff and spec, and verify with `node --test test/review-auto.test.mjs` (RG-01)
+- [x] 1.2 Choose an agent other than the implementator (and the role model `revisar` if `routing` exists), and check with a test (RG-02)
 
-## 2. Solo lectura
+## 2. Read-only
 
-- [x] 2.1 Lanzar el revisor en solo lectura y comparar el estado del worktree antes y después, y verificar con una prueba con revisor falso que escribe (RG-03)
+- [x] 2.1 Launch the reviewer in reading only and compare the status of the worktree before and after, and check with a fake reviewer that writes (RG-03)
 
-## 3. Hallazgos y riesgo
+## 3. Findings and risk
 
-- [x] 3.1 Parsear hallazgos (severidad, archivo, motivo) como dato y guardarlos en la ficha, y verificar con una prueba (RG-04)
-- [x] 3.2 Hallazgo grave sube el riesgo en `src/silka/tasks/risk.mjs`, y verificar con una prueba de riesgo (RG-05)
-- [x] 3.3 Mostrar hallazgos en la bandeja y tolerar la falla del revisor, y verificar con una prueba de bandeja (RG-04, RG-06)
-- [x] 3.4 Ejecutar `npm test` y `npm run spec:validate`, y verificar que pasan
+- [x] 3.1 To determine findings (severity, file, reason) as data and save them on the card, and to verify with a test (RG-04)
+- [x] 3.2 Serious finding increases the risk in `src/silka/tasks/risk.mjs`, and verify with a risk test (RG-05)
+- [x] 3.3 Show findings in the inbox and tolerate reviewer failure, and check with an inbox test (RG-04, RG-06)
+- [x] 3.4 Run `npm test` and `npm run spec:validate`, and check that they pass
 
-Verificación real: toca el ciclo de tareas; correr `npm run e2e:worktree` antes de decir "comprobado".
+Real verification: touch the task cycle; run `npm run e2e:worktree` before saying "checked."

@@ -5,7 +5,7 @@ export function mergeList(workspace = process.cwd()) {
   const svc = createMergeService(path.resolve(workspace));
   const items = svc.queue();
   if (!items.length) {
-    console.log('Cola de mezcla vacía.');
+    console.log('Merge queue is empty.');
     return [];
   }
   for (const row of items) {

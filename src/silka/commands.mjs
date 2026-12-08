@@ -17,7 +17,7 @@ export function parseArgs(argv) {
     const arg = argv[i];
     if (arg === '--model' || arg === '--workspace') {
       const value = argv[i + 1];
-      if (!value) throw new Error(`Falta el valor de ${arg}`);
+      if (!value) throw new Error(`Missing value for ${arg}`);
       flags[arg.slice(2)] = value;
       i += 1;
     } else if (arg.startsWith('--model=')) {
@@ -26,8 +26,8 @@ export function parseArgs(argv) {
       flags.workspace = arg.slice('--workspace='.length);
     } else if (arg === '--now') {
       flags.now = true;
-    } else if (arg === '--reemplazar') {
-      flags.reemplazar = true;
+    } else if (arg === '--replace-discarded' || arg === '--reemplazar') {
+      flags.replaceDiscarded = true;
     } else {
       positional.push(arg);
     }
@@ -40,8 +40,8 @@ export function matchSession(sessions, id) {
   if (exact) return exact;
   const matches = sessions.filter((session) => session.sessionId.startsWith(id));
   if (matches.length === 1) return matches[0];
-  if (matches.length === 0) throw new Error(`No hay sesión '${id}'.`);
-  throw new Error(`El id '${id}' coincide con ${matches.length} sesiones. Usa un id más largo.`);
+  if (matches.length === 0) throw new Error(`No session matches '${id}'.`);
+  throw new Error(`ID '${id}' matches ${matches.length} sessions. Use a longer ID.`);
 }
 
 export async function listSessionsCommand(client, port) {
@@ -49,10 +49,10 @@ export async function listSessionsCommand(client, port) {
   const prompts = readPrompts(port);
   const origins = readOrigins();
   if (!Array.isArray(sessions) || sessions.length === 0) {
-    console.log('No hay sesiones.');
+    console.log('No sessions.');
     return;
   }
-  console.log(`${pad('id', 10)}${pad('agente', 12)}${pad('estado', 12)}${pad('tiempo', 10)}${pad('origen', 16)}prompt`);
+  console.log(`${pad('id', 10)}${pad('agent', 12)}${pad('status', 12)}${pad('elapsed', 10)}${pad('origin', 16)}prompt`);
   for (const session of sessions) {
     const prompt = promptPreview(prompts[session.sessionId] || session.summary || '');
     console.log(
@@ -66,16 +66,16 @@ export async function runSession(client, status, argv) {
   const agent = positional[0];
   const prompt = positional.slice(1).join(' ').trim();
   if (!agent || !prompt) {
-    throw new Error('Uso: silka run <agente> "<prompt>" [--model m] [--workspace dir]');
+    throw new Error('Usage: silka run <agent> "<prompt>" [--model m] [--workspace dir]');
   }
   if (!status.agents.includes(agent)) {
-    const known = status.agents.length ? status.agents.join(', ') : '(ninguno)';
-    throw new Error(`Agente '${agent}' no está en la config. Disponibles: ${known}`);
+    const known = status.agents.length ? status.agents.join(', ') : '(none)';
+    throw new Error(`Agent '${agent}' is not configured. Available: ${known}`);
   }
   const workspace = path.resolve(flags.workspace || process.cwd());
   const created = await client.createSession(agent, prompt, workspace, flags.model || undefined);
   const sessionId = created?.sessionId;
-  if (!sessionId) throw new Error('El hub no devolvió un sessionId.');
+  if (!sessionId) throw new Error('The hub did not return a sessionId.');
   rememberSession(status.port, sessionId, { prompt, model: flags.model || '' });
   console.log(sessionId);
 }
@@ -85,8 +85,8 @@ export function buildSteerPrompt(original, instruction) {
   const next = String(instruction ?? '').trim();
   return [
     base,
-    `INSTRUCCIÓN NUEVA DEL USUARIO (tiene prioridad): ${next}`,
-    'Continúa desde el estado actual de los archivos; no rehagas lo que ya está bien.',
+    `NEW USER INSTRUCTION (takes priority): ${next}`,
+    'Continue from the current state of the files. Do not redo work that is already correct.',
   ].filter((part, index) => index !== 0 || part).join('\n\n');
 }
 
@@ -98,7 +98,7 @@ async function waitUntilSettled(client, sessionId) {
     if (!current || !isBusy(current.status)) return;
     await sleep(300);
   }
-  throw new Error(`La sesión ${shortId(sessionId)} sigue en curso. No abrí otra.`);
+  throw new Error(`Session ${shortId(sessionId)} is still running. No replacement session was opened.`);
 }
 
 export async function steerSession(client, _status, argv) {
@@ -107,7 +107,7 @@ export async function steerSession(client, _status, argv) {
 
 export async function redirectSession(client, status, session, instruction) {
   const text = String(instruction ?? '').trim();
-  if (!text) throw new Error('La instrucción está vacía.');
+  if (!text) throw new Error('The instruction is empty.');
   await client.cancelSession(session.sessionId);
   await waitUntilSettled(client, session.sessionId);
   const meta = readMeta(status.port)[session.sessionId] || {};
@@ -116,7 +116,7 @@ export async function redirectSession(client, status, session, instruction) {
   const workspace = session.workspace || process.cwd();
   const created = await client.createSession(session.agentId, prompt, workspace, model);
   const sessionId = created?.sessionId;
-  if (!sessionId) throw new Error('El hub no devolvió un sessionId.');
+  if (!sessionId) throw new Error('The hub did not return a sessionId.');
   rememberSession(status.port, sessionId, {
     prompt,
     model: model || '',
@@ -129,7 +129,7 @@ export async function noteSession(client, argv) {
   const { positional } = parseArgs(argv);
   const id = positional[0];
   const text = positional.slice(1).join(' ').trim();
-  if (!id || !text) throw new Error('Uso: silka note <id> "<texto>"');
+  if (!id || !text) throw new Error('Usage: silka note <id> "<text>"');
   const sessions = await client.listSessions();
   const session = matchSession(Array.isArray(sessions) ? sessions : [], id);
   const note = appendNote({ sessionId: session.sessionId, text });
@@ -153,20 +153,20 @@ function rememberInsertion(session, text) {
 }
 
 /**
- * Encola, y con `now` mientras el turno sigue escribe la orden de interrupción
- * al pid del shim. Si el turno ya terminó, queda como un turno normal.
+ * Queue the message. With `now` during an active turn, write an interrupt
+ * for the shim process. Once the turn settles, the message is a regular follow-up.
  */
 export function sendToSession(session, { text, author = 'tú', now = false, messageId } = {}) {
-  if (!session?.sessionId) throw new Error('No hay sesión.');
+  if (!session?.sessionId) throw new Error('No session.');
   if (session.status === 'cancelled') {
-    throw new Error(`La sesión ${shortId(session.sessionId)} fue cancelada.`);
+    throw new Error(`Session ${shortId(session.sessionId)} was cancelled.`);
   }
   const busy = isBusy(session.status);
   const immediate = Boolean(now) && busy;
   let item;
   if (messageId) {
     item = setQueuedNow(session.sessionId, messageId, immediate);
-    if (!item) throw new Error('Ese mensaje ya no está en la cola.');
+    if (!item) throw new Error('That message is no longer queued.');
   } else {
     item = enqueueMessage(session.sessionId, { author, text, now: immediate });
   }
@@ -196,16 +196,16 @@ export async function sendMessage(client, argv, defaults = {}) {
   const now = Boolean(defaults.now || flags.now);
   if (!id || !message) {
     throw new Error(defaults.now && !flags.now
-      ? 'Uso: silka steer <id> "<mensaje>"'
-      : 'Uso: silka send <id> "<mensaje>" [--now]');
+      ? 'Usage: silka steer <id> "<message>"'
+      : 'Usage: silka send <id> "<message>" [--now]');
   }
   const sessions = await client.listSessions();
   const session = matchSession(Array.isArray(sessions) ? sessions : [], id);
   const result = sendToSession(session, { text: message, author: defaults.author || 'tú', now });
   const where = shortId(session.sessionId);
-  if (result.interrupted) console.log(`enviado ya ${result.item.id} ${where}`);
-  else if (now) console.log(`enviado ${result.item.id} ${where}`);
-  else console.log(`en cola ${result.item.id} ${where}`);
+  if (result.interrupted) console.log(`sent immediately ${result.item.id} ${where}`);
+  else if (now) console.log(`sent ${result.item.id} ${where}`);
+  else console.log(`queued ${result.item.id} ${where}`);
   return result;
 }
 
@@ -213,17 +213,17 @@ export async function queueCommand(client, argv) {
   const clear = argv.includes('--clear');
   const positional = argv.filter((arg) => !arg.startsWith('--'));
   const id = positional[0];
-  if (!id) throw new Error('Uso: silka queue <id> [--clear]');
+  if (!id) throw new Error('Usage: silka queue <id> [--clear]');
   const sessions = await client.listSessions();
   const session = matchSession(Array.isArray(sessions) ? sessions : [], id);
   if (clear) {
     const count = clearQueue(session.sessionId);
-    console.log(`cola vacía ${shortId(session.sessionId)} (${count})`);
+    console.log(`queue cleared ${shortId(session.sessionId)} (${count})`);
     return;
   }
   const items = listQueue(session.sessionId);
   if (!items.length) {
-    console.log('Cola vacía.');
+    console.log('Queue is empty.');
     return;
   }
   for (const item of items) {

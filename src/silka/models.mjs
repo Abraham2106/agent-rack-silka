@@ -1,9 +1,9 @@
-// Catálogo de modelos por agente, leído de cada proveedor (nada escrito a mano).
-//   cursor   → `cursor-agent --list-models`      (líneas "id - Nombre")
-//   opencode → `opencode models`                  (líneas "proveedor/modelo")
-//   codex    → ~/.codex/models_cache.json         (no tiene comando de lista)
-// Se guarda en ~/.config/silka/models.json con TTL de 6 h. Los modelos que fallan con
-// "no soportado" se recuerdan como no disponibles para tu cuenta.
+// Model catalogue per agent, read from each provider (nothing handwritten).
+//   cursor → `cursor-agent --list-models` (lines "id - Name")
+//   opencode → `opencode models` (lines "provider/model")
+//   codex → ~ /.codex/models_cache.json (no list command)
+// It is saved in ~ /.config/silka/models.json with 6 h TTL. The models that fail with
+// "unsupported" are remembered as not available for your account.
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,7 +23,7 @@ function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
 
-// ---- parseo de cada fuente ---------------------------------------------------
+// ---- model catalog parsers ---------------------------------------------------
 export function parseCursorModels(text) {
   const out = [];
   for (const raw of String(text || '').split(/\r?\n/)) {
@@ -87,10 +87,10 @@ function providerOf(id) {
   return 'otros';
 }
 
-// ---- lectura de cada CLI -----------------------------------------------------
+// ---- reading of each ----------------------------------------------------- CLI
 function run(cmd, args, timeout = 30_000) {
   return new Promise((resolve) => {
-    // shell en Windows: los CLIs de npm son .cmd; los args aquí son fijos, sin texto del usuario.
+    // shell in Windows: Npm CLIs are .cmd; the args here are fixed, without user text.
     execFile(cmd, args, { timeout, windowsHide: true, shell: IS_WIN, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
       resolve({ ok: !error, stdout: String(stdout || ''), error: error ? String(stderr || error.message).trim().split('\n')[0] : '' });
     });
@@ -101,22 +101,22 @@ const SOURCES = {
   async cursor() {
     const r = await run('cursor-agent', ['--list-models']);
     const models = parseCursorModels(r.stdout);
-    return { models, error: models.length ? '' : (r.error || 'cursor-agent no devolvió modelos') };
+    return { models, error: models.length ? '' : (r.error || 'cursor-agent returned no models') };
   },
   async opencode() {
     const r = await run('opencode', ['models'], 60_000);
     const models = parseOpencodeModels(r.stdout);
-    return { models, error: models.length ? '' : (r.error || 'opencode no devolvió modelos') };
+    return { models, error: models.length ? '' : (r.error || 'opencode returned no models') };
   },
   async codex() {
     const file = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'models_cache.json');
     const json = readJson(file, null);
     const models = parseCodexCache(json);
-    return { models, error: models.length ? '' : `no encontré ${file} (abre codex una vez para que lo cree)` };
+    return { models, error: models.length ? '' : `I didn't find ${file} (run Codex once to create it)` };
   },
 };
 
-// ---- caché -------------------------------------------------------------------
+// ---- cache -------------------------------------------------------------------
 export function readCatalogCache() {
   const raw = readJson(cacheFile(), {});
   return raw && typeof raw === 'object' ? raw : {};
@@ -126,33 +126,33 @@ function fresh(entry, now = Date.now()) {
   return entry && Date.parse(entry.at) > now - MODELS_TTL_MS;
 }
 
-/** Catálogo de un agente. Usa la caché si está fresca; `refresh` fuerza leer el CLI. */
+/** Catalogue of an agent. Use the cache if fresh; `refresh` forces to read the CLI. */
 export async function loadModels(agent, { refresh = false, all = false } = {}) {
   const cache = readCatalogCache();
   if (!refresh && fresh(cache[agent])) return decorate(agent, cache[agent].models, cache[agent].error, { all });
   const source = SOURCES[agent];
-  if (!source) return decorate(agent, [], `no sé leer el catálogo de ${agent}`);
+  if (!source) return decorate(agent, [], `I can't read the ${agent} catalog`);
   const { models, error } = await source();
-  // Si el CLI falla pero había una lista vieja, se queda la vieja.
+  // If the CLI fails, but there was an old list, the old one stays.
   const keep = models.length ? models : (cache[agent]?.models || []);
   const next = { ...readCatalogCache(), [agent]: { at: new Date().toISOString(), models: keep, error } };
   try {
     withFileLock(modelsLock('models-cache'), () => {
       writeAtomic(cacheFile(), `${JSON.stringify(next)}\n`);
     });
-  } catch { /* la caché es opcional */ }
+  } catch { /* cache is optional */ }
   return decorate(agent, keep, error, { all });
 }
 
-/** Lo que hay en caché, sin esperar a ningún CLI (para pintar al instante). */
+/** What's in cache, without waiting for any CLI (to paint instantly). */
 export function cachedModels(agent) {
   const entry = readCatalogCache()[agent];
   return decorate(agent, entry?.models || [], entry?.error || '');
 }
 
-// ---- filtros por agente ------------------------------------------------------
+// ---- filters by agent ------------------------------------------------------
 // ~/.config/silka/model-filters.json: { "cursor": ["grok-4\\.7", ...], "opencode": ["-free"] }
-// Cada patrón es una regex (sin distinguir mayúsculas) sobre el id. Vacío = todos.
+// Each pattern is a regex (without distinguishing capital letters) over the id. Empty = all.
 const filtersFile = () => path.join(silkaConfigDir(), 'model-filters.json');
 
 export function modelFilters() {
@@ -183,7 +183,7 @@ function decorate(agent, models, error, { all = false } = {}) {
     agent,
     error: error || '',
     total: models.length,
-    models: shown.map((m) => ({ ...m, available: !bad[m.id], note: bad[m.id] ? 'no disponible con tu cuenta' : m.note })),
+    models: shown.map((m) => ({ ...m, available: !bad[m.id], note: bad[m.id] ? 'not available with your account' : m.note })),
   };
 }
 
@@ -194,7 +194,7 @@ export function unavailableModels() {
 
 const UNSUPPORTED = /not supported|unsupported|model_not_found|no existe|not found|invalid model|unknown model|does not exist/i;
 
-/** Si un error dice que el modelo no sirve para esta cuenta, lo recordamos. */
+/** If a mistake says that the model is not for this account, we remember. */
 export function noteModelError(agent, model, errorText) {
   if (!agent || !model || !UNSUPPORTED.test(String(errorText || ''))) return false;
   try {
@@ -225,8 +225,8 @@ export function rememberRecentModel(agent, model) {
   } catch { /* opcional */ }
 }
 
-// ---- búsqueda ----------------------------------------------------------------
-/** Puntaje difuso: subsecuencia de la consulta en id+nombre; premia prefijo y contigüidad. */
+// ---- search ----------------------------------------------------------------
+/** Diffuse score: subsequent consultation in id + name; prefix and contiguity premium. */
 export function fuzzyScore(query, text) {
   const q = String(query || '').toLowerCase().replace(/\s+/g, '');
   const t = String(text || '').toLowerCase();
@@ -246,8 +246,8 @@ export function fuzzyScore(query, text) {
 }
 
 /**
- * Lista para el selector: por defecto y recientes primero; luego por proveedor.
- * Los no disponibles van al final. Con consulta, ordena por puntaje.
+ * List for the selector: by default and recent first; then by provider.
+ * The unavailable go to the end. With consultation, order by score.
  */
 export function pickerItems(catalog, { query = '', defaultModel = '', recents = [] } = {}) {
   const models = catalog?.models || [];
@@ -266,10 +266,10 @@ export function pickerItems(catalog, { query = '', defaultModel = '', recents = 
   return [...top.map((id) => tag(byId.get(id))), ...rest.map((m) => tag(m))];
 }
 
-/** Escribe el modelo por defecto de un agente en agent-rack.config.json. */
+/** Write the default model of an agent in agent-rack.config.json. */
 export function setDefaultModel(configPath, agent, model) {
   const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  if (!config.agents?.[agent]) throw new Error(`El agente '${agent}' no está en la config.`);
+  if (!config.agents?.[agent]) throw new Error(`Agent ${agent} is not in the config.`);
   if (model) config.agents[agent].model = model;
   else delete config.agents[agent].model;
   writeAtomic(configPath, `${JSON.stringify(config, null, 2)}\n`);

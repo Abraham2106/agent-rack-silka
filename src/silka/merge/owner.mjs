@@ -26,7 +26,7 @@ function withOwnerLock(repoRoot, fn) {
   return withFileLock(`${mergeOwnerPath(repoRoot)}.lock`, fn);
 }
 
-/** Toma o renueva el lease del escritor único de mezcla (FR-MQ-01). */
+/** Take or renew the lease of the sole merge writer (FR-MQ-01). */
 export function claimMergeLease(repoRoot, { pid = process.pid, startedAt } = {}) {
   let result = { ok: false, fencingToken: 0, owner: null };
   withOwnerLock(repoRoot, () => {
@@ -54,6 +54,6 @@ export function claimMergeLease(repoRoot, { pid = process.pid, startedAt } = {})
 export function assertFencing(repoRoot, fencingToken) {
   const cur = readMergeOwner(repoRoot);
   if (!cur || cur.fencingToken !== fencingToken || !ownerAlive(cur)) {
-    throw silkaError('E_FENCING', 'Token de mezcla no vigente.');
+    throw silkaError('E_FENCING', 'Merge token is no longer current.');
   }
 }

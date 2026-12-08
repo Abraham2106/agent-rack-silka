@@ -1,5 +1,5 @@
-// Prueba end-to-end: levanta agent-rack por stdio (igual que Claude Code) y le
-// delega una tarea pequeña a cada agente pedido.
+// Test end-to-end: lift agent-rack per stdio (like Claude Code) and
+// delegate a small task to each agent requested.
 //   node scripts/smoke.mjs codex opencode cursor
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -11,8 +11,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sandbox = path.join(root, 'sandbox');
 fs.mkdirSync(sandbox, { recursive: true });
 const configPath = path.join(root, 'agent-rack.config.json');
-if (!fs.existsSync(configPath)) { console.error('Falta agent-rack.config.json: corre primero  npm run setup'); process.exit(1); }
-// Sin argumentos: prueba todos los agentes configurados.
+if (!fs.existsSync(configPath)) { console.error('Missing agent-rack.config.json. Run npm run setup first.'); process.exit(1); }
+// No arguments: test all the configured agents.
 const agents = process.argv.slice(2).length
   ? process.argv.slice(2)
   : Object.keys(JSON.parse(fs.readFileSync(configPath, 'utf8')).agents ?? {});
@@ -46,7 +46,7 @@ for (const agent of agents) {
     { timeout: 300_000 },
   );
   const text = res.content?.map((c) => c.text).join('\n') ?? '';
-  const created = fs.existsSync(path.join(sandbox, file)) ? fs.readFileSync(path.join(sandbox, file), 'utf8').trim() : '(no existe)';
+  const created = fs.existsSync(path.join(sandbox, file)) ? fs.readFileSync(path.join(sandbox, file), 'utf8').trim() : '(does not exist)';
   console.log(`\n== ${agent}  ${((Date.now() - t0) / 1000).toFixed(0)}s  isError=${Boolean(res.isError)}`);
   console.log('respuesta (' + text.length + ' chars):', text.slice(0, 600));
   console.log('archivo:', created);

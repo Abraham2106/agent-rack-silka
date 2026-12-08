@@ -26,21 +26,21 @@ async function expectDenied(code) {
   }
 }
 
-test('silka_search devuelve versión y fragmentos acotados', () => {
+test('silka_search returns version and bounded fragments', () => {
   const hit = searchSignatures('launch waitAll');
   assert.match(hit.version, /^\d+\.\d+\.\d+$/);
   assert.ok(hit.fragments.includes('launch'));
   assert.ok(hit.bytes <= 4096);
 });
 
-test('T-SEC-01 lectura de disco bloqueada (SEC-01)', async () => {
+test('T-SEC-01 disk reading blocked (SEC-01)', async () => {
   await expectDenied(`
     const fs = await import('node:fs');
     return fs.readFileSync('package.json');
   `);
 });
 
-test('T-SEC-02 escritura en disco bloqueada (SEC-01)', async () => {
+test('T-SEC-02 script on blocked disk (SEC-01)', async () => {
   await expectDenied(`
     const fs = await import('node:fs');
     fs.writeFileSync('evil.txt', 'x');
@@ -69,7 +69,7 @@ test('T-SEC-06 vm e inspector bloqueados (SEC-02)', async () => {
   await expectDenied(`await import('node:inspector');`);
 });
 
-test('T-SEC-07 límite de llamadas IPC (SEC-03)', async () => {
+test('T-SEC-07 call limit IPC (SEC-03)', async () => {
   const runner = new SandboxRunner({
     timeoutSeconds: 30,
     ipcCallLimit: 8,
@@ -84,7 +84,7 @@ test('T-SEC-07 límite de llamadas IPC (SEC-03)', async () => {
   );
 });
 
-test('T-CM-03 salida grande por referencia y get idéntico', () => {
+test('T-CM-03 large output by reference and get identical', () => {
   resetOutputStore();
   const big = { blob: 'z'.repeat(60_000) };
   const packed = storeExecutionResult(big);
@@ -92,7 +92,7 @@ test('T-CM-03 salida grande por referencia y get idéntico', () => {
   assert.equal(getStoredRef(packed.ref).blob.length, big.blob.length);
 });
 
-test('lote con hub falso: launch ×2 y resumen', async () => {
+test('batch with fake hub: launch ×2 and summary', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-cm-'));
   let n = 0;
   const dispatch = createApiDispatcher({
@@ -134,12 +134,12 @@ test('lote con hub falso: launch ×2 y resumen', async () => {
   assert.equal(value[1].summary, 'resumen 2');
 });
 
-test('NFR-TOK-01 aproximado ≥ 70% en lote simulado', () => {
+test('NFR-TOK-01 approximate ≥70% in simulated batch', () => {
   const metrics = measureNfrTok01();
   assert.ok(metrics.batchScenarioSavingsPercent >= 70, JSON.stringify(metrics));
 });
 
-test('merge.queue expone la cola (F4)', async () => {
+test('merge.queue exposes the queue (F4)', async () => {
   const dispatch = createApiDispatcher({
     workspace: os.tmpdir(),
     callHub: async () => ({ content: [{ type: 'text', text: '{}' }] }),
@@ -164,7 +164,7 @@ function fakeHubWithLogs(sessions) {
   };
 }
 
-test('wait: primer turno con lastMessage desde eventos', async () => {
+test('wait: first turn lastMessage comes from events', async () => {
   const sessions = new Map([['s1', {
     card: { sessionId: 's1', status: 'completed', turnCount: 1 },
     events: [
@@ -184,7 +184,7 @@ test('wait: primer turno con lastMessage desde eventos', async () => {
   assert.equal(card.noText, false);
 });
 
-test('wait: turno reanudado solo usa el mensaje del turno actual', async () => {
+test('wait: resumed turn only uses the current turn message', async () => {
   const turn1 = { type: 'text', content: 'Respuesta del turno uno.', metadata: { type: 'result' } };
   const turn2 = [
     { type: 'status', content: '→ $ npm test', metadata: { stream: 'stderr' } },
@@ -206,7 +206,7 @@ test('wait: turno reanudado solo usa el mensaje del turno actual', async () => {
   assert.notEqual(card.lastMessage, 'Respuesta del turno uno.');
 });
 
-test('wait: turno sin texto expone noText', async () => {
+test('wait: text-free turn exposes noText', async () => {
   const sessions = new Map([['s3', {
     card: { sessionId: 's3', status: 'completed', turnCount: 1 },
     events: [{ type: 'status', content: '→ $ npm test', metadata: { stream: 'stderr' } }],
@@ -233,7 +233,7 @@ test('lastMessage une deltas ✎ de Cursor fragmentados', () => {
   assert.match(lastMessage.replace(/\s+/g, ' '), /Hola mundo desde Cursor/);
 });
 
-test('eventsForTurn corta tras el result del turno anterior', () => {
+test('eventsForTurn cuts after the previous turn result', () => {
   const events = [
     { type: 'text', content: 'uno', metadata: { type: 'result' } },
     { type: 'text', content: 'dos', metadata: { type: 'result' } },
@@ -242,7 +242,7 @@ test('eventsForTurn corta tras el result del turno anterior', () => {
   assert.equal(eventsForTurn(events, 2)[0].content, 'dos');
 });
 
-test('agents.stats ya no está sin implementar', async () => {
+test('agents.stats is no longer unimplemented', async () => {
   const dispatch = createApiDispatcher({
     workspace: os.tmpdir(),
     callHub: async () => ({ content: [{ type: 'text', text: '[]' }] }),

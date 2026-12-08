@@ -22,7 +22,7 @@ function fakeHub(script) {
   return { open, opened };
 }
 
-test('HL-01 hub reiniciado: reconecta y reintenta (la petición no llegó)', async () => {
+test('HL-01 hub reinitiated: reconnect and retry (the request did not arrive)', async () => {
   const hub = fakeHub({ listSessions: (n) => { if (n === 0) throw refused(); return ['ok']; } });
   const link = createHubLink(hub.open);
   assert.deepEqual(await link.listSessions(), ['ok']);
@@ -30,49 +30,49 @@ test('HL-01 hub reiniciado: reconecta y reintenta (la petición no llegó)', asy
   assert.equal(hub.opened[0].closed, true);
 });
 
-test('HL-02 corte a mitad de una escritura: no se reintenta (evita duplicar)', async () => {
+test('HL-02 cut in the middle of a writing: not retried (avoid duplicating)', async () => {
   let sends = 0;
   const hub = fakeHub({ sendInput: (n) => { sends += 1; if (n === 0) throw reset(); return 'enviado'; }, listSessions: () => [] });
   const link = createHubLink(hub.open);
-  await assert.rejects(link.sendInput('s1', 'hola'), /no se reintenta/);
+  await assert.rejects(link.sendInput('s1', 'hola'), /Not retrying/);
   assert.equal(sends, 1);
-  assert.equal(await link.sendInput('s1', 'hola'), 'enviado', 'la siguiente llamada usa una conexión nueva');
+  assert.equal(await link.sendInput('s1', 'hola'), 'enviado', 'the next call uses a new connection');
   assert.equal(hub.opened.length, 2);
 });
 
-test('HL-03 corte en una lectura: se reintenta', async () => {
+test('HL-03 cut in a reading: retry', async () => {
   const hub = fakeHub({ listSessions: (n) => { if (n === 0) throw reset(); return [1]; } });
   assert.deepEqual(await createHubLink(hub.open).listSessions(), [1]);
 });
 
-test('HL-04 herramientas de lectura por callTool se reintentan; las de escritura no', async () => {
+test('HL-04 reading tools by callTool are retried; the writing tools are not', async () => {
   const hub = fakeHub({ callTool: (n, p) => { if (n === 0 || (n === 1 && p.name === 'agent_session_send')) throw reset(); return p.name; } });
   const link = createHubLink(hub.open);
   assert.equal(await link.callTool({ name: 'agent_session_list', arguments: {} }), 'agent_session_list');
-  await assert.rejects(link.callTool({ name: 'agent_session_send', arguments: {} }), /no se reintenta/);
+  await assert.rejects(link.callTool({ name: 'agent_session_send', arguments: {} }), /Not retrying/);
 });
 
-test('HL-05 un error de la herramienta no es de conexión: no reconecta', async () => {
+test('HL-05 a tool error is not a connection: does not reconnect', async () => {
   const hub = fakeHub({ listSessions: () => { throw new Error('Session abc not found in agent'); } });
   const link = createHubLink(hub.open);
   await assert.rejects(link.listSessions(), /not found in agent/);
   assert.equal(hub.opened.length, 1);
 });
 
-test('HL-06 llamadas simultáneas comparten una sola reconexión', async () => {
+test('HL-06 simultaneous calls share a single reconnection', async () => {
   const hub = fakeHub({ listSessions: () => [] });
   const link = createHubLink(hub.open);
   await Promise.all([link.listSessions(), link.listSessions(), link.listSessions()]);
   assert.equal(hub.opened.length, 1);
 });
 
-test('HL-07 el mensaje explica el "fetch failed"', () => {
+test('HL-07 the message explains "fetch failed"', () => {
   assert.equal(describeNetError(refused()), 'fetch failed (ECONNREFUSED 127.0.0.1:8987)');
   assert.equal(isConnectionError(new Error('Session abc not found in agent')), false);
   assert.equal(isConnectionError(refused()), true);
 });
 
-test('HL-08 hub caído del todo: error claro, sin bucle', async () => {
+test('HL-08 hub dropped completely: clear error, without loop', async () => {
   let opens = 0;
   const link = createHubLink(async () => { opens += 1; throw new Error('No hay hub. corre: silka hub'); });
   await assert.rejects(link.listSessions(), /No hay hub/);
@@ -84,7 +84,7 @@ test('closing during connect disposes the late connection instead of leaking it'
   const opening = new Promise((resolve) => { finish = resolve; });
   const link = createHubLink(() => opening);
   const connecting = link.connect();
-  const rejected = assert.rejects(connecting, /cerrado/);
+  const rejected = assert.rejects(connecting, /closed/);
   await link.close();
   finish({ close: async () => { closes++; } });
   await rejected;

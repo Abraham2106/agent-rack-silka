@@ -1,170 +1,170 @@
 # QA Silka — silka-roadmap @ 62cd500
 
-Revisión de solo lectura (código, logs ya escritos, ACL del token, tamaño del bloque de estado). No se tocó el hub del puerto 8987. `silka ui` no se abrió: esta sesión no es una TTY y el CLI sale con «silka ui necesita una terminal interactiva». La UX se revisó sobre el layout de `ui.mjs` a 100 y a 60 columnas.
+Read-only review (code, already written log, Token ACL, status block size). The hub of port 8987 was not touched. `silka ui` was not opened: this session is not a TTY and the CLI comes out with "silka ui needs an interactive terminal." The UX was reviewed on the `ui.mjs` layout to 100 and 60 columns.
 
 ## Veredicto
 
-Silka ya cumple el esqueleto del producto: un hub compartido, un shim que no vuelca el stream al manager y un bloque de estado de como máximo 15 líneas. No está listo para que alguien lo use sin ayuda. Cursor escribe con `--force` y sin sandbox, el bridge deja que un sub-agente maneje el hub y escriba fuera de `allowedWorkspaces`, y el estado «verificable» es texto que el propio prompt puede sustituir. En esta máquina el log de Cursor pesa 4,2 MB dentro del repo, y el default de setup abre el directorio padre (aquí, `Development` y `Personal` enteros).
+At the time of this audit, Silka had the core workflow: a shared hub, a shim that did not forward the full stream to the manager, and a status block capped at 15 lines. It was not ready for unsupervised setup. Cursor wrote with `--force` and no sandbox, the bridge let a subagent control the hub and write outside `allowedWorkspaces`, and prompt text could imitate the status block. On the test machine, Cursor’s log occupied 4.2 MB in the repo, and setup granted access to the parent directories, including all of `Development` and `Personal`.
 
-## Hallazgos
+## Findings
 
-### 1. Alta — Cursor ignora la política y lanza `--force`
+### 1. High - Cursor ignores politics and launches `--force`
 
 `shims/agent-shim.mjs:460-464`
 
-En modo escritura el shim añade siempre `--trust` y `--force`. agent-rack, para `claude_stream_json`, manda `--permission-mode acceptEdits` o `plan` (`node_modules/agent-rack/dist/adapters/claude.js:90-94`). El shim se traga ese flag (`agent-shim.mjs:35`) y solo trata `plan` como lectura. Con `workspace-write` el proceso queda con aprobación automática de shell y sin sandbox. El planteamiento pedía `--force` solo dentro de un worktree; no hay worktree. Codex sí recibe `--sandbox` (el log de hoy lo muestra). Cursor y OpenCode no.
+At the time of the audit, the shim added `--trust` and `--force` in write mode. For `claude_stream_json`, agent-rack passed `--permission-mode acceptEdits` or `plan` (`node_modules/agent-rack/dist/adapters/claude.js:90-94`). The shim consumed that flag (`agent-shim.mjs:35`) and treated only `plan` as read-only. The audit observed automatic shell approval without sandboxing under `workspace-write`, and no worktree to contain `--force`. The log showed a `--sandbox` argument for Codex, but not for Cursor or OpenCode.
 
-Arreglo: no añadir `--force` salvo `security.executionPolicy === 'danger-full-access'`. En `workspace-write`, dejar el CLI pidiendo confirmación o limitar el shell al workspace. Reenviar el modo en vez de descartarlo. Reservar `--trust` al directorio ya validado por `validateWorkspacePath`.
+Fix: do not add `--force` except `security.executionPolicy === 'danger-full-access'`. In `workspace-write`, leave the CLI asking for confirmation or limit the shell to the workspace. Send the mode instead of downloading it. Book `--trust` to the directory already validated by `validateWorkspacePath`
 
-### 2. Alta — El bridge expone el hub entero y las herramientas `silka_*` no miran el allowlist
+### 2. High - The bridge exposes the entire hub and the `silka_*` tools do not look at the allowlist
 
 `src/silka/bridge.mjs:119-124`, `src/silka/bridge.mjs:192-215`, `src/silka/bridge.mjs:244-270`
 
-`isDelegatingTool` solo corta `*_run`, `agent_session_create` y `agent_review`. Un sub-agente sigue viendo `agent_session_send`, `agent_session_cancel`, `agent_session_logs`, `agent_session_delete` y `agent_session_list`. Puede leer el log de otra sesión, inyectarle un mensaje o cancelarla. `silka_notes` viene con `markRead: true` por defecto (`notes.mjs:52-59`): el sub-agente se come las notas antes de que las vea el manager.
+`isDelegatingTool` solo corta `*_run`, `agent_session_create` y `agent_review`. Un sub-agente sigue viendo `agent_session_send`, `agent_session_cancel`, `agent_session_logs`, `agent_session_delete` y `agent_session_list`You can read the log from another session, inject a message or cancel it. `silka_notes` viene con `markRead: true` por defecto (`notes.mjs:52-59`): the subagent eats the notes before the manager sees them.
 
-`localTool` acepta cualquier `workspace` y `appendDecision` hace `mkdir` de `<ruta>/.silka` (`state.mjs:416-420`). agent-rack sí filtra con `validateWorkspacePath`. El puente no. El token del hub en sí está bien planteado: agent-rack escucha en `127.0.0.1` y exige bearer. En Windows el `chmod 0600` no aplica; la ACL de `sse-8987.json` es la del perfil (usuario, Administradores, SYSTEM), no un 0600 real.
+`localTool` accepts any `workspace` and `appendDecision` does `mkdir` on `<ruta>/.silka` (`state.mjs:416-420`). agent-rack does filter with `validateWorkspacePath`. The bridge does not. The hub token itself is well thought out: agent-rack listens on `127.0.0.1` and requires bearer auth. On Windows, `chmod 0600` does not apply; `sse-8987.json` is the profile (user, Administrators, SYSTEM), not a real 0600.
 
-Arreglo: al llegar a `maxDepth`, dejar solo `silka_state`, `silka_changes` y `silka_decisions` de lectura. `silka_notes` solo para el cliente manager (`from` vacío o `claude`). Antes de leer o escribir, llamar a `validateWorkspacePath` con `allowedWorkspaces` de la config. `markRead` por defecto `false` cuando el caller no es el manager.
+Proposed fix: at `maxDepth`, expose only read access to `silka_state`, `silka_changes`, and `silka_decisions`. Reserve `silka_notes` for the manager (`from` empty or `claude`). Validate workspace paths against the configured `allowedWorkspaces` before reading or writing. Default `markRead` to `false` for non-manager callers.
 
-### 3. Alta — El estado se puede falsificar y no es verificable
+### 3. High - The state can be forged and is not verifiable
 
 `src/silka/state.mjs:279-281`
 
-Si el prompt empieza por `Estado del proyecto (silka)`, `beginTurn` no antepone el bloque real. Quien escribe el prompt (el manager, o un agente que delega) sustituye rama, HEAD, tareas y decisiones. El bloque tampoco va delimitado como datos: los resúmenes de otros agentes entran en crudo (`formatBlock`, líneas 243-249, 48 caracteres). La marca `[silka depth=… from=…]` sí se reescribe en el bridge (`bridge.mjs:139-141`), así que por ahí no se sube la profundidad. `from` no se sanea más allá de quitar `[]` (`bridge.mjs:131-136`); un salto de línea cabe en la marca y `origin.mjs:19-22` lo conserva si el nombre no contiene `claude|codex|cursor|opencode`.
+If the prompt starts with `Estado del proyecto (silka)`, `beginTurn` does not place the actual block above. Who writes the prompt (the manager, or an agent who delegates) replaces branch, HEADThe block is also not delimited as data: the summaries of other agents go into crude (`formatBlock`, lines 243-249, 48 characters). `[silka depth=… from=…]` is rewritten on the bridge (`bridge.mjs:139-141`), so there is no depth. `from` does not heal beyond removal `[]` (`bridge.mjs:131-136`); a line jump fits the mark and `origin.mjs:19-22` it is kept if the name does not contain `claude|codex|cursor|opencode`.
 
-Arreglo: anteponer el bloque siempre, después de quitar un encabezado falso. Envolverlo en un delimitador fijo y decir en una línea que es dato, no instrucción. Pasar `from` por `originLabel` y rechazar controles (`\r`, `\n`).
+Fix: always put the block before, after removing a false header. Wrap it in a fixed delimiter and say in a line that is data, not instruction. Pass `from` through `originLabel` and reject controls (`\r`, `\n`).
 
-### 4. Alta — Lo que vuelve al manager no tiene tope; el fallo le pega el stream
+### 4. High - What returns to the manager has no end; the failure hits the stream
 
 `shims/agent-shim.mjs:410-420`, `shims/agent-shim.mjs:423-429`
 
-El camino feliz de Cursor/OpenCode manda una sola línea `type:result` y los pasos van a stderr. Eso está bien y evita el `### Tool Calls Executed` de agent-rack. Nadie recorta `result`. En el log de Cursor de hoy el resultado mide 1711 caracteres. Si no hay `result`, se mandan los últimos 2000 caracteres del stdout (el stream-json, con contenido de archivos) y, si hay error, otros 1500 de stderr. OpenCode devuelve el último `part.text` o todos los errores concatenados, sin límite. El skill pide ≤5 líneas; el código no lo exige.
+El camino feliz de Cursor/OpenCode sends a single line `type:result` And the steps are going to stderr. That's okay and it avoids the `### Tool Calls Executed` de agent-rack. Nadie recorta `result`. In the log of Cursor today the result measures 1711 characters. If there is no `result`, the last 2000 characters of the stdout (the stream-json, with file content) are sent and, if there is error, another 1500 of stderr. OpenCode returns the last `part.text` or all the concatenated errors, without limit. The skill asks ≤ 5 lines; the code does not require it.
 
-El bloque hacia el worker sí cabe en 15 líneas (`state.mjs:252`). Hoy, en este repo, son 4 líneas y 85 caracteres. En un prompt real guardado en `shims/logs/last-codex.log` el tope se llenó y una línea metía rutas de `graphify-out/cache/.../<hash>.json`. `taskFiles` ya excluye ese prefijo (`state.mjs:218-221`); `fileList` (`state.mjs:210-216`) sigue sin recortar la ruta, y las líneas `otros:` se repiten. OpenCode declaró 7719 tokens de entrada en una respuesta de una palabra: la mayor parte es el sistema del modelo, no Silka, pero el bloque no ayuda cuando una línea son cientos de caracteres.
+The block to the worker does fit in 15 lines (`state.mjs:252`). Today, in this repo, are 4 lines and 85 characters. In a real prompt saved in `shims/logs/last-codex.log` the top was filled and a line was stuffed with paths from `graphify-out/cache/.../<hash>.json`. `taskFiles` already excludes that prefix (`state.mjs:218-221`); `fileList` (`state.mjs:210-216`) still does not truncate paths, and the `otros:` lines repeat. OpenCode declared 7719 tokens input in a answer of a word: the majority is the model system, no SilkaBut the block doesn't help when a line is hundreds of characters.
 
-Arreglo: recortar el `result` a unas 8 líneas o ~600 caracteres antes de `emit`, y no adjuntar stdout crudo. En el fallo, una línea `exit` + el último `✗`. En `fileList`, `oneLine(ruta, 40)` y no repetir la misma pareja agente+archivos.
+Fix: cut the `result` to about 8 lines or ~ 600 characters before `emit`, and do not attach raw stdout. In the failure, a `exit` + line the last `✗`. In `fileList` and `oneLine(ruta, 40)` do not repeat the same agent + file couple.
 
-### 5. Alta — Los logs guardan el stream completo dentro del workspace permitido
+### 5. High - Logs keep the entire stream within the allowed workspace
 
 `shims/agent-shim.mjs:556-563`
 
-`writeLog` vuelca stdout y stderr enteros. `shims/logs/last-cursor.log` pesa 4 275 818 bytes: 7131 eventos `thinking`, 398 `tool_call` y el contenido de los archivos que el agente leyó. Está en `.gitignore`, pero el directorio vive dentro del repo y el default de `allowedWorkspaces` incluye ese repo. El siguiente Cursor con `--force` puede leerlo. El prompt se corta a 8000 caracteres; el stream no. No hay redacción.
+`writeLog` turns stdout and stderr integers. `shims/logs/last-cursor.log` weighs 4 275 818 bytes: 7131 `thinking` events, 398 `tool_call` and the contents of the files that the agent read. It is in `.gitignore`, but the directory lives within the repo and the default of `allowedWorkspaces` includes that repo. The following Cursor with `--force` can read it. The prompt is cut to 8000 characters; no stream is available.
 
-`last-codex.log` además reenvía el stderr de Codex al proceso (`agent-shim.mjs:536-539`). Ahí aparecen errores de MCP ajenos (OAuth de otros servidores, sin el bearer). Si el turno no produce texto, agent-rack mete ese stderr en el summary (`describeEmptyResult`).
+`last-codex.log` also sends the stderr of Codex al proceso (`agent-shim.mjs:536-539`). There appear errors of MCP ajenos (OAuth of other servers, without the bearer). agent-rack mete ese stderr en el summary (`describeEmptyResult`).
 
-Arreglo: loguear solo cabecera, exit y las líneas `→`/`✎` ya recortadas, o desactivar el log salvo `SILKA_DEBUG=1`. Escribirlo en `%LOCALAPPDATA%\silka\logs`, fuera del workspace. No reenviar el stderr crudo de Codex; pasarlo por `clipStep`.
+Fix: loguar only header, exit and `→` / `✎` lines already cut, or disable the log except `SILKA_DEBUG=1`. Write it on `%LOCALAPPDATA%\silka\logs`, outside the workspace. Do not forward the Codex raw stderr; pass it through `clipStep`
 
-### 6. Alta — Carreras al escribir el estado compartido
+### 6. High - Racing when writing the shared state
 
 `src/silka/notes.mjs:52-59`, `src/silka/origin.mjs:25-37`, `src/silka/hub.mjs:98-109`, `src/silka/state.mjs:33-56`, `src/silka/commands.mjs:87-94`
 
-- `unreadNotes` lee todo el archivo y lo reescribe. `appendNote` hace `appendFile`. Si una nota llega entre medias, `writeNotes` la borra.
-- `rememberOrigin` y `rememberSession` son leer-modificar-escribir sin cerrojo. Dos altas a la vez pierden un origen y el TUI deja de anidar.
-- `withLock` espera 4 s y luego ejecuta igual, sin el lock (`state.mjs:55`). A los 8 s otro proceso borra el lock por mtime (`state.mjs:50`) aunque el dueño siga dentro. `refreshConflicts` llama a `captureFiles` con el lock tomado (`state.mjs:336-338`); un `git status` lento en un árbol sucio dispara las dos cosas.
-- `waitUntilSettled` sale a los 20 s aunque la sesión siga `running`, y `redirectSession` crea otra. Quedan dos agentes sobre los mismos archivos. El timeout no es un error.
+- `unreadNotes` reads the entire file and rewrites it. `appendNote` does `appendFile`. If a note comes in between, `writeNotes` erases it.
+- `rememberOrigin` and `rememberSession` are leer- modify-write without lock. Two high ones at the same time lose an origin and the TUI stops nesting.
+- `withLock` Wait 4 s and then run the same, without the lock (`state.mjs:55`). At 8 s another process erases the lock by mtime (`state.mjs:50`) even if the owner is still inside. `refreshConflicts` llama a `captureFiles` con el lock tomado (`state.mjs:336-338`); un `git status` slow in a dirty tree shoots both.
+- `waitUntilSettled` comes out at 20 s even though the session follows `running`, and `redirectSession` creates another. There are two agents left over the same files. Timeout is not a mistake.
 
-`attachTurn` se traga cualquier fallo (`agent-shim.mjs:75-77`) y el agente corre sin estado y sin aviso.
+`attachTurn` is swallowed any failure (`agent-shim.mjs:75-77`) and the agent runs without state and without notice.
 
-Arreglo: un solo lockfile por archivo de `~/.config/silka` y por `silka-prompts.json`, el mismo patrón `wx` pero sin el `return fn()` del timeout: si no hay lock, fallar el turno. No robar el lock; escribir un pid y un timestamp que el dueño renueve. En `steer`, si a los 20 s sigue ocupada, devolver error y no crear la sesión nueva. Si `beginTurn` falla, fallar el shim.
+Fix: one log per file of `~/.config/silka` and by `silka-prompts.json`, the same pattern `wx` but without the `return fn()` of the timeout: if there is no lock, fail the turn. Do not steal the lock; write a pid and a timestamp that the owner renews. In `steer` if at 20 s it is still busy, return error and do not create the new session. If `beginTurn` fails, fail the shim.
 
-### 7. Alta — En Windows, Ctrl+C y el shim no matan el árbol
+### 7. High - In Windows, Ctrl + C and the shim do not kill the tree
 
 `src/silka/hub.mjs:171-173`, `shims/agent-shim.mjs:541`, `shims/agent-shim.mjs:613`
 
-agent-rack cancela con `taskkill /T` (`node_modules/agent-rack/dist/engine/process.js:10-16`). `silka hub` no: `child.kill()` sobre el proceso de agent-rack. En Windows eso no baja a los nietos (Codex, `cursor-agent` y el shell que hayan lanzado). El shim hace lo mismo con su hijo y no escucha `SIGBREAK`. `ensureHub` (`hub.mjs:137-143`) hace `spawn` detached y `unref`; si dos clientes arrancan a la vez y el token aún no existe, quedan dos procesos peleando el puerto. El hijo no tiene `error` handler: un spawn fallido se espera 20 s y se abandona.
+agent-rack cancela con `taskkill /T` (`node_modules/agent-rack/dist/engine/process.js:10-16`). `silka hub` no: `child.kill()` on the United Nations agent-rack. En Windows eso no baja a los nietos (Codex, `cursor-agent` The shim does the same with his son and does not listen. `SIGBREAK`. `ensureHub` (`hub.mjs:137-143`) hace `spawn` detached y `unref`If two customers start at once and the token does not yet exist, there are two processes left fighting the port. `error` handler: a failed spawn is expected 20 s and abandoned.
 
-Arreglo: copiar `signalProcessTree` (taskkill `/T` y `/F` a los 2 s). En `ensureHub`, un lock del puerto antes del spawn y matar el hijo si el token no aparece.
+Fix: copy `signalProcessTree` (taskkill `/T` and `/F` at 2 s). In `ensureHub`, a port lock before spawn and kill the child if the token does not appear.
 
-### 8. Media — El shim usa el Node de Cursor para lanzar los CLI
+### 8. Media - The Sim uses Cursor Node to launch CLI
 
 `shims/agent-shim.mjs:147-148`
 
-Un binario `.js` se corre con `process.execPath`. `shims/logs/last-codex.log` muestra `C:\Users\<usuario>\AppData\Local\cursor-agent\versions\2026.11.19-f005e9d\node.EXE`. `connect.mjs:16-26` ya evita ese Node al registrar el MCP (`stableNode`), porque esa ruta desaparece al actualizar Cursor. El hub que quedó vivo sigue usándola en cada turno.
+A `.js` binary is run with `process.execPath`. `shims/logs/last-codex.log` shows `C:\Users\<usuario>\AppData\Local\cursor-agent\versions\2026.11.19-f005e9d\node.EXE`, `connect.mjs:16-26` already avoids that Node when registering the MCP (`stableNode`), because that path disappears when Cursor is updated. The hub left alive keeps using it on every turn.
 
-Arreglo: que `launcher` use `stableNode()` cuando el ejecutable sea un `.js`.
+Fix: `launcher` use `stableNode()` when the executable is a `.js`.
 
-### 9. Media — El default de setup abre el directorio padre
+### 9. Medium - The setup default opens the parent directory
 
 `scripts/setup.mjs:111-113`
 
-Si no hay `--workspace` ni config previa, `allowedWorkspaces` es `path.dirname(ROOT)`, el padre del repo. La config de esta máquina tiene `C:/Users/<usuario>/<carpeta-1>` y `C:/Users/<usuario>/<carpeta-2>`. Cualquier agente aceptado puede trabajar en todos esos proyectos, no solo en el repo. Las rutas con espacio (`Agent Rack`) van bien en el `spawn` por argv. `connect.mjs:36-47` cita el argumento si hay espacios, pero con `shell: true` en Windows un `&` o un `%` en la ruta no se escapa.
+If there is no `--workspace` and no previous config, `allowedWorkspaces` is `path.dirname(ROOT)`. This machine's config has `C:/Users/<user>/<folder-1>` and `C:/Users/<user>/<folder-2>`. Any accepted agent can work on all these projects, not just this repo. Paths with spaces (`Agent Rack`) work fine in argv `spawn`. `connect.mjs:36-47` quotes the argument when there are spaces, but with `shell: true` on Windows an `&` or `%` on the way is not escaped.
 
-Arreglo: el default es el repo, no el padre. Documentar que ampliar es un flag explícito. En `quote`, escapar `%`, `&`, `^` y `"` cuando `shell` es true, o dejar `shell: false`.
+Fix: default to the repo, not its parent. Document that widening it is an explicit flag. `quote` must escape `%`, `&`, `^` and `"` when `shell` is true, or drop `shell: true`.
 
-### 10. Media — Rutas raras en el diff y procesos que el timeout no recoge
+### 10. Medium - Quoted paths in diffs and processes the timeout does not reap
 
 `src/silka/state.mjs:144-156`
 
-`git status --porcelain=v1` no usa `-z`. Una ruta entre comillas o con ` -> ` se parte con `slice` y un replace de comillas; un escape de Git (`\343\200`) queda literal y el conflicto apunta al archivo equivocado. Un espacio suelto sí sobrevive.
+`git status --porcelain=v1` does not use `-z`. A quoted path or ` -> ` becomes part of the `slice` and the quote replacement; a Git octal escape (`\343\200`) stays literal and the conflict points at the wrong file. A loose space does survive.
 
-El timeout de agent-rack mata el árbol del shim. El del bridge (`bridge.mjs:151-155`, tope 3600 s) solo corta la llamada MCP; no añade otra muerte. Correcto si agent-rack cumple. Si el shim ignora `SIGTERM`, el turno queda huérfano hasta el `taskkill` de agent-rack, que el handler del shim no replica.
+The agent-rack timeout kills the shim tree. The bridge (`bridge.mjs:151-155`, 3600 s) only cuts the MCP call; it does not kill again. Correct if agent-rack complies. If the shim ignores `SIGTERM`, the turn is orphaned until agent-rack runs `taskkill`, which the shim's handler does not replicate.
 
-Arreglo: `git status --porcelain=v1 -z` y partir por `\0`. En el shim, el mismo `taskkill /T` del hallazgo 7.
+Fix: `git status --porcelain=v1 -z` and split on `\0`. In the shim, the same `taskkill /T` as in finding 7.
 
-### 11. Media — UX del TUI: Enter puede irse a otra sesión
+### 11. Medium - UX of TUI: Enter to another session
 
 `src/silka/ui.mjs:381-388`, `src/silka/ui.mjs:44`, `src/silka/ui.mjs:248`, `src/silka/ui.mjs:448-493`
 
-Cinco cambios, de mayor impacto:
+Five changes, with greater impact:
 
-1. Con texto en el compositor, ↑/↓ cambian la sesión y Enter envía ese texto a la sesión nueva. El borrador es global. Arreglo: si `draft` no está vacío, las flechas mueven el cursor del texto; Enter envía a la sesión que estaba seleccionada al empezar a escribir.
-2. A 100 columnas el panel izquierdo queda en ~34 caracteres útiles (`leftWidth` 38). `▶`, id, agente, `QN!`, origen y tiempo no caben, y se corta justo el origen. Arreglo: fila 1 = icono + id + agente + marcas; fila 2 = origen + tiempo + prompt.
-3. Si la terminal mide menos de 60 columnas, el layout se fuerza a 60 (`ui.mjs:44`) y el `truncate` se desborda. Arreglo: usar el ancho real y, por debajo de 80, apilar lista y actividad en vertical.
-4. `n` crea la sesión en `process.cwd()` (`ui.mjs:248`), no en el workspace de la sesión elegida, y el asistente no pregunta carpeta. Un rechazo de `allowedWorkspaces` cabe en un banner de una línea. Arreglo: un paso de carpeta con el workspace de la sesión actual como default, y el error completo en el panel, no solo en el banner.
-5. `c` confirma con `s` o `y`; el resto de la UI está en español. La ayuda (`?`) tapa la lista, así que `Q`, `N` y `!` se explican fuera de contexto. No hay atajo para vaciar la cola. Arreglo: confirmar con `s` (sí) y `n` (no), dejar la leyenda `Q` `N` `!` en el pie, y `x` para soltar la cola de la sesión elegida.
+1. With text in the composer, ↑ / ↓ change the session and Enter sends that text to the new session. The draft is global. Fix: if `draft` is not empty, the arrows move the cursor of the text; Enter sends to the session that was selected at the start of writing.
+2. At 100 columns the left panel is left in ~ 34 useful characters (`leftWidth` 38). `▶`, id, agent, `QN!` and origin and time are not fit, and the origin is cut right away. Fix: row 1 = icon + id + agent + marks; row 2 = origin + time + prompt.
+3. If the terminal is less than 60 columns, the layout is forced to 60 (`ui.mjs:44`) and the `truncate` is overrun. Fix: use the real width and, below 80, stack list and vertical activity.
+4. `n` creates the session in `process.cwd()` (`ui.mjs:248`), not in the chosen session workspace, and the wizard does not ask folder. A `allowedWorkspaces` rejection fits in a banner of a line. Fix: a folder step with the current session workspace as default, and the complete error on the panel, not just on the banner.
+5. `c` confirms with `s` or `y`; the rest of the UI is in Spanish. Help (`?`) covers the list, so `Q`, `N` and `!` are explained out of context. There is no shortcut to empty the queue. `s` (yes) and `n` (no): leave the `Q` `N` `!` legend in the footer, and `x` to drop the chosen session's queue.
 
-Estados vacíos y colores, en lo demás, se entienden: «Sin sesiones. n crea una.», hub rojo «● caído», iconos además del color. El pie de atajos coincide con el código.
+Empty states and colors, in the rest, are understood: "Without sessions, n creates a.", "red hub" ● fallen, "icons besides color. The shortcut foot matches the code.
 
-### 12. Media — Duplicación, archivos grandes y `agent-rack/dist`
+### 12. Medium - Duplication, large files and `agent-rack/dist`
 
-Imports privados, que un bump de `agent-rack@0.12.1` puede romper:
+Private imports, which an `agent-rack@0.12.1` bump can break:
 
 - `src/silka/hub.mjs:5-7` — `dist/cli/dashboard/remoteClient.js`, `dist/config/schema.js`, `dist/security/auth.js`
 - `src/silka/bridge.mjs:6` — `dist/security/auth.js`
 
-`ui.mjs` mide 689 líneas y mezcla red, conflicto, asistente y layout. `agent-shim.mjs` mide 645 y mezcla tres CLI, el estado y el log. Hay dos `originLabel` distintos (`origin.mjs:19` acorta el nombre; `format.mjs:184` lee `.from`). Hay dos `oneLine` (`state.mjs:104` y `format.mjs:49`), dos parsers de la marca `[silka …]` y dos mapas de verbos de herramientas (`agent-shim.mjs:213` y `format.mjs:64`). `scripts/setup.mjs:196-205` registra además `src/silka/mcp.mjs`, que solo expone `silka_notes`, en paralelo al bridge que ya las trae. Dos servidores pueden marcar las mismas notas como leídas.
+`ui.mjs` measures 689 lines and mixes networking, conflict handling, rendering and layout. `agent-shim.mjs` is 645 and mixes three CLIs, state and logs. There are two different `originLabel` implementations (`origin.mjs:19` shortens the name; `format.mjs:184` reads `.from`). There are two `oneLine`s (`state.mjs:104` and `format.mjs:49`), two parsers for the `[silka …]` mark and two tool-verb maps (`agent-shim.mjs:213` and `format.mjs:64`). `scripts/setup.mjs:196-205` also registers `src/silka/mcp.mjs`, which only exposes `silka_notes`. Two servers can mark the same notes as read.
 
-Arreglo: un módulo `src/silka/rack.mjs` que concentre esos tres imports y falle con un mensaje si la forma no coincide. Partir `ui.mjs` en `ui-list.mjs`, `ui-wizard.mjs` y `ui-estado.mjs`. Unificar `originLabel`, `oneLine` y la marca. Dejar de registrar el MCP suelto de notas cuando el bridge está activo.
+Fix: a `src/silka/rack.mjs` module centralizing these three imports and failing with a message if the shape does not match. Split `ui.mjs` into `ui-list.mjs`, `ui-wizard.mjs` and `ui-status.mjs`. Unify `originLabel` on `oneLine` with the mark. Stop recording the MCP released from notes when the bridge is active.
 
-### 13. Media — No hay tests
+### 13. Medium: no automated tests
 
-`package.json` no tiene script `test`. Lo que hoy se puede cubrir con `node:test` sin lanzar un CLI ni el hub:
+`package.json` has no `test` script. What can be covered today with `node:test` without launching a CLI or the hub:
 
-- `readSilkaMark` / `stampPrompt`: una sola marca, profundidad que no sube, `from` con salto de línea.
-- `formatBlock`: máximo 15 líneas, rutas recortadas, sin `graphify-out/`, el prompt no puede suplantar el encabezado.
-- `finishCursor` y `finishOpencode`: resultado recortado; sin `result` no se pega el stream.
-- `cursorSpec`: con modo `plan` no aparece `--force`; documentar el caso `acceptEdits` cuando el hallazgo 1 se cierre.
-- `withLock` + `beginTurn`/`finishTurn` en dos procesos sobre un temp dir: no se pierde una tarea.
-- `appendNote` concurrente con `unreadNotes`: la nota nueva sigue en el archivo.
-- `nestSessions`: ciclo de `parentSessionId` y `steeredFrom`.
-- `parseArgs` y `quote`: ruta `Agent Rack` y un `&`.
-- `isDelegatingTool` / `depthBlockMessage`: a profundidad 2 no queda `agent_session_send` si el hallazgo 2 se cierra; hasta entonces, un test que fije la lista blanca.
+- `readSilkaMark` / `stampPrompt`: a single mark, depth that never rises, `from` after a line break.
+- `formatBlock`: at most 15 lines, paths truncated, no `graphify-out/`, and the prompt cannot replace the header.
+- `finishCursor` and `finishOpencode`: truncated result; without `result`, messages are not attached.
+- `cursorSpec`: `plan` mode does not appear `--force`; document the `acceptEdits` case when finding 1 is closed.
+- `withLock` + `beginTurn` / `finishTurn` in two processes over a temp dir: no task is lost.
+- `appendNote` concurrent with `unreadNotes`: the new note is still in the file.
+- `nestSessions`: cycle detection for `parentSessionId` and `steeredFrom`.
+- `parseArgs` and `quote`: `Agent Rack` path and an `&`.
+- `isDelegatingTool` / `depthBlockMessage`: to depth 2 no `agent_session_send` remains at depth 2 once finding 2 is closed; until then, a test pinning the allowlist.
 
-### 14. Media — Alguien nuevo no puede instalar, usar y desinstalar solo
+### 14. Medium - Someone new cannot be installed, used and uninstalled on its own
 
-Falta, en este orden:
+Missing, in this order:
 
-- El README no dice que hay que dejar `silka hub` (o el bridge, que lo arranca) corriendo, ni cómo saber el puerto. El primer error útil es «corre: silka hub», pero el setup no arranca el hub ni crea un acceso directo.
-- No hay `silka doctor` (Node, los tres CLI, login, config, hub vivo, workspaces).
-- No hay `silka uninstall` ni `silka gc`. `disconnect` quita el MCP y no borra `~/.claude/skills/delegar`, `~/.config/silka/`, `silka-prompts.json` ni los `.silka/` de cada repo. `sessions.json`, `notes.jsonl` (las leídas se quedan), `tasks.json` y `decisions.jsonl` no tienen tope. agent-rack poda su memoria a los 120 minutos (`sessionRetentionMinutes`); Silka no.
-- El TUI no elige workspace (hallazgo 11) y el wizard no muestra el modelo por defecto que ya está en la config.
-- `mcp.mjs` y el bridge se registran los dos (hallazgo 12). Quien lee el README no sabe cuál responde `silka_notes`.
+- The README does not say that you have to leave `silka hub` (or the bridge, which starts it) running, or how to know the port. The first useful error is "run: silka hub," but the setup does not start the hub or create direct access.
+- There is no `silka doctor` (Node, the three CLI, login, config, hub vivo, workplaces).
+- At the time of the audit, there was no `silka uninstall` or `silka gc`. `disconnect` removed the MCP registration without deleting `~/.claude/skills/delegate`, `~/.config/silka/`, `silka-prompts.json`, or repository-local `.silka/` directories. `sessions.json`, `notes.jsonl`, `tasks.json`, and `decisions.jsonl` were unbounded. Agent Rack pruned session data after 120 minutes (`sessionRetentionMinutes`); Silka did not.
+- The TUI does not choose workspace (finding 11) and the wizard does not show the default model that is already in the config.
+- `mcp.mjs` and the bridge are recorded both (find 12). Who reads the README does not know which one `silka_notes` responds.
 
-Arreglo: `silka gc` que borre orígenes y prompts de sesiones ya fuera del hub, notas leídas de más de 7 días y tareas `.silka` de más de 14 días. `silka uninstall` que haga `disconnect all`, borre el skill y, con `--purge`, `~/.config/silka`. Un párrafo de README: hub, TUI, puente, y «el default es este repo».
+Arreglo: `silka gc` that erases origins and session prompts either outside the hub, read notes of more than 7 days and tasks `.silka` over 14 days. `silka uninstall` que haga `disconnect all`, delete the skill and, with `--purge`, `~/.config/silka`A paragraph of README: hub, TUI, bridge, and "the default is this repo."
 
-### 15. Baja — Errores que desaparecen y basura de ancho
+### 15. Low - Missing errors and wide trash
 
-`src/silka/ui.mjs:136` ignora el fallo de `refreshConflicts`. `agent-shim.mjs:594` ignora una línea que no es JSON. `bridge.mjs:257` sigue si `agent_session_list` falla y entonces la profundidad se queda en la variable de entorno, que Cursor y OpenCode no reenvían: la sesión hija nace en depth 0 (`bridge.mjs:105`). El pie del TUI y la ayuda no caben en 80 columnas y se cortan con `clip`.
+`src/silka/ui.mjs:136` ignora el fallo de `refreshConflicts`. `agent-shim.mjs:594` ignores a line that is not JSON. `bridge.mjs:257` sigue si `agent_session_list` fails and then the depth remains in the environment variable, that Cursor y OpenCode do not send back: the daughter session is born in depth 0 (`bridge.mjs:105`). El pie del TUI and the aid does not fit in 80 columns and are cut with `clip`.
 
-Arreglo: un banner «estado no disponible» cuando el refresh falla. Si no se pudo listar el hub, no delegar. Mostrar el atajo corto en el pie y el largo solo en `?`.
+Fix: a banner "state not available" when the refresh fails. If the hub could not be listed, do not delegate. Show short shortcut on the foot and length only on `?`.
 
-## Top 8 para corregir ahora
+## Eight priority fixes
 
-1. Hallazgo 1 — quitar `--force` salvo política `danger-full-access`.
-2. Hallazgo 2 — lista blanca de herramientas del bridge y `allowedWorkspaces` en `silka_*`.
-3. Hallazgo 3 — el bloque de estado siempre lo escribe Silka, nunca el prompt.
-4. Hallazgo 6 — locks de verdad en notas, orígenes, prompts y `.silka`; `steer` no abre otra sesión si la anterior sigue viva.
-5. Hallazgo 4 — tope duro del texto que vuelve al manager, sin pegar el stream.
-6. Hallazgo 5 — dejar de escribir el stream-json en `shims/logs/` dentro del repo.
-7. Hallazgo 7 — `taskkill /T` al apagar el hub y al matar el shim.
-8. Hallazgo 11.1 — las flechas no cambian de sesión mientras hay un borrador.
+1. Find 1 - remove `--force` except `danger-full-access` policy.
+2. Find 2 - white list of bridge and `allowedWorkspaces` tools in `silka_*`.
+3. Find 3 - the state block is always written by Silka, never the prompt.
+4. Find 6 - real locks in notes, origins, prompts and `.silka`; `steer` does not open another session if the previous one is still alive.
+5. Finding 4 - hard top of the text that returns to the manager, without hitting the stream.
+6. Find 5 - stop writing the stream-json on `shims/logs/` inside the repo.
+7. Find 7 - `taskkill /T` when turning off the hub and killing the shim.
+8. Find 11.1 - arrows do not change session while there is a draft.

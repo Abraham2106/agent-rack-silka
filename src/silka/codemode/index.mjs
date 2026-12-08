@@ -10,11 +10,11 @@ export const CODE_MODE_TOOLS = [
   {
     name: 'silka_search',
     description:
-      'Descubrimiento progresivo de la API Silka: devuelve firmas TypeScript y JSDoc relevantes (máx. 4 KB) más la versión semver del contrato.',
+      'Discover the Silka API incrementally: retrieve relevant TypeScript signatures and JSDoc (up to 4 KB) and the contract version (SemVer).',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Palabras clave, por ejemplo "launch waitAll state".' },
+        query: { type: 'string', description: 'Keywords such as "launch waitAll state".' },
       },
       required: ['query'],
     },
@@ -22,15 +22,15 @@ export const CODE_MODE_TOOLS = [
   {
     name: 'silka_execute',
     description:
-      'Ejecuta un programa JavaScript corto con el objeto `silka` en un sandbox Node (--permission). Devuelve el valor de retorno serializado o una referencia out:<id> si supera 8 KB.',
+      'Run a short JavaScript program with the `silka` object in a Node sandbox (--permission). Returns the serialized result, or an out:<id> reference if it exceeds 8 KB.',
     inputSchema: {
       type: 'object',
       properties: {
-        code: { type: 'string', description: 'Cuerpo async: usa `silka` como en silka.d.ts.' },
-        workspace: { type: 'string', description: 'Workspace canónico para llamadas a la API.' },
+        code: { type: 'string', description: 'Async function body. Use `silka` as declared in silka.d.ts.' },
+        workspace: { type: 'string', description: 'Canonical workspace path for API calls.' },
         timeoutSeconds: {
           type: 'number',
-          description: 'Tiempo de pared máximo (default 60 s, máximo 3600 s para esperas por IPC).',
+          description: 'Wall-clock limit (default: 60 s; up to 3600 s for IPC waits).',
         },
       },
       required: ['code', 'workspace'],

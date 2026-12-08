@@ -11,7 +11,7 @@ function queueDir() {
 
 function safeId(sessionId) {
   const id = String(sessionId || '');
-  if (!/^[A-Za-z0-9._-]{1,80}$/.test(id)) throw new Error('Id de sesión inválido.');
+  if (!/^[A-Za-z0-9._-]{1,80}$/.test(id)) throw new Error('Go to invalid session.');
   return id;
 }
 
@@ -55,12 +55,12 @@ function withQueue(sessionId, fn) {
   });
 }
 
-export const PRIORITY_LEAD = 'Mensaje del usuario (tiene prioridad sobre instrucciones anteriores):';
-export const PRIORITY_TAIL = 'Revisa el estado de los archivos antes de seguir; continúa desde donde ibas sin rehacer lo que ya está bien.';
+export const PRIORITY_LEAD = 'User message (priority over previous instructions):';
+export const PRIORITY_TAIL = 'Check the status of the files before you go on; continue where you went without redoing what\'s already right.';
 
 export function enqueueMessage(sessionId, { author = 'tú', text, id, now = false } = {}) {
   const body = String(text ?? '').trim();
-  if (!body) throw new Error('El mensaje está vacío.');
+  if (!body) throw new Error('The message is empty.');
   const item = {
     id: id || crypto.randomUUID(),
     author: originLabel(author || 'tú'),
@@ -76,7 +76,7 @@ export function enqueueMessage(sessionId, { author = 'tú', text, id, now = fals
   });
 }
 
-/** Pendientes y los que están a mitad de una entrega. Los ya entregados no se muestran. */
+/** Pending ones and those mid-delivery. */
 export function listQueue(sessionId) {
   try {
     return readQueueFile(sessionId).messages.filter((message) => message.status !== 'delivered');
@@ -111,7 +111,7 @@ export function clearQueue(sessionId) {
   });
 }
 
-/** Un solo mensaje, en el orden de la cola, con el autor de cada uno. */
+/** One message, in queue order, with the author of each. */
 export function formatQueueDelivery(messages) {
   return (messages || [])
     .map((message) => `${message.author || 'tú'}: ${String(message.text ?? '').trim()}`)
@@ -119,7 +119,7 @@ export function formatQueueDelivery(messages) {
     .join('\n\n');
 }
 
-/** "Enviar ya" manda ese mensaje y el resto de la cola, en un solo turno. */
+/** "Send already" sends that message and the rest of the line, in one turn. */
 export function formatDelivery(messages) {
   const list = messages || [];
   if (!list.some((message) => message.now)) return formatQueueDelivery(list);
@@ -134,9 +134,9 @@ export function formatDelivery(messages) {
 
 /**
  * Toma lo que toca entregar.
- * Si había un lote a medias y el turno de la sesión ya avanzó, ese lote se
- * considera entregado y no se manda otra vez. Si el turno no avanzó, se
- * reintenta el mismo lote (el proceso se cayó antes del sendInput).
+ * If there was a partial batch and the session turn has already advanced, that batch will be
+ * considered delivered and is not sent again. If the turn did not advance, it will
+ * retry the same batch (the process died before sendInput).
  */
 export function takeForDelivery(sessionId, { turnCount } = {}) {
   try {
@@ -198,14 +198,14 @@ export function releaseDelivery(sessionId, ids) {
   });
 }
 
-/** Marca un lote como no entregado (fallo de reanudación o sesión perdida). Queda visible en el chat. */
+/** Mark a batch as undelivered (restart failure or lost session). It is visible in the chat. */
 export function failDelivery(sessionId, ids, reason) {
   const out = new Set(ids || []);
   return withQueue(sessionId, (queue) => {
     for (const message of queue.messages) {
       if (out.has(message.id) && message.status !== 'delivered') {
         message.status = 'failed';
-        message.error = String(reason || 'no se pudo entregar');
+        message.error = String(reason || 'delivery failed');
       }
     }
     if (!queue.messages.some((message) => message.status === 'delivering')) queue.delivery = null;
@@ -213,7 +213,7 @@ export function failDelivery(sessionId, ids, reason) {
   });
 }
 
-/** Ids de sesión con mensajes que todavía esperan entrega. */
+/** Session Ids with messages that still await delivery. */
 export function queuedSessionIds() {
   let files = [];
   try { files = fs.readdirSync(queueDir()).filter((name) => name.endsWith('.json')); } catch { return []; }
@@ -222,7 +222,7 @@ export function queuedSessionIds() {
     const id = name.slice(0, -5);
     try {
       if (readQueueFile(id).messages.some((m) => m.status === 'pending' || m.status === 'delivering')) ids.push(id);
-    } catch { /* archivo raro: se ignora */ }
+    } catch { /* rare file: it is ignored */ }
   }
   return ids;
 }

@@ -2,32 +2,32 @@
 
 ## Why
 
-Hoy cada tarea usa el modelo que ponga quien la encarga o el `defaultModel` global (`src/silka/tasks/manager.mjs`).
-Planificar y revisar piden un modelo fuerte; implementar cambios chicos no. Sin una regla escrita, el costo y la
-calidad dependen de que el manager se acuerde de elegir bien, y después nadie sabe qué modelo corrió cada tarea.
+Today, each task uses the model that is put by the one who orders it or the global `defaultModel` (`src/silka/tasks/manager.mjs`).
+Planning and reviewing ask for a strong model; implement no small changes. Without a written rule, the cost and the
+quality depends on the manager to remember to choose well, and then no one knows what model each task ran.
 
 ## What Changes
 
-- Archivo versionado `.silka/routing.json` que asigna agente y modelo por rol (`planificar`, `implementar`,
-  `revisar`) y por tamaño de tarea (`chica`, `media`, `grande`), con valores por defecto si no existe.
-- Al lanzar la sesión, Silka resuelve agente y modelo así: lo que la tarea pida explícito, luego la tabla, luego
-  el `defaultModel` actual. El ciclo de tareas no cambia.
-- Cada ficha guarda el rol, el agente y el modelo que corrieron, y por qué regla se eligieron.
-- Un modelo no disponible (según `models.mjs`) cae al siguiente de la tabla y lo deja anotado.
+- `.silka/routing.json` file that assigns agent and role model (`planificar`, `implementar`),
+  `revisar`) and by task size (`chica`, `media` and `grande`.
+- When you release the session, Silka resolves agent and model like this: what the task explicitly requests, then the table, then
+  the current `defaultModel`. The task cycle does not change.
+- Each file keeps the role, agent and model that they ran, and why they were chosen.
+- A model not available (according to `models.mjs`) falls to the next of the table and leaves it in the score.
 
-**Fuera de alcance:** elegir modelo según costo en dinero en tiempo real; reintentar con un modelo más fuerte si
-la tarea falla; cambiar el catálogo de modelos de `models.mjs`; enrutar por contenido del prompt.
+**Out of scope: ** choose model by cost in real time money; retry with a stronger model if
+the task fails; change the `models.mjs` model catalogue; routing by prompt content.
 
 ## Dependencias
 
-Ninguna. Es la base opcional de `review-guardrails` (que la usa para elegir el modelo del revisor, pero funciona
+None. It is the optional base of `review-guardrails` (which uses it to choose the reviewer model, but works
 sin ella).
 
 ## Capabilities
 
 ### New Capabilities
 
-- `model-routing`: tabla versionada de agente y modelo por rol y tamaño, resolución en el encargo y registro en la
+- `model-routing`: a versioned table of agent and model by role and size, resolution in order and registration in the
   ficha.
 
 ### Modified Capabilities
@@ -36,6 +36,6 @@ sin ella).
 
 ## Impact
 
-- `src/silka/tasks/manager.mjs` (resolución al crear la sesión), `src/silka/tasks/model.mjs` (campos de la tarea y
-  la ficha), un módulo nuevo `src/silka/routing.mjs`, y la CLI (`silka routing show`).
-- Sin cambios si no existe `.silka/routing.json`: se conserva el comportamiento actual.
+- `src/silka/tasks/manager.mjs` (resolution when creating the session), `src/silka/tasks/model.mjs`
+  the card), a new module `src/silka/routing.mjs`, and the CLI (`silka routing show`).
+- No change if `.silka/routing.json` does not exist: current behavior is preserved.

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { withFileLock, writeAtomic } from './lock.mjs';
 import { silkaConfigDir } from './paths.mjs';
 
-/** Notas por sesión: un archivo por sesión, así dos sesiones no se bloquean entre sí (FR-SN-01). */
+/** Notes per session: one file per session, so two sessions do not block each other (FR-SN-01). */
 export const NOTE_PAGE = 20;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -12,7 +12,7 @@ export function notesDir() {
   return path.join(silkaConfigDir(), 'notes');
 }
 
-/** Archivo global de antes de FR-SN-01; solo lo lee la migración. */
+/** Global file before FR-SN-01; only migration reads. */
 export function legacyNotesFile() {
   return path.join(silkaConfigDir(), 'notes.jsonl');
 }
@@ -61,7 +61,7 @@ function writeFile(file, notes) {
   writeAtomic(file, body ? `${body}\n` : '');
 }
 
-/** Archivos de sesión que casan con el id (exacto o por prefijo, como antes). */
+/** Session files that marry the id (exact or prefix as before). */
 function matchFiles(sessionId) {
   if (!sessionId) return listFiles();
   const key = fileKey(sessionId);
@@ -90,9 +90,9 @@ export function appendNote({ sessionId, text, kind, workspace }) {
 }
 
 /**
- * Respuesta de silka_notes para una sesión: como máximo NOTE_PAGE notas sin leer
- * (las más recientes) y el número de las que quedan fuera. Con markRead solo se
- * marcan como leídas las que se devuelven; las demás siguen sin leer.
+ * silka_notes response for a session: maximum NOTE_PAGE unread notes
+ * (most recent) and the number of those left out. With markRead only
+ * The ones that are returned are marked as read; the others remain unread.
  */
 export function managerNotes({ sessionId, markRead = true, limit = NOTE_PAGE } = {}) {
   const files = matchFiles(sessionId);
@@ -114,12 +114,12 @@ export function managerNotes({ sessionId, markRead = true, limit = NOTE_PAGE } =
       notes: shown,
       omitted,
     };
-    if (omitted) result.hint = `Hay ${omitted} notas más sin leer; llama otra vez con sessionId para verlas.`;
+    if (omitted) result.hint = `There are ${omitted} notes more unread; call again with sessionId to see them.`;
     return result;
   });
 }
 
-/** Conteos por sesión (total y sin leer), nunca el texto de las notas (FR-SN-02). */
+/** Conteques per session (total and unread), never the text of the notes (FR-SN-02). */
 export function notesSummary() {
   const sessions = listFiles().map((file) => {
     const notes = readFile(file);
@@ -129,10 +129,10 @@ export function notesSummary() {
       unread: notes.filter((note) => note.read === false).length,
     };
   }).filter((row) => row.total > 0);
-  return { sessions, hint: 'Pide las notas de una sesión con sessionId.' };
+  return { sessions, hint: 'Ask for notes from a session with sessionId.' };
 }
 
-/** Notas con read:false de todas las sesiones (o de una). Con markRead las marca. */
+/** Read notes: Fake all sessions (or one). With markRead make them. */
 export function unreadNotes({ sessionId, markRead = true } = {}) {
   const pending = [];
   for (const file of matchFiles(sessionId)) {
@@ -160,7 +160,7 @@ function allNotes() {
   return listFiles().flatMap((file) => readFile(file));
 }
 
-/** Inserciones del usuario en un workspace, las más nuevas al final. */
+/** User insertions into a workspace, the newest in the end. */
 export function recentInsertions(workspace, sinceMs = 2 * 60 * 60 * 1000) {
   const cutoff = Date.now() - sinceMs;
   return allNotes().filter((note) => {
@@ -175,7 +175,7 @@ export function unreadSessionIds() {
   return new Set(allNotes().filter((note) => note.read === false && note.sessionId).map((note) => note.sessionId));
 }
 
-/** Borra las notas de una sesión (tarea mezclada o descartada). */
+/** Delete the notes from a session (merged or discarded task). */
 export function deleteSessionNotes(sessionId) {
   for (const file of matchFiles(sessionId).filter((f) => path.basename(f, '.jsonl') === fileKey(sessionId))) {
     withFileLock(sessionLock(file), () => {
@@ -185,8 +185,8 @@ export function deleteSessionNotes(sessionId) {
 }
 
 /**
- * Volátiles (FR-SN-03). `sessions` es la lista del hub; si no es un array no se
- * borra nada. `closedSessionIds` son sesiones cuyas tareas se mezclaron o descartaron.
+ * Volatile (FR-SN-03). `sessions` is the list of the hub; if it is not an array it does not
+ * `closedSessionIds` are sessions whose tasks were merged or discarded.
  */
 export function pruneNotes({ sessions, closedSessionIds = [], now = Date.now() } = {}) {
   if (!Array.isArray(sessions)) return { removed: 0 };
@@ -205,7 +205,7 @@ export function pruneNotes({ sessions, closedSessionIds = [], now = Date.now() }
       else if (unread === 0) drop = true;
       else {
         let mtime = now;
-        try { mtime = fs.statSync(file).mtimeMs; } catch { /* sin archivo no hay nada que borrar */ }
+        try { mtime = fs.statSync(file).mtimeMs; } catch { /* without file there's nothing to delete */ }
         drop = now - mtime > DAY_MS;
       }
       if (drop) {
@@ -218,9 +218,9 @@ export function pruneNotes({ sessions, closedSessionIds = [], now = Date.now() }
 }
 
 /**
- * Migración única de notes.jsonl (FR-SN-01): reparte las notas por sesión,
- * descarta los avisos de conflicto (ahora son estado) y las de sesiones que ya
- * no existen. El archivo global se renombra para no volver a migrarlo.
+ * Single migration of notes.jsonl (FR-SN-01): distribute notes per session,
+ * discards the notices of conflict (now state) and those of sessions that already
+ * The global file is renombed so that it does not migrate again.
  */
 export function migrateLegacyNotes({ liveSessionIds } = {}) {
   const legacy = legacyNotesFile();

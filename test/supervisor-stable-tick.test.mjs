@@ -17,8 +17,8 @@ test('stable supervisor ticks do not replace the ledger or rescan disk twice', a
   fs.mkdirSync(worktreePath);
   const storeFile = path.join(tasksRoot(repo), 'tasks.json');
   writeTaskStore(repo, { version: 1, maxConcurrentTasks: 5, tasks: [
-    { id: 'worker', state: STATES.TRABAJANDO, worktreePath, sessionId: 's1', sessionAlive: true },
-    { id: 'discarded', state: STATES.DESCARTADA },
+    { id: 'worker', state: STATES.WORKING, worktreePath, sessionId: 's1', sessionAlive: true },
+    { id: 'discarded', state: STATES.DISCARDED },
   ] });
   let writes = 0;
   let diskChecks = 0;
@@ -48,13 +48,13 @@ test('stable supervisor ticks do not replace the ledger or rescan disk twice', a
   assert.equal(manager.list()[0].sessionAlive, true);
 
   mutateTaskStore(repo, (store) => {
-    store.tasks.push({ id: 'waiting', state: STATES.ESPERANDO_DEPS, dependsOn: ['discarded'], transitions: [] });
+    store.tasks.push({ id: 'waiting', state: STATES.WAITING_FOR_DEPENDENCIES, dependsOn: ['discarded'], transitions: [] });
   });
   assert.equal(writes, 3);
   assert.deepEqual(manager.schedule(), []);
   assert.equal(writes, 4);
   const waiting = manager.list().find((task) => task.id === 'waiting');
-  assert.equal(waiting.state, STATES.BLOQUEADA);
+  assert.equal(waiting.state, STATES.BLOCKED);
   assert.equal(waiting.transitions.length, 1);
   assert.deepEqual(manager.schedule(), []);
   assert.equal(writes, 4);

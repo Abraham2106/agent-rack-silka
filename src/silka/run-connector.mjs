@@ -24,8 +24,8 @@ export function createRunTools({ settings, projects, connectorId, schema, projec
   const runActions = new Map();
   const contract = JSON.parse(fs.readFileSync(new URL('./run-tools-v2.json', import.meta.url), 'utf8'));
   const exposed = [...contract.tools,
-    schema('silka_run_open', 'Abre una corrida en un proyecto autorizado.', { projectSessionId: projectSessionIdProp }),
-    schema('silka_run_observe', openCodeEnabled ? 'Observa un turno de Rack o un mensaje de usuario de OpenCode.' : 'Registra un final confirmado por Rack.', {
+    schema('silka_run_open', 'Open a run in an authorized project.', { projectSessionId: projectSessionIdProp }),
+    schema('silka_run_observe', openCodeEnabled ? 'Observe a Rack turn or an OpenCode user message.' : 'Record a completion confirmed by Rack.', {
       runId: projectSessionIdProp, projectSessionId: projectSessionIdProp, sessionId: sessionIdProp,
       turn: { type: 'integer', minimum: 1 },
       ...(openCodeEnabled ? { messageId: { type: 'string', pattern: openCodeMessageId.source } } : {}),
@@ -36,10 +36,10 @@ export function createRunTools({ settings, projects, connectorId, schema, projec
   runActions.set('silka_run_evidence', runs.evidence);
   runActions.set('silka_run_observe', runs.observe);
   if (followEnabled) {
-    exposed.push(schema('silka_run_followups', 'Lista el seguimiento del proyecto configurado.', {}));
+    exposed.push(schema('silka_run_followups', 'List follow-up records for the configured project.', {}));
     runActions.set('silka_run_followups', runs.followups);
     if (openCodeEnabled) {
-      exposed.push(schema('silka_run_follow', 'Registra un turno existente de OpenCode.', {
+      exposed.push(schema('silka_run_follow', 'Register an existing OpenCode turn for follow-up.', {
         runId: projectSessionIdProp, sessionId: sessionIdProp, messageId: { type: 'string', pattern: openCodeMessageId.source },
       }));
       runActions.set('silka_run_follow', runs.follow);

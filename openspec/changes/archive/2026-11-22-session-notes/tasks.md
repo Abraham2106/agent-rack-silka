@@ -1,19 +1,19 @@
 # Tasks
 
-## 1. Almacenamiento por sesión
+## 1. Storage per session
 
-- [x] 1.1 Archivo de notas por sesión en `src/silka/notes.mjs` y verificar con una prueba de escritura concurrente de dos sesiones (SN-01)
-- [x] 1.2 Migración única del archivo global: repartir por sesión y descartar conflictos repetidos y sesiones inexistentes; verificar con una copia del archivo actual
+- [x] 1.1 Sessional note file in `src/silka/notes.mjs` and check with a two-session concurrent writing test (SN-01)
+- [x] 1.2 Single migration of the global file: to split by session and rule out repeated conflicts and non-existing sessions; to verify with a copy of the current file
 
 ## 2. Lectura
 
-- [x] 2.1 `silka_notes` con tope de 20 y referencia al resto, y sin sesión solo conteos; verificar con pruebas (SN-02, SN-03)
+- [x] 2.1 `silka_notes` with 20 top and reference to the rest, and without session only count; check with tests (SN-02, SN-03)
 
 ## 3. Volatilidad
 
-- [x] 3.1 Borrar al cerrar y leer, al cerrarse la tarea, y a las 24 h si la sesión desaparece; verificar con pruebas (SN-04, SN-05)
+- [x] 3.1 Delete when closing and reading, when the task is closed, and at 24 h if the session disappears; verify with evidence (SN-04, SN-05)
 
-## 4. Conflictos como estado
+## 4. Conflicts as a state
 
-- [x] 4.1 El detector de conflictos guarda estado sin repetir ni escribir notas, y verificar con diez ciclos seguidos (SN-06)
-- [x] 4.2 El TUI muestra el ⚠ desde ese estado y verificar con una prueba de la vista
+- [x] 4.1 The conflict detector keeps unrepeated or written notes, and checks with ten cycles in a row (SN-06)
+- [x] 4.2 The TUI shows the knot from that state and verifies with a sight test

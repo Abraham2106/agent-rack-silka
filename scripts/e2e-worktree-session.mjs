@@ -1,9 +1,9 @@
-// Prueba de punta a punta con agent-rack REAL (no un hub falso): crea un worktree en la carpeta de
-// Silka (%LOCALAPPDATA%\silka\wt en Windows), arranca agent-rack con la config efectiva que genera
-// el hub y crea una sesión de agente de verdad en ese worktree. Es el paso que validaba
-// allowedWorkspaces y que las pruebas con hub falso no cubrían (BUG-08).
+// End-to-end test with a REAL agent-rack (not a fake hub): create a worktree in the folder
+// Silka (% LOCALAPPDATA%\ silka\ wt in Windows), start agent-rack with the effective config it generates
+// the hub and creates a real agent session in that worktree. It's the step that validated
+// allowedWorkspaces and that the fake-hub tests did not cover (BUG-08).
 //   node scripts/e2e-worktree-session.mjs [--port 18996] [--agent opencode] [--model opencode/hy4-flash-free]
-// No arranca supervisores ni toca tareas: solo agent-rack en un puerto aparte.
+// It does not start supervisors or play tasks: only agent-rack in a separate port.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,7 +32,7 @@ try {
   if (!add.ok) throw new Error(`git worktree add: ${add.stderr}`);
   console.log(`worktree: ${wt}`);
 
-  // --sin-arreglo: usa la config original del usuario, para comprobar que sin el arreglo falla.
+  // --sin-arreglo: use the original user config to check that without the fix it fails.
   const cfgFile = process.argv.includes('--sin-arreglo')
     ? (() => { const f = path.join(path.dirname(tokenFilePath(port)), `e2e-original-${port}.json`); fs.writeFileSync(f, JSON.stringify({ ...config, port })); return f; })()
     : writeEffectiveAgentRackConfig({ ...config, port }, port);
@@ -44,26 +44,26 @@ try {
     try {
       const r = JSON.parse(fs.readFileSync(tokenFilePath(port), 'utf8'));
       if (r.pid === server.pid) runtime = r;
-    } catch { /* aún no */ }
+    } catch { /* Not yet. */ }
   }
-  if (!runtime) throw new Error('agent-rack de prueba no arrancó');
+  if (!runtime) throw new Error('agent-rack test did not start');
 
   const client = new DashboardRemoteClient(`http://127.0.0.1:${port}/sse`, runtime.token);
   await client.connect();
-  // createSession lanza el error de agent-rack (p. ej. "is not within allowedWorkspaces") si la rechaza.
+  // createSession launches the agent-rack error (e.g. "is not within allowedWorkspaces") if it is rejected.
   const { sessionId } = await client.createSession(agent, 'Responde solo: ok', wt, model);
-  console.log(`sesión creada en el worktree: ${sessionId}`);
+  console.log(`session created in the worktree: ${sessionId}`);
   for (let i = 0; i < 120; i += 1) {
     const st = await client.getSessionStatus(sessionId);
-    if (!/running|starting/.test(st.status)) { console.log(`la sesión terminó: ${st.status}`); ok = st.status === 'completed'; break; }
+    if (!/running|starting/.test(st.status)) { console.log(`session ended: ${st.status}`); ok = st.status === 'completed'; break; }
     await sleep(1000);
   }
   await client.close().catch(() => {});
 } catch (err) {
-  console.error(`FALLÓ: ${err instanceof Error ? err.message : String(err)}`);
+  console.error(`FAILED: ${err instanceof Error ? err.message : String(err)}`);
 } finally {
   if (server) signalProcessTree(server.pid, { force: true });
-  try { fs.rmSync(tokenFilePath(port), { force: true }); } catch { /* ya no está */ }
+  try { fs.rmSync(tokenFilePath(port), { force: true }); } catch { /* It's gone. */ }
   prepareWorktreeRemoval(root, wt);
   removeTaskWorktree(root, id, wt);
   gitRun(root, ['worktree', 'prune'], { repoRoot: root });

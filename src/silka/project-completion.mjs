@@ -16,12 +16,12 @@ function makeState(file, binding, statuses = terminal, expectedEventId) {
   function read() {
     let current;
     try { current = JSON.parse(fs.readFileSync(file, 'utf8')); }
-    catch (err) { if (err.code !== 'ENOENT') throw fail('E_STATE: no se pudo leer el registro local.'); }
+    catch (err) { if (err.code !== 'ENOENT') throw fail('E_STATE: could not read the local record.'); }
     if (current && (current.version !== 1 || current.binding !== binding || typeof current.eventId !== 'string' || !uuid.test(current.eventId)
       || (expectedEventId !== undefined && current.eventId !== expectedEventId)
       || !['pending', 'sent'].includes(current.phase) || !statuses.has(current.status)
       || (current.phase === 'sent' && !positive(current.commentId)))) {
-      throw fail('E_STATE: registro inválido o ligado a otro turno, sesión o destino.');
+      throw fail('E_STATE: record is invalid or bound to a different turn, session or target.');
     }
     return current;
   }
@@ -52,14 +52,14 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
         env: { ...env, GH_PROMPT_DISABLED: '1' }, timeout: 15_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true,
       });
       return JSON.parse(stdout);
-    } catch { throw fail('E_GITHUB: operación no confirmada; verificá el acceso local de gh.'); }
+    } catch { throw fail('E_GITHUB: operation not confirmed; check local gh access.'); }
   }
   return {
     async checkTarget() {
       const target = await api(`repos/${repo}/pulls/${pr}`);
       if (target?.number !== pr || target?.state !== 'open'
           || target?.base?.repo?.full_name?.toLowerCase() !== repo) {
-        throw fail('E_GITHUB: el destino no es el PR abierto indicado.');
+        throw fail('E_GITHUB: the target is not the specified open PR.');
       }
     },
     async publish(body) {
@@ -67,12 +67,12 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
     },
     async find(body) {
       const user = await api('user');
-      if (typeof user?.login !== 'string' || !user.login) throw fail('E_GITHUB: autor no verificable.');
+      if (typeof user?.login !== 'string' || !user.login) throw fail('E_GITHUB: could not verify the author.');
       const pages = await api(endpoint + '?per_page=100', '--paginate', '--slurp');
-      if (!Array.isArray(pages) || pages.some((page) => !Array.isArray(page))) throw fail('E_GITHUB: comentarios inválidos.');
+      if (!Array.isArray(pages) || pages.some((page) => !Array.isArray(page))) throw fail('E_GITHUB: invalid comments.');
       const matches = pages.flat().filter((c) => c.body === body
         && c.user?.login?.toLowerCase() === user.login.toLowerCase() && positive(c.id));
-      if (matches.length > 1) throw fail('E_DELIVERY_UNKNOWN: hay más de un comentario de la prueba.');
+      if (matches.length > 1) throw fail('E_DELIVERY_UNKNOWN: more than one matching test comment exists.');
       return matches[0]?.id;
     },
   };
@@ -106,12 +106,12 @@ export async function watchCompletion(opts, { status, publisher, now = Date.now,
       const observed = await readStatus();
       if (runId && observed?.state !== 'pending'
           && (observed?.state !== 'terminal' || !uuid.test(observed.eventId ?? '') || !terminal.has(observed.status))) {
-        throw fail('E_STATUS: evento de corrida no verificable.');
+        throw fail('E_STATUS: could not verify the run event.');
       }
       const receipt = runId ? { ...observed, sessionId, turn } : observed;
       if (!runId && (receipt?.sessionId !== sessionId || (receipt.turn != null && !positive(receipt.turn))
         || (receipt.turn ?? 1) > turn || ['unavailable', 'launch-unknown'].includes(receipt.status))) {
-        throw fail('E_STATUS: sesión o turno no verificable.');
+        throw fail('E_STATUS: could not verify the session or turn.');
       }
       if (runId ? receipt.state === 'terminal' : receipt.turn === turn && terminal.has(receipt.status)) {
         const decision = state.mutate((value) => {
@@ -122,7 +122,7 @@ export async function watchCompletion(opts, { status, publisher, now = Date.now,
         ({ current, post } = decision);
         break;
       }
-      if (now() >= deadline) throw fail('E_TIMEOUT: el turno todavía no terminó.');
+      if (now() >= deadline) throw fail('E_TIMEOUT: the turn has not finished yet.');
       await sleep(Math.min(1000, Math.max(0, deadline - now())));
     }
   } finally { await connection?.close().catch(() => {}); }
@@ -134,7 +134,7 @@ export async function watchCompletion(opts, { status, publisher, now = Date.now,
 export async function publishRunMessage(opts, publisher = githubCompletionPublisher(opts)) {
   const { projectSessionId, runId, eventId, repo, pr, stateFile } = opts;
   if (![projectSessionId, runId, eventId].every((value) => typeof value === 'string' && uuid.test(value))) {
-    throw fail('E_INPUT: mensaje de corrida inválido.');
+    throw fail('E_INPUT: invalid run message.');
   }
   const binding = JSON.stringify([projectSessionId, runId, eventId, repo, pr, 'message']);
   const state = makeState(stateFile, binding, new Set(['message']), eventId);
@@ -153,10 +153,10 @@ export async function publishRunMessage(opts, publisher = githubCompletionPublis
 async function deliverSignal(state, current, post, publisher, prefix) {
   const signal = prefix + current.eventId;
   const commentId = post ? await publisher.publish(signal) : await publisher.find(signal);
-  if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: pendiente sin comprobante; no se reenvió.');
+  if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
   return state.mutate((value) => {
     if (value?.eventId !== current.eventId || (value.phase === 'sent' && value.commentId !== commentId)) {
-      throw fail('E_STATE: el comprobante no corresponde al evento reservado.');
+      throw fail('E_STATE: the receipt does not match the reserved event.');
     }
     const next = { ...current, phase: 'sent', commentId };
     return { value: next, next: value.phase === 'sent' ? undefined : next };

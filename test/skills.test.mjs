@@ -19,7 +19,7 @@ function skillText({ rol = 'implementador', alcance = 'src/silka/ui/', body = 'C
   return `---\nrol: ${rol}\nalcance: ${alcance}\n---\n${body}\n`;
 }
 
-test('RS-01 una skill sin rol en la cabecera se ignora con su causa y no rompe la lectura', () => {
+test('RS-01 a skill with no role in the header is ignored with its cause and does not break the reading', () => {
   const ws = tempWorkspace();
   writeSkill(ws, 'implementador', 'sin-rol.md', '---\nalcance: src/silka/\n---\nHola\n');
   writeSkill(ws, 'implementador', 'buena.md', skillText({ alcance: 'src/silka/ui/' }));
@@ -27,30 +27,40 @@ test('RS-01 una skill sin rol en la cabecera se ignora con su causa y no rompe l
   assert.deepEqual(valid.map((s) => s.name), ['buena']);
   assert.equal(invalid.length, 1);
   assert.match(invalid[0].path, /sin-rol\.md$/);
-  assert.match(invalid[0].reason, /no declara rol/);
+  assert.match(invalid[0].reason, /missing role/);
 });
 
-test('RS-01 una skill cuyo rol no coincide con su carpeta o sin alcance se rechaza', () => {
+test('RS-01 a skill whose role does not match your folder or without scope is rejected', () => {
   const ws = tempWorkspace();
   writeSkill(ws, 'revisor', 'mal.md', skillText({ rol: 'implementador' }));
   writeSkill(ws, 'revisor', 'sin-alcance.md', '---\nrol: revisor\n---\nRevisar.\n');
   const { valid, invalid } = readSkills(ws);
   assert.equal(valid.length, 0);
   assert.equal(invalid.length, 2);
-  assert.ok(invalid.some((i) => /no coincide con la carpeta/.test(i.reason)));
-  assert.ok(invalid.some((i) => /no declara alcance/.test(i.reason)));
+  assert.ok(invalid.some((i) => /does not match directory/.test(i.reason)));
+  assert.ok(invalid.some((i) => /missing scope/.test(i.reason)));
 });
 
-test('RS-05 un nombre que intenta salir con ".." se rechaza sin leer el archivo', () => {
+test('English frontmatter and legacy skills work with the same task role', () => {
+  const ws = tempWorkspace();
+  writeSkill(ws, 'implementer', 'current.md', '---\nrole: implementer\nscope: src/\n---\nCURRENT-SKILL\n');
+  writeSkill(ws, 'implementador', 'legacy.md', '---\nrol: implementador\nalcance: src/\n---\nLEGACY-SKILL\n');
+  const prefix = skillsPrefix(ws, { taskRole: 'implement', scope: ['src/main.mjs'] });
+  assert.match(prefix, /CURRENT-SKILL/);
+  assert.match(prefix, /LEGACY-SKILL/);
+  assert.equal(readSkills(ws).invalid.length, 0);
+});
+
+test('RS-05 a name that tries to go out with.. "is rejected without reading the file', () => {
   const ws = tempWorkspace();
   writeSkill(ws, 'implementador', 'a..b.md', skillText());
   const { valid, invalid } = readSkills(ws);
   assert.equal(valid.length, 0);
   assert.equal(invalid.length, 1);
-  assert.match(invalid[0].reason, /no puede salir/);
+  assert.match(invalid[0].reason, /must stay within the skill directory/);
 });
 
-test('RS-02 solo las skills del rol de la tarea y del alcance coincidente', () => {
+test('RS-02 only the skills of the role of the task and the matching scope', () => {
   const ws = tempWorkspace();
   writeSkill(ws, 'implementador', 'ui.md', skillText({ alcance: 'src/silka/ui/', body: 'Regla UI.' }));
   writeSkill(ws, 'implementador', 'tasks.md', skillText({ alcance: 'src/silka/tasks/', body: 'Regla tareas.' }));
@@ -59,10 +69,10 @@ test('RS-02 solo las skills del rol de la tarea y del alcance coincidente', () =
   assert.match(prefix, /Regla UI\./);
   assert.doesNotMatch(prefix, /Regla tareas\./);
   assert.doesNotMatch(prefix, /Revisa UI\./);
-  assert.match(prefix, /Skills del rol implementador/);
+  assert.match(prefix, /Skills for the implementer role/);
 });
 
-test('RS-03 el tope de 3 KB deja el resto por referencia', () => {
+test('RS-03 the 3 KB cap leaves the rest by reference', () => {
   const ws = tempWorkspace();
   const big = 'x'.repeat(2000);
   writeSkill(ws, 'implementador', 'a.md', skillText({ alcance: 'src/silka/', body: `A ${big}` }));
@@ -71,18 +81,18 @@ test('RS-03 el tope de 3 KB deja el resto por referencia', () => {
   assert.ok(Buffer.byteLength(prefix, 'utf8') <= SKILLS_BUDGET_BYTES + 200);
   assert.match(prefix, /A xxx/);
   assert.doesNotMatch(prefix, /B xxx/);
-  assert.match(prefix, /Otras 1 skills no caben en el tope/);
+  assert.match(prefix, /1 additional skills exceed the context limit/);
 });
 
-test('la tarea de planificar o verificar no recibe skills y sin skills no hay prefijo', () => {
+test('the task of planning or verifying does not receive skills and without skills there is no prefix', () => {
   const ws = tempWorkspace();
   writeSkill(ws, 'implementador', 'ui.md', skillText({ alcance: 'src/silka/ui/' }));
   assert.equal(skillsPrefix(ws, { taskRole: 'planificar', scope: ['src/silka/ui/'] }), '');
-  assert.equal(skillRoleForTask('revisar'), 'revisor');
+  assert.equal(skillRoleForTask('revisar'), 'reviewer');
   assert.equal(skillsPrefix(tempWorkspace(), { taskRole: 'implementar', scope: ['src/silka/ui/'] }), '');
 });
 
-test('RS-04 silka skills ls muestra las válidas y marca la inválida con su causa; --json para el manager', async () => {
+test('RS-04 silka skills ls shows the valid and marks the invalid with its cause; --json for the manager', async () => {
   const { skillsCommand } = await import('../src/silka/skills.mjs');
   const ws = tempWorkspace();
   writeSkill(ws, 'implementador', 'ui.md', skillText({ alcance: 'src/silka/ui/' }));
@@ -98,9 +108,9 @@ test('RS-04 silka skills ls muestra las válidas y marca la inválida con su cau
     console.log = original;
   }
   const text = lines.slice(0, -1).join('\n');
-  assert.match(text, /implementador\tsrc\/silka\/ui\/\t\d+ B\t\.silka\/skills\/implementador\/ui\.md/);
-  assert.match(text, /revisor\tsrc\/silka\/\t/);
-  assert.match(text, /INVÁLIDA\t\.silka\/skills\/implementador\/roto\.md\tla cabecera no declara rol/);
+  assert.match(text, /implementer\tsrc\/silka\/ui\/\t\d+ B\t\.silka\/skills\/implementador\/ui\.md/);
+  assert.match(text, /reviewer\tsrc\/silka\/\t/);
+  assert.match(text, /INVALID\t\.silka\/skills\/implementador\/roto\.md\tThe header is missing role/);
   const json = JSON.parse(lines[lines.length - 1]);
   assert.equal(json.valid.length, 2);
   assert.equal(json.invalid.length, 1);

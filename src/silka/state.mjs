@@ -10,7 +10,8 @@ import { recentInsertions } from './notes.mjs';
 import { originLabel } from './origin.mjs';
 
 const TWO_HOURS = 2 * 60 * 60 * 1000;
-export const HEADER = 'Estado del proyecto (silka)';
+export const HEADER = 'Project status (Silka)';
+const LEGACY_HEADER = 'Estado del proyecto (silka)';
 
 export function silkaDir(workspace) {
   return path.join(path.resolve(workspace), '.silka');
@@ -36,11 +37,11 @@ function emptyStore() {
 
 function pidAlive(pid) {
   const id = Number(pid);
-  if (!Number.isInteger(id) || id <= 0) return true; // tareas viejas sin pid: no se tocan
+  if (!Number.isInteger(id) || id <= 0) return true; // old tasks without pid: do not touch
   try { process.kill(id, 0); return true; } catch (err) { return err?.code === 'EPERM'; }
 }
 
-/** Una tarea 'running' cuyo shim ya no existe (cancelada o muerta) se cierra como 'cancelled'. */
+/** A 'running' task whose shim no longer exists (cancelled or dead) is closed as' cancelled '. */
 export function reapDeadTasks(tasks, alive = pidAlive) {
   for (const task of tasks) {
     if (task?.status === 'running' && !alive(task.pid)) {
@@ -68,7 +69,7 @@ function writeStore(workspace, store) {
   writeAtomic(tasksFile(workspace), `${JSON.stringify(store, null, 2)}\n`);
 }
 
-// Solo decisiones vigentes (agent-memory): las pendientes, vencidas o reemplazadas no entran al estado.
+// Only existing decisions (agent-memory): pending ones — expired or replaced — do not enter the state.
 export function readDecisions(workspace) {
   return readVigentDecisions(workspace);
 }
@@ -85,8 +86,8 @@ export function samePath(a, b) {
   return norm(a) === norm(b);
 }
 
-// Caché de lecturas de git solo dentro de withGitCache(): el TUI revisa varias cosas del
-// mismo workspace en un ciclo y cada proceso git cuesta ~100 ms en Windows.
+// Cache Git reads only within withGitCache(): the TUI reviews several things from
+// same workspace in a cycle and each git process costs ~ 100 ms in Windows.
 let gitCache = null;
 
 export function withGitCache(fn) {
@@ -109,8 +110,8 @@ function git(cwd, args) {
 }
 
 export function repoInfo(workspace) {
-  // Un solo proceso para lo habitual; el camino largo queda para repos sin commits.
-  // Orden importa: --abbrev-ref afecta a los argumentos que lo siguen.
+  // A single process for the usual; the fallback remains for repos with no commits.
+  // Order matters: --abbrev-ref affects the arguments that follow it.
   const quick = git(workspace, ['rev-parse', '--is-inside-work-tree', 'HEAD', '--abbrev-ref', 'HEAD']);
   if (quick.ok) {
     const [isInside, head, branch] = quick.out.trim().split('\n').map((line) => line.trim());
@@ -225,7 +226,7 @@ export function formatBlock(workspace, { excludeId, excludeTasks = false } = {})
   const store = readStore(workspace);
   const repo = repoInfo(workspace);
   const since = new Date(Date.now() - TWO_HOURS).toISOString();
-  // SEC-16: una tarea no ve el estado de otras tareas (excludeTasks: sin "en curso" ni terminadas).
+  // SEC-16: a task does not see the status of other tasks (excludeTasks - without "ongoing" or completed).
   const tasks = excludeTasks ? [] : (store.tasks || []);
   const others = tasks
     .filter((task) => task.id !== excludeId && task.finishedAt && task.finishedAt >= since)
@@ -238,27 +239,27 @@ export function formatBlock(workspace, { excludeId, excludeTasks = false } = {})
   const graph = graphHint(workspace);
   const lines = [HEADER];
   lines.push(repo
-    ? `${repo.branch} @ ${repo.head ? repo.head.slice(0, 7) : 'sin commits'}`
-    : 'sin repo git');
+    ? `${repo.branch} @ ${repo.head ? repo.head.slice(0, 7) : 'no commits'}`
+    : 'not a Git repository');
   const tail = [];
   for (const task of active.slice(0, 4)) {
     const files = fileList(taskFiles(task));
-    tail.push(`en curso: ${task.agent}${files ? ` [${files}]` : ''}`);
+    tail.push(`In progress: ${task.agent}${files ? ` [${files}]` : ''}`);
   }
   for (const note of inserts) tail.push(oneLine(note.text, 90));
-  for (const decision of decisions.slice(0, 3)) tail.push(`decisión: ${oneLine(decision.text, 72)}`);
+  for (const decision of decisions.slice(0, 3)) tail.push(`Decision: ${oneLine(decision.text, 72)}`);
   if (graph) tail.push(graph);
   const room = Math.max(0, 15 - lines.length - tail.length);
   const limit = lines.length + room;
   const seen = new Set();
   for (const task of others) {
     if (lines.length >= limit) break;
-    const files = fileList(taskFiles(task)) || 'sin cambios';
+    const files = fileList(taskFiles(task)) || 'no changes';
     const key = `${task.agent} ${files}`;
     if (seen.has(key)) continue;
     seen.add(key);
     const summary = oneLine(task.summary, 48);
-    lines.push(`otros: ${task.agent} ${files}${summary ? ` — ${summary}` : ''}`);
+    lines.push(`Other sessions: ${task.agent} ${files}${summary ? ` — ${summary}` : ''}`);
   }
   lines.push(...tail);
   return lines.slice(0, 15).join('\n');
@@ -290,7 +291,9 @@ export function beginTurn({ workspace, agent, from, prompt }) {
     writeStore(dir, store);
   });
   const block = formatBlock(dir, { excludeId: id });
-  const body = String(prompt ?? '').replaceAll(HEADER, 'Estado del proyecto (texto)');
+  const body = String(prompt ?? '')
+    .replaceAll(HEADER, 'Project status (quoted text)')
+    .replaceAll(LEGACY_HEADER, 'Project status (quoted text)');
   return { id, block, prompt: `${block}\n\n${body}` };
 }
 
@@ -312,8 +315,8 @@ export function matchTaskSession(task, sessions) {
 }
 
 /**
- * Un conflicto es estado de la tarea (FR-SN-04): una fila por par de tareas y
- * archivo, sin notas. Si ya estaba resuelto y vuelve a darse, se reabre.
+ * A conflict is the state of the task (FR-SN-04): one row per pair of tasks and
+ * If it was already solved and it's reopened.
  */
 function rememberConflicts(store, found) {
   let wrote = false;
@@ -413,9 +416,9 @@ export function finishTurn({ workspace, id, status, summary }) {
 }
 
 /**
- * Guarda en la tarea el sessionId de agent-rack y el id de conversación del
- * agente (thread de Codex, chat de Cursor, sesión de OpenCode). El shim lo
- * llama cuando ya pudo asociar el turno; ver associateTurn.
+ * Save the sessionId agent-rack and the id of conversation of the
+ * Codex, Cursor chat, meeting of OpenCode).
+ * call when you could already associate the turn; see associateTurn.
  */
 export function rememberTurnLink({ workspace, id, sessionId, conversation }) {
   if (!id) return null;
@@ -443,7 +446,7 @@ export function appendDecision({ workspace, text, author, sessionId }) {
     sessionId: String(sessionId || ''),
     text: String(text ?? '').trim(),
   };
-  if (!row.text) throw new Error('La decisión está vacía.');
+  if (!row.text) throw new Error('The decision is empty.');
   const dir = path.resolve(workspace);
   withLock(dir, () => {
     const file = decisionsFile(dir);
@@ -455,7 +458,7 @@ export function appendDecision({ workspace, text, author, sessionId }) {
 
 export function changesSince(workspace, since) {
   const when = since ? new Date(since) : new Date(Date.now() - TWO_HOURS);
-  if (Number.isNaN(when.getTime())) throw new Error('since tiene que ser una fecha ISO.');
+  if (Number.isNaN(when.getTime())) throw new Error('since must be an ISO date.');
   const iso = when.toISOString();
   const store = readStore(workspace);
   return store.tasks
@@ -469,10 +472,10 @@ export function changesSince(workspace, since) {
 export function formatChanges(workspace, since) {
   const when = since ? new Date(since) : new Date(Date.now() - TWO_HOURS);
   const tasks = changesSince(workspace, since);
-  const lines = [`cambios desde ${when.toISOString()}`];
-  if (!tasks.length) lines.push('sin cambios de agentes en esa ventana');
+  const lines = [`changes from ${when.toISOString()}`];
+  if (!tasks.length) lines.push('no agent changes in that window');
   for (const task of tasks.slice(-12)) {
-    const files = fileList(taskFiles(task)) || 'sin archivos';
+    const files = fileList(taskFiles(task)) || 'no files';
     const mark = task.ambiguous?.length ? ' (ambiguo)' : '';
     lines.push(`${task.agent} ${files}${mark} — ${oneLine(task.summary, 60) || task.status}`);
   }
@@ -482,7 +485,7 @@ export function formatChanges(workspace, since) {
 export function formatDecisions(workspace, limit = 10) {
   const count = Number.isFinite(Number(limit)) ? Math.max(1, Math.min(50, Number(limit))) : 10;
   const rows = readDecisions(workspace).slice(-count);
-  if (!rows.length) return 'sin decisiones';
+  if (!rows.length) return 'without decisions';
   return rows.map((row) => `${row.at} ${row.author}${row.sessionId ? ` ${String(row.sessionId).slice(0, 8)}` : ''}: ${oneLine(row.text, 120)}`).join('\n');
 }
 

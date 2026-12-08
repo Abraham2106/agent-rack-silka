@@ -1,38 +1,38 @@
 ## ADDED Requirements
 
-### Requirement: FR-MEM-01 Entradas con tipo
-The system SHALL guardar entradas de memoria por workspace con tipo (`decisión`, `aprendizaje` o `preferencia`),
-texto, etiquetas de alcance (rutas o áreas), autor, fuente y fecha, sobre el registro de decisiones existente.
+### Requirement: FR-MEM-01 Entries with type
+The system SHALL save memory inputs for workspace with type (`decisión`, `aprendizaje` or `preferencia`),
+text, scope tags (paths or areas), author, source and date, on the existing decision-making record.
 
 #### Scenario: Agregar un aprendizaje (MEM-01)
-- **WHEN** el manager agrega un aprendizaje con etiqueta `src/silka/tasks/`
-- **THEN** queda guardado con tipo, etiqueta, autor y fecha, y aparece en `silka memory ls`
+- **WHEN** the manager adds a `src/silka/tasks/` label learning
+- **THEN** is saved with type, label, author and date, and appears in `silka memory ls`
 
-### Requirement: FR-MEM-02 Inyección acotada por alcance
-The system SHALL anteponer al encargo de cada tarea solo las entradas vigentes cuyas etiquetas coinciden con el
-alcance de la tarea, ordenadas por relevancia, con un tope de tamaño (por defecto 2 KB). Lo que no quepa MUST ir
-como referencia, no como texto.
+### Requirement: FR-MEM-02 Injection by range
+The system SHALL be the first to charge each task only the current entries whose labels match the
+scope of the task, ordered by relevance, with a size cap (default 2 KB). What does not want MUST go
+as a reference, not as a text.
 
-#### Scenario: Solo lo relevante (MEM-02)
-- **WHEN** se encarga una tarea con alcance `src/silka/ui/`
-- **THEN** el prompt incluye las entradas etiquetadas para la UI y no las de la cola de mezcla
+#### Scenario: Only relevant entries (MEM-02)
+- **WHEN** is in charge of a `src/silka/ui/`-range task
+- **THEN** the prompt includes entries labelled for the IU and not those of the merge queue
 
 #### Scenario: Tope respetado (MEM-03)
-- **WHEN** las entradas relevantes superan el tope
-- **THEN** el prompt incluye las más relevantes hasta el tope y una referencia al resto
+- **WHEN** relevant inputs exceed the cap
+- **THEN** the prompt includes the most relevant to the top and a reference to the rest
 
-### Requirement: FR-MEM-03 Aprendizajes desde fichas fallidas
-The system SHALL permitir que una ficha fallida proponga un aprendizaje (qué falló y por qué). La propuesta MUST
-quedar pendiente hasta que el humano o el manager la confirme; no entra en la memoria sola.
+### Requirement: FR-MEM-03 Learning from failed task cards
+The system SHALL allow a failed file to propose a learning (what failed and why).
+remain pending until the human or the manager confirms it; it does not enter into memory alone.
 
-#### Scenario: Propuesta pendiente (MEM-04)
-- **WHEN** una tarea falla por la misma causa que otra anterior
-- **THEN** se propone un aprendizaje que no se inyecta hasta ser confirmado
+#### Scenario: Proposal pending (MEM-04)
+- **WHEN** one task fails for the same cause as the previous one
+- **THEN** proposes a learning that is not injected until confirmed
 
-### Requirement: FR-MEM-04 Vigencia sin borrado
-The system SHALL marcar entradas como vencidas o reemplazadas en lugar de borrarlas; las vencidas MUST NOT
+### Requirement: FR-MEM-04 Update validity without deleting records
+The system SHALL mark entries as defeated or replaced instead of erasing them; the expired MOST NOT
 inyectarse.
 
 #### Scenario: Entrada reemplazada (MEM-05)
-- **WHEN** una preferencia se reemplaza por otra
-- **THEN** la vieja queda marcada y ya no se inyecta
+- **WHEN** one preference is replaced by another
+- **THEN** the old one is marked and no longer injected

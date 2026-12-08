@@ -1,10 +1,10 @@
 {
   "contractVersion": 2,
-  "title": "Silka Persistent Runs: interfaz MCP ligera",
+  "title": "Silka Persistent Runs: lightweight MCP interface",
   "tools": [
     {
       "name": "silka_run_inbox",
-      "description": "Leé novedades y estado comprobado de una corrida.",
+      "description": "Read updates and verified status for a run.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -182,7 +182,7 @@
     },
     {
       "name": "silka_run_send",
-      "description": "Enviá texto a la corrida o respondé a un evento.",
+      "description": "Send text to a run or reply to an event.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -225,7 +225,7 @@
     },
     {
       "name": "silka_run_evidence",
-      "description": "Pedí evidencia detallada de un evento si la necesitás.",
+      "description": "Request detailed evidence for an event when needed.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,

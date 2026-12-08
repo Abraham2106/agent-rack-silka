@@ -2,13 +2,13 @@ import fs from 'node:fs';
 import { STATES } from './states.mjs';
 import { readTaskStore } from './store.mjs';
 
-// Las tareas que esperan revisión o mezcla conservan su worktree a propósito: no cuentan como exceso.
-const WAITING_WITH_WORKTREE = new Set([STATES.LISTA, STATES.APROBADA, STATES.COLA_MEZCLA]);
+// The tasks that are expected to be reviewed or merged keep your worktree by purpose: they do not count as excess.
+const WAITING_WITH_WORKTREE = new Set([STATES.READY_FOR_REVIEW, STATES.APPROVED, STATES.QUEUED_FOR_MERGE]);
 const lastWarned = new Map();
 
 /**
- * NFR-DISK-01: avisa si hay más worktrees vivos que el tope suave. Una sola vez por situación:
- * el supervisor lo llama en cada ciclo y antes repetía la misma línea cada 400 ms.
+ * NFR-DISK-01: tell if there is more worktrees alive than the soft top.
+ * the supervisor calls him in each cycle and before he repeated the same line every 400 ms.
  */
 export function warnLiveWorktreeBudget(repoRoot, { log = console.warn } = {}) {
   const store = readTaskStore(repoRoot);
@@ -18,7 +18,7 @@ export function warnLiveWorktreeBudget(repoRoot, { log = console.warn } = {}) {
   const key = `${alive}/${limit}`;
   if (alive > limit) {
     if (lastWarned.get(repoRoot) !== key) {
-      log(`[silka] worktrees vivos (${alive}) superan el tope suave (${limit}): revisa disco en ${repoRoot}`);
+      log(`[silka] worktrees vivos (${alive}) superan el tope suave (${limit}): check disk in ${repoRoot}`);
     }
     lastWarned.set(repoRoot, key);
   } else {

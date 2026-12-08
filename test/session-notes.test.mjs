@@ -22,7 +22,7 @@ function note(sessionId, text, extra = {}) {
   return { id: `${sessionId}-${text}-${Math.random()}`, sessionId, text, at: new Date().toISOString(), read: false, ...extra };
 }
 
-test('SN-02 y SN-03: sin sesión solo conteos; con sesión, 20 más recientes y el resto contado', () => {
+test('SN-02 and SN-03: no session only count; with session, 20 more recent and the rest counted', () => {
   configDir();
   for (let i = 0; i < 100; i++) appendNote({ sessionId: 'sesion-x', text: `texto secreto ${i}` });
   appendNote({ sessionId: 'sesion-y', text: 'otra' });
@@ -37,14 +37,14 @@ test('SN-02 y SN-03: sin sesión solo conteos; con sesión, 20 más recientes y 
   assert.equal(page.notes.length, 20);
   assert.equal(page.omitted, 80);
   assert.match(page.hint, /80/);
-  assert.equal(page.notes.at(-1).text, 'texto secreto 99', 'son las más recientes');
+  assert.equal(page.notes.at(-1).text, 'texto secreto 99', 'are the most recent');
 
   const next = managerNotes({ sessionId: 'sesion-x' });
-  assert.equal(next.notes.length, 20, 'las marcadas como leídas no vuelven; quedan 80 sin leer');
+  assert.equal(next.notes.length, 20, 'read ones do not come back; 80 remain unread');
   assert.equal(next.omitted, 60);
 });
 
-test('SN-04: sesión cancelada y leída se borra; con notas sin leer se conserva', () => {
+test('SN-04: session cancelled and read is deleted; with unread notes is preserved', () => {
   configDir();
   appendNote({ sessionId: 'cerrada', text: 'a' });
   appendNote({ sessionId: 'cancelada-sin-leer', text: 'b' });
@@ -59,10 +59,10 @@ test('SN-04: sesión cancelada y leída se borra; con notas sin leer se conserva
   const removed = pruneNotes({ sessions }).removed;
   assert.equal(removed, 1);
   const left = notesSummary().sessions.map((s) => s.sessionId).sort();
-  assert.deepEqual(left, ['cancelada-sin-leer', 'completa'], 'una sesión completada sigue viva y conserva sus notas');
+  assert.deepEqual(left, ['cancelada-sin-leer', 'completa'], 'a completed session stays alive and keeps its notes');
 });
 
-test('SN-05: sesión desaparecida conserva sus notas hasta 24 h aunque no estén leídas', () => {
+test('SN-05: Missing session keeps your notes up to 24 h even if they are not read', () => {
   const dir = configDir();
   appendNote({ sessionId: 'reciente', text: 'a' });
   appendNote({ sessionId: 'vieja', text: 'b' });
@@ -74,14 +74,14 @@ test('SN-05: sesión desaparecida conserva sus notas hasta 24 h aunque no estén
   assert.deepEqual(left, ['reciente'], 'la de 25 h se borra y la reciente sigue');
 });
 
-test('tarea mezclada o descartada: deleteSessionNotes borra el archivo de la sesión', () => {
+test('merged or discarded task: deleteSessionNotes erases the session file', () => {
   const dir = configDir();
   appendNote({ sessionId: 'tarea-1', text: 'x' });
   deleteSessionNotes('tarea-1');
   assert.equal(fs.existsSync(path.join(dir, 'notes', 'tarea-1.jsonl')), false);
 });
 
-test('1.2 migración: reparte por sesión, descarta conflictos, manager y sesiones inexistentes', () => {
+test('1.2 migration: session-by-session distribution, discards conflicts, managers and non-existing sessions', () => {
   const dir = configDir();
   writeLegacy(dir, [
     note('sA', 'uno'),
@@ -100,7 +100,7 @@ test('1.2 migración: reparte por sesión, descarta conflictos, manager y sesion
   assert.deepEqual(migrateLegacyNotes({ liveSessionIds: ['sA'] }), { migrated: 0, discarded: 0 }, 'es idempotente');
 });
 
-test('4.1 conflicto como estado: diez ciclos dan una sola fila y ninguna nota', () => {
+test('4.1 conflict as state: ten cycles give one row and no note', () => {
   const dir = configDir();
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-sn-ws-'));
   spawnSync('git', ['init'], { cwd: ws, encoding: 'utf8' });
@@ -124,7 +124,7 @@ test('4.1 conflicto como estado: diez ciclos dan una sola fila y ninguna nota', 
   assert.equal(readStore(ws).conflicts[0].resolved, true, 'marcado resuelto cuando deja de darse');
 });
 
-test('4.2 el TUI marca ⚠ desde el estado del conflicto, no desde notas', () => {
+test('4.2 TUI marks from the state of conflict, not from notes', () => {
   configDir();
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-sn-tui-'));
   spawnSync('git', ['init'], { cwd: ws, encoding: 'utf8' });

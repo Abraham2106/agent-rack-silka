@@ -9,7 +9,7 @@ const makeError = (code, message) => Object.assign(new Error(code + ': ' + messa
 
 function validateId(projectSessionId) {
   if (typeof projectSessionId !== 'string' || !fullId.test(projectSessionId)) {
-    throw makeError('E_INPUT', 'projectSessionId completo requerido.');
+    throw makeError('E_INPUT', 'A full projectSessionId is required.');
   }
 }
 
@@ -25,7 +25,7 @@ export async function connectProjectClient(profile, { env = process.env } = {}) 
     await client.connect(transport, { timeout: 10_000 });
   } catch {
     await client.close().catch(() => {});
-    throw makeError('E_CONNECTOR', 'No se pudo inicializar el conector local; revisá el perfil y la configuración del hub.');
+    throw makeError('E_CONNECTOR', 'Could not initialize the local connector; check the profile and hub configuration.');
   }
   return {
     async call(name, args) {
@@ -33,21 +33,21 @@ export async function connectProjectClient(profile, { env = process.env } = {}) 
       try {
         raw = await client.callTool({ name, arguments: args }, undefined, { timeout: 15_000 });
       } catch {
-        throw makeError('E_CONNECTOR', 'La consulta al conector no se pudo completar.');
+        throw makeError('E_CONNECTOR', 'The connector request could not complete.');
       }
       let result;
       try {
         result = raw.structuredContent ?? JSON.parse(raw.content?.find((part) => part.type === 'text')?.text);
         if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error();
       } catch {
-        throw makeError('E_RESPONSE', 'Respuesta inválida del conector.');
+        throw makeError('E_RESPONSE', 'Invalid response from the connector.');
       }
       if (raw.isError) {
         if (result.code === 'E_NOT_FOUND') {
-          throw makeError('E_NOT_FOUND', 'Sesión de proyecto no disponible para este cliente.');
+          throw makeError('E_NOT_FOUND', 'Project session is not available to this client.');
         }
         const code = /^E_[A-Z_]+$/.test(result.code) ? result.code : 'E_CONNECTOR';
-        throw makeError(code, 'El conector rechazó la consulta.');
+        throw makeError(code, 'The connector rejected the request.');
       }
       return result;
     },
@@ -62,7 +62,7 @@ export async function projectStatus(connection, projectSessionId) {
       || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(status.baseCommit)
       || !Number.isSafeInteger(status.total) || !Array.isArray(status.tasks)
       || status.total < status.tasks.length) {
-    throw makeError('E_RESPONSE', 'Identidad o estado de proyecto no verificable.');
+    throw makeError('E_RESPONSE', 'Project identity or status could not be verified.');
   }
   return status;
 }

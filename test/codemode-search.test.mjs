@@ -15,17 +15,17 @@ export interface LaunchOptions {
 }
 `;
 
-test('extractSignatureBlocks incluye el cuerpo completo de una interface', () => {
+test('extractSignatureBlocks includes the full body of an interface', () => {
   const blocks = extractSignatureBlocks(SAMPLE);
   const task = blocks.find((b) => b.includes('TaskSpec'));
-  assert.ok(task, 'falta bloque TaskSpec');
+  assert.ok(task, 'TaskSpec block missing');
   assert.match(task, /title: string/);
   assert.match(task, /setup\?:/);
   assert.match(task, /setupMode\?:/);
   assert.match(task, /\n\}/);
 });
 
-test('silka_search devuelve TaskSpec con campos del modelo (FR-CM-01)', () => {
+test('silka_search returns TaskSpec with model fields (FR-CM-01)', () => {
   const hit = searchSignatures('TaskSpec title deliver');
   assert.equal(hit.version, SILKA_API_VERSION);
   assert.match(hit.fragments, /export interface TaskSpec/);
@@ -34,7 +34,7 @@ test('silka_search devuelve TaskSpec con campos del modelo (FR-CM-01)', () => {
   assert.ok(hit.bytes <= 4096);
 });
 
-test('silka_search documenta isolate, setup y setupMode (FR-CM-04)', () => {
+test('silka_search documents isolate, setup and setupMode (FR-CM-04)', () => {
   const isolate = searchSignatures('isolate worktree launch');
   assert.match(isolate.fragments, /isolate\?: 'worktree'/);
 
@@ -43,7 +43,7 @@ test('silka_search documenta isolate, setup y setupMode (FR-CM-04)', () => {
   assert.match(setup.fragments, /setupMode\?: 'link' \| 'install'/);
 });
 
-test('silka_search informa semver del contrato (FR-CM-08)', () => {
+test('silka_search reports the contract semver (FR-CM-08)', () => {
   const hit = searchSignatures('wait');
   assert.equal(hit.version, '1.4.0');
   assert.match(hit.version, /^\d+\.\d+\.\d+$/);

@@ -1,5 +1,5 @@
 // Escenarios de openspec/changes/workspace-recipes/specs/isolated-tasks/spec.md (WR-01 a WR-05).
-// Los de Windows con servidor vivo (WR-04) usan procesos reales y solo corren en win32.
+// Windows's live server (WR-04) use real processes and only run in win32.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -50,8 +50,8 @@ function writeRecipe(repo, recipe) {
   fs.writeFileSync(path.join(repo, 'silka.json'), `${JSON.stringify(recipe, null, 2)}\n`);
 }
 
-// Espera por condición; el plazo es holgado porque solo se agota si algo de verdad no pasa
-// (bajo carga, un servidor de node tarda varios segundos en escuchar).
+// Wait for condition; the time limit is slit because it only runs out if something really doesn't happen.
+// (under load, a node server takes several seconds to listen).
 async function waitFor(fn, ms = 60_000) {
   const until = Date.now() + ms;
   while (Date.now() < until) {
@@ -61,7 +61,7 @@ async function waitFor(fn, ms = 60_000) {
   return false;
 }
 
-/** Puerto efímero libre del sistema: nada de rangos fijos que otra suite pueda estar usando. */
+/** System-free ephemeral port: No fixed ranges that another suite may be using. */
 function ephemeralPort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -73,9 +73,9 @@ function ephemeralPort() {
   });
 }
 
-// --- WR-01: esquema de la receta y variantes ------------------------------------------------
+// --- WR-01: recipe scheme and variants ------------------------------------------------
 
-test('WR-01: la receta válida se normaliza y el esquema rechaza lo que no encaja', () => {
+test('WR-01: the valid recipe is normalized and the scheme rejects what does not fit', () => {
   const ok = validateRecipe({
     setup: { win: 'npm ci', posix: ['npm ci', 'npm run build'] },
     run: { dev: 'npm run dev' },
@@ -94,10 +94,10 @@ test('WR-01: la receta válida se normaliza y el esquema rechaza lo que no encaj
   assert.equal(defaults.recipe.runMode, 'concurrent');
 
   const bad = validateRecipe({ runmode: 'exclusive', ports: 0, shell: 'zsh', run: { 'mal nombre': 'x' }, setup: { mac: 'x' } });
-  assert.ok(bad.errors.some((e) => /clave desconocida: runmode/.test(e)));
+  assert.ok(bad.errors.some((e) => /unknown key: runmode/.test(e)));
   assert.ok(bad.errors.some((e) => /ports/.test(e)));
   assert.ok(bad.errors.some((e) => /shell/.test(e)));
-  assert.ok(bad.errors.some((e) => /nombre no válido/.test(e)));
+  assert.ok(bad.errors.some((e) => /invalid name/.test(e)));
   assert.ok(bad.errors.some((e) => /variantes desconocidas/.test(e)));
   assert.equal(bad.recipe, null);
 });
@@ -113,17 +113,17 @@ test('automaticMemory is a strict optional boolean and preserves the existing de
   }
 });
 
-test('WR-01: un silka.json que no parsea no se ignora en silencio', () => {
+test('WR-01: a non-stop silka.json is not ignored in silence', () => {
   const repo = initRepo();
   fs.writeFileSync(path.join(repo, 'silka.json'), '{ no es json');
   const r = readRecipe(repo);
   assert.equal(r.present, true);
   assert.equal(r.recipe, null);
-  assert.match(r.errors[0], /no es JSON válido/);
+  assert.match(r.errors[0], /is not valid JSON/);
   assert.equal(readRecipe(initRepo()).present, false, 'sin archivo, comportamiento de antes');
 });
 
-test('WR-01: las variantes se eligen por plataforma y expandCommand sustituye ${NAME}', () => {
+test('WR-01: variants are chosen by platform and expandCommand replaces ${NAME}', () => {
   assert.equal(pickVariant({ win: 'a', posix: 'b' }, 'win32'), 'a');
   assert.equal(pickVariant({ win: 'a', posix: 'b' }, 'linux'), 'b');
   assert.equal(pickVariant({ win: 'a' }, 'linux'), null, 'sin variante posix no hay comando');
@@ -131,30 +131,30 @@ test('WR-01: las variantes se eligen por plataforma y expandCommand sustituye ${
   assert.equal(expandCommand('echo ${SILKA_PORT} ${OTRO}', { SILKA_PORT: '19000' }), 'echo 19000 ${OTRO}');
 });
 
-test('WR-01: cada shell declarado se construye con su ejecutable', () => {
+test('WR-01: each declared shell is built with its executable', () => {
   assert.equal(shellInvocation('cmd', 'echo hola', 'win32').file, 'cmd.exe');
   assert.equal(shellInvocation('cmd', 'echo hola', 'win32').verbatim, true);
   assert.throws(() => shellInvocation('cmd', 'echo', 'linux'), /solo existe en Windows/);
   assert.equal(shellInvocation('bash', 'echo', 'linux').file, 'bash');
 });
 
-test('WR-01: el mismo comando con ${SILKA_PORT} da la misma salida en cada shell', { skip: !WIN && 'shells de Windows' }, async () => {
+test('WR-01: the same command with ${SILKA_PORT} gives the same output in each shell', { skip: !WIN && 'shells de Windows' }, async () => {
   const repo = initRepo();
   const env = { SILKA_PORT: '19123' };
   const shells = ['cmd', 'pwsh'];
   const bashFound = spawnSync('where.exe', ['git'], { encoding: 'utf8' }).stdout.includes('Git');
   if (bashFound) shells.push('bash');
   for (const shell of shells) {
-    // node y no `echo`: en pwsh, `echo a b` imprime dos líneas; con node la salida es la misma en los tres.
+    // Node and not `echo`: in pwsh, `echo a b` prints two lines; with no output is the same in the three.
     const r = spawnShellCommand(repo, `node -e "console.log('puerto \${SILKA_PORT}')"`, { shell, env, timeoutMs: 30_000 });
     assert.equal(r.status, 0, `${shell}: ${r.stderr}`);
     assert.match(String(r.stdout), /puerto 19123/, `${shell} expande la variable`);
   }
 });
 
-// --- WR-02: copia respetando la denegación -------------------------------------------------
+// --- WR-02: copy respecting ------------------------------------------------- denial
 
-test('WR-02: copy trae el .env.local y no el .env.production denegado', () => {
+test('WR-02: copy includes the .env.local and not the .enV.production denied', () => {
   const repo = initRepo('.env*\n');
   fs.writeFileSync(path.join(repo, '.env.local'), 'LOCAL=1\n');
   fs.writeFileSync(path.join(repo, '.env.production'), 'PROD=1\n');
@@ -165,13 +165,13 @@ test('WR-02: copy trae el .env.local y no el .env.production denegado', () => {
     assert.ok(!r.copied.includes('.env.production'));
     assert.ok(fs.existsSync(path.join(wt, '.env.local')));
     assert.ok(!fs.existsSync(path.join(wt, '.env.production')));
-    assert.ok(r.skipped.some((s) => s.file === '.env.production' && /secretos/.test(s.reason)));
+    assert.ok(r.skipped.some((s) => s.file === '.env.production' && /secrets/.test(s.reason)));
   } finally {
     removeTaskWorktree(repo, 'wr-copy', wt);
   }
 });
 
-test('WR-02: con la lista por defecto, .env* queda denegado y .worktreeinclude suma rutas literales', () => {
+test('WR-02: with the default list, .env * is denied and .worktreeinclude lists literal paths', () => {
   const repo = initRepo('.env*\nconfig/local.json\n');
   fs.writeFileSync(path.join(repo, '.env.local'), 'LOCAL=1\n');
   fs.mkdirSync(path.join(repo, 'config'));
@@ -188,13 +188,13 @@ test('WR-02: con la lista por defecto, .env* queda denegado y .worktreeinclude s
   }
 });
 
-// --- WR-02: allowlist explícita de .env* -----------------------------------------------------
+// --- WR-02: explicit .env allowlist * -----------------------------------------------------
 
 function wtFor(repo, id) {
   return createTaskWorktree(repo, id, headCommit(repo), { denylist: [] }).worktreePath;
 }
 
-test('WR-02: un .env.local declarado explícitamente se copia con la lista por defecto', () => {
+test('WR-02: an explicitly stated .env.local is copied with the default list', () => {
   const repo = initRepo('.env*\n');
   fs.writeFileSync(path.join(repo, '.env.local'), 'LOCAL=1\n');
   const wt = wtFor(repo, 'wr-al1');
@@ -207,7 +207,7 @@ test('WR-02: un .env.local declarado explícitamente se copia con la lista por d
   }
 });
 
-test('WR-02: sin entrada explícita no se copia ningún .env*', () => {
+test('WR-02: without explicit input no .env *', () => {
   const repo = initRepo('.env*\n');
   fs.writeFileSync(path.join(repo, '.env.local'), 'LOCAL=1\n');
   const wt = wtFor(repo, 'wr-al2');
@@ -220,7 +220,7 @@ test('WR-02: sin entrada explícita no se copia ningún .env*', () => {
   }
 });
 
-test('WR-02: .env.production, llaves y rutas fuera del repo nunca se copian aunque estén declaradas', () => {
+test('WR-02: .env.production, keys and denylisted paths are never copied even if declared', () => {
   const repo = initRepo('.env*\n*.pem\n*.key\nid_*\n');
   for (const f of ['.env.production', '.env.eu.production', 'server.pem', 'api.key', 'id_rsa']) {
     fs.writeFileSync(path.join(repo, f), 'SECRETO\n');
@@ -237,7 +237,7 @@ test('WR-02: .env.production, llaves y rutas fuera del repo nunca se copian aunq
   }
 });
 
-test('WR-02: el glob amplio .env* en copy no abre secretos con la lista por defecto', () => {
+test('WR-02: the .env * wide glob in copy does not open secrets with the default list', () => {
   const repo = initRepo('.env*\n');
   fs.writeFileSync(path.join(repo, '.env.local'), 'LOCAL=1\n');
   fs.writeFileSync(path.join(repo, '.env.production'), 'PROD=1\n');
@@ -252,9 +252,9 @@ test('WR-02: el glob amplio .env* en copy no abre secretos con la lista por defe
   }
 });
 
-// --- WR-03: puertos y variables por tarea --------------------------------------------------
+// --- WR-03: ports and variables per -------------------------------------------------- task
 
-test('WR-03: dos tareas que piden puertos a la vez reciben rangos contiguos sin solaparse', () => {
+test('WR-03: two tasks that ask for ports at the same time receive contiguous ranges without overlap', () => {
   const repo = initRepo();
   const a = allocatePorts(repo, 'wr-a', 10);
   const b = allocatePorts(repo, 'wr-b', 10);
@@ -266,7 +266,7 @@ test('WR-03: dos tareas que piden puertos a la vez reciben rangos contiguos sin 
   releasePorts(repo, 'wr-b');
 });
 
-test('WR-03: un puerto ocupado por un servidor ajeno se salta', async () => {
+test('WR-03: a port occupied by a foreign server is skipped', async () => {
   const repo = initRepo();
   const blocker = net.createServer();
   await new Promise((resolve, reject) => {
@@ -283,7 +283,7 @@ test('WR-03: un puerto ocupado por un servidor ajeno se salta', async () => {
   }
 });
 
-test('WR-03: el entorno de la tarea trae SILKA_PORT y las variables estándar', () => {
+test('WR-03: the task environment includes SILKA_PORT and standard variables', () => {
   const env = workspaceEnv({
     taskId: 'tk-1',
     worktreePath: path.join(os.tmpdir(), 'wt'),
@@ -300,7 +300,7 @@ test('WR-03: el entorno de la tarea trae SILKA_PORT y las variables estándar', 
   assert.ok(env.SILKA_WORKSPACE_PATH && env.SILKA_ROOT_PATH);
 });
 
-test('WR-03: con receta, el manager copia lo que no es secreto y asigna el rango de puertos', async () => {
+test('WR-03: with a recipe, the manager copies what is not secret and assigns the range of ports', async () => {
   const repo = initRepo('.env*\n');
   writeRecipe(repo, {
     copy: ['.env.local', '.env.example', '.env.production'],
@@ -316,10 +316,10 @@ test('WR-03: con receta, el manager copia lo que no es secreto y asigna el rango
   const row = mgr.list().find((t) => t.id === 'wr-m1');
   try {
     assert.equal(row.allocatedPorts.length, 3, 'rango de la receta');
-    // Allowlist explícita: el .env.local declarado llega; el .env.production declarado nunca.
+    // explicit allowlist: the declared .env.local arrives; the declared .inv.production never.
     assert.ok(fs.existsSync(path.join(row.worktreePath, '.env.local')), '.env.local declarado se copia');
-    assert.ok(fs.existsSync(path.join(row.worktreePath, '.env.example')), 'lo no secreto sí se copia');
-    assert.ok(!fs.existsSync(path.join(row.worktreePath, '.env.production')), '.env.production jamás');
+    assert.ok(fs.existsSync(path.join(row.worktreePath, '.env.example')), 'the non-secret file is copied');
+    assert.ok(!fs.existsSync(path.join(row.worktreePath, '.env.production')), '.env.production never');
     assert.ok(mgr.envFor(row).SILKA_PORT, 'SILKA_PORT expuesto');
     assert.equal(mgr.envFor(row).SILKA_TASK_ID, 'wr-m1');
   } finally {
@@ -330,16 +330,16 @@ test('WR-03: con receta, el manager copia lo que no es secreto y asigna el rango
 // --- WR-04: run, stop y archive con procesos reales -----------------------------------------
 
 for (const shell of ['cmd', 'pwsh']) {
-  test(`WR-04: run con servidor vivo (${shell}) y stop cierra el árbol y libera el puerto`, { skip: !WIN && 'cierre de árbol probado en Windows' }, async () => {
+  test(`WR-04: run with live server (${shell}) and stop close the tree and release the port`, { skip: !WIN && 'tree closing tested on Windows' }, async () => {
     const repo = initRepo();
     const id = `wr-run-${shell}`;
     const wt = createTaskWorktree(repo, id, headCommit(repo), { denylist: [] }).worktreePath;
-    // Puerto efímero propio: el rango de allocatePorts es compartido entre suites y dos pruebas
-    // paralelas podían recibir el mismo puerto.
+    // Own ephemeral port: the range of allocatePorts is shared between suites and two tests
+    // they could receive the same port.
     const ports = [await ephemeralPort()];
     try {
-      // shell -> node: el servidor es nieto del shell, así que el cierre tiene que alcanzarlo por el árbol.
-      // pwsh se prueba aparte: con `detached` en Windows, powershell.exe muere al lanzarlo (ya corregido).
+      // shell - > node: the server is a grandchild of the shell, so the closure has to reach it by the tree.
+      // pwsh is tested separately: with `detached` in Windows, powershell.exe dies when it is released (already corrected).
       startWorkspaceRun({
         repoRoot: repo,
         wt,
@@ -355,8 +355,8 @@ for (const shell of ['cmd', 'pwsh']) {
       const stopped = stopWorkspaceRun(wt, 'dev', { ports });
       assert.equal(stopped.stopped, true);
       assert.equal(isPidAlive(pid), false, 'el proceso del run ya no vive');
-      // El árbol muere al instante, pero el socket del servidor se cierra un poco después: el
-      // puerto queda libre por condición, no en la lectura inmediata de stopWorkspaceRun.
+      // The tree dies instantly, but the socket of the server closes a little later:
+      // port is free by condition, not in the immediate reading of stopWorkspaceRun.
       assert.ok(await waitFor(() => portsAreFree(ports)), 'el puerto queda libre tras el cierre');
     } finally {
       stopWorkspaceRun(wt, 'dev', { ports });
@@ -366,7 +366,7 @@ for (const shell of ['cmd', 'pwsh']) {
   });
 }
 
-test('WR-04: archive detiene el run, corre el comando archive, quita el worktree y deja node_modules intacto', { skip: !WIN && 'Windows' }, async () => {
+test('WR-04: archive stops the run, runs the archive command, removes the worktree and leaves node_modules intact', { skip: !WIN && 'Windows' }, async () => {
   const repo = initRepo();
   fs.mkdirSync(path.join(repo, 'node_modules', 'pkg'), { recursive: true });
   fs.writeFileSync(path.join(repo, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;\n');
@@ -398,20 +398,20 @@ test('WR-04: archive detiene el run, corre el comando archive, quita el worktree
 
 // --- 3.3: silka.workspace.* en Code Mode -----------------------------------------------------
 
-test('3.3: silka.workspace.* valida sus argumentos y una tarea solo los usa sobre sí misma', async () => {
+test('3.3: silka.workspace. * validates your arguments and a task only uses them on itself', async () => {
   const { validateApiArgs } = await import('../src/silka/codemode/api-schema.mjs');
   const { taskScopeViolation } = await import('../src/silka/containment.mjs');
   assert.deepEqual(validateApiArgs(['workspace', 'run'], ['tk-1', 'dev']), ['tk-1', 'dev']);
   assert.deepEqual(validateApiArgs(['workspace', 'stop'], ['tk-1']), ['tk-1', undefined]);
   assert.throws(() => validateApiArgs(['workspace', 'run'], ['tk-1']));
   assert.equal(taskScopeViolation('workspace.run', ['tk-1', 'dev'], 'tk-1'), null);
-  assert.match(taskScopeViolation('workspace.archive', ['tk-2'], 'tk-1'), /no puede usar workspace\.archive sobre tk-2/);
+  assert.match(taskScopeViolation('workspace.archive', ['tk-2'], 'tk-1'), /cannot use workspace\.archive over tk-2/);
   assert.equal(taskScopeViolation('workspace.runs', ['tk-1'], undefined), null, 'el manager no tiene tarea propia');
 });
 
 // --- WR-05: runMode exclusive --------------------------------------------------------------
 
-test('WR-05: con runMode exclusive un segundo run se rechaza con el motivo', async () => {
+test('WR-05: with runMode exclusive a second run is rejected with the motive', async () => {
   const repo = initRepo();
   writeRecipe(repo, { runMode: 'exclusive', run: { dev: 'node -e "setInterval(() => {}, 1000)"' } });
   const wtA = createTaskWorktree(repo, 'wr-ex-a', headCommit(repo), { denylist: [] }).worktreePath;
@@ -420,7 +420,7 @@ test('WR-05: con runMode exclusive un segundo run se rechaza con el motivo', asy
     startWorkspaceRun({ repoRoot: repo, wt: wtA, name: 'dev', command: 'node -e "setInterval(() => {}, 1000)"', runMode: 'exclusive' });
     assert.throws(
       () => startWorkspaceRun({ repoRoot: repo, wt: wtB, name: 'dev', command: 'node -e "setInterval(() => {}, 1000)"', runMode: 'exclusive' }),
-      /runMode exclusive: ya corre "dev" de la tarea wr-ex-a/,
+      /runMode exclusive: dev is already running from the wr-ex-a task/,
     );
     const again = startWorkspaceRun({ repoRoot: repo, wt: wtB, name: 'otro', command: 'node -e "0"', runMode: 'concurrent' });
     assert.ok(again.pid, 'concurrent no bloquea');

@@ -41,11 +41,11 @@ export function parsePlanDocument(raw, { repoRoot, planId } = {}) {
     return { tasks, plan: null };
   }
   if (!raw || typeof raw !== 'object') {
-    throw silkaError('E_TASK_INVALID', 'El plan debe ser una lista o un objeto con tasks.');
+    throw silkaError('E_TASK_INVALID', 'The plan must be a list or an object with tasks.');
   }
   const list = Array.isArray(raw.tasks) ? raw.tasks : null;
   if (!list?.length) {
-    throw silkaError('E_TASK_INVALID', 'El plan debe incluir tasks no vacío.');
+    throw silkaError('E_TASK_INVALID', 'The plan should include non-empty tasks.');
   }
   const tasks = list.map((item) => normalizeTaskInput(item, {
     repoRoot,

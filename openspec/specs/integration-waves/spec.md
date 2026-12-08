@@ -1,49 +1,49 @@
 # integration-waves Specification
 
 ## Purpose
-Integración por oleadas: tras mezclar cada oleada de tareas dependientes, Silka verifica la combinación en un worktree limpio, identifica culpables y bloquea oleadas siguientes hasta pasar, sin revertir la rama destino.
+Wave integration: after merging each wave of dependent tasks, Silka verifies the combination in a clean worktree, identifies culprits and blocks subsequent waves until it passes, without reversing the target branch.
 
 ## Requirements
 
-### Requirement: FR-IW-01 Oleadas en el plan
-The system SHALL agrupar tareas del plan por nivel de dependencias (oleada 0 sin deps, oleada n depende de anteriores) o por `waves` declaradas a mano; el plan admite `integration: { verify?, accept?, maxRepairs? }`.
+### Requirement: FR-IW-01 Waves in the plan
+The system SHALL group plan tasks by level of dependencies (wave 0 without deps, wave n depends on previous) or by `waves` declared by hand; the plan supports `integration: { verify?, accept?, maxRepairs? }`.
 
-#### Scenario: Dos oleadas en secuencia (I-WV-01)
-- **WHEN** un plan tiene dos oleadas que pasan por separado
-- **THEN** la integración corre al completar cada oleada mezclada
+#### Scenario: Two waves in sequence (I-WV-01)
+- **WHEN** a plan has two waves that pass separately
+- **THEN** integration runs when you complete each merged wave
 
-### Requirement: FR-IW-02 Punto de integración
-The system SHALL ejecutar verify de integración sobre la punta de la rama destino en worktree temporal limpio (nunca el árbol del builder) y borrarlo al terminar; la oleada siguiente no arranca hasta pasar.
+### Requirement: FR-IW-02 Integration point
+The system SHALL run an integration check on the end of the target branch in clean temporary worktree (never the building tree) and delete it at the end; the next wave does not start until it passes.
 
-#### Scenario: Bloqueo de oleada siguiente (I-WV-02)
-- **WHEN** la integración de una oleada falla
-- **THEN** las tareas de la oleada siguiente quedan bloqueadas con motivo visible
+#### Scenario: Next wave block (I-WV-02)
+- **WHEN** integrating a wave fails
+- **THEN** the tasks of the next wave are blocked with visible motive
 
-### Requirement: FR-IW-03 Culpable y reparación
-The system SHALL ante fallo buscar la primera mezcla de la oleada que rompe (orden lineal en worktrees temporales, diario idempotente), crear tarea de reparación ligada o ficha de oleada de riesgo alto si no hay culpable; nunca revertir la rama destino (FR-MQ-06).
+### Requirement: FR-IW-03 Culprit and repair
+The system SHALL, before failing, look for the first merge of the wave that breaks (linear order in temporary worktrees, idempotent journal), create a linked repair task or a high-risk wave card if there is no culprit; never rewrite the target branch (FR-MQ-06).
 
 #### Scenario: Culpable identificado (I-WV-02)
-- **WHEN** dos tareas pasan solas y rompen juntas
-- **THEN** Silka identifica culpable y encola reparación por el flujo normal
+- **WHEN** both tasks pass independently but fail when combined
+- **THEN** Silka identifies the culprit and queues a repair task for the normal flow
 
-#### Scenario: Sin culpable (I-WV-03)
-- **WHEN** el fallo es solo por combinación
-- **THEN** entra ficha de oleada "integración fallida" en bandeja con riesgo alto
+#### Scenario: No single culprit (I-WV-03)
+- **WHEN** failure is only by combination
+- **THEN** creates a "failed integration" wave card in the high-risk inbox
 
 ### Requirement: FR-IW-04 Visibilidad del plan
-The system SHALL exponer oleadas, estado, evidencia de integración y bloqueos vía `silka.plan.status(planId)` y `silka plan status <id>`.
+The system SHALL display waves, status, integration evidence and blockages via `silka.plan.status(planId)` and `silka plan status <id>`.
 
-#### Scenario: Estado del plan (I-WV-01)
+#### Scenario: Status of the plan (I-WV-01)
 - **WHEN** el manager consulta plan status
-- **THEN** ve oleadas y evidencia de integración
+- **THEN** sees waves and integration evidence
 
-### Requirement: FR-IW-05 Recuperación de integración
-The system SHALL retomar integración o búsqueda de culpable tras reinicio del hub sin repetir trabajo ya registrado en el diario.
+### Requirement: FR-IW-05 Integration Recovery
+The system SHALL resume integration or search for the culprit after the hub restart without repeating work already recorded in the journal.
 
 #### Scenario: Reinicio a mitad (I-WV-04)
-- **WHEN** el hub se reinicia durante integración
-- **THEN** retoma sin duplicar pasos completados
+- **WHEN** the hub restarts during integration
+- **THEN** it resumes without duplicating completed steps
 
 #### Scenario: Historia preservada (I-WV-05)
 - **WHEN** se completan mezclas e integraciones
-- **THEN** los SHA previos de la rama destino siguen siendo ancestros
+- **THEN** the previous SHA of the target branch remain ancestors

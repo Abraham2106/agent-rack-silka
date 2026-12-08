@@ -5,13 +5,13 @@ import { escapeAgentText } from './escape.mjs';
 
 const RISK_ORDER = { alto: 0, medio: 1, bajo: 2 };
 
-const INBOX_STATES = new Set([STATES.LISTA, STATES.VERIFICACION_FALLIDA]);
+const INBOX_STATES = new Set([STATES.READY_FOR_REVIEW, STATES.VERIFICATION_FAILED]);
 
 function enteredAt(task) {
   const transitions = task.transitions || [];
   for (let i = transitions.length - 1; i >= 0; i -= 1) {
     const t = transitions[i];
-    if (t.to === STATES.LISTA || t.to === STATES.VERIFICACION_FALLIDA || t.to === STATES.REPARANDO) {
+    if (t.to === STATES.READY_FOR_REVIEW || t.to === STATES.VERIFICATION_FAILED || t.to === STATES.REPAIRING) {
       return t.at || task.createdAt;
     }
   }
@@ -19,8 +19,8 @@ function enteredAt(task) {
 }
 
 /**
- * review-guardrails: revisión automática para la bandeja. Sin revisión (desactivada o nunca
- * lanzada) es null; una fallida se marca "sin revisión automática" y no lleva hallazgos.
+ * review-guardrails: automatic review for the inbox. No review (disabled or never
+ * launched) is null; a failure is marked "without automatic review" and does not carry findings.
  */
 export function reviewSummary(review) {
   if (!review) return null;
@@ -37,10 +37,10 @@ export function reviewSummary(review) {
   };
 }
 
-/** Ficha de bandeja: sin diff completo (FR-RV-05). */
+/** Review inbox card without the full diff (FR-RV-05). */
 export function inboxItemFromTask(task) {
   if (!task?.card) return null;
-  const mergeRepair = task.state === STATES.REPARANDO && task.mergeFailure;
+  const mergeRepair = task.state === STATES.REPAIRING && task.mergeFailure;
   if (!INBOX_STATES.has(task.state) && !mergeRepair) return null;
   const card = task.card;
   return {

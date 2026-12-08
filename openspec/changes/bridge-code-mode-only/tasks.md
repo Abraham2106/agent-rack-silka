@@ -1,17 +1,17 @@
 # Tasks
 
-## 1. Paridad antes de recortar
+## 1. Parity before cutting
 
-- [ ] 1.1 Listar las herramientas clásicas del bridge y su método equivalente en `silka.d.ts`; agregar los que falten y verificar con una prueba que cada herramienta tiene equivalente (BC-04)
+- [ ] 1.1 List the classic bridge tools and their equivalent method in `silka.d.ts`; add those missing and verify with a test that each tool has equivalent (BC-04)
 
-## 2. Superficie mínima
+## 2. Minimum area
 
-- [ ] 2.1 El bridge expone solo `silka_search` y `silka_execute` por defecto y verificar con una prueba de listado (BC-01)
-- [ ] 2.2 Error claro al llamar una herramienta clásica en modo por defecto, con la alternativa en Code Mode, y verificar con una prueba (BC-02)
-- [ ] 2.3 Modo de compatibilidad `SILKA_BRIDGE_TOOLS=all` con el comportamiento anterior intacto, y verificar con la suite existente del bridge (BC-03)
+- [ ] 2.1 The bridge exposes only `silka_search` and `silka_execute` by default and verifies with a listing test (BC-01)
+- [ ] 2.2 Clear error when calling a classic tool in default mode, with the alternative in Code Mode, and check with a test (BC-02)
+- [ ] 2.3 `SILKA_BRIDGE_TOOLS=all` compatibility mode with previous intact behavior, and check with the existing bridge suite (BC-03)
 
-## 3. Migración y medición
+## 3. Migration and measurement
 
-- [ ] 3.1 Actualizar la skill `delegar`, `silka connect` y la documentación para usar Code Mode, y verificar que los ejemplos corren
-- [ ] 3.2 Medir el contexto fijo del bridge antes y después con `/context` en una sesión nueva y registrarlo en `docs/benchmarks/` (BC-05)
-- [ ] 3.3 Probar con una sesión real de Claude Code que delegar con Code Mode sigue funcionando (correr también `npm run e2e:worktree`)
+- [ ] 3.1 Update the `delegar`, `silka connect` and the documentation to use Code Mode, and verify that the examples run
+- [ ] 3.2 Measure the fixed context of the bridge before and after with `/context` in a new session and register it in `docs/benchmarks/` (BC-05)
+- [ ] 3.3 Prove with a real Claude Code session that delegating with Code Mode continues to work (run also `npm run e2e:worktree`)

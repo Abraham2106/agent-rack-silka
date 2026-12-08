@@ -1,26 +1,26 @@
-Rol: tester E2E de Silka. NO corriges código. Pruebas todo de punta a punta y escribes un reporte.
+Rol: Silka E2E tester. Do not correct code. Try everything from point to point and write a report.
 
-Contexto: Silka es este repo. Tiene `src/silka/` (hub, TUI, steer, notas, bridge, connect, estado compartido, graph), `shims/agent-shim.mjs`, `scripts/setup.mjs`, `scripts/smoke.mjs` y `scripts/delegate.mjs`. El README describe cómo se usa. Agentes instalados: codex, opencode (modelo opencode/hy4-flash-free) y cursor.
+Contexto: Silka es este repo. Tiene `src/silka/` (hub, TUI, steer, notas, bridge, connect, estado compartido, graph), `shims/agent-shim.mjs`, `scripts/setup.mjs`, `scripts/smoke.mjs` y `scripts/delegate.mjs`. The README describes how it is used. installed agents: codex, opencode (model opencode/hy4-flash-free) y cursor.
 
 Reglas:
-- No modifiques archivos del repo, salvo tu reporte. Para pruebas usa `sandbox/` o una carpeta temporal.
-- El hub del puerto 8987 está vivo y TU sesión corre dentro de él. No lo apagues, no lo reinicies ni mates procesos node. Cancela solo las sesiones que tú crees.
-- No toques las configs de `~/.codex`, `~/.cursor`, `~/.config/opencode` ni de Claude. Para `connect` usa solo `--dry-run`.
-- Para ahorrar, usa modelos rápidos en tus pruebas: cursor `grok-4.7-medium-fast` y opencode el modelo por defecto.
+- Do not modify repo files except your report. For tests use `sandbox/` or a temporary folder.
+- The hub of port 8987 is alive and your session runs inside it. Do not turn it off, do not restart it or kill processes. Cancel only the sessions you believe.
+- Do not touch the configs of `~/.codex`, `~/.cursor`, `~/.config/opencode` or Claude Code. Use `connect` only with `--dry-run`.
+- To save, use quick models in your tests: `grok-4.7-medium-fast` cursor and opencode the default model.
 
-Qué probar (cada caso: comando, resultado esperado, resultado real, PASA/FALLA):
-1. Instalación desde cero: `git clone` de este repo a una carpeta temporal, `npm run setup -- --no-register --no-skill --workspace <tmp>` y `npm run silka -- --help`.
-2. CLI: `ls`, `run` (los tres agentes), `send` (en cola y directo), `steer`, `note`, y los errores: sin hub, agente inexistente, id inexistente, modelo inválido y workspace no permitido.
-3. Bridge con un cliente MCP (`@modelcontextprotocol/sdk`) contra `node src/silka/cli.mjs bridge`: listTools, `opencode_run`, `silka_notes`, `silka_state`, `silka_decide`, `silka_changes`, y la guarda de profundidad (`SILKA_DEPTH=2`).
-4. Estado compartido en `sandbox/`: dos sesiones seguidas (la segunda debe recibir el cambio de la primera) y dos a la vez sobre el mismo archivo (conflicto y nota).
+What to test (each case: command, expected result, real result, PASA/FALLA):
+1. Installation from scratch: `git clone` of this repo to a temporary folder, `npm run setup -- --no-register --no-skill --workspace <tmp>` and `npm run silka -- --help`.
+2. CLI: `ls`, `run` (all three agents), `send` (queued and direct), `steer`, `note`, and errors: without hub, non-existing agent, id non-existing, invalid model and unallowed workspace.
+3. Bridge con un cliente MCP (`@modelcontextprotocol/sdk`) contra `node src/silka/cli.mjs bridge`: listTools, `opencode_run`, `silka_notes`, `silka_state`, `silka_decide`, `silka_changes`, and keep it deep (`SILKA_DEPTH=2`).
+4. State shared in `sandbox/`: two consecutive sessions (the second should receive the change of the first) and two on the same file (conflict and note).
 5. Graph: `silka graph status` y `silka graph build sandbox`.
-6. Codex delegando a opencode por el bridge: parentSessionId, depth 1 y summary corto.
-7. TUI: renderízalo en una terminal y prueba lo que puedas: lista, panel en vivo, `?`, `e`, `n`, `i`, `m`, `c` con confirmación y `q`. Anota lo que no pudiste probar.
+6. Codex delegating to opencode for the bridge: parentSessionId, depth 1 and short summary.
+7. TUI: give it to a terminal and test what you can: list, live panel, `?`, `e`, `n`, `i`, `m`, `c` with confirmation and `q`Write down what you couldn't prove.
 8. `npm run smoke`.
 
-Entrega: escribe `docs/reports/e2e.md` con:
+Delivery: writes `docs/reports/e2e.md` with:
 - Resumen: X/Y pasan.
 - Tabla de casos.
-- Lista de fallas, cada una con severidad (alta/media/baja), cómo reproducirla y el archivo o función sospechosa.
+- List of failures, each with severity (alta/media/baja), how to reproduce it and the suspicious file or function.
 
-Responde en 6 líneas o menos con el conteo y las 3 fallas más graves.
+It responds in 6 lines or less with the count and the 3 most serious faults.

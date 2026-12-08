@@ -1,80 +1,80 @@
-// Motor de evals: aplica un modelo a cada caso, califica y calcula precisión por suite frente al piso.
-// No escribe nada en disco; eso lo hace evals/run.mjs.
+// Evals engine: applies a model to each case, scores and computes accuracy per suite against the floor.
+// It writes nothing to disk; evals/run.mjs does that.
 
-import { cargarCasos, SUITES } from './casos.mjs';
+import { loadCases, SUITES } from './cases.mjs';
 import { exact } from '../graders/exact.mjs';
-import { aprueba, judge, juezOpenCode } from '../graders/rubric.mjs';
+import { meetsThreshold, judge, judgeWithOpenCode } from '../graders/rubric.mjs';
 
-const SIN_DATO = 'sin dato';
+const NO_DATA = 'sin dato';
 
-/** Suma el uso reportado por el proveedor. Si algún caso no trae uso, el total es "sin dato". */
-function acumularCoste(acc, uso) {
+/** Add the usage reported by the provider. If any case reports no usage, the total is "no data" ('sin dato'). */
+function accumulateUsage(acc, usage) {
   if (acc.sinDato) return acc;
-  if (!uso || typeof uso.tokens_entrada !== 'number') return { sinDato: true };
+  if (!usage || typeof usage.tokens_entrada !== 'number') return { sinDato: true };
   return {
     sinDato: false,
-    tokens_entrada: (acc.tokens_entrada ?? 0) + uso.tokens_entrada,
-    tokens_salida: (acc.tokens_salida ?? 0) + (uso.tokens_salida ?? 0),
-    usd: (acc.usd ?? 0) + (typeof uso.usd === 'number' ? uso.usd : 0),
+    tokens_entrada: (acc.tokens_entrada ?? 0) + usage.tokens_entrada,
+    tokens_salida: (acc.tokens_salida ?? 0) + (usage.tokens_salida ?? 0),
+    usd: (acc.usd ?? 0) + (typeof usage.usd === 'number' ? usage.usd : 0),
   };
 }
 
-function costeFinal(acc) {
+function finalizeUsage(acc) {
   if (acc.sinDato || acc.tokens_entrada === undefined) {
-    return { tokens_entrada: SIN_DATO, tokens_salida: SIN_DATO, usd: SIN_DATO };
+    return { tokens_entrada: NO_DATA, tokens_salida: NO_DATA, usd: NO_DATA };
   }
   return { tokens_entrada: acc.tokens_entrada, tokens_salida: acc.tokens_salida, usd: acc.usd };
 }
 
 /**
  * @param {object} opciones
- * @param {string} opciones.casosDir   directorio con los .jsonl
+ * @param {string} opciones.casosDir   directory with the .jsonl files
  * @param {'exact'|'rubric'|'all'} [opciones.suite='all']
- * @param {boolean} [opciones.smoke=false]  solo casos con smoke: true
- * @param {number} [opciones.piso=0.9]      precisión mínima por suite (0..1 o mayor para forzar fallo)
- * @param {object} opciones.modelo           adaptador de getModelo()
+ * @param {boolean} [opciones.smoke=false]  only cases with smoke: true
+ * @param {number} [opciones.piso=0.9]      minimum accuracy per suite (0..1, or higher to force failure)
+ * @param {object} opciones.modelo           adapter from getModel()
  * @param {'simulado'|'opencode'} [opciones.juez='simulado']
  */
-export async function ejecutar({ casosDir, suite = 'all', smoke = false, piso = 0.9, modelo, juez = 'simulado' }) {
-  const todos = cargarCasos(casosDir, { suite, smoke });
-  if (todos.length === 0) throw new Error('no hay casos que correr con esos filtros');
-  const calificarTexto = juez === 'opencode' ? juezOpenCode : judge;
+export async function runEvaluation({ casosDir: casesDirectory, suite = 'all', smoke = false, piso: threshold = 0.9, modelo: model, juez: judgeMode = 'simulado' }) {
+  const allCases = loadCases(casesDirectory, { suite, smoke });
+  if (allCases.length === 0) throw new Error('There are no cases to run with those filters.');
+  const gradeText = judgeMode === 'opencode' ? judgeWithOpenCode : judge;
 
   const suites = {};
-  const coste = { sinDato: false };
-  for (const nombre of SUITES) {
-    const lista = todos.filter((c) => c.suite === nombre);
-    if (lista.length === 0) continue;
-    const casos = [];
-    for (const caso of lista) {
+  const cost = { sinDato: false };
+  for (const name of SUITES) {
+    const caseList = allCases.filter((c) => c.suite === name);
+    if (caseList.length === 0) continue;
+    const cases = [];
+    for (const testCase of caseList) {
       try {
-        const { salida, uso } = await modelo.responder(caso);
-        Object.assign(coste, acumularCoste(coste, uso));
-        if (caso.suite === 'exact') {
-          const g = exact(salida, caso.esperado);
-          casos.push({ id: caso.id, ok: g.ok, ...(g.ok ? {} : { diferencias: g.diferencias }) });
+        const { salida: output, uso: usage } = await model.responder(testCase);
+        Object.assign(cost, accumulateUsage(cost, usage));
+        if (testCase.suite === 'exact') {
+          const g = exact(output, testCase.esperado);
+          cases.push({ id: testCase.id, ok: g.ok, ...(g.ok ? {} : { diferencias: g.diferencias }) });
         } else {
-          const r = await calificarTexto(salida, caso.rubrica);
-          casos.push({ id: caso.id, ok: aprueba(r, caso.rubrica), score: Number(r.score.toFixed(2)) });
+          const r = await gradeText(output, testCase.rubrica);
+          cases.push({ id: testCase.id, ok: meetsThreshold(r, testCase.rubrica), score: Number(r.score.toFixed(2)) });
         }
       } catch (error) {
-        casos.push({ id: caso.id, ok: false, error: error.message });
+        cases.push({ id: testCase.id, ok: false, error: error.message });
       }
     }
-    const ok = casos.filter((c) => c.ok).length;
-    const precision = Number((ok / casos.length).toFixed(4));
-    suites[nombre] = { total: casos.length, ok, precision, bajo_piso: precision < piso, casos };
+    const ok = cases.filter((c) => c.ok).length;
+    const precision = Number((ok / cases.length).toFixed(4));
+    suites[name] = { total: cases.length, ok, precision, bajo_piso: precision < threshold, casos: cases };
   }
 
-  const bajo = Object.values(suites).some((s) => s.bajo_piso);
+  const belowThreshold = Object.values(suites).some((s) => s.bajo_piso);
   return {
     fecha: new Date().toISOString(),
-    modelo: modelo.nombre,
-    juez,
-    piso,
+    modelo: model.nombre,
+    juez: judgeMode,
+    piso: threshold,
     smoke,
     suites,
-    coste: costeFinal(coste),
-    resultado: bajo ? 'bajo_piso' : 'ok',
+    coste: finalizeUsage(cost),
+    resultado: belowThreshold ? 'bajo_piso' : 'ok',
   };
 }

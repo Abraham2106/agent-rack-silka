@@ -26,10 +26,10 @@ const LAST_PORT = 65500;
 const MAX_PROBE_ROUNDS = 40;
 
 /**
- * ¿Están libres todos estos puertos en 127.0.0.1 y en todas las interfaces? Se comprueba en un
- * proceso node aparte (síncrono, como el resto de la asignación). Un puerto ocupado por un servidor
- * ajeno hace fallar la comprobación. Hay que probar las dos: en Windows, escuchar en todas las
- * interfaces no detecta un servidor que ya escucha solo en 127.0.0.1 (y al revés).
+ * Are all these ports free at 127.0.0.1 and all interfaces? It is checked in a
+ * process aside (synchronous, like the rest of the assignment). A port occupied by a server
+ * This matters: on Windows, listening on all
+ * interfaces does not detect a server listening only on 127.0.0.1 (and vice versa).
  */
 export function portsAreFree(ports) {
   if (!ports.length) return true;
@@ -54,10 +54,10 @@ export function portsAreFree(ports) {
 }
 
 /**
- * Asignación de un rango CONTIGUO de `count` puertos a una tarea, bajo lock (D-08, FR-TK-09 y
- * FR-TK-14). Reserva el bloque en `ports.json` antes de comprobarlo: así dos tareas que piden a la
- * vez no reciben el mismo rango. Si algún puerto del bloque está ocupado fuera de Silka, el bloque
- * se libera y se busca el siguiente.
+ * Allocation of a CONTIGUO range of `count` ports to a task, under lock (D-08, FR-TK-09 y
+ * FR-TK-14). Book the block in `ports.json` before checking: thus two tasks that ask the
+ * If any port in the block is occupied outside Silka, the block will be
+ * is released and the next one is sought.
  */
 export function allocatePorts(repoRoot, taskId, count, { probe = portsAreFree } = {}) {
   if (!count) return [];
@@ -79,14 +79,14 @@ export function allocatePorts(repoRoot, taskId, count, { probe = portsAreFree } 
           if (run.length === count) { found = run; break; }
         }
       }
-      if (!found) throw new Error('No pude asignar los puertos pedidos');
+      if (!found) throw new Error('Could not assign the requested ports');
       data.allocated[taskId] = found;
       data.next = found[found.length - 1] + 1;
       writePorts(repoRoot, data);
       return found;
     });
     if (probe(block)) return block;
-    // Ocupado fuera de Silka: se suelta el bloque y se sigue buscando después de él.
+    // Busy outside Silka: the block is released and still sought after.
     withFileLock(portsLock(repoRoot), () => {
       const data = readPorts(repoRoot);
       if (data.allocated?.[taskId]) delete data.allocated[taskId];
@@ -94,7 +94,7 @@ export function allocatePorts(repoRoot, taskId, count, { probe = portsAreFree } 
       writePorts(repoRoot, data);
     });
   }
-  throw new Error(`No encontré un rango libre de ${count} puertos tras ${MAX_PROBE_ROUNDS} intentos`);
+  throw new Error(`I did not find a free range of ${count} ports after ${MAX_PROBE_ROUNDS} attempts`);
 }
 
 export function releasePorts(repoRoot, taskId) {

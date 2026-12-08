@@ -1,87 +1,87 @@
-# QA: chat con agentes y envío inmediato
+# QA: chat with agents and immediate sending
 
-Commit: `9f4191d` (`silka-roadmap`). No se modificó código. El hub `127.0.0.1:8987` (pid 11084) quedó en marcha. Las pruebas de proceso fueron en `%TEMP%\silka-qa-chat` con un hub en el puerto **18991**, apagado al terminar. No se tocó `~/.codex` ni la config de Claude.
+Commit: `9f4191d` (`silka-roadmap`). No code was changed. The existing hub at `127.0.0.1:8987` (PID 11084) was left running. The test used `%TEMP%\silka-qa-chat` and a separate hub on port **18991**. The Codex and Claude configuration files were not modified.
 
 ## Veredicto
 
-La cola, el reanude de los tres agentes y el sandbox de Codex en `read-only` funcionan: dos mensajes llegan juntos y una sola vez, y el turno reanudado no puede escribir.
+Queueing, resumption with the three agents and the Codex sandbox in `read-only` work: two messages arrive together, exactly once, and the resumed turn cannot write.
 
-El criterio de interrumpir en menos de 3 s no se cumple: sin herramienta el shim tarda 3,5 s, y con una herramienta abierta 13,5 s. Esc no llega al TUI.
+The interrupt missed the 3-second target: the shim took 3.5 seconds when idle and 13.5 seconds during an active tool call. Esc did not reach the TUI.
 
-Si el hub se cae, la cola sigue en disco pero las sesiones no: al volver a arrancar no hay a quién entregar.
+If the hub falls, the queue is still on disk but the sessions are not: when you start again there is no one to deliver.
 
-`npm test`: 21/21. `node --check` sobre 40 `.mjs`/`.js` fuera de `node_modules` y `sandbox`: `NODE_CHECK_OK`. `npm run smoke`: exit 0 (codex 27 s, opencode 8 s, cursor 22 s, los tres `isError=false`, archivo `hola "mundo" & 100%`). El sidecar avisó `EADDRINUSE` en el 8987 y siguió por stdio.
+`npm test`: 21/21. `node --check` on 40 `.mjs`/`.js` files outside `node_modules` and `sandbox`: `NODE_CHECK_OK`. `npm run smoke`: exit 0 (codex 27 s, opencode 8 s, cursor 22 s, all three returned `isError=false`; output file: `hola "mundo" & 100%`). The sidecar reported `EADDRINUSE` on port 8987 and fell back to stdio.
 
-## Criterios (sección 5)
+## Criteria (section 5)
 
-| Criterio | Resultado | Evidencia |
+| Criterio | Outcome | Evidence |
 |---|---|---|
-| Con un agente trabajando, Enter deja el mensaje en cola. Se ve y llega al terminar el turno aunque el TUI esté cerrado | PASA | Hub 18991, opencode `b48265b4` con `ping -n 12`. `silka send` dos veces, sin TUI: `en cola 7fdf010f …` y `en cola 83922dbb …`. `silka queue` los listó `pending`. Al cerrarse el turno la cola quedó vacía y el historial tiene un solo mensaje de usuario: `tú: anota ALFA` y `tú: anota BETA`. El TUI llama a la misma `sendToSession` (`src/silka/ui.mjs:256`). |
-| Ctrl+Enter interrumpe en menos de 3 s y el agente responde con contexto, sin rehacer | FALLA | El contexto sí: opencode `6fb44fe0`, `enviado ya d79c2d2e`. El reanude (`-s ses_e0432a63…`) respondió `YA-AHORA — sí, ya había empezado el ping (… 20/20…). No lo relancé`. El tiempo no: shim falso sin herramienta, 3499 ms desde el fichero de interrupción hasta el exit; con `tool_call` abierto, 13459 ms. En vivo, la nota es `01:51:42.575Z` y el evento `interrupt` es `01:51:45.955Z` (3,4 s). El tope de la herramienta es 10 s (`src/silka/interrupt.mjs:9`) y el `taskkill` forzado espera 2 s (`shims/agent-shim.mjs:796`). |
-| Igual en Codex, Cursor y OpenCode, y en sesiones lanzadas por Claude | PASA | OpenCode: `-s ses_…` en `last-opencode.log`. Cursor `83d13600`, modelo `grok-4.7-medium-fast`, tras `completed`: `enviado f35fbacd` y el log lleva `--resume 37461b1d-5bef-4dd8-936f-db8b10716e72`. Codex: el mismo `thread_id` `01a1fbcb-…` en el segundo turno. Claude, por el bridge del 18991: `silka_send` de un cliente `claude` respondió `en cola c39be978`. Un cliente `opencode` sobre esa sesión ajena: `silka_send no puede usarse sobre sesiones ajenas.` `isError=true`. |
-| Varios mensajes en cola llegan juntos, en orden, sin perderse ni duplicarse | PASA | Historial de `b48265b4`, un solo evento `user`: `tú: anota ALFA` y debajo `tú: anota BETA`. La cola quedó `messages: []` y `delivered` con esos dos id, una vez cada uno. El resumen del agente: `Anotado: ALFA y BETA (en ese orden).` |
-| Claude ve las inserciones en `silka_notes` y `silka_state` | PASA | `%TEMP%\…\hub\silka\notes.jsonl`: `tú → opencode b48265b4: anota ALFA` y `… BETA`, `kind: insertion`. El prompt del turno de Cursor las trae en el bloque de estado: `tú → opencode b48265b4: anota ALFA`. El skill lo dice en `skills/delegar/SKILL.md:57-64`. |
-| El chat se reconstruye igual al cerrar y abrir el TUI | PASA | `npm test`: `el historial se redacta, se guarda en jsonl y se reconstruye igual al reabrir`. En el pty, cada apertura del TUI volvió a pintar el mismo historial del hub 8987 (herramientas y `── en cola ──`). El jsonl vive en `~/.config/silka/transcripts`, fuera del repo. |
+| With an agent working, Enter leaves the message queued. It is seen and arrives at the end of the turn even if the TUI is closed | PASS | On hub 18991, OpenCode session `b48265b4` ran `ping -n 12`. Two `silka send` calls with the TUI closed produced `en cola 7fdf010f …` and `en cola 83922dbb …`. `silka queue` listed both as `pending`. After the turn ended, the queue was empty and history held one user message containing `tú: anota ALFA` and `tú: anota BETA`. The TUI calls the same `sendToSession` (`src/silka/ui.mjs:256`). |
+| Ctrl + Enter interrupts in less than 3 s and the agent responds with context, without redoing | FAIL | The context is: opencode `6fb44fe0`, `enviado ya d79c2d2e`. The resume (`-s ses_e0432a63…`) replied `YA-AHORA — sí, ya había empezado el ping (… 20/20…). No lo relancé`. Timing: fake shim with no tool, 3499 ms from interrupt file to exit; with `tool_call` open, 13459 ms. Live, note at `01:51:42.575Z` and the `interrupt` event at `01:51:45.955Z` (3.4 s). The tool cap is 10 s (`src/silka/interrupt.mjs:9`) and forced `taskkill` waits 2 s (`shims/agent-shim.mjs:796`). |
+| Same behavior in Codex, Cursor, OpenCode, and sessions launched by Claude | PASS | OpenCode: `-s ses_…` in `last-opencode.log`. Cursor session `83d13600` (`grok-4.7-medium-fast`), after `completed`, reported `enviado f35fbacd`; its log showed `--resume 37461b1d-5bef-4dd8-936f-db8b10716e72`. Codex used the same `thread_id` (`01a1fbcb-…`) on the second turn. On the bridge at port 18991, Claude's `silka_send` returned `en cola c39be978`. An OpenCode client calling it on that session received `silka_send no puede usarse sobre sesiones ajenas.` `isError=true`. |
+| Several queued messages arrive together, in order, without loss or duplication | PASS | Session `b48265b4` recorded one `user` event with `tú: anota ALFA` followed by `tú: anota BETA`. The queue recorded `messages: []` and `delivered`. The agent's summary was: `Anotado: ALFA y BETA (en ese orden).` |
+| Claude sees the insertions in `silka_notes` and `silka_state` | PASS | `%TEMP%\…\hub\silka\notes.jsonl`: `tú → opencode b48265b4: anota ALFA` and `… BETA`, `kind: insertion`. Cursor's turn prompt carries them in the status block: `tú → opencode b48265b4: anota ALFA`. The skill says so in `skills/delegate/SKILL.md:57-64`. |
+| The chat is reconstructed the same as when closing and opening the TUI | PASS | `npm test`: `el historial se redacta, se guarda en jsonl y se reconstruye igual al reabrir`. In the pty, each opening of the TUI repainted the same history of the 8987 hub (tools and `── en cola ──`). The jsonl lives in `~/.config/silka/transcripts`, outside the repo. |
 
-## Riesgos (sección 6)
+## Risks (section 6)
 
-| # | Riesgo | Estado | Evidencia |
+| # | Riesgo | Estado | Evidence |
 |---|---|---|---|
-| 1 | Paso a medias | MITIGADO | Con la herramienta abierta el shim no mata al instante: 13,5 s frente a 3,5 s en vacío (diferencia ≈ el tope de 10 s, `interrupt.mjs:9`, `shims/agent-shim.mjs:791`). El reanude real incluye `Revisa el estado de los archivos antes de seguir…` (`src/silka/queue.mjs:59`). Al interrumpir, `closeTurn` pasa por `finishTurn` (`shims/agent-shim.mjs:688`, `src/silka/state.mjs:364`). |
-| 2 | Carreras | MITIGADO | Dos mensajes, una entrega (`delivered` con dos id, sin repetir). `npm test`: `la cola persiste, agrupa y se entrega una sola vez` y `la orden de interrupción, la entrega única`. Cursor ya `completed`: `send --now` imprimió `enviado`, no `enviado ya` (`commands.mjs:163`). |
-| 3 | Dependencia de agent-rack | MITIGADO | `package.json:26` fija `agent-rack` `0.12.1`. Reanudar después de `completed` funcionó en Cursor (`--resume`) y en Codex (mismo thread). |
-| 4 | Reanudar falla en algún agente | PARCIAL | Los tres reanudaron en esta pasada. Si `sendInput` falla, el despachador solo escribe en stderr y devuelve el lote a `pending` (`src/silka/dispatch.mjs:32-36`). No hay aviso en el chat ni caída explícita a “solo cola”. |
-| 5 | Ctrl+Enter no se detecta | MITIGADO | Pty 120×35, `CI` quitado. Alt+Enter (`\x1b\r`), kitty (`\x1b[13;5u`) y modifyOtherKeys (`\x1b[27;5;13~`), con la caja vacía, pintaron `El mensaje está vacío.` La ayuda y el pie muestran `alt+enter`. |
-| 6 | Costo en tokens | MITIGADO | La cabecera del chat dice `0 interrupciones` (`src/silka/ui/chat.mjs:101-103`). El historial de `6fb44fe0` tiene `kind: interrupt`. |
-| 7 | Instrucciones contradictorias | MITIGADO | Inserciones en `notes.jsonl` y en el bloque que el siguiente agente recibió. `skills/delegar/SKILL.md:64`: no contradecir una inserción `tú → agente` sin preguntar. |
-| 8 | El hub tiene estado | PARCIAL | `GAMMA` (`c39be978`) seguía `pending` en disco tras matar el 18991. Al arrancar otra vez: `No hay sesiones.` y el mismo `pending`. La cola sobrevive; las sesiones de agent-rack no, y el despachador no tiene a quién entregar (`src/silka/dispatch.mjs:14-21`). |
-| 9 | Datos sensibles | PARCIAL | El historial queda fuera del repo (`src/silka/paths.mjs:6`). Un prompt con `sk-FAKE1234567890TOKEN` salió como `[redactado]` y el secreto no está en el jsonl. No hay retención ni `silka clean`: `src/silka/cli.mjs` no registra ese comando. |
-| 10 | Nivel A inestable | MITIGADO | No hay envío en vivo. Solo interrupción y cola (decisión 7.4). |
-| 11 | TUI lento | PARCIAL | Medido hoy, pty 120×35, hub 8987 (20 sesiones): primer frame a los **2075 ms** con `0 sesiones`; `20 sesiones` a los **3424 ms**. No reproduje 15 s. La lista no se pinta hasta el final de `tick` (`src/silka/ui.mjs:215`), después de `refreshConflicts` (`ui.mjs:179`, `state.mjs:326`) y `workspaceReport` (`state.mjs:474`). Cada uno lanza `git` con `spawnSync` (`state.mjs:96-97`, tope 20 s): `repoInfo` son 3 procesos, `formatBlock` (`state.mjs:207`) los repite. El render virtual (`ui/chat.mjs:84`) no adelanta esa espera. |
+| 1 | Interrupted step | MITIGATED | The shim did not terminate immediately during a tool call: 13.5 seconds versus 3.5 seconds while idle, a difference close to the 10-second limit (`interrupt.mjs:9`, `shims/agent-shim.mjs:791`). The resume prompt included `Revisa el estado de los archivos antes de seguir…` (`src/silka/queue.mjs:59`). On interrupt, `closeTurn` calls `finishTurn` (`shims/agent-shim.mjs:688`, `src/silka/state.mjs:364`). |
+| 2 | Race conditions | MITIGATED | Two messages, one delivery (`delivered` with two id, unrepeated). `npm test`: `la cola persiste, agrupa y se entrega una sola vez` and `la orden de interrupción, la entrega única`. Cursor already `completed`, `send --now` printed `enviado` not `enviado ya` (`commands.mjs:163`). |
+| 3 | Dependencia de agent-rack | MITIGATED | `package.json:26` fixed `agent-rack` `0.12.1`. Resume after `completed` worked in Cursor (`--resume`) and Codex, (same threat). |
+| 4 | Resume fails in some agent | PARTIAL | The three resumed in this past. If `sendInput` fails, the dispatcher only writes in stderr and returns the batch to `pending` (`src/silka/dispatch.mjs:32-36`). There is no notice in the chat or explicit fallback to "queue-only." |
+| 5 | Ctrl + Enter is not detected | MITIGATED | Pty 120×35, `CI` removed. Alt+Enter (`\x1b\r`), kitty (`\x1b[13;5u`) and modifyOtherKeys (`\x1b[27;5;13~`), with an empty box, painted `El mensaje está vacío.` Help and footer show `alt+enter`. |
+| 6 | Costo en tokens | MITIGATED | The chat header says `0 interrupciones` (`src/silka/ui/chat.mjs:101-103`). `6fb44fe0`'s history has `kind: interrupt`. |
+| 7 | Conflicting instructions | MITIGATED | Insertions in `notes.jsonl` and in the block that the next agent received. `skills/delegate/SKILL.md:64`: do not contradict an unasked `tú → agente` insertion. |
+| 8 | The hub has been | PARTIAL | `GAMMA` (`c39be978`) followed `pending` on disk after killing 18991. By starting again: `No hay sesiones.` and `pending` itself. The queue survives; agent-rack sessions do not, and the dispatcher has no one to deliver (`src/silka/dispatch.mjs:14-21`.) |
+| 9 | Datos sensibles | PARTIAL | The history is out of the repo (`src/silka/paths.mjs:6`). A prompt with `sk-FAKE1234567890TOKEN` came out as `[redactado]` and the secret is not in the jsonl. No retention and `silka clean`: `src/silka/cli.mjs` does not record that command. |
+| 10 | Nivel A inestable | MITIGATED | There is no live sending. Just interruption and queue (decision 7.4). |
+| 11 | Slow TUI | PARTIAL | On a 120 × 35 terminal with 20 sessions on hub 8987, the first frame appeared at **2075 ms** with zero sessions; all 20 appeared at **3424 ms**. The previously reported 15-second delay was not reproduced. The list is rendered after `tick` (`src/silka/ui.mjs:215`) completes `refreshConflicts` (`ui.mjs:179`, `state.mjs:326`) and `workspaceReport` (`state.mjs:474`). Both spawn Git synchronously (`state.mjs:96-97`, 20-second timeout). `repoInfo` calls Git three times, and `formatBlock` (`state.mjs:207`) repeats those calls. Virtual rendering (`ui/chat.mjs:84`) does not remove that wait. |
 
-## Decisiones (sección 7)
+## Decisions (section 7)
 
-Enter encola: `silka send` sin `--now` imprimió `en cola` con el agente en `running`. Ctrl+Enter y Alt+Enter se tratan como enviar ya: en el pty los tres acordes (Alt, kitty, modifyOtherKeys) disparan el camino de envío inmediato. Claude puede `silka_send` con y sin `now`; sin `now` quedó `en cola`. Un cliente `opencode` no puede usarlo sobre una sesión cuyo origen no es él.
+Enter queues the message. With an agent running, `silka send` without `--now` printed `en cola` (queued). Alt+Enter and the kitty and modifyOtherKeys variants of Ctrl+Enter all invoked immediate send in the test terminal. Claude could use `silka_send` with or without `now`; an OpenCode client could not use it on a session that it did not own.
 
 ## Codex, resume y sandbox
 
-Primer turno: `node shims/agent-shim.mjs codex exec --json --skip-git-repo-check --sandbox read-only`, thread `01a1fbcb-0c6a-7ea1-8217-d42f44340fd0`. Segundo turno, los mismos args con `resume` delante. El log del turno reanudado:
+First turn: `node shims/agent-shim.mjs codex exec --json --skip-git-repo-check --sandbox read-only`, thread `01a1fbcb-0c6a-7ea1-8217-d42f44340fd0`. Second turn, same args with `resume` in front. The resumed turn's log:
 
 `exec resume --json --skip-git-repo-check -c sandbox_mode="read-only" 01a1fbcb-…`
 
-No aparece `--sandbox`. El agente respondió `BLOQUEADO`. `escrito-ro.txt` no se creó.
+`--sandbox` does not appear. The agent responded `BLOQUEADO`. `escrito-ro.txt` was not created.
 
 ## TUI (node-pty, 120×35)
 
-Con `CI=1` (el valor de este proceso) Ink no es interactivo y no pinta. Las pruebas de teclas van con `CI` quitado. Entra en la pantalla alternativa (`\x1b[?1049h`). `q` desde la lista escribe `\x1b[?1049l`. El frame más alto contado en el pty fue de 35 líneas, igual al alto, sin pasarse.
+With `CI=1` (the value of this process) Ink is not interactive and does not paint. The key tests go with `CI` removed. Enter the alternative screen (`\x1b[?1049h`). `q` from the list writes `\x1b[?1049l`. The highest frame counted on the pty was 35 lines, equal to the high, without passing.
 
-| Tecla | Qué hizo |
+| Tecla | What did he do? |
 |---|---|
-| `?` | Abre la ayuda (`Ayuda abierta. esc cierra.` y el texto de atajos). |
-| Esc | No cierra la ayuda, no cierra el estado y no borra el borrador: tras Esc, el compositor seguía en `› x`. |
-| `q` en la ayuda | Vuelve a la lista. No sale. |
-| `q` en la lista | Sale (`?1049l`). |
-| `e` | Abre el estado (`Estado del proyecto · e o esc vuelve`). |
-| Ctrl+B | Oculta la lista: la cabecera pasa a `20 sesiones   chat` y el chat ocupa el ancho. |
-| Enter (caja vacía) | No encola. La cola siguió en `vacía`. |
-| Alt+Enter, Ctrl+Enter kitty y modifyOtherKeys | Con la caja vacía, los tres pintan `El mensaje está vacío.` No encolan. |
-| ↑ en la primera fila | No cambia la selección (no hubo frame nuevo). |
-| PgUp / PgDn | Hay frame nuevo. No pude distinguir un salto de historial: la ventana seguía mostrando el final. |
+| `?` | Open the aid (`Ayuda abierta. esc cierra.` and shortcut text). |
+| Esc | It does not close the aid, it does not close a state and does not delete the draft: after Esc, the composer was still in `› x`. |
+| `q` en la ayuda | Get back on the list. |
+| `q` in the list | Sale (`?1049l`). |
+| `e` | Open the state (`Estado del proyecto · e o esc vuelve`). |
+| Ctrl+B | Hide the list: the header passes to `20 sesiones   chat` and the chat occupies the width. |
+| Enter (empty box) | The queue stayed `pending`. |
+| Alt+Enter, Ctrl+Enter kitty and modifyOtherKeys | With an empty box, all three painted `El mensaje está vacío.` They do not collide. |
+| ↑ en la primera fila | It does not change the selection (there was no new frame). |
+| PgUp / PgDn | There's a new frame. I couldn't distinguish a history jump: the window was still showing the end. |
 
-## Hallazgos
+## Findings
 
-1. **Alta.** Interrumpir pasa de 3 s aunque no haya herramienta. `shims/agent-shim.mjs:796` espera 2 s antes del `taskkill` forzado; si hay herramienta, se suma el tope de `src/silka/interrupt.mjs:9`. Arreglo: en Windows matar el árbol con `/F` enseguida, y bajar el tope si el criterio de 3 s manda sobre los 10 s.
-2. **Alta.** Esc no llega a Ink. `src/silka/keys.mjs:85` retiene un `\x1b` suelto (`HOLD_RE`, línea 6) sin plazo, a la espera de un CSI. Arreglo: si lo retenido es solo Esc, soltarlo a los ~40 ms.
-3. **Media.** La lista espera a `git` antes de pintarse (`src/silka/ui.mjs:177-215`). Arreglo: `setSessions` en cuanto responde `listSessions`; conflictos e informe del workspace en el tick siguiente.
-4. **Media.** Reiniciar el hub vacía las sesiones y deja la cola huérfana (`src/silka/dispatch.mjs:14-21`). `GAMMA` sigue `pending`. Arreglo: al arrancar, si no hay sesión para ese id, dejar el mensaje y decirlo en el log y en el chat la próxima vez que exista; o persistir las sesiones.
-5. **Media.** Un `sendInput` fallido no se ve en el chat (`src/silka/dispatch.mjs:34`). Arreglo: un evento `interrupt` o `status` en el historial con el error, y seguir en cola.
-6. **Baja.** No existe `silka clean` ni una retención del historial. Arreglo: un comando que borre `transcripts/` más viejos que un número de días, leído de la config.
-7. **Baja.** Con la ayuda abierta, `q` no sale (`src/silka/ui.mjs:436`) aunque el pie sigue diciendo `q salir`. Arreglo: en la ayuda, `q` sale y Esc cierra, como dice el pie.
+1. **Alta.** Interrupting passes 3 s even if there is no tool. `shims/agent-shim.mjs:796` awaits 2 s before the forced `taskkill`; if there is a tool, the `src/silka/interrupt.mjs:9` cap is added. Fix: in Windows kill the tree with `/F` immediately, and lower the cap if the 3 s criterion orders over 10.
+2. **Alta.** Esc does not reach Ink. `src/silka/keys.mjs:85` retains a loose `\x1b` (`HOLD_RE`, line 6) without a deadline, pending a CSI. I fix: if the retained is only Esc, release it at ~ 40 ms.
+3. **Medium.** The list waits for `git` before rendering (`src/silka/ui.mjs:177-215`). Fix: `setSessions` as soon as `listSessions` responds; conflicts and workspace report on the following tick.
+4. **Medium.** Reset the empty hub sessions and leave the orphaned queue (`src/silka/dispatch.mjs:14-21`). `GAMMA` follows `pending`. Fix: when you start, if there is no session for that id, leave the message and say it in the log and chat the next time it exists; or continue the sessions.
+5. **Medium.** A failed `sendInput` is not seen in the chat (`src/silka/dispatch.mjs:34`). Fix: an `interrupt` or `status` event in the history with the error, and continue with the queue.
+6. **Baja.** There is no `silka clean` record retention. I fix: a command that erases `transcripts/` older than a number of days, read from the config.
+7. **Baja.** With open help, `q` does not come out (`src/silka/ui.mjs:436`) although the foot continues to say `q salir`. Fix: in the aid, `q` comes out and Esc closes, as the foot says.
 
-## Top 5 para corregir
+## Top five fixes
 
-1. La interrupción tarda 3,5 s en vacío y 13,5 s con herramienta (`shims/agent-shim.mjs:796`, `src/silka/interrupt.mjs:9`).
-2. Esc se queda retenido y no borra ni cierra (`src/silka/keys.mjs:85`).
-3. El TUI muestra `0 sesiones` hasta que terminan los `git` (`src/silka/ui.mjs:215`).
-4. Al reiniciar el hub la cola no se entrega (`src/silka/dispatch.mjs:14`).
-5. Un fallo al reanudar solo sale por stderr (`src/silka/dispatch.mjs:34`).
+1. Interruption takes 3.5 s idle and 13.5 s with a tool (`shims/agent-shim.mjs:796`, `src/silka/interrupt.mjs:9`).
+2. Esc is held and does not delete or close (`src/silka/keys.mjs:85`).
+3. The TUI shows `0 sesiones` until the `git` (`src/silka/ui.mjs:215`) is finished.
+4. When the hub restarts, the queue is not delivered (`src/silka/dispatch.mjs:14`).
+5. A failure to resume only comes from stderr (`src/silka/dispatch.mjs:34`).

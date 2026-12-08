@@ -2,47 +2,47 @@
 
 ## Purpose
 
-Notas por sesión, paginadas y volátiles, con los conflictos de archivos guardados como estado de la tarea y no como notas.
+Notes per session, paid and volatile, with file conflicts saved as a state of the task and not as notes.
 
 ## Requirements
 
-### Requirement: FR-SN-01 Notas por sesión
-The system SHALL guardar las notas de cada sesión en su propio archivo. Escribir una nota MUST NOT bloquear ni leer
-las notas de otras sesiones.
+### Requirement: FR-SN-01 Notes per session
+The system SHALL save the notes of each session in your own file. Write a MUST NOT note to block or read
+notes from other meetings.
 
-#### Scenario: Aislamiento entre sesiones (SN-01)
-- **WHEN** dos sesiones escriben notas a la vez
-- **THEN** cada una queda solo en su archivo y ninguna ve las de la otra
+#### Scenario: Isolation between sessions (SN-01)
+- **WHEN** two sessions write notes at once
+- **THEN** each is left only in your file and none of them see the other
 
 ### Requirement: FR-SN-02 Lectura acotada
-The system SHALL devolver en `silka_notes` con sesión como máximo 20 notas (las más recientes) y un resumen del
-resto con referencia; sin sesión SHALL devolver solo conteos por sesión (total y sin leer), nunca el contenido.
+The system SHALL return to `silka_notes` with a session of up to 20 notes (the most recent notes) and a summary of the
+rest with reference; without SHALL session return only counts per session (total and unread), never content.
 
-#### Scenario: Sin sesión (SN-02)
-- **WHEN** se llama `silka_notes` sin indicar sesión
-- **THEN** la respuesta lista sesiones con conteos y no incluye textos de notas
+#### Scenario: No session (SN-02)
+- **WHEN** is called `silka_notes` without a session.
+- **THEN** the answer lists sessions with counts and does not include note texts
 
 #### Scenario: Muchas notas (SN-03)
-- **WHEN** una sesión tiene 100 notas
-- **THEN** la respuesta trae las 20 más recientes y "80 más" con referencia
+- **WHEN** one session has 100 notes
+- **THEN** the answer returns the 20 most recent and "80 more" with reference
 
-### Requirement: FR-SN-03 Volátiles
-The system SHALL borrar el archivo de notas de una sesión cuando la sesión terminó y sus notas se leyeron, o cuando
-su tarea quedó mezclada o descartada; si la sesión ya no existe en el hub, a las 24 h.
+### Requirement: FR-SN-03 Volatiles
+The system SHALL delete the note file from a session when the session ended and its notes were read, or when
+its task was merged or discarded; if the session is missing from the hub, expire the notes after 24 hours.
 
-#### Scenario: Sesión cerrada y leída (SN-04)
-- **WHEN** la sesión termina y el manager leyó sus notas
-- **THEN** su archivo de notas se borra
+#### Scenario: Closed and read session (SN-04)
+- **WHEN** session ends and the manager read his notes
+- **THEN** your note file is deleted
 
-#### Scenario: Sesión desaparecida (SN-05)
-- **WHEN** el hub se reinicia y la sesión ya no existe
-- **THEN** su archivo se borra a las 24 h aunque tenga notas sin leer
+#### Scenario: Missing session (SN-05)
+- **WHEN** the hub restarts and the session no longer exists
+- **THEN** its file is deleted after 24 hours even if it has unread notes
 
-### Requirement: FR-SN-04 Conflictos como estado
-The system SHALL registrar un conflicto (dos tareas que tocan el mismo archivo) como estado de las tareas, una
-sola vez por par de tareas y archivo, y marcarlo resuelto cuando deja de darse. MUST NOT escribirlo como nota en
-cada revisión.
+### Requirement: FR-SN-04 Conflicts as a State
+The system SHALL record a conflict (two tasks that touch the same file) as a state of the tasks, a
+only times per pair of tasks and file, and mark it solved when it stops giving. MOST NOT write it as a note in
+every review.
 
-#### Scenario: Conflicto sin repetición (SN-06)
-- **WHEN** el detector ve el mismo conflicto en diez ciclos seguidos
-- **THEN** hay una sola entrada de conflicto y ninguna nota nueva
+#### Scenario: Unrepeated conflict (SN-06)
+- **WHEN** the detector sees the same conflict in ten consecutive cycles
+- **THEN** there is only one conflict entry and no new note

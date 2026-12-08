@@ -1,4 +1,4 @@
-// Corre el escaneo de workspaces fuera del hilo del TUI y guarda el último resultado.
+// Run the workspace scan out of the TUI thread and save the last result.
 import { Worker } from 'node:worker_threads';
 
 const EMPTY = { hot: new Set(), board: null, clear: true };
@@ -40,7 +40,7 @@ export function createWorkspaceScanner({ onUpdate, everyMs = 3000, inline = null
       worker.postMessage({ id: ++seq, ...JSON.parse(JSON.stringify(job)) });
       return;
     }
-    // Sin worker (entorno raro): mismo trabajo, pero al menos espaciado.
+    // No worker (rare environment): same work, but at least spaced.
     const scan = inline || (await import('./workspace-worker.mjs')).scanWorkspaces;
     setTimeout(() => {
       try { accept(scan(job)); } catch { busy = false; }
@@ -48,7 +48,7 @@ export function createWorkspaceScanner({ onUpdate, everyMs = 3000, inline = null
   }
 
   return {
-    /** Pide un escaneo si toca: cambió un estado o pasaron `everyMs`. */
+    /** Ask for a scan if it plays: it changed a state or passed `everyMs`. */
     request(job, sig) {
       if (closed) return;
       const due = sig !== lastSig || Date.now() - lastAt >= everyMs;

@@ -1,6 +1,6 @@
-// Actualiza el estado de filas de docs/architecture/traceability.md y del checkpoint en README.
-//   node scripts/trace-set.mjs "<prefijo de fila>=<estado>" ... [--checkpoint "<ID>=<estado>"]
-// Cambia solo la última columna (estado) de la primera fila que empieza con "| <prefijo>".
+// It updates the status of docs/architecture/traceability.md and the checkpoint in README.
+//   Node scripts/trace-set.mjs "<prefijo de fila> = <estado>..." [--checkpoint '<ID> & <estado>]
+// Changes only the last column (state) of the first row starting with "| <prefix>".
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +11,7 @@ const readmePath = path.join(root, 'docs/architecture/README.md');
 
 function setLast(lines, prefix, status) {
   const i = lines.findIndex((l) => l.startsWith(`| ${prefix}`));
-  if (i < 0) { console.error(`no encontré la fila: ${prefix}`); return false; }
+  if (i < 0) { console.error(`I didn't find the row: ${prefix}`); return false; }
   const cells = lines[i].split('|');
   cells[cells.length - 2] = ` ${status} `;
   lines[i] = cells.join('|');
@@ -24,9 +24,9 @@ const readme = fs.readFileSync(readmePath, 'utf8').split('\n');
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === '--checkpoint') {
     const [id, status] = args[++i].split('=');
-    // En README la penúltima columna es el estado y la última el commit.
+    // In README the penultimate column is the state and the last one is the commit.
     const j = readme.findIndex((l) => l.startsWith(`| ${id} |`));
-    if (j < 0) { console.error(`no encontré el checkpoint ${id}`); continue; }
+    if (j < 0) { console.error(`I didn't find the checkpoint ${id}`); continue; }
     const cells = readme[j].split('|');
     cells[cells.length - 3] = ` ${status} `;
     cells[cells.length - 2] = ` ver git log "feat(${id})" `;

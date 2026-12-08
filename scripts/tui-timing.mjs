@@ -1,5 +1,5 @@
-// Mide el TUI en un pty real: tiempo hasta el primer píxel (pantalla de carga), hasta el
-// TUI listo y la latencia de eco de teclas (lo que se siente como "lento").
+// Measure the TUI in a real pty: time up to the first pixel (load screen), up to the
+// TUI ready and key echo latency (which feels like "slow").
 //   node scripts/tui-timing.mjs [--keys 10]
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -51,10 +51,10 @@ p.write('\x1b');
 await wait(200);
 p.write('\x03');
 await wait(300);
-try { p.kill(); } catch { /* ya salió */ }
+try { p.kill(); } catch { /* He's out. */ }
 lat.sort((a, b) => a - b);
 const r = (n) => Math.round(n);
 console.log(`primer contenido: ${r(firstOut)} ms`);
 console.log(`TUI listo:        ${r(ready)} ms`);
-console.log(`eco de tecla:     mediana ${r(lat[Math.floor(lat.length / 2)])} ms · peor ${r(lat[lat.length - 1])} ms (${lat.length} teclas)`);
+console.log(`key echo:     median ${r(lat[Math.floor(lat.length / 2)])} ms · worst ${r(lat[lat.length - 1])} ms (${lat.length} keys)`);
 process.exit(0);

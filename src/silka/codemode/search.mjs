@@ -32,7 +32,7 @@ function braceDelta(line) {
   return delta;
 }
 
-/** Extrae bloques (comentario JSDoc + firma o cuerpo completo de interface/type) del .d.ts. */
+/** Extracts blocks (JSDoc comment + signature, or full interface/type body) from the .d.ts. */
 export function extractSignatureBlocks(source) {
   const lines = String(source).split(/\r?\n/);
   const blocks = [];

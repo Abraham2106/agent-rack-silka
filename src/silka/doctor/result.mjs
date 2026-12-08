@@ -1,19 +1,19 @@
-// Formato de un punto del diagnóstico de `silka doctor` (solo lectura).
-// Cada punto: id estable, nombre, estado (ok | aviso | falla), causa y arreglo sugerido.
-// El formato es contrato: `silka doctor --json` lo devuelve tal cual al manager.
+// Format of a `silka doctor` diagnostic point (reading only).
+// Each check has a stable ID, name, status (ok | aviso | falla), cause, and suggested fix.
+// The format is contract: `silka doctor --json` returns it as it is to the manager.
 
 export const STATUS = Object.freeze({ OK: 'ok', WARN: 'aviso', FAIL: 'falla' });
 
 const STATUSES = new Set(Object.values(STATUS));
 
-/** Construye un punto con los campos en orden fijo. Lanza si el estado no es válido. */
+/** Build a point with the fields in fixed order. Launch if the state is not valid. */
 export function point({ id, name, status, cause = '', fix = '' }) {
-  if (!id || !name) throw new Error('doctor: cada punto necesita id y nombre');
-  if (!STATUSES.has(status)) throw new Error(`doctor: estado no válido para ${id}: ${status}`);
+  if (!id || !name) throw new Error('doctor: each check needs an ID and name');
+  if (!STATUSES.has(status)) throw new Error(`doctor: invalid status for ${id}: ${status}`);
   return { id: String(id), name: String(name), status, cause: String(cause), fix: String(fix) };
 }
 
-/** Resumen: si hay alguna falla, el código de salida es 1. Los avisos no fallan. */
+/** Abstract: If there is any failure, the exit code is 1. Notices do not fail. */
 export function summarize(points) {
   const failed = points.filter((p) => p.status === STATUS.FAIL).length;
   const warned = points.filter((p) => p.status === STATUS.WARN).length;
@@ -31,22 +31,22 @@ export function toJson(points) {
   }, null, 2);
 }
 
-const ICON = { [STATUS.OK]: 'OK   ', [STATUS.WARN]: 'AVISO', [STATUS.FAIL]: 'FALLA' };
+const ICON = { [STATUS.OK]: 'OK   ', [STATUS.WARN]: 'WARN ', [STATUS.FAIL]: 'FAIL ' };
 
-/** Texto para la terminal: una línea por punto y, si no está bien, causa y arreglo debajo. */
+/** Text for the terminal: one line per point and, if not well, cause and fix below. */
 export function toText(points) {
   const lines = [];
   for (const p of points) {
     lines.push(`${ICON[p.status]} ${p.name}`);
     if (p.status !== STATUS.OK) {
-      if (p.cause) lines.push(`        causa: ${p.cause}`);
-      if (p.fix) lines.push(`        arreglo: ${p.fix}`);
+      if (p.cause) lines.push(`        cause: ${p.cause}`);
+      if (p.fix) lines.push(`        fix: ${p.fix}`);
     }
   }
   const s = summarize(points);
   lines.push('');
   lines.push(s.ok
-    ? `Todo bien${s.warned ? ` (${s.warned} aviso${s.warned === 1 ? '' : 's'})` : ''}.`
-    : `${s.failed} falla${s.failed === 1 ? '' : 's'}${s.warned ? ` y ${s.warned} aviso${s.warned === 1 ? '' : 's'}` : ''}. Revisa los arreglos de arriba.`);
+    ? `All checks passed${s.warned ? ` (${s.warned} warning${s.warned === 1 ? '' : 's'})` : ''}.`
+    : `${s.failed} failure${s.failed === 1 ? '' : 's'}${s.warned ? ` and ${s.warned} warning${s.warned === 1 ? '' : 's'}` : ''}. See the suggested fixes above.`);
   return lines.join('\n');
 }

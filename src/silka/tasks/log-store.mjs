@@ -22,12 +22,12 @@ export function readTaskLogRef(ref, repoRoot) {
   const raw = String(ref ?? '');
   const m = /^log:([^#]+)#(.+)$/.exec(raw);
   if (!m) {
-    throw silkaError('E_NOT_FOUND', `Referencia de log no válida: ${raw}`);
+    throw silkaError('E_NOT_FOUND', `Invalid log reference: ${raw}`);
   }
   const file = logPath(repoRoot, m[1], m[2]);
   try {
     return fs.readFileSync(file, 'utf8');
   } catch {
-    throw silkaError('E_NOT_FOUND', `No hay log para ${raw}.`);
+    throw silkaError('E_NOT_FOUND', `No log for ${raw}.`);
   }
 }

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-/** Infiere comandos de setup según lockfile (Node). Python: nada salvo declaración explícita. */
+/** Infiere setup commands according to lockfile (Node). Python: nothing but explicit statement. */
 export function inferSetupCommands(worktreePath) {
   const root = path.resolve(worktreePath);
   if (fs.existsSync(path.join(root, 'package-lock.json'))) return ['npm ci'];

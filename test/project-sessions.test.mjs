@@ -58,7 +58,7 @@ test('pathsEqual normalizes slashes and trailing separators, case only on win32'
 
 test('root case: reopening with a differently-cased root reuses the pinned project', async (t) => {
   if (process.platform !== 'win32') {
-    t.skip('root grafía case only differs on win32');
+    t.skip('root spelling differs only on win32');
     return;
   }
   const { dir, repo } = makeRepo(t, 'RepoA');
@@ -156,7 +156,7 @@ test('prepareProjectWorktree is idempotent for the same key (item 1a)', async (t
   }
 });
 
-test('project route: not-sent create retries on the same prepared worktree (item 1b)', async (t) => {
+test('project path: not-sent create retries on the same prepared worktree (item 1b)', async (t) => {
   const { dir, repo } = makeRepo(t, 'RepoF');
   const project = { root: repo, id: '44444444-5555-4666-8777-888888888888', baseCommit: git(repo, 'rev-parse', 'HEAD') };
   const projectSessionId = 'session-proj-123456';

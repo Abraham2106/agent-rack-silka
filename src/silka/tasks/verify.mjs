@@ -5,9 +5,9 @@ import { writeTaskLog } from './log-store.mjs';
 import { expandCommand, shellInvocation } from './recipe.mjs';
 
 /**
- * Ejecuta un comando de shell en cwd (verify / accept.cmd).
- * En Windows usa windowsVerbatimArguments para que cmd.exe no rompa comillas internas.
- * Con `shell` (receta del workspace) usa ese shell y expande `${NAME}` con `env` antes de lanzarlo.
+ * Run a shell command in cwd (verify / accept.cmd).
+ * Windows uses windowsVerbatimArguments so that cmd.exe does not break internal quotes.
+ * With `shell` (workspace recipe) use that shell and expand `${NAME}` with `env` before release.
  */
 export function spawnShellCommand(cwd, cmd, { timeoutMs = 120_000, env = {}, shell = null } = {}) {
   const started = Date.now();
@@ -84,7 +84,7 @@ export function runSetupCommands(repoRoot, taskId, cwd, commands, options) {
 export function assertVerifyDeclared(commands, { allowNoVerify } = {}) {
   if (allowNoVerify) return commands || [];
   if (!Array.isArray(commands) || !commands.length) {
-    throw silkaError('E_TASK_INVALID', 'verify no tiene comandos.');
+    throw silkaError('E_TASK_INVALID', 'Verify has no commands.');
   }
   return commands;
 }

@@ -5,7 +5,7 @@ import { gitRun } from './git.mjs';
 import { DEFAULT_SECRET_DENYLIST, deniedFiles } from './denylist.mjs';
 import { prepareWorktreeRemoval } from './worktree-cleanup.mjs';
 
-/** Worktree de una tarea, fuera del repo (ver worktreesBase y BUG-06). */
+/** Worktree of a task, out of the repo (see worktreesBase and BUG-06). */
 export function worktreePath(repoRoot, taskId) {
   return path.join(worktreesBase(repoRoot), taskId);
 }
@@ -15,9 +15,9 @@ export function branchName(taskId) {
 }
 
 /**
- * ¿Sigue siendo un worktree de git? Un worktree "perdido" (carpeta sin `.git`, o con un
- * `.git` que apunta a un gitdir borrado) no debe usarse: ahí un agente o un verify
- * operarían sobre lo que git encuentre más arriba.
+ * Is it still a git worktree? A "lost" worktree (folder without `.git`, or with a
+ * `.git` that points to a deleted gitdir) should not be used: there an agent or a check
+ * they would operate on what git finds above.
  */
 export function isValidWorktree(wt) {
   if (!wt) return false;
@@ -35,10 +35,10 @@ export function isValidWorktree(wt) {
 }
 
 /**
- * El shim del agente escribe `.silka/` (su registro de turnos) en el worktree. En un repo que no
- * lo ignora, eso contaba como "cambio" en la ficha (BUG-09: una tarea sin entrega salía con diff)
- * y `git add -A` de la mezcla lo habría commiteado. Se agrega a `info/exclude` del repo (local,
- * no versionado, compartido por sus worktrees); no se toca el `.gitignore` del usuario.
+ * The agent's shim writes `.silka/` (his turn record) in the worktree. In a repo that does not
+ * He ignores it, that counted as "change" on the card (BUG-09: a task without delivery was diff)
+ * and `git add -A` at merge would have committed it. It is added to `info/exclude` from the repo (local,
+ * non-versioned, shared by its worktrees); the user's `.gitignore` is not touched.
  */
 export function excludeSilkaDir(repoRoot) {
   const r = gitRun(repoRoot, ['rev-parse', '--git-common-dir'], { repoRoot });
@@ -50,7 +50,7 @@ export function excludeSilkaDir(repoRoot) {
     if (/^\/?\.silka\/?\s*$/m.test(current)) return true;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const sep = current && !current.endsWith('\n') ? '\n' : '';
-    fs.appendFileSync(file, `${sep}# Silka: datos internos de las tareas, nunca parte de una entrega\n.silka/\n`);
+    fs.appendFileSync(file, `${sep}# Silka: internal task data, never part of a deliverable\n.silka/\n`);
     return true;
   } catch {
     return false;
@@ -58,10 +58,10 @@ export function excludeSilkaDir(repoRoot) {
 }
 
 /**
- * SEC-17: quita del worktree los archivos versionados que casan con la lista de denegación. Git
- * los marca `skip-worktree`, así que no aparecen como borrados en el diff de la tarea ni se
- * commitean en la mezcla. Los no versionados (p. ej. `.env` ignorado) ya no llegan al worktree.
- * Devuelve las rutas ocultadas.
+ * SEC-17: removes from the worktree the versioned files matching the denial list. Git
+ * flags them `skip-worktree`, so they do not show as deleted in the task diff or get
+ * committed at merge. Untracked ones (e.g. `.env` ignored) do not reach the worktree.
+ * Return the hidden paths.
  */
 export function hideDeniedFiles(wt, patterns = DEFAULT_SECRET_DENYLIST) {
   const listed = gitRun(wt, ['ls-files', '-z'], { repoRoot: wt });
@@ -69,7 +69,7 @@ export function hideDeniedFiles(wt, patterns = DEFAULT_SECRET_DENYLIST) {
   const hidden = deniedFiles(listed.stdout.split('\0').filter(Boolean), patterns);
   for (const file of hidden) {
     gitRun(wt, ['update-index', '--skip-worktree', '--', file], { repoRoot: wt });
-    try { fs.rmSync(path.join(wt, file), { force: true }); } catch { /* ya no está */ }
+    try { fs.rmSync(path.join(wt, file), { force: true }); } catch { /* It's gone. */ }
   }
   return hidden;
 }
@@ -82,15 +82,15 @@ export function createTaskWorktree(repoRoot, taskId, baseCommit, { denylist = DE
     throw new Error(`El worktree ya existe: ${wt}`);
   }
   const r = gitRun(repoRoot, ['worktree', 'add', '-b', branch, wt, baseCommit], { repoRoot });
-  if (!r.ok) throw new Error(r.stderr || r.stdout || 'git worktree add falló');
+  if (!r.ok) throw new Error(r.stderr || r.stdout || 'git worktree add failed');
   if (excludeState) excludeSilkaDir(repoRoot);
   const hiddenSecrets = hideDeniedFiles(wt, denylist);
   return { worktreePath: wt, branch, baseCommit, hiddenSecrets };
 }
 
 /**
- * Quita el worktree de una tarea. `wt` es la ruta guardada en la tarea (las tareas viejas
- * tienen worktrees dentro del repo); si falta, se usa la ruta actual.
+ * Remove the worktree from a task. `wt` is the path saved in the task (old tasks
+ * have worktrees inside the repo); if missing, the current path is used.
  */
 export function removeTaskWorktree(repoRoot, taskId, wt = worktreePath(repoRoot, taskId)) {
   if (fs.existsSync(wt)) {
@@ -99,7 +99,7 @@ export function removeTaskWorktree(repoRoot, taskId, wt = worktreePath(repoRoot,
     if (!r.ok) {
       prepareWorktreeRemoval(repoRoot, wt);
       gitRun(repoRoot, ['worktree', 'prune'], { repoRoot });
-      try { fs.rmSync(wt, { recursive: true, force: true }); } catch { /* ya no está */ }
+      try { fs.rmSync(wt, { recursive: true, force: true }); } catch { /* It's gone. */ }
     }
   }
   const branch = branchName(taskId);

@@ -2,17 +2,17 @@
 
 ## 1. Tabla
 
-- [x] 1.1 Módulo `src/silka/routing.mjs` que carga y valida `.silka/routing.json` con valores por defecto, y verificar con `node --test test/routing.test.mjs` (MR-01, MR-02)
-- [x] 1.2 `silka routing show` que imprime la tabla efectiva, y verificar con una prueba de la salida
+- [x] 1.1 `src/silka/routing.mjs` module that loads and validates `.silka/routing.json` with default values, and verify with `node --test test/routing.test.mjs` (MR-01, MR-02)
+- [x] 1.2 `silka routing show` that prints the effective table, and verify with an output test
 
-## 2. Resolución
+## 2. Resolution
 
-- [x] 2.1 Resolver agente y modelo en `startPendingSessions` (explícito, tabla, defecto), y verificar con una prueba con hub falso que revisa el payload de `agent_session_create` (MR-03, MR-04)
-- [x] 2.2 Caída al siguiente modelo si `models.mjs` marca uno no disponible, y verificar con una prueba (MR-06)
+- [x] 2.1 Solve agent and model in `startPendingSessions` (explicit, table, default), and check with a fake-hub test that reviews the `agent_session_create` payload (MR-03, MR-04)
+- [x] 2.2 Fall to the following model if `models.mjs` marks one not available, and check with a test (MR-06)
 
-## 3. Registro
+## 3. Registration
 
-- [x] 3.1 Guardar rol, agente, modelo y regla en la tarea y mostrarlos en la ficha, y verificar con una prueba de ficha (MR-05)
-- [x] 3.2 Comprobar que sin `routing.json` el ciclo no cambia, y verificar con `npm test` completo y `npm run spec:validate`
+- [x] 3.1 Save role, agent, model and rule in the task and show them on the card, and check with a card test (MR-05)
+- [x] 3.2 Check that without `routing.json` the cycle does not change, and check with `npm test` complete and `npm run spec:validate`
 
-Verificación real: este cambio toca el ciclo de tareas; no decir "comprobado" sin correr `npm run e2e:worktree`.
+Real verification: this change touches the task cycle; do not say "checked" without running `npm run e2e:worktree`.

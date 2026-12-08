@@ -210,7 +210,7 @@ try {
   const other = await call('silka_delegate', { ...spec, workspace: 'web', idempotencyKey: 'synthetic-web' });
   assert.notEqual(other.sessionId, replay.sessionId);
   assert.deepEqual((await done(other.sessionId)).result.tests, ['sample-web']);
-  console.log('OK: stdio, hub autenticado, sandbox en argv, reconexión sin duplicados, dos turnos y dos proyectos (CLI sintético).');
+  console.log('OK: stdio, hub authenticated, sandbox in argv, unduplicated reconnection, two turns and two projects (synthetic CLI).');
   const listed = execFileSync(process.execPath, [...preload, cli, 'ls'], {
     cwd: workspace, env: tracedEnv('rack'), encoding: 'utf8', windowsHide: true, timeout: 15_000,
   });
@@ -329,7 +329,7 @@ try {
     assert.deepEqual(emitted, ['silka:message ' + sent.eventId, 'silka:completed ' + recovered[1].eventId]);
     const proof = await recoveredConnector.call('silka_run_evidence', { eventId: recovered[1].eventId });
     assert.equal(proof.execution.binding.sessionId, secondWorker.sessionId);
-    console.log('OK: pregunta, respuesta y recibo recuperados; un marcador por evento (CLI sintético).');
+    console.log('OK: question, answer and receive recovered; one marker per event (synthetic CLI).');
   } finally { await recoveredConnector.close(); }
   assert.notEqual(receipts[0].changes.branch, receipts[1].changes.branch);
   for (const receipt of receipts) {
@@ -362,7 +362,7 @@ try {
   assert.equal((await call('silka_delegation_status', args)).evidence.verification.outcome, 'passed');
   await fs.writeFile(artifactFile, 'changed after verification');
   assert.equal((await call('silka_delegation_status', args)).evidence.verification.outcome, 'not_verified');
-  console.log('OK: evidencia externa aceptada y revocada tras cambiar el artefacto (fixture sintético).');
+  console.log('OK: external evidence accepted and revoked after changing the device (synthetic fixture).');
   const overview = await call('silka_project_status', { projectSessionId: project.projectSessionId });
   assert.equal(overview.total, 2);
   assert.deepEqual(new Set(overview.tasks.map((task) => task.status)), new Set(['completed']));
@@ -376,7 +376,7 @@ try {
   assert.equal((await call('silka_project_find', { name: 'Catarina' })).ambiguous, true);
   const privateFind = await opener.callTool({ name: 'silka_project_find', arguments: { name: 'Catarina' } });
   assert.equal(JSON.parse(privateFind.content[0].text).total, 1);
-  console.log('OK: OpenCode abre, Dot encuentra, dos worktrees fijados al mismo commit, checkout intacto (clientes MCP de prueba).');
+  console.log('OK: OpenCode opens, Dot finds, two worktrees fixed to the same commit, check intact (MCP test customers).');
 } finally {
   await opener?.close().catch(() => {});
   await client?.close().catch(() => {});

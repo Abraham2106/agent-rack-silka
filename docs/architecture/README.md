@@ -1,33 +1,33 @@
-# Arquitectura de Silka: índice y checkpoints
+# Silka architecture
 
-Punto de entrada a la documentación de diseño. Cada funcionalidad avanza por estos estados y se actualiza aquí en el mismo commit que la cambia:
+Start here for the design documentation. The table records the v1 checkpoints and is updated in the same commit as a change to the corresponding milestone.
 
-`Propuesta → Spec aprobada → En construcción → Verificada (QA) → Entregada`
+Lifecycle: Proposal → Spec approved → In development → Verified (QA) → Delivered.
 
-## Documentos
+## Documents
 
-| Documento | Qué contiene |
+| Document | Contents |
 |---|---|
-| [overview.md](overview.md) | Contexto, contenedores y componentes (C4 niveles 1–3), flujos principales y atributos de calidad |
-| [../adr/](../adr/) | Registros de decisiones de arquitectura (ADR) |
-| [../specs/silka-v1.md](../specs/silka-v1.md) | Visión de producto v1 y principios de ahorro de tokens por diseño |
-| [../specs/features/](../specs/features/) | Spec por funcionalidad (F1–F5) con requisitos numerados |
-| [security.md](security.md) | Modelo de amenazas (STRIDE), fronteras de confianza y controles |
-| [atam.md](atam.md) | Architecture Trade-off Analysis Method: árbol de utilidad, enfoques, puntos de sensibilidad y de compromiso, riesgos |
-| [concurrency.md](concurrency.md) | Recursos compartidos, condiciones de carrera (existentes y de diseño), invariantes y pruebas |
-| [traceability.md](traceability.md) | Matriz: objetivo → requisito → decisión/componente → prueba → estado |
+| [overview.md](overview.md) | C4 context, containers and components, main workflows, and quality priorities |
+| [../adr/](../adr/) | Architecture decision records |
+| [../specs/silka-v1.md](../specs/silka-v1.md) | V1 product direction and design principles for token efficiency |
+| [../specs/features/](../specs/features/) | F1–F5 specifications and numbered requirements |
+| [security.md](security.md) | STRIDE threat model, trust boundaries, and controls |
+| [atam.md](atam.md) | Architecture Tradeoff Analysis Method: utility tree, design approaches, sensitivity and tradeoff points, and risks |
+| [concurrency.md](concurrency.md) | Shared resources, existing and potential race conditions, invariants, and tests |
+| [traceability.md](traceability.md) | Goals, requirements, decisions and components, tests, and status |
 
-## Checkpoints de v1
+## V1 checkpoints
 
-| ID | Funcionalidad | Spec | Estado | Commit |
+| ID | Feature | Spec | Status | Commit |
 |---|---|---|---|---|
-| F1 | Delegación en lote vía Code Mode (`silka_search` / `silka_execute`) | [F1](../specs/features/F1-code-mode.md) | Entregado (medición real de tokens pendiente) | ver git log "feat(F1)" |
-| F2 | Tareas aisladas (worktree), verificación y fichas de entrega | [F2](../specs/features/F2-tareas-aisladas.md) | Entregado | ver git log "feat(F2)" |
-| F3 | Bandeja de revisión | [F3](../specs/features/F3-bandeja-revision.md) | Entregado (sin vista TUI) | ver git log "feat(F3)" |
-| F4 | Cola de mezcla con re-verificación | [F4](../specs/features/F4-cola-mezcla.md) | Entregado (sin vista TUI) | ver git log "feat(F4)" |
-| F5 | Contexto por referencia y métricas | [F5](../specs/features/F5-contexto-metricas.md) | Entregado (falta línea base real) | ver git log "feat(F5)" |
-| H1 | Corrección de carreras existentes (C-01…C-07 de concurrency.md) | [concurrency.md](concurrency.md) | Entregado | ver git log "feat(H1)" |
+| F1 | Batch delegation via Code Mode (`silka_search` / `silka_execute`) | [F1](../specs/features/F1-code-mode.md) | Delivered at this checkpoint; real token measurement pending | See Git history for `feat(F1)` |
+| F2 | Worktree isolation, verification, and review cards | [F2](../specs/features/F2-isolated-tasks.md) | Delivered | See Git history for `feat(F2)` |
+| F3 | Review inbox | [F3](../specs/features/F3-review-inbox.md) | Delivered at this checkpoint without a TUI view | See Git history for `feat(F3)` |
+| F4 | Merge queue with re-verification | [F4](../specs/features/F4-merge-queue.md) | Delivered at this checkpoint without a TUI view | See Git history for `feat(F4)` |
+| F5 | Context references and metrics | [F5](../specs/features/F5-context-and-metrics.md) | Delivered at this checkpoint; real baseline pending | See Git history for `feat(F5)` |
+| H1 | Fixes for existing races (C-01–C-07) | [concurrency.md](concurrency.md) | Delivered | See Git history for `feat(H1)` |
 
-## Funcionalidades ya entregadas (antes de v1)
+## Features delivered before v1
 
-Hub y TUI · mensajes, cola y "enviar ya" · notas al manager · puente entre agentes (`silka bridge`) · estado compartido `.silka/` · Graphify opcional · catálogo de modelos · TUI estilo Antigravity · logo pixel-art. Ver el historial de git de la rama `silka-roadmap` y `docs/reports/`.
+Hub and TUI, message queuing and immediate send, manager notes, the MCP bridge (`silka bridge`), shared `.silka/` state, optional Graphify, model catalog, Antigravity-style TUI, and pixel-art logo. See the `silka-roadmap` branch history and `docs/reports/`.

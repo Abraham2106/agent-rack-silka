@@ -1,24 +1,24 @@
 #!/usr/bin/env node
-// Sin imports pesados arriba: `silka ui` muestra su pantalla de carga antes de cargar
-// el cliente del hub (MCP SDK, zod, ajv) e Ink (~900 módulos en total).
+// Avoid heavy imports here so `silka ui` can show its splash before loading
+// the hub client (MCP SDK, zod, ajv) and Ink (~900 modules total).
 
 function printHelp() {
-  console.log(`silka — hub y TUI para sesiones de agent-rack
+  console.log(`silka — hub and terminal UI for agent-rack sessions
 
   silka hub
   silka ls
-  silka run <agente> "<prompt>" [--model m] [--workspace dir]
-  silka send <id> "<mensaje>" [--now]
+  silka run <agent> "<prompt>" [--model m] [--workspace dir]
+  silka send <id> "<message>" [--now]
   silka queue <id> [--clear]
-  silka steer <id> "<mensaje>"   (alias de send --now)
-  silka note <id> "<texto>"
+  silka steer <id> "<message>"   (alias for send --now)
+  silka note <id> "<text>"
   silka ui
-  silka memory add|ls|confirm|expire|replace  (memoria del proyecto; ver --help de memory)
-  silka skills ls [--json] [--workspace dir]  (skills por rol en .silka/skills/)
-  silka routing show [--workspace dir]   (tabla efectiva de modelos por rol y tamaño, de .silka/routing.json)
-  silka models [agente] [--refresh] [--json]
-  silka models default <agente> <modelo>
-  silka models filter <agente> [patrón...]   (sin patrones: quita el filtro; --all ignora filtros)
+  silka memory add|ls|confirm|expire|replace  (project memory; see memory --help)
+  silka skills ls [--json] [--workspace dir]  (role skills in .silka/skills/)
+  silka routing show [--workspace dir]   (effective model table by role and size, from .silka/routing.json)
+  silka models [agent] [--refresh] [--json]
+  silka models default <agent> <model>
+  silka models filter <agent> [pattern...]   (no patterns clears the filter; --all ignores filters)
   silka mcp
   silka bridge
   silka delegation-mcp <config-local.json>
@@ -29,24 +29,24 @@ function printHelp() {
   silka disconnect <claude|codex|cursor|opencode|all> [--dry-run]
   silka graph status [workspace]
   silka graph build [workspace]
-  silka task run <archivo-plan> [--workspace dir] [--reemplazar]
+  silka task run <plan-file> [--workspace dir] [--replace-discarded]
   silka plan status <planId> [workspace]
   silka task ls [workspace]
   silka task verify <id> [workspace]
-  silka workspace run|stop|ls|archive <tarea> [nombre] [--workspace dir]   (receta silka.json)
+  silka workspace run|stop|ls|archive <task> [name] [--workspace dir]   (recipe from silka.json)
   silka review ls [workspace]
   silka review approve <id> --version N [workspace]
-  silka review reject <id> "<nota>" --version N [workspace]
+  silka review reject <id> "<note>" --version N [workspace]
   silka review discard <id> --version N [workspace]
   silka merge ls [workspace]
   silka merge status <id> [workspace]
-  silka metrics [ls|stats <agente> [modelo]|baseline [N]]
-  silka doctor [--json]   revisa el entorno (solo lee): hubs, bridges, CLIs, worktrees; sale con 1 si hay una falla
-  silka setup [--apply] [--json]   prepara la config de Silka (vista previa por defecto; --apply escribe solo en su carpeta)
+  silka metrics [ls|stats <agent> [model]|baseline [N]]
+  silka doctor [--json]   check hubs, bridges, CLIs and worktrees without changing them; exit 1 on failure
+  silka setup [--apply] [--json]   prepare Silka configuration (preview by default; --apply writes only to its config directory)
 
-Sin hub, los comandos responden: corre: silka hub
-bridge es el MCP por stdio que comparte ese hub.
-graph build usa Graphify si está instalado; sin él, silka sigue igual.`);
+If the hub is not running, start it with: silka hub
+bridge is the stdio MCP server that shares that hub.
+graph build uses Graphify when installed; Silka otherwise works as usual.`);
 }
 
 async function main() {
@@ -74,7 +74,7 @@ async function main() {
   if (cmd === 'project') {
     if (argv[1] === 'watch-runs') {
       if (argv[2] !== '--config' || !argv[3] || (argv[4] && argv[4] !== '--once') || argv.length > 5) {
-        throw new Error('Uso: silka project watch-runs --config <file> [--once]');
+        throw new Error('Usage: silka project watch-runs --config <file> [--once]');
       }
       const { requireRunsProfile } = await import('./connector-profile.mjs');
       requireRunsProfile(argv[3]);
@@ -96,7 +96,7 @@ async function main() {
     }
     const [verb, projectSessionId, flag, profile, ...extra] = argv.slice(1);
     if (verb !== 'reconnect' || flag !== '--config' || !profile || extra.length) {
-      throw new Error('Uso: silka project reconnect <projectSessionId> --config <config-local.json>');
+      throw new Error('Usage: silka project reconnect <projectSessionId> --config <config-local.json>');
     }
     const { reconnectProject } = await import('./project-reconnect.mjs');
     console.log(JSON.stringify(await reconnectProject(profile, projectSessionId)));
@@ -119,10 +119,10 @@ async function main() {
       console.log(buildGraph(workspace));
       return;
     }
-    throw new Error('Uso: silka graph build|status [workspace]');
+    throw new Error('Usage: silka graph build|status [workspace]');
   }
   if (cmd === 'logo') {
-    // Imprime la marca a tamaño real con color de 24 bits (para revisarla en tu terminal).
+    // Render the mark at its original size in 24-bit color for terminal review.
     const { logoRows } = await import('./ui/theme.mjs');
     const size = Number(argv[1]) === 32 ? 32 : 64;
     const hex = (h) => { const n = Number.parseInt(h.slice(1), 16); return `${(n >> 16) & 255};${(n >> 8) & 255};${n & 255}`; };
@@ -138,16 +138,16 @@ async function main() {
     if (argv[1] === 'filter') {
       const { setModelFilter } = await import('./models.mjs');
       const [agent, ...patterns] = argv.slice(2);
-      if (!agent) throw new Error('Uso: silka models filter <agente> [patrón...]');
+      if (!agent) throw new Error('Usage: silka models filter <agent> [pattern...]');
       const kept = setModelFilter(agent, patterns);
-      console.log(kept.length ? `${agent}: solo modelos que coinciden con ${kept.join(' | ')}` : `${agent}: sin filtro`);
+      console.log(kept.length ? `${agent}: only models matching ${kept.join(' | ')}` : `${agent}: no filter`);
       return;
     }
     if (argv[1] === 'default') {
       const [agent, model] = argv.slice(2);
-      if (!agent) throw new Error('Uso: silka models default <agente> <modelo>');
+      if (!agent) throw new Error('Usage: silka models default <agent> <model>');
       setDefaultModel(configPath, agent, model);
-      console.log(model ? `${agent}: modelo por defecto → ${model}` : `${agent}: sin modelo por defecto`);
+      console.log(model ? `${agent}: default model → ${model}` : `${agent}: no default model`);
       return;
     }
     const refresh = argv.includes('--refresh');
@@ -160,12 +160,12 @@ async function main() {
     for (const [agent, cat] of Object.entries(out)) {
       const def = config.agents?.[agent]?.model;
       console.log(`
-${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` de ${cat.total}` : ''} modelos${def ? `, por defecto ${def}` : ''})${cat.error ? `  ! ${cat.error}` : ''}`);
+${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` of ${cat.total}` : ''} models${def ? `, default: ${def}` : ''})${cat.error ? `  ! ${cat.error}` : ''}`);
       for (const m of cat.models.slice(0, only ? 400 : 8)) {
-        const marks = [m.id === def ? '★' : ' ', m.free ? 'gratis' : '', m.available ? '' : '✗ no disponible'].filter(Boolean).join(' ');
+        const marks = [m.id === def ? '★' : ' ', m.free ? 'free' : '', m.available ? '' : '✗ unavailable'].filter(Boolean).join(' ');
         console.log(`  ${m.id.padEnd(42)} ${marks}`);
       }
-      if (!only && cat.models.length > 8) console.log(`  … ${cat.models.length - 8} más (silka models ${agent})`);
+      if (!only && cat.models.length > 8) console.log(`  … ${cat.models.length - 8} more (silka models ${agent})`);
     }
     return;
   }
@@ -182,11 +182,11 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` de ${cat.tota
       const { planStatus } = await import('./integration/cli.mjs');
       const id = positional[0];
       const ws = positional[1] || process.cwd();
-      if (!id) throw new Error('Uso: silka plan status <planId> [workspace]');
+      if (!id) throw new Error('Usage: silka plan status <planId> [workspace]');
       planStatus(id, ws);
       return;
     }
-    throw new Error('Uso: silka plan status <planId> [workspace]');
+    throw new Error('Usage: silka plan status <planId> [workspace]');
   }
   if (cmd === 'task') {
     const sub = argv[1];
@@ -196,7 +196,7 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` de ${cat.tota
     const workspace = flags.workspace || process.cwd();
     if (sub === 'run') {
       const planFile = positional[0];
-      if (!planFile) throw new Error('Uso: silka task run <archivo-plan> [--workspace dir] [--reemplazar]');
+      if (!planFile) throw new Error('Usage: silka task run <plan-file> [--workspace dir] [--replace-discarded]');
       const { withClient } = await import('./hub.mjs');
       const { createHubCallAdapter } = await import('./tasks/hub-call.mjs');
       const { loadSilkaConfig } = await import('./hub.mjs');
@@ -208,7 +208,7 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` de ${cat.tota
           callHub: createHubCallAdapter(client),
           defaultAgent: agents[0] || 'codex',
           defaultModel: def || '',
-          replaceDiscarded: Boolean(flags.reemplazar),
+          replaceDiscarded: Boolean(flags.replaceDiscarded),
         });
       });
       return;
@@ -220,11 +220,11 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` de ${cat.tota
     if (sub === 'verify') {
       const id = positional[0];
       const ws = positional[1] || workspace;
-      if (!id) throw new Error('Uso: silka task verify <id> [workspace]');
+      if (!id) throw new Error('Usage: silka task verify <id> [workspace]');
       taskVerify(id, ws);
       return;
     }
-    throw new Error('Uso: silka task run|ls|verify ...');
+    throw new Error('Usage: silka task run|ls|verify ...');
   }
   if (cmd === 'workspace') {
     const sub = argv[1];
@@ -233,11 +233,11 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` de ${cat.tota
     const { flags, positional } = parseArgs(argv.slice(2));
     const workspace = flags.workspace || process.cwd();
     if (!['run', 'stop', 'ls', 'archive'].includes(sub)) {
-      throw new Error('Uso: silka workspace run|stop|ls|archive <tarea> [nombre] [--workspace dir]');
+      throw new Error('Usage: silka workspace run|stop|ls|archive <task> [name] [--workspace dir]');
     }
     const [taskId, name] = positional;
-    if (!taskId) throw new Error(`Uso: silka workspace ${sub} <tarea>${sub === 'run' ? ' <nombre>' : ' [nombre]'} [--workspace dir]`);
-    if (sub === 'run' && !name) throw new Error('Uso: silka workspace run <tarea> <nombre> [--workspace dir]');
+    if (!taskId) throw new Error(`Usage: silka workspace ${sub} <task>${sub === 'run' ? ' <name>' : ' [name]'} [--workspace dir]`);
+    if (sub === 'run' && !name) throw new Error('Usage: silka workspace run <task> <name> [--workspace dir]');
     taskWorkspaceCommand(sub, taskId, name, workspace);
     return;
   }
@@ -254,7 +254,7 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` de ${cat.tota
     const id = positional[0];
     const ws = positional[1] || flags.workspace || process.cwd();
     if (sub === 'approve') {
-      if (!id || !Number.isFinite(version)) throw new Error('Uso: silka review approve <id> --version N [workspace]');
+      if (!id || !Number.isFinite(version)) throw new Error('Usage: silka review approve <id> --version N [workspace]');
       reviewApprove(id, ws, { version });
       return;
     }
@@ -262,7 +262,7 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` de ${cat.tota
       const note = positional[1];
       const wsReject = positional[2] || flags.workspace || process.cwd();
       if (!id || !note || !Number.isFinite(version)) {
-        throw new Error('Uso: silka review reject <id> "<nota>" --version N [workspace]');
+        throw new Error('Usage: silka review reject <id> "<note>" --version N [workspace]');
       }
       const { withClient } = await import('./hub.mjs');
       const { createHubCallAdapter } = await import('./tasks/hub-call.mjs');
@@ -272,11 +272,11 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` de ${cat.tota
       return;
     }
     if (sub === 'discard') {
-      if (!id || !Number.isFinite(version)) throw new Error('Uso: silka review discard <id> --version N [workspace]');
+      if (!id || !Number.isFinite(version)) throw new Error('Usage: silka review discard <id> --version N [workspace]');
       reviewDiscard(id, ws, { version });
       return;
     }
-    throw new Error('Uso: silka review ls|approve|reject|discard ...');
+    throw new Error('Usage: silka review ls|approve|reject|discard ...');
   }
   if (cmd === 'merge') {
     const sub = argv[1];
@@ -290,15 +290,15 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` de ${cat.tota
     }
     if (sub === 'status') {
       const id = positional[0];
-      if (!id) throw new Error('Uso: silka merge status <id> [workspace]');
+      if (!id) throw new Error('Usage: silka merge status <id> [workspace]');
       mergeStatus(id, positional[1] || ws);
       return;
     }
-    throw new Error('Uso: silka merge ls|status ...');
+    throw new Error('Usage: silka merge ls|status ...');
   }
   if (cmd === 'routing') {
-    // model-routing: `silka routing show [--workspace dir]` imprime la tabla efectiva.
-    if (argv[1] !== 'show') throw new Error('Uso: silka routing show [--workspace dir]');
+    // model-routing: `silka routing show [--workspace dir]` shows the effective routing table.
+    if (argv[1] !== 'show') throw new Error('Usage: silka routing show [--workspace dir]');
     const { parseArgs } = await import('./commands.mjs');
     const { formatRoutingTable } = await import('./routing.mjs');
     const { loadSilkaConfig } = await import('./hub.mjs');
@@ -315,19 +315,19 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` de ${cat.tota
     return;
   }
   if (cmd === 'skills') {
-    // role-skills: `silka skills ls [--json]` lista las skills por rol con su alcance y tamaño.
+    // role-skills: `silka skills ls [--json]` lists role skills with their scope and size.
     const { skillsCommand } = await import('./skills.mjs');
     skillsCommand(argv.slice(1), process.cwd());
     return;
   }
   if (cmd === 'doctor') {
-    // Solo lee el entorno (procesos, config, worktrees): no necesita hub ni arranca nada.
+    // Read-only environment check; does not require or start the hub.
     const { doctorCommand } = await import('./doctor/index.mjs');
     process.exitCode = await doctorCommand(argv.slice(1));
     return;
   }
   if (cmd === 'setup') {
-    // Vista previa por defecto (--dry-run); --apply escribe solo bajo la carpeta de config de Silka.
+    // Preview by default (--dry-run); --apply writes only under the Silka config directory.
     const { setupCommand } = await import('./setup/index.mjs');
     process.exitCode = setupCommand(argv.slice(1));
     return;
@@ -337,7 +337,7 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` de ${cat.tota
     const dryRun = argv.includes('--dry-run');
     const withGraph = argv.includes('--with-graph');
     const target = argv.slice(1).find((arg) => !arg.startsWith('--'));
-    if (!target) throw new Error(`Uso: silka ${cmd} <claude|codex|cursor|opencode|all> [--dry-run] [--with-graph]`);
+    if (!target) throw new Error(`Usage: silka ${cmd} <claude|codex|cursor|opencode|all> [--dry-run] [--with-graph]`);
     const text = cmd === 'connect'
       ? connectHarness(target, { dryRun, withGraph, workspace: process.cwd() })
       : disconnectHarness(target, { dryRun });
@@ -346,34 +346,34 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` de ${cat.tota
   }
   if (!['ls', 'run', 'send', 'queue', 'steer', 'note', 'ui'].includes(cmd)) {
     printHelp();
-    throw new Error(`Comando desconocido: ${cmd}`);
+    throw new Error(`Unknown command: ${cmd}`);
   }
-  // ui y run no deberían pedirte abrir otra terminal: si no hay hub, lo levantan en segundo plano.
+  // UI and run start the hub in the background when needed, without a second terminal.
   let splash = null;
   let uiModule = null;
   if (cmd === 'ui') {
-    // React en modo desarrollo valida cada elemento y guarda pilas para depurar: era lo
-    // que más CPU gastaba al teclear. Solo en este proceso; harnessFreeEnv lo quita antes
-    // de pasar el entorno al hub (y de ahí a los agentes y a sus `npm install`).
+    // React development mode validates every element and captures debug stacks, which
+    // dominated typing CPU. Only this process uses the override; harnessFreeEnv strips
+    // it before passing the environment to the hub, its agents and their `npm install`.
     if (process.env.NODE_ENV === undefined) {
       process.env.NODE_ENV = 'production';
       process.env.SILKA_UI_NODE_ENV = '1';
     }
     const { startSplash } = await import('./ui/splash.mjs');
     splash = startSplash();
-    // Ink y React cargan mientras se conecta el hub, no después.
+    // Load Ink and React while connecting to the hub.
     uiModule = import('./ui.mjs');
     uiModule.catch(() => {});
   }
   try {
     const { ensureHub, hubStatus, withClient } = await import('./hub.mjs');
-    // ui y run no deberían pedirte abrir otra terminal: si no hay hub, lo levantan en segundo plano.
+    // UI and run start the hub in the background when needed, without a second terminal.
     if ((cmd === 'ui' || cmd === 'run') && !hubStatus().alive) {
-      if (splash) splash.phase('arrancando el hub');
-      else process.stderr.write('Arrancando el hub en segundo plano…\n');
+      if (splash) splash.phase('starting the hub');
+      else process.stderr.write('Starting the hub in the background…\n');
       await ensureHub();
     }
-    splash?.phase('conectando con el hub');
+    splash?.phase('connecting to the hub');
     const commands = cmd === 'ui' ? null : await import('./commands.mjs');
     await withClient(async (client, status) => {
       if (cmd === 'ls') return commands.listSessionsCommand(client, status.port);
@@ -382,7 +382,7 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` de ${cat.tota
       if (cmd === 'queue') return commands.queueCommand(client, argv.slice(1));
       if (cmd === 'steer') return commands.steerSession(client, status, argv.slice(1));
       if (cmd === 'note') return commands.noteSession(client, argv.slice(1));
-      splash.phase('cargando la interfaz');
+      splash.phase('loading the interface');
       const { runUi } = await uiModule;
       const models = Object.fromEntries(status.agents.map((id) => [id, status.config.agents?.[id]?.model || '']));
       splash.stop({ handoff: true });

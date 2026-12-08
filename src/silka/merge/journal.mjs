@@ -21,7 +21,7 @@ export function readJournal(repoRoot) {
     .map((l) => JSON.parse(l));
 }
 
-/** Último paso abierto (before sin after) por tarea. */
+/** Last open step (before without after) per task. */
 export function openJournalSteps(repoRoot) {
   const entries = readJournal(repoRoot);
   const open = new Map();

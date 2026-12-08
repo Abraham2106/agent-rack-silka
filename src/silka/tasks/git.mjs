@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { silkaConfigDir } from '../paths.mjs';
 
-/** Directorio vacío fuera del repo para core.hooksPath (SEC-06). */
+/** Vacuum directory outside the rep for chore.hooksPath (SEC-06). */
 export function emptyHooksDir() {
   const dir = path.join(silkaConfigDir(), 'git-empty-hooks');
   fs.mkdirSync(dir, { recursive: true });
@@ -13,7 +13,7 @@ export function emptyHooksDir() {
   return dir;
 }
 
-/** Ejecuta git en `cwd` siempre con hooks desactivados (SEC-06). */
+/** Run git in `cwd` always with off-site hooks (SEC-06). */
 export function gitRun(cwd, args, { timeoutMs, repoRoot } = {}) {
   const hooks = emptyHooksDir();
   const gitArgs = ['-c', `core.hooksPath=${hooks}`, ...args];
@@ -48,7 +48,7 @@ export function findGitRoot(start) {
 
 export function currentCommit(repoRoot) {
   const r = gitRun(repoRoot, ['rev-parse', 'HEAD'], { repoRoot });
-  if (!r.ok) throw new Error(r.stderr || 'git rev-parse falló');
+  if (!r.ok) throw new Error(r.stderr || 'git rev-parse failed');
   return r.stdout.trim();
 }
 

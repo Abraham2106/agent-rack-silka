@@ -1,6 +1,6 @@
-// Pantalla de carga del TUI, sin Ink: aparece al instante mientras se cargan Ink/React
-// (~1–2 s en caliente en Windows, mucho más con la caché del disco fría) y se conecta el hub.
-// El logo se revela de arriba abajo y la marca tiene un brillo que la recorre.
+// TUI load screen, without Ink: appears instantly as Ink/React is loaded
+// (~ 1-2 s hot on Windows, much more with the cold disk cache) and the hub is connected.
+// The logo is revealed from top to bottom and the brand has a glow that runs through it.
 import { animOn, colorOn, logoRows, palette, shimmerSegments, SPINNER } from './theme.mjs';
 
 const ESC = '\x1b[';
@@ -62,7 +62,7 @@ export function startSplash({ out = process.stdout, env = process.env } = {}) {
 
   return {
     phase(text) { phase = text; if (!anim && !stopped) draw(); },
-    /** `handoff`: el TUI toma la pantalla (no se sale de la alternativa, sin parpadeo). */
+    /** `handoff`: TUI takes the screen (it does not leave the alternative, without blinking). */
     stop({ handoff = false } = {}) {
       if (stopped) return;
       stopped = true;

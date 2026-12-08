@@ -1,77 +1,77 @@
-# Concurrencia y condiciones de carrera
+# Concurrency and race conditions
 
-Silka tiene muchos procesos sobre el mismo estado: el hub, un shim por turno de agente, un bridge por cliente MCP, el sandbox de Code Mode, el TUI y la CLI. Este documento hace el inventario de los recursos compartidos, analiza las carreras **existentes** (revisadas en el código de la rama `silka-roadmap`, commit `2d91b68`) y las **de diseño** de F1–F5, y fija los invariantes y las pruebas.
+Several Silka processes share state: the hub, each agent turn's shim, each MCP client's bridge, the Code Mode sandbox, the TUI, and the CLI. This document inventories shared resources, covers races found on `silka-roadmap` at `2d91b68` and in the F1–F5 design, and specifies invariants and tests.
 
 ## 1. Recursos compartidos
 | Recurso | Escritores | Lectores | Mecanismo actual |
 |---|---|---|---|
-| `~/.config/silka/queue/<sesión>.json` | CLI, TUI, bridge (encolar), hub (despachar) | Todos | Lock por archivo + escritura atómica |
-| `~/.config/silka/notes.jsonl` | CLI, TUI, bridge, despachador | Bridge, TUI | Lock + atómica |
-| `~/.config/silka/sessions.json` (orígenes) | Bridge | TUI, CLI | Lock + atómica |
-| `<ws>/.silka/tasks.json` | Shims (inicio y fin de turno) | Shims, TUI, bridge | Lock por workspace + atómica |
+| `~/.config/silka/queue/<session>.json` | CLI, TUI, bridge (enqueue), hub (dispatch) | All | Lock by file + atomic writing |
+| `~/.config/silka/notes.jsonl` | CLI, TUI, bridge, despachador | Bridge, TUI | Lock + atomic |
+| `~/.config/silka/sessions.json` (origins) | Bridge | TUI, CLI | Lock + atomic |
+| `<ws>/.silka/tasks.json` | Shims (turn start and end) | Shims, TUI, bridge | File lock + atomic write |
 | `~/.config/silka/transcripts/*.jsonl` | Shim | TUI | Lock + anexado |
-| `~/.config/silka/interrupt/<pid>` | TUI, CLI, bridge | Shim (sondeo) | Atómica, **sin lock** |
-| Cachés de modelos (`models*.json`) | Shims, CLI, TUI | Todos | Atómica, **sin lock** |
-| `agent-rack.config.json` | `setup`, `silka models default` | Hub, shim, CLI | Atómica, **sin lock** |
-| Configs externas (`~/.cursor/mcp.json`, etc.) | `silka connect` | La CLI dueña | **Escritura directa** |
-| Sesiones de agent-rack (memoria del hub) | Hub | Todos vía SSE | Un solo proceso |
-| Repositorio git (F2–F4) | Agentes (worktrees), hub (mezcla) | Todos | — (diseño en §3) |
+| `~/.config/silka/interrupt/<pid>` | TUI, CLI, bridge | Shim (polling) | Atomic, **no lock** |
+| Model cache (`models*.json`) | Shims, CLI, TUI | All | Atomic, **no lock** |
+| `agent-rack.config.json` | `setup`, `silka models default` | Hub, shim, CLI | Atomic, **no lock** |
+| Configs externas (`~/.cursor/mcp.json`, etc.) | `silka connect` | CLI owns | **Escritura directa** |
+| agent-rack sessions (Hub memory) | Hub | All via SSE | Single process |
+| Git repository (F2–F4) | Agents (worktrees), hub (merge) | All | - (design in § 3) |
 
-## 2. Carreras existentes (encontradas en el código)
+## 2. Existing races (found in the code)
 
-| ID | Severidad | Dónde | Carrera | Escenario | Corrección (H1) |
+| ID | Severity | Where | Race | Scenario | Fix (H1) |
 |---|---|---|---|---|---|
-| **C-01** | Alta | `lock.mjs` `withFileLock` | **Robo de lock rancio (TOCTOU)** | A y B ven al dueño muerto → A borra el lock → A lo crea (`wx`) → B borra el lock **de A** → B lo crea → A y B dentro de la sección crítica a la vez | Romper el lock renombrándolo a un nombre único (`rename` es atómico) y verificar que el contenido renombrado es el del dueño muerto que se vio; si no coincide, devolverlo. O un lock con *token*: solo borra quien comprueba el mismo token bajo el rename |
-| **C-02** | Media | `lock.mjs` `writeAtomic` (Windows) | **Ventana sin archivo** | `rmSync(file)` y después `renameSync(tmp, file)`: durante el hueco, un lector sin lock ve el archivo ausente y lo interpreta como estado vacío (`readStore` devuelve vacío y el bloque de estado sale sin tareas) | En Windows, `fs.renameSync` sí reemplaza si el destino no está abierto; reintentar el rename sin borrar antes y, como último recurso, `copyFile` sobre el destino. Los lectores tratan "ausente" como "reintentar una vez" |
-| **C-03** | Media | `lock.mjs` `lockHolderDead` | **Reutilización de PID** | El dueño murió y Windows reutilizó su PID en otro proceso: el lock parece vivo para siempre y bloquea hasta el tiempo límite | Guardar en el lock el PID **y** la hora de inicio del proceso; un PID vivo con otra hora de inicio cuenta como muerto. Tope de antigüedad basado en el `mtime` (el dueño lo renueva cada segundo) |
-| **C-04** | Baja | `models.mjs` | **Actualización perdida** | Dos shims marcan a la vez distintos modelos como no disponibles: cada uno lee, añade y escribe, y uno pierde su marca | Envolver el *read-modify-write* en `withFileLock` |
-| **C-05** | Media | `interrupt.mjs` + shim | **Orden al proceso equivocado** | La orden se indexa por PID del shim. Si el shim ya terminó y el PID se reutilizó en otro shim, la orden interrumpe otra sesión | Indexar las órdenes por **id de turno** (el `task.id` de `.silka`), que es único; el shim solo acepta órdenes con su id |
-| **C-06** | Media | `interrupt.mjs` `shimPidForSession` | **Selección heurística** | Con dos sesiones del mismo agente en el mismo workspace, se elige la de inicio más cercano y puede interrumpir la otra | Enlace explícito sesión ↔ turno, registrado cuando se crea la sesión (el bridge o la CLI escriben el id de turno esperado), sin heurística |
-| **C-07** | Baja | `connect.mjs` | **Escritura no atómica de configs externas** | Cursor lee `mcp.json` mientras se escribe y ve JSON a medias | Escritura atómica (temporal + rename) |
-| **C-08** | Baja | `hub.mjs` `ensureHub` | **Arranque doble** | Dos `silka ui` simultáneos ven "sin hub" y ambos lanzan uno; el segundo falla al tomar el puerto | Aceptable hoy (el puerto actúa de mutex). Con F4 el dueño de la cola usa además el fencing token (FR-MQ-01) |
+| **C-01** | High | `lock.mjs` `withFileLock` | **Stale-lock theft (TOCTOU)** | A and B see the dead owner → A delete the lock → A creates it (`wx`) → B deletes **A's** lock → B creates it → A and B within the critical section at a time | Break the lock by renaming it to a unique name (`rename` is atomic) and verify that the renamed content is that of the dead owner who saw it; if it does not match, return it. Or a lock with * token *: only erases who checks the same token under the rename |
+| **C-02** | Medium | `lock.mjs` `writeAtomic` (Windows) | **Window without file** | `rmSync(file)` and then `renameSync(tmp, file)`: during the gap, a reader without the lock sees the missing file and interprets it as an empty state (`readStore` returns empty and the state block leaves without tasks) | In Windows, `fs.renameSync` does replace if the destination is not open; retry the rename without erasing before and, as a last resort, `copyFile` over the destination. Readers treat "absent" as "retry once" |
+| **C-03** | Medium | `lock.mjs` `lockHolderDead` | **Reuse of PID** | The owner died and Windows reused his PID in another process: the lock seems alive forever and blocks it until the timeout | Store the PID in the lock **and** the process start time; a live PID with a different start time counts as dead. `mtime` (the owner renews it every second) |
+| **C-04** | Low | `models.mjs` | **Lost update** | Two shims both mark different models as unavailable: each reads, modifies and writes, and one loses its mark | Wrap the *read-modify-write* in `withFileLock` |
+| **C-05** | Medium | `interrupt.mjs` + shim | **Order to the wrong process** | Orders are indexed by the shim's SID. If the shim has ended and the SID is reused by another shim, the order interrupts another session | Index orders by **turn id** (`task.id` in `.silka`), which is unique; the shim only accepts orders carrying its id |
+| **C-06** | Medium | `interrupt.mjs` `shimPidForSession` | **Heuristic** | With two sessions of the same agent in the same workspace, the nearest start is chosen and may interrupt the other | Explicit session ↔ turn link, recorded at session creation (bridge or CLI writes the expected turn id), no heuristics |
+| **C-07** | Low | `connect.mjs` | **Non-atomic writes to external configuration** | Cursor reads `mcp.json` during a write and sees incomplete JSON | Atomic writing (temporary + rename) |
+| **C-08** | Low | `hub.mjs` `ensureHub` | **Double startup** | Two `silka ui` simultaneously see "no hub" and both launch one; the second fails to take the port | Today acceptable (the port acts as mutex). With F4 the queue owner also uses the fencing token (FR-MQ-01) |
 
-**Verificado como correcto (no-riesgo):** la entrega de la cola de mensajes es *exactamente una vez*. `takeForDelivery` marca `delivering` con el `turnCount` base, y si el turno avanzó el lote se da por entregado. El despachador salta las sesiones ocupadas, así que un `sendInput` que tuvo éxito antes de una caída no se repite (QA del chat, test "nada se entrega dos veces").
+**Verified as correct (no-risk): ** message-queue delivery is *exactly once*. `takeForDelivery` marks `delivering` with the base `turnCount`, and if the turn advanced, the batch is dropped. The dispatcher skips busy sessions, so a `sendInput` that succeeded before a crash is not repeated (QA of the chat, test "nothing is given twice").
 
-## 3. Carreras de diseño en F1–F5 y cómo se evitan
+## 3. F1–F5 design races and how to avoid them
 
-| ID | Funcionalidad | Carrera posible | Diseño que la evita |
+| ID | Feature | Possible race | How it is avoided |
 |---|---|---|---|
-| D-01 | F3 | Aprobar y descartar la misma tarea a la vez (TUI y manager) | Escritor único de estados de tarea (el hub). Las acciones llevan la `version` vista: la segunda acción ve otra versión y recibe `E_STALE` |
-| D-02 | F3 | Aprobar una versión vieja mientras el agente re-entrega | Versión monotónica por tarea; aprobar exige `version == actual` |
-| D-03 | F4 | Dos hubs mezclando a la vez | Lease de dueño más **fencing token** creciente; toda operación de mezcla valida el token |
-| D-04 | F4 | Caída a mitad de la mezcla | Diario *write-ahead* por paso. Pasos idempotentes. `update-ref` con CAS (valor viejo esperado) |
-| D-05 | F4 | El builder mueve la rama destino a mano durante la mezcla | El CAS falla y la tarea vuelve a la cola para rehacer el rebase |
-| D-06 | F2 | Borrar el worktree mientras el agente sigue escribiendo | Solo se borra al mezclar o descartar, y antes se cancela la sesión y se espera su salida (FR-TK-07) |
-| D-07 | F2 | Dos tareas que dependen de la misma se desbloquean y arrancan juntas sobre un HEAD que cambió | El desbloqueo toma el commit base **en el momento de arrancar**, bajo el lock de tareas |
-| D-08 | F2 | Dos tareas toman el mismo puerto | Asignación de puertos bajo lock, con un registro en `.silka/ports.json`; se liberan solo al terminar la tarea |
-| D-09 | F1 | El cliente MCP se desconecta con IPC pendiente | Cancelar el sandbox; las respuestas que llegan tarde se descartan por id de ejecución; las tareas lanzadas siguen vivas (FR-CM-06, T-CM-04) |
-| D-10 | F1 | `waitAll` con tareas que fallan mientras se espera | El hub resuelve cada `wait` por evento de estado (no por sondeo del modelo); un fallo es un resultado, no una excepción que aborta el lote |
-| D-11 | F5 | Construir el paquete de contexto mientras otro proceso lo lee | El nombre lleva el hash del commit (inmutable); se escribe con la escritura atómica; el lector usa el archivo completo o no lo usa |
-| D-12 | F5 | Métricas anexadas en paralelo por varios shims | Una línea por escritura, menor a 4 KB, con `appendFile` (anexado atómico por línea en la práctica) más un lock si la línea pudiera superar ese tamaño |
-| D-13 | Interrumpir | La interrupción llega justo cuando el turno termina solo | Si el turno ya terminó, "enviar ya" se convierte en un turno normal (ya especificado). La orden se borra al consumirse o al terminar el turno |
+| D-01 | F3 | Approving and discarding the same task at once (TUI and manager) | Unique writer of task states (the hub). Actions carry the seen `version`: the second action sees a different version and gets `E_STALE` |
+| D-02 | F3 | Approve an old version while the agent re- delivers | Monotonic version per task; approval requires `version == current` |
+| D-03 | F4 | Two hubs attempt to merge at once | Owner lease with a monotonically increasing **fencing token**; validate the token before each merge operation |
+| D-04 | F4 | Crash mid-merge | Journal: *write-ahead* per step. Idempotent steps. `update-ref` with CAS (expected old value) |
+| D-05 | F4 | The builder moves the target branch by hand during merging | The CAS fails and the task returns to the queue to redo the rebase |
+| D-06 | F2 | Delete worktree while the agent continues to write | It is only deleted when merging or discarding, and before the session is cancelled and its output is collected (FR-TK-07) |
+| D-07 | F2 | Two tasks that depend on it unblock and start together on a HEAD that changed | The unlock takes the base commit **at the time of starting **, under the task lock |
+| D-08 | F2 | Two tasks take the same port | Port allocation under lock, with a `.silka/ports.json` record; released only at the end of the task |
+| D-09 | F1 | The MCP client disconnects with the pending IPC | Cancel the sandbox; late responses are discarded by execution id; the launched tasks are still alive (FR-CM-06, T-CM-04) |
+| D-10 | F1 | `waitAll` with tasks that fail while waiting | The hub resolves each `wait` by state event (not by model polling); a failure is a result, not an exception that aborts the batch |
+| D-11 | F5 | Build the context package while another process reads it | The name bears the hash of the commit (immutable); it is written with atomic writing; the reader uses the full file or does not use it |
+| D-12 | F5 | Metric products in parallel by several shims | One line per writing, less than 4 KB, with `appendFile` (atomic annex per line in practice) plus a lock if the line could exceed that size |
+| D-13 | Interrupt | The interruption arrives just as the turn ends on its own | If the turn is already over, "send now" becomes a normal turn (already specified). The interrupt order is deleted at turn end or at process end. |
 
-## 4. Invariantes
-| ID | Invariante |
+## 4. Invariants
+| ID | Invariant |
 |---|---|
-| I-1 | A lo sumo un proceso dentro de cada sección crítica (un lock, un dueño) |
-| I-2 | Cada mensaje encolado se entrega **exactamente una vez** o queda visible como no entregado |
-| I-3 | La rama destino solo avanza a commits que pasaron `verify` en ese mismo estado |
-| I-4 | Ninguna tarea se mezcla dos veces |
-| I-5 | Un worktree existe mientras su sesión vive |
-| I-6 | Toda transición de estado de tarea la hace el hub y queda registrada |
-| I-7 | Ninguna lectura interpreta "archivo ausente por un rename en curso" como "estado vacío" |
+| I-1 | At most one process in each critical section (one lock owner) |
+| I-2 | Each queued message is delivered **exactly once** or visibly marked as undelivered |
+| I-3 | The target branch only advances to commits that passed `verify` in that same state |
+| I-4 | No task is merged twice |
+| I-5 | A worktree exists while its session lives |
+| I-6 | Any transition of task state is made by the hub and is recorded |
+| I-7 | No reading interprets "file absent by an ongoing rename" as "empty state" |
 
-## 5. Plan de pruebas de concurrencia
-| ID | Prueba | Cubre |
+## 5. Concurrency test plan
+| ID | Test | Covers |
 |---|---|---|
-| T-CC-01 | 20 procesos rompen a la vez un lock rancio; se cuenta cuántos entran simultáneamente en la sección (debe ser 1) | C-01, I-1 |
-| T-CC-02 | Un lector en bucle mientras un escritor reemplaza el archivo 1.000 veces en Windows: el lector nunca ve "vacío" | C-02, I-7 |
-| T-CC-03 | Lock con un PID reutilizado simulado (misma PID, otra hora de inicio): se considera rancio | C-03 |
-| T-CC-04 | 10 shims marcan modelos distintos a la vez: no se pierde ninguna marca | C-04 |
-| T-CC-05 | Una orden de interrupción a un turno que ya terminó no afecta a otro turno con el mismo PID | C-05 |
-| T-CC-06 | Dos sesiones del mismo agente en el mismo workspace: la interrupción llega a la correcta | C-06 |
-| T-CC-07 | Inyección de fallos: matar el hub en cada paso de la mezcla (F4) | D-03, D-04, I-3, I-4 |
-| T-CC-08 | Aprobar y descartar a la vez desde dos clientes | D-01, I-6 |
-| T-CC-09 | Estrés: 5 tareas, interrupciones aleatorias, mensajes en cola y caídas del hub; al final se comprueban I-1…I-7 | Todo |
+| T-CC-01 | 20 processes break the same stale lock at once; count how many enter the section simultaneously (must be 1) | C-01, I-1 |
+| T-CC-02 | A reader loops while a writer replaces the file 1,000 times on Windows; the reader never sees an empty file | C-02, I-7 |
+| T-CC-03 | Lock with a simulated reused PID (same PID, another time of start): counts as stale | C-03 |
+| T-CC-04 | 10 shims mark different models at the same time: no mark is lost | C-04 |
+| T-CC-05 | A stop order for a finished one-turn task does not affect another turn with the same PID | C-05 |
+| T-CC-06 | Two sessions of the same agent in the same workspace: the interruption goes to the right session | C-06 |
+| T-CC-07 | Injection of failure: kill the hub at each merge step (F4) | D-03, D-04, I-3, I-4 |
+| T-CC-08 | Approval and discard at the same time from two clients | D-01, I-6 |
+| T-CC-09 | Stress: 5 tasks, random interruptions, queue messages and hub falls; at the end of the check is I-1... I-7 | Todo |
 
-Las pruebas multiproceso se escriben con `node:test` y procesos hijos reales, sin dependencias nuevas.
+The multiprocess tests are written with `node:test` and actual child processes, without new dependencies.

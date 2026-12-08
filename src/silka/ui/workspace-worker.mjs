@@ -1,11 +1,11 @@
-// Hilo aparte para el estado de los workspaces (git, conflictos). En el hilo del TUI,
-// estos `git` síncronos congelaban teclado y repintado ~1 s en cada ciclo.
+// The separate thread for the state of the workspaces (git, conflicts). TUI,
+// These `git` synchronous frozen keyboard and repainted ~ 1 s in each cycle.
 import { parentPort } from 'node:worker_threads';
 import { matchTaskSession, refreshConflicts, samePath, withGitCache, workspaceReport } from '../state.mjs';
 
 const SIX_HOURS = 6 * 60 * 60 * 1000;
 
-/** Misma lógica que antes vivía en el ciclo del TUI; también se usa sin worker. */
+/** Same logic that used to live in the TUI cycle; it is also used without a worker. */
 export function scanWorkspaces({ dirs, sessions, selectedWorkspace }) {
   const hot = new Set();
   let board = null;
@@ -24,7 +24,7 @@ export function scanWorkspaces({ dirs, sessions, selectedWorkspace }) {
             if (session) hot.add(session.sessionId);
           }
         }
-      } catch { /* un workspace sin estado no frena el tablero */ }
+      } catch { /* a state-of-the-art workspace does not stop the board */ }
     }
   });
   return { hot: [...hot], board, clear: !dirs.length };
@@ -37,7 +37,7 @@ parentPort?.on('message', (job) => {
   } catch (err) {
     result = { id: job.id, error: err instanceof Error ? err.message : String(err) };
   }
-  // El tablero viaja por structured clone; si algo no se puede clonar, se manda sin él.
+  // The board travels through structured clone; if something cannot be cloned, it is sent without it.
   try {
     parentPort.postMessage(result);
   } catch {

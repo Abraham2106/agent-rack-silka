@@ -1,7 +1,7 @@
-// `silka setup`: detecta agentes, calcula qué archivos de la config de Silka habría que escribir
-// y lo muestra como diff. Por defecto es --dry-run y no escribe nada; solo --apply escribe, y solo
-// bajo silkaConfigDir(). Nunca toca la config global de agent-rack, Claude ni los agentes (FR-ST-03),
-// ni instala CLIs ni inicia sesión.
+// `silka setup`: detects agents, calculates which files of the Silka config would have to be written
+// and shows it as diff. By default is --dry-run and writes nothing; only --apply writes, and only
+// under silkaConfigDir (). Never touches the global config of agent-rack, Claude or agents (FR-ST-03),
+// neither install CLIs nor log in.
 import fs from 'node:fs';
 import path from 'node:path';
 import { detectAgents } from '../agents/detect.mjs';
@@ -11,7 +11,7 @@ import { writeAtomic } from '../lock.mjs';
 import { silkaConfigDir } from '../paths.mjs';
 import { lineDiff } from './diff.mjs';
 
-/** Agentes que setup informa. Cursor instala `cursor-agent` o `agent` según la versión. */
+/** Agents that setup reports. Cursor installs `cursor-agent` or `agent` according to version. */
 export const SETUP_AGENTS = [
   { agent: 'codex', bin: 'codex' },
   { agent: 'opencode', bin: 'opencode' },
@@ -20,7 +20,7 @@ export const SETUP_AGENTS = [
 
 const BRIDGE_FILE = 'bridge-mcp.json';
 
-/** Contenidos que setup dejaría bajo la carpeta de config de Silka, según la config del usuario. */
+/** Content that setup would leave under the Silka config folder, according to the user config. */
 export function desiredFiles({ config, port, bridge, configDir }) {
   const effective = `${JSON.stringify(effectiveAgentRackConfig(config), null, 2)}\n`;
   const bridgeBody = `${JSON.stringify({
@@ -32,12 +32,12 @@ export function desiredFiles({ config, port, bridge, configDir }) {
   ];
 }
 
-/** Compara lo deseado con lo existente. No escribe nada. */
+/** Compare what you want with what you have. */
 export function planChanges(files, configDir) {
   return files.map(({ file, body }) => {
-    // Defensa: setup nunca escribe fuera de la carpeta de config de Silka.
+    // Defense: setup never writes outside the Silka config folder.
     const rel = path.relative(path.resolve(configDir), path.resolve(file));
-    if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`setup: ruta fuera de la config de Silka: ${file}`);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`setup: path outside the Silka config directory: ${file}`);
     const exists = fs.existsSync(file);
     const before = exists ? fs.readFileSync(file, 'utf8') : null;
     const action = !exists ? 'crear' : before === body ? 'sin cambios' : 'actualizar';
@@ -51,13 +51,13 @@ export function planChanges(files, configDir) {
   });
 }
 
-/** Escribe solo los cambios pendientes. Devuelve cuántos archivos se escribieron. */
+/** Write only the pending changes. Returns how many files were written. */
 export function applyChanges(changes, configDir) {
   let written = 0;
   for (const change of changes) {
     if (change.action === 'sin cambios') continue;
     const rel = path.relative(path.resolve(configDir), path.resolve(change.file));
-    if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`setup: ruta fuera de la config de Silka: ${change.file}`);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`setup: path outside the Silka config directory: ${change.file}`);
     writeAtomic(change.file, change.body);
     written += 1;
   }
@@ -65,15 +65,15 @@ export function applyChanges(changes, configDir) {
 }
 
 /**
- * Ejecuta setup. `deps` permite sustituir piezas en las pruebas (config, PATH, HOME, bridge).
- * Devuelve { exitCode, text, json } sin imprimir nada; el texto o el JSON lo imprime el llamador.
+ * Run setup. `deps` allows to replace parts in the tests (config, PATH, HOME, bridge).
+ * Returns {exitCode, text, json} without printing anything; the text or the JSON is printed by the caller.
  */
 export function runSetup(args = [], deps = {}) {
   const apply = args.includes('--apply');
   const dryRun = args.includes('--dry-run');
   const json = args.includes('--json');
   if (apply && dryRun) {
-    const error = 'usa --apply o --dry-run, no los dos';
+    const error = 'Use either --apply or --dry-run, not both';
     return { exitCode: 1, text: `silka setup: ${error}`, json: { agents: [], changes: [], applied: false, error } };
   }
   const env = deps.env ?? process.env;
@@ -101,20 +101,21 @@ export function runSetup(args = [], deps = {}) {
   }
 
   const agentLines = agents.map((a) => {
-    if (!a.installed) return `  ${a.agent.padEnd(10)} no instalado (no se intenta instalarlo)`;
-    const sesion = a.session === null ? 'sesión no comprobable' : a.session ? 'con sesión' : 'sin sesión';
-    return `  ${a.agent.padEnd(10)} instalado, ${sesion}`;
+    if (!a.installed) return `  ${a.agent.padEnd(10)} not installed (no installation attempted)`;
+    const session = a.session === null ? 'sign-in could not be checked' : a.session ? 'signed in' : 'not signed in';
+    return `  ${a.agent.padEnd(10)} installed, ${session}`;
   });
+  const actionLabels = { crear: 'create', actualizar: 'update', 'sin cambios': 'unchanged' };
   const changeLines = changes.flatMap((c) => [
-    `  ${c.name}: ${c.action}`,
+    `  ${c.name}: ${actionLabels[c.action] ?? c.action}`,
     ...c.diff.map((line) => `    ${line}`),
   ]);
   const footer = apply
-    ? (applied ? `Aplicado: ${pending.length} archivo(s) escritos en ${configDir}.` : 'Sin cambios: la config de Silka ya estaba preparada.')
-    : (pending.length ? 'Vista previa (--dry-run): no se ha escrito nada. Para aplicar: silka setup --apply' : 'Sin cambios: la config de Silka ya está preparada.');
+    ? (applied ? `Applied: ${pending.length} file(s) written to ${configDir}.` : 'No changes: Silka is already configured.')
+    : (pending.length ? 'Preview (--dry-run): no files were written. To apply, run silka setup --apply' : 'No changes: Silka is already configured.');
   const text = [
-    'Agentes:', ...agentLines,
-    `Archivos bajo ${configDir}:`, ...(changeLines.length ? changeLines : ['  (nada)']),
+    'Agents:', ...agentLines,
+    `Files under ${configDir}:`, ...(changeLines.length ? changeLines : ['  (none)']),
     footer,
   ].join('\n');
 

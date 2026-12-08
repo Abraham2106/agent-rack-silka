@@ -1,19 +1,19 @@
 #!/usr/bin/env node
-// Setup de un comando:  npm run setup  [-- opciones]
+// Setup of a command: npm run setup [-- options]
 //
-//   --workspace <dir>      Carpeta donde los agentes pueden trabajar (repetible).
-//                          Por defecto: la carpeta padre de este repo.
-//   --codex-model <m>      Modelo para Codex (por defecto: el de tu ~/.codex/config.toml).
-//   --opencode-model <m>   Modelo para OpenCode (por defecto: opencode/hy4-flash-free).
-//   --cursor-model <m>     Modelo para Cursor (por defecto: el de tu cuenta).
+//   --workspace <dir> Folder where agents can work (repeatable).
+//                          By default: the parent folder of this repo.
+//   --codex-model <m> Model for Codex (default: your ~ / .codex/config.toml).
+//   --opencode-model <m> Model for OpenCode (default: opencode/hy4-flash-free).
+//   --cursor-model <m> Model for Cursor (default: your account).
 //   --policy <p>           read-only | workspace-write (defecto) | danger-full-access
 //   --scope <s>            Alcance en Claude Code: user (defecto) | project | local
-//   --no-register          No registra el MCP en Claude Code (solo imprime el comando).
-//   --no-skill             No instala el skill "delegar" en ~/.claude/skills.
-//   --no-bridge            No registra silka bridge; deja el MCP stdio directo de agent-rack.
+//   --no-register does not register the MCP in Claude Code (only print the command).
+//   --no-skill Do not install the "delegate" skill in ~ / .claude/skills.
+//   --no-bridge does not record silka bridge; it leaves the MCP direct stdio of agent-rack.
 //   --connect all          Registra el puente en Claude, Codex, Cursor y OpenCode.
 //
-// Es idempotente: si ya existe agent-rack.config.json, conserva carpetas y modelos que
+// It is idempotent: if agent-rack.config.json already exists, it retains folders and models that
 // no pases por flag.
 
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -58,7 +58,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '-h' || a === '--help') {
     console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 18).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
     process.exit(0);
-  } else { console.error(red(`Opción desconocida: ${a}`)); process.exit(2); }
+  } else { console.error(red(`Unknown option: ${a}`)); process.exit(2); }
 }
 
 console.log(bold('\nagent-rack-silka · setup\n'));
@@ -70,9 +70,9 @@ ok(`Node.js ${process.versions.node}`);
 
 if (!fs.existsSync(SERVER)) {
   info('Instalando dependencias (npm install)…');
-  // .npmrc ya trae ignore-scripts=true: el postinstall de agent-rack es solo Unix.
+  // .npmrc already sets ignore-scripts = true: the post-install of agent-rack is only Unix.
   const r = spawnSync(IS_WIN ? 'npm.cmd' : 'npm', ['install', '--no-audit', '--no-fund'], { cwd: ROOT, stdio: 'inherit', shell: IS_WIN });
-  if (r.status !== 0 || !fs.existsSync(SERVER)) { console.error(red('npm install falló.')); process.exit(1); }
+  if (r.status !== 0 || !fs.existsSync(SERVER)) { console.error(red('npm install failed.')); process.exit(1); }
 }
 ok('agent-rack instalado');
 try {
@@ -82,7 +82,7 @@ try {
   process.exit(1);
 }
 
-// connect.mjs → hub.mjs → agent-rack. Tiene que ir después del npm install.
+// connect.mjs → hub.mjs .htm agent-rack. You have to go after the npm install.
 const { connectHarness } = await import('../src/silka/connect.mjs');
 const { graphStatus } = await import('../src/silka/graph.mjs');
 
@@ -108,7 +108,7 @@ for (const [k, v] of Object.entries(detected)) {
   else warn(`${k.padEnd(8)} no encontrado → ${install[k]}`);
 }
 if (!Object.values(detected).some(Boolean)) {
-  console.error(red('\nNo hay ningún agente instalado. Instala al menos uno y vuelve a correr el setup.'));
+  console.error(red('\nNo agent is installed. Install at least one and run the setup again.'));
   process.exit(1);
 }
 
@@ -120,7 +120,7 @@ const prevModel = (k) => prev.agents?.[k]?.model;
 const workspaces = flags.workspace.length ? flags.workspace
   : prev.allowedWorkspaces?.length ? prev.allowedWorkspaces
   : [path.dirname(ROOT)];
-for (const w of workspaces) if (!fs.existsSync(w)) warn(`La carpeta ${w} no existe (agent-rack la rechazará).`);
+for (const w of workspaces) if (!fs.existsSync(w)) warn(`The ${w} folder does not exist (agent-rack will reject it).`);
 
 const agents = {};
 if (detected.codex) {
@@ -129,7 +129,7 @@ if (detected.codex) {
     command: 'node',
     args: [SHIM, 'codex', 'exec', '--json', '--skip-git-repo-check'],
     transport: 'codex_exec_json',
-    description: 'OpenAI Codex. Sandbox real (read-only / workspace-write). Bueno para implementar features, refactors y fixes con tests.',
+    description: 'OpenAI Codex. Real Sandbox (read-only / workspace-write). Good to implement features, refactors and fixes with tests.',
   };
   const m = flags.codexModel ?? prevModel('codex');
   if (m) agents.codex.model = m;
@@ -141,7 +141,7 @@ if (detected.opencode) {
     args: [SHIM, 'opencode'],
     transport: 'claude_stream_json',
     model: flags.opencodeModel ?? prevModel('opencode') ?? 'opencode/hy4-flash-free',
-    description: 'OpenCode (cualquier proveedor; model=proveedor/modelo). Por defecto un modelo gratis: ideal para tareas baratas, simples o repetitivas.',
+    description: 'OpenCode (any provider; model = provider/model). By default a free model: ideal for cheap, simple or repetitive tasks.',
   };
 }
 if (detected.cursor) {
@@ -150,7 +150,7 @@ if (detected.cursor) {
     command: 'node',
     args: [SHIM, 'cursor'],
     transport: 'claude_stream_json',
-    description: 'Cursor CLI. Bueno para UI/frontend y cambios en varios archivos. mode=plan es solo lectura.',
+    description: 'Cursor CLI. Good for UI/frontend and changes in several files. mode = plan is only reading.',
   };
   const m = flags.cursorModel ?? prevModel('cursor');
   if (m) agents.cursor.model = m;
@@ -171,26 +171,26 @@ const config = {
   },
 };
 fs.writeFileSync(CONFIG, JSON.stringify(config, null, 2) + '\n');
-ok(`Config escrita: ${path.relative(process.cwd(), CONFIG) || CONFIG}`);
-info(`Carpetas permitidas: ${config.allowedWorkspaces.join(', ')}`);
+ok(`Config written: ${path.relative(process.cwd(), CONFIG) || CONFIG}`);
+info(`Allowed folders: ${config.allowedWorkspaces.join(', ')}`);
 
 const check = spawnSync(process.execPath, [SERVER, 'config-check', '-c', CONFIG], { encoding: 'utf8' });
-if (check.status !== 0) { console.error(red('La config no pasó la validación:\n') + check.stdout + check.stderr); process.exit(1); }
-ok('Config válida');
+if (check.status !== 0) { console.error(red('Configuration validation failed:\n') + check.stdout + check.stderr); process.exit(1); }
+ok('Config valid');
 
-// ---- 4. registrar el MCP ----------------------------------------------------
+// ---- 4. register the MCP ----------------------------------------------------
 const scope = flags.scope ?? 'user';
 const hasClaude = Boolean(version('claude'));
 if (flags.noBridge) {
   const addArgs = ['mcp', 'add', '--scope', scope, 'agent-rack', '--', 'node', SERVER.replaceAll('\\', '/'), 'start', '-c', CONFIG.replaceAll('\\', '/')];
   if (flags.noRegister || !hasClaude) {
-    if (!hasClaude) warn('No encontré el CLI `claude`. Registra el MCP a mano:');
+    if (!hasClaude) warn('I didn\'t find the CLI. `claude`. Register the MCP server manually:');
     console.log('\n  claude ' + addArgs.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ') + '\n');
   } else {
     spawnSync('claude', ['mcp', 'remove', 'agent-rack', '--scope', scope], { stdio: 'ignore', shell: IS_WIN });
     const r = spawnSync('claude', addArgs.map((a) => (IS_WIN && /\s/.test(a) ? `"${a}"` : a)), { encoding: 'utf8', shell: IS_WIN });
     if (r.status === 0) ok(`Registrado en Claude Code (scope: ${scope})`);
-    else { warn('No pude registrar el MCP automáticamente:'); console.log(r.stdout + r.stderr); }
+    else { warn('I couldn\'t automatically record the MCP:'); console.log(r.stdout + r.stderr); }
   }
 } else {
   const target = flags.connectAll ? 'all' : 'claude';
@@ -205,29 +205,29 @@ if (flags.noBridge) {
 const SILKA_MCP = path.join(ROOT, 'src', 'silka', 'mcp.mjs').replaceAll('\\', '/');
 const silkaAdd = ['mcp', 'add', '--scope', scope, 'silka', '--', 'node', SILKA_MCP];
 if (flags.noRegister || !hasClaude) {
-  if (!hasClaude) warn('No encontré el CLI `claude`. Registra el MCP de silka a mano:');
+  if (!hasClaude) warn('I didn\'t find the CLI `claude`. He records the MCP of silka by hand:');
   console.log('\n  claude ' + silkaAdd.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ') + '\n');
 } else {
   spawnSync('claude', ['mcp', 'remove', 'silka', '--scope', scope], { stdio: 'ignore', shell: IS_WIN });
   const r = spawnSync('claude', silkaAdd.map((a) => (IS_WIN && /\s/.test(a) ? `"${a}"` : a)), { encoding: 'utf8', shell: IS_WIN });
   if (r.status === 0) ok(`silka registrado en Claude Code (scope: ${scope})`);
-  else { warn('No pude registrar el MCP de silka automáticamente:'); console.log(r.stdout + r.stderr); }
+  else { warn('I couldn\'t automatically record the silka MCP:'); console.log(r.stdout + r.stderr); }
 }
 
 // ---- 5. skill ---------------------------------------------------------------
 if (!flags.noSkill) {
-  const src = path.join(ROOT, 'skills', 'delegar');
-  const dest = path.join(os.homedir(), '.claude', 'skills', 'delegar');
+  const src = path.join(ROOT, 'skills', 'delegate');
+  const dest = path.join(os.homedir(), '.claude', 'skills', 'delegate');
   fs.mkdirSync(dest, { recursive: true });
   fs.cpSync(src, dest, { recursive: true });
-  ok(`Skill "delegar" instalado en ${dest}`);
+  ok(`Delegation skill installed in ${dest}`);
 }
 
-// ---- listo ------------------------------------------------------------------
+// ---- ready ------------------------------------------------------------------
 const graphLine = graphStatus(ROOT).text.split('\n')[0];
 info(`Graphify (opcional): ${graphLine}`);
 
 console.log(bold('\nListo.'));
-console.log(`  1. Asegúrate de haber iniciado sesión en cada agente (codex login · opencode auth login · cursor-agent login).`);
-console.log(`  2. Reinicia Claude Code (o abre una sesión nueva) para cargar las herramientas.`);
-console.log(`  3. Prueba:  ${bold('npm run smoke')}   ${dim('(una tarea mini con cada agente)')}\n`);
+console.log(`  1. Make sure you have login on each agent (codex login · opencode auth login · cursor-agent login).`);
+console.log(`  2. Reboot Claude Code (or open a new session) to load the tools.`);
+console.log(`  3. Try:  ${bold('npm run smoke')}   ${dim('(one mini task with each agent)')}\n`);

@@ -1,7 +1,7 @@
-// Delegar una tarea y esperar a que termine, sin gastar tokens en monitorearla.
-//   node scripts/delegate.mjs <agente> <archivo-prompt|"prompt"> [--model m] [--workspace dir] [--timeout s]
-// Si hay un hub de silka vivo, la sesión corre ahí (se ve en `silka ui`). Si no, usa
-// agent-rack por stdio. Al final imprime solo el estado y la respuesta final del agente.
+// To delegate a task and wait for it to end, without spending tokens on monitoring it.
+//   node scripts/delegate.mjs <agent> <prompt-file|"prompt"> [--model m] [--workspace dir] [--timeout s]
+// If there is a live silka hub, the session runs there (it is seen in `silka ui`). If not, use
+// agent-rack by stdio. In the end, print only the status and final response of the agent.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import fs from 'node:fs';
@@ -11,7 +11,7 @@ import { hubStatus, withClient, rememberPrompt } from '../src/silka/hub.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const [agent, promptArg, ...rest] = process.argv.slice(2);
-if (!agent || !promptArg) { console.error('Uso: node scripts/delegate.mjs <agente> <archivo|prompt> [--model m] [--workspace dir] [--timeout s]'); process.exit(2); }
+if (!agent || !promptArg) { console.error('Usage: node scripts/delegate.mjs <agent> <file|prompt> [--model m] [--workspace dir] [--timeout s]'); process.exit(2); }
 const opt = {};
 for (let i = 0; i < rest.length; i += 2) opt[rest[i].replace(/^--/, '')] = rest[i + 1];
 const prompt = fs.existsSync(promptArg) ? fs.readFileSync(promptArg, 'utf8') : promptArg;
@@ -25,7 +25,7 @@ if (hubStatus().alive) {
   await withClient(async (client, status) => {
     const s = await client.createSession(agent, prompt, workspace, opt.model);
     try { rememberPrompt(status.port, s.sessionId, path.basename(promptArg)); } catch { /* opcional */ }
-    console.log(`[${label}] sesión ${s.sessionId} en el hub (míralo con: npm run silka -- ui)`);
+    console.log(`[${label}] ${s.sessionId} session in the hub (see it with: npm run silka -- ui)`);
     let st;
     for (;;) {
       await sleep(5000);

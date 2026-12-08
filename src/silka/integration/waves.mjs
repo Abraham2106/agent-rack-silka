@@ -1,6 +1,6 @@
 import { silkaError } from '../codemode/errors.mjs';
 
-/** Agrupa ids de tarea por oleada: manual `waves` o niveles por dependsOn. */
+/** Group task ids per wave: `waves` manual or dependsOn levels. */
 export function computeWaves(taskSpecs, manualWaves) {
   const ids = taskSpecs.map((t) => t.id || t.title);
   const byId = new Map(taskSpecs.map((t, i) => [t.id || ids[i], t]));
@@ -12,7 +12,7 @@ export function computeWaves(taskSpecs, manualWaves) {
       const waveIds = row.map(String).filter(Boolean);
       for (const id of waveIds) {
         if (!byId.has(id)) {
-          throw silkaError('E_TASK_INVALID', `waves: tarea desconocida ${id}`);
+          throw silkaError('E_TASK_INVALID', `waves: unknown task ${id}`);
         }
         used.add(id);
       }
@@ -20,7 +20,7 @@ export function computeWaves(taskSpecs, manualWaves) {
     }
     const missing = ids.filter((id) => !used.has(id));
     if (missing.length) {
-      throw silkaError('E_TASK_INVALID', `waves: faltan tareas en el plan: ${missing.join(', ')}`);
+      throw silkaError('E_TASK_INVALID', `waves: missing tasks in the plan: ${missing.join(', ')}`);
     }
     return waves;
   }
@@ -39,7 +39,7 @@ export function computeWaves(taskSpecs, manualWaves) {
     let d = 0;
     for (const dep of deps) {
       if (!byId.has(dep)) {
-        throw silkaError('E_TASK_INVALID', `dependsOn desconocido: ${dep}`);
+        throw silkaError('E_TASK_INVALID', `unknown dependsOn: ${dep}`);
       }
       d = Math.max(d, depDepth(dep) + 1);
     }

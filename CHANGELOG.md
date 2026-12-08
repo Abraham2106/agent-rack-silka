@@ -1,56 +1,56 @@
-# Cambios
+# Changes
 
-Formato: lo más reciente primero. El porqué de cada decisión está en `docs/adr/` y los requisitos en
+Format: the most recent first. The why of each decision is in `docs/adr/` and requirements in
 `openspec/specs/`.
 
-## Versión de entrega (2026-11-22)
+## Delivery version (2026-11-22)
 
-Estabilización de la plataforma y cierre de huecos frente a herramientas parecidas (gentle-ai, Conductor).
+Stabilisation of the platform and closure of gaps against similar tools (gentile- ai, Driver).
 
-### Diagnóstico y entorno
-- `silka doctor`: diagnóstico de solo lectura del entorno (hubs, bridges con código viejo, CLIs, worktrees
-  huérfanos, carpeta de worktrees permitida). Con `--json` para el manager.
-- `silka setup`: detecta los agentes instalados y prepara la config efectiva de Silka. Vista previa por defecto;
-  `--apply` escribe solo en la carpeta de Silka y nunca en la config global del usuario.
+### Diagnosis and environment
+- `silka doctor`: diagnosis of only reading the environment (hubs, brides with old code, CLIs, worktrees
+  orphaned worktrees and allowed worktrees). Use `--json` for the manager.
+- `silka setup`: detects the installed agents and prepares the effective config of Silka.
+  `--apply` writes only in the Silka folder and never in the user's global config.
 
-### Contexto de los agentes
-- Memoria de decisiones, aprendizajes y preferencias, inyectada por alcance con tope de 2 KB.
-- Skills por rol (implementador, revisor, verificador) en `.silka/skills/`, inyectadas con tope de tamaño.
-- Notas por sesión, paginadas y volátiles; los conflictos pasan a ser estado de la tarea y no notas repetidas.
+### Context of agents
+- Decision, learning and preference memory, injected by scope (max 2 KB).
+- Role skills (implementer, reviewer, verifier) in `.silka/skills/`, injected with a size cap.
+- Notes per session, paid and volatile; conflicts become a state of work and not repeated notes.
 
-### Modelos y revisión
-- Enrutado de modelos por rol y tamaño de tarea (`.silka/routing.json`, `silka routing show`) con registro del
-  modelo que corrió cada tarea. Sin el archivo el ciclo no cambia.
-- Revisión automática acotada (desactivada por defecto): revisor independiente, solo lectura; un hallazgo grave
-  sube el riesgo de la ficha a alto y la aprobación espera a la revisión.
+### Models and revision
+- Rating of models by role and task size (`.silka/routing.json`, `silka routing show`) with registration of
+  model that ran each task. Without the file the cycle does not change.
+- Automatic review (off by default): independent reviewer, read-only; a serious finding
+  increases the card's risk to high and approval awaits review.
 
-### Seguridad
-- Los agentes lanzados por Silka no crean otros agentes (límite de profundidad en el bridge), no ven otras tareas
-  y no reciben `.env`, llaves ni `~/.ssh`. Cada intento bloqueado se audita y avisa al manager.
-- `.env` solo se copia al worktree si el repo lo declara de forma explícita; `.env.production` y las llaves
-  nunca se copian.
+### Security
+- The agents launched by Silka do not create other agents (depth limit on the bridge), do not see other tasks
+  and do not receive `.env`, keys or `~/.ssh`. Each blocked attempt was repeated and told the manager.
+- `.env` is only copied to the worktree if the repo explicitly declares it; `.env.production` and keys
+  are never copied.
 
 ### Workspace
-- Receta `silka.json` versionada: `setup`, `run`, `archive`, `copy`, `ports`, `runMode`, `shell`. Rango de puertos
-  por tarea y variables `SILKA_*`. `silka workspace run|stop|ls|archive` cierra el árbol de procesos en Windows
-  antes de borrar el worktree.
+- Versioned `silka.json` recipe: `setup`, `run`, `archive`, `copy`, `ports`, `runMode`, `shell`. Port range
+  per task and `SILKA_*` variables. `silka workspace run|stop|ls|archive` closes the process tree on Windows
+  before deleting the worktree.
 
-### Calidad y medición
-- `evals/`: suite de calidad con piso de precisión que bloquea el merge, graders por código y por rúbrica, y envío
-  por Batch API (`docs/evals.md`). Corre sin red con un modelo falso.
-- Benchmark de tokens del manager con uso real del proveedor (`docs/benchmarks/`). La primera medición con un
-  modelo gratuito no cumple la meta del 70% y su calidad no es válida; se corrigió el runner, pero la repetición
-  no terminó.
-- Pruebas sensibles a la carga ahora deterministas (puertos efímeros, relojes simulados, esperas con cota).
+### Quality and measurement
+- `evals/`: quality suite with an accuracy floor that blocks merging, graders by code and by rubric, and batch submission
+  via the Batch API (`docs/evals.md`). Runs offline with a fake model.
+- Manager token benchmark with real provider usage (`docs/benchmarks/`). The first measurement with a
+  free model does not meet the 70% target and its quality is not valid; the runner was fixed, but the rerun
+  has not happened yet.
+- Now-determinist load-sensitive tests (ephemeral ports, simulated watches, wait with a height).
 
-### Pendiente conocido
-- Repetir el benchmark con el runner corregido y archivar el cambio `token-benchmark`.
-- El cambio `bridge-code-mode-only` sigue sin implementar (0 de 7 tareas).
-- El modo solo lectura del revisor se pasa al hub, pero no está verificado que cada agente lo aplique; la
-  garantía real es la comprobación de que el worktree quedó igual.
-- Evals con modelo real: el adaptador de OpenCode ya corre en Windows (shell, prompt por stdin, cierre del árbol
-  de procesos por PID). La suite exact smoke con `opencode/hy4-flash-free` dio 6/6 con uso real del proveedor
-  (376733 tokens de entrada, 3520 de salida, 0 USD). Sigue sin ejecutarse la suite rubric con el juez real y no se
-  midió su precisión contra respuestas buenas y malas.
-- Cursor no se puede comprobar desde Silka (no carga el MCP en modo headless en la máquina de desarrollo).
-- Un agente con shell todavía podría invocar la CLI `agent-rack` directamente.
+### Known pending
+- Rerun the measurement with the fixed runner and archive the `token-benchmark` change.
+- The `bridge-code-mode-only` change remains unimplemented (0 of 7 tasks).
+- The reviewer's read-only mode is passed to the hub, but it is not verified that each agent applies it; the
+  security guarantee is checking that the worktree stayed the same.
+- Evals with a real model: the OpenCode adapter already runs on Windows (shell, stdin prompt, tree kill).
+  The exact smoke suite with `opencode/hy4-flash-free` gave 6/6 with real provider usage
+  (376,733 input tokens, 3,520 output, 0 USD). The rubric suite has not run yet with the real judge, so it
+  has not measured its accuracy against good and bad answers.
+- Cursor cannot be checked from Silka (do not load the MCP in headless mode in the development machine).
+- An agent with shell could still invoke the CLI `agent-rack` directly.

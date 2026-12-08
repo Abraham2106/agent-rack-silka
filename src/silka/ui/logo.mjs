@@ -1,10 +1,10 @@
-// Silka Pixel Mark para la terminal.
-// Las rejillas salen del arte original (scripts/build-logo.mjs → logo-data.mjs):
-//   MARK_64 para el banner principal, MARK_32 para espacios reducidos.
-// Render con medio bloque (▀/▄): cada carácter muestra 2 píxeles verticales. Un píxel es
-// cuadrado solo si la celda mide exactamente 1:2; como no todas las fuentes lo cumplen,
-// se re-muestrea en vertical según la proporción real de la celda (SILKA_CELL_RATIO,
-// alto/ancho, por defecto 2.0). Sin suavizado: vecino más cercano, un color por píxel.
+// Silka Pixel Mark for the terminal.
+// Grids come from the original art (scripts/build-logo.mjs → logo-data.mjs):
+//   MARK_64 for the main banner, MARK_32 to reduce spaces.
+// Render with a half block (-): each character shows 2 vertical pixels.
+// square only if the cell is exactly 1: 2; as not all sources do,
+// is re- sampled in vertical according to the actual cell ratio (SILKA_CELL_RATIO,
+// alto/ancho, by default 2.0).
 import { MARK_32, MARK_64 } from './logo-data.mjs';
 
 export const SILKA_PALETTE = {
@@ -21,12 +21,12 @@ function parse(rows) {
   return rows.map((line) => [...line].map((ch) => CODE[ch] || null));
 }
 
-/** Rejilla lógica (64 o 32) como matriz de nombres de color. */
+/** Logical grid (64 or 32) as a color name matrix. */
 export function markGrid(size = 64) {
   return parse(size >= 64 ? MARK_64 : MARK_32);
 }
 
-/** Quita filas y columnas vacías alrededor (la marca es más ancha que alta). */
+/** Remove empty rows and columns around (the mark is wider than high). */
 export function trimGrid(grid) {
   const used = (row) => row.some(Boolean);
   let top = 0; let bottom = grid.length - 1;
@@ -38,19 +38,19 @@ export function trimGrid(grid) {
   return rows.map((row) => row.slice(left, right + 1));
 }
 
-/** Proporción alto/ancho de la celda de la terminal. */
+/** alto/ancho ratio of the terminal cell. */
 export function cellRatio(env = process.env) {
   const v = Number(env.SILKA_CELL_RATIO);
   return Number.isFinite(v) && v >= 1.2 && v <= 3 ? v : 2;
 }
 
 /**
- * Filas de segmentos {text,color,backgroundColor} listas para Ink.
- * `colorOf(name)` decide el color final de cada píxel.
+ * Rows of {text,color,backgroundColor} segments ready for Ink.
+ * `colorOf(name)` decides the final color of each pixel.
  */
 export function renderMark(grid, { ratio = 2, colorOf = (n) => SILKA_PALETTE[n], color = true } = {}) {
   const H = grid.length; const W = grid[0]?.length || 0;
-  // sub-píxeles verticales para que cada píxel lógico se vea cuadrado con esta celda
+  // vertical sub-pixels so that each logical pixel is seen square with this cell
   const sub = Math.max(2, Math.round((H * 2) / ratio));
   const src = (j) => grid[Math.min(H - 1, Math.floor((j * ratio) / 2))];
   const rows = [];

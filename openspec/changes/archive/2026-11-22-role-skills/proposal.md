@@ -2,33 +2,33 @@
 
 ## Why
 
-Las instrucciones de cómo trabajar un rol (qué cuidar al implementar, qué buscar al revisar, cómo verificar) hoy
-viven en el prompt que escribe el manager cada vez. Se repiten, se olvidan y no se versionan. Silka ya sabe
-anteponer memoria acotada al encargo (`memoryPrefix`); lo mismo sirve para skills por rol.
+The instructions on how to work a role (what to care when implementing, what to look for when reviewing, how to verify) today
+they live in the prompt that the manager writes each time. They are repeated, forgotten and not versed. Silka you know
+anteponer memoria acotada al encargo (`memoryPrefix`); the same is for role skills.
 
 ## What Changes
 
-- Skills como archivos Markdown en `.silka/skills/<rol>/<nombre>.md` (roles: `implementador`, `revisor`,
-  `verificador`), con cabecera que declara rol y alcance (rutas o áreas).
-- Silka antepone al encargo solo las skills del rol de la tarea cuyo alcance coincide, con tope de tamaño y el
-  resto por referencia, igual que la memoria.
-- `silka skills ls` lista las skills disponibles con rol, alcance y tamaño.
-- Una skill mal formada se ignora con aviso; nunca impide lanzar la tarea.
+- Skills as Markdown files in `.silka/skills/<rol>/<nombre>.md` (roles: `implementador`, `revisor`;
+  `verificador`), with header that declares role and scope (paths or areas).
+- Silka is the only task role skills that match the scope of the task, with a size cap and the
+  rest by reference, same as memory.
+- `silka skills ls` lists available skills with role, scope and size.
+- A poorly formed skill is ignored with warning; it never prevents the task from being launched.
 
-**Fuera de alcance:** descargar o instalar skills de catálogos externos; ejecutar código desde una skill;
-skills por usuario fuera del repo; editar skills desde la TUI.
+**Out of scope: ** download or install external cataloguing skills; run code from a skill;
+skills per user out of the repo; edit skills from the TUI.
 
 ## Dependencias
 
-Depende de `agent-memory` (archivado): reutiliza la selección por alcance, el tope y el formato de referencia de
-`memoryPrefix` en `src/silka/memory.mjs`. Sin dependencia de `model-routing`, `silka-setup` ni `review-guardrails`
-(este último puede usarla para el rol `revisor`, pero funciona sin ella).
+Depends on `agent-memory` (archived): reuses the range selection, the cap and the reference format of
+`memoryPrefix` in `src/silka/memory.mjs`. No `model-routing`, `silka-setup` or `review-guardrails` dependent
+(The latter can be used for the `revisor` role, but it works without it).
 
 ## Capabilities
 
 ### New Capabilities
 
-- `role-skills`: skills por rol versionadas en el repo e inyectadas de forma acotada en el encargo.
+- `role-skills`: skillings for role versioned in the repo and injected in a narrow way in the order.
 
 ### Modified Capabilities
 
@@ -36,6 +36,6 @@ Depende de `agent-memory` (archivado): reutiliza la selección por alcance, el t
 
 ## Impact
 
-- Módulo nuevo `src/silka/skills.mjs`, ajuste en `src/silka/tasks/manager.mjs` (antepone skills junto a la
+- New `src/silka/skills.mjs` module, `src/silka/tasks/manager.mjs` adjustment (pre-set skills next to the
   memoria) y CLI `silka skills ls`.
-- Aumenta algo el prompt; el tope lo acota.
+- The prompt increases something; the cap hinders it.

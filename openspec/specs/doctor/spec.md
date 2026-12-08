@@ -2,40 +2,40 @@
 
 ## Purpose
 
-Diagnóstico de solo lectura del entorno de Silka: por cada punto indica estado, causa y arreglo sugerido, sin cambiar nada por su cuenta.
+Diagnosis of the Silka environment only: for each point it indicates state, cause and suggested fix, without changing anything on its own.
 
 ## Requirements
 
-### Requirement: FR-DR-01 Diagnóstico por punto
-The system SHALL ofrecer `silka doctor`, que revisa el entorno y devuelve, por cada punto, un estado (ok, aviso o
-falla), la causa y el arreglo sugerido. Puntos mínimos: versión de Node, agent-rack y su config, carpeta de
-worktrees dentro de `allowedWorkspaces` efectivo, número de hubs vivos y si responden, bridges vivos, CLIs de
-agentes instalados y con sesión, worktrees huérfanos, enlaces de `node_modules`, registro de repos, tamaño de
-notas y logs.
+### Requirement: FR-DR-01 Diagnosis per point
+The system SHALL offer `silka doctor`, which reviews the environment and returns, for each point, a state (ok, notice or
+failure), cause and suggested fix. Minimum points: version of Node, agent-rack and its config, folder
+worktrees inside `allowedWorkspaces` effective, number of live and if they respond, live brids, CLIs from
+agents installed and session, worktrees orphaned, `node_modules` links, search of repos, size of
+notes and logos.
 
-#### Scenario: Carpeta de worktrees no permitida (DR-01)
-- **WHEN** la carpeta de worktrees de Silka no está cubierta por `allowedWorkspaces`
-- **THEN** doctor marca falla, explica que ninguna tarea aislada podrá arrancar y sugiere el arreglo
+#### Scenario: Unallowed worktrees Folder (DR-01)
+- **WHEN** the folder of worktrees de Silka is not covered by `allowedWorkspaces`
+- **THEN** doctor marks fail, explains that no isolated task can start and suggests the fix
 
 #### Scenario: Varios hubs (DR-02)
-- **WHEN** hay más de un proceso de hub vivo
-- **THEN** doctor marca falla y lista sus pids
+- **WHEN** there is more than one live hub process
+- **THEN** doctor marks fail and list your requests
 
-#### Scenario: Bridge con código viejo (DR-03)
-- **WHEN** un bridge vivo arrancó antes del último cambio del código de Silka
-- **THEN** doctor marca aviso y sugiere reconectar el MCP o abrir una sesión nueva
+#### Scenario: Bridge with old code (DR-03)
+- **WHEN** a live bridge started before the last change of the Silka code
+- **THEN** doctor signs notice and suggests reconnecting the MCP or opening a new session
 
-### Requirement: FR-DR-02 Solo lectura
-The system SHALL hacer que doctor solo lea: MUST NOT modificar archivos, matar procesos ni cambiar configuración.
+### Requirement: FR-DR-02 Read-only
+The system SHALL make doctor read only: MUST NOT modify files, kill processes or change settings.
 
-#### Scenario: Sin efectos (DR-04)
+#### Scenario: No side effects (DR-04)
 - **WHEN** se corre doctor con fallas presentes
-- **THEN** ningún archivo ni proceso cambia
+- **THEN** no file or process changes
 
-### Requirement: FR-DR-03 Salida para el manager
-The system SHALL aceptar `--json` y devolver la lista de puntos con estado, causa y arreglo, sin texto adicional,
-y SHALL terminar con código distinto de cero si hay alguna falla.
+### Requirement: FR-DR-03 Departure for manager
+The system SHALL accept `--json` and returns the list of points with status, cause and fix, without additional text,
+and SHALL end with code other than zero if there is any fault.
 
-#### Scenario: JSON y código de salida (DR-05)
-- **WHEN** se corre `silka doctor --json` con una falla
-- **THEN** la salida es JSON válido con el punto en falla y el código de salida no es cero
+#### Scenario: JSON and output code (DR-05)
+- **WHEN** runs `silka doctor --json` with a failure
+- **THEN** output is JSON valid with the failed point and the output code is not zero

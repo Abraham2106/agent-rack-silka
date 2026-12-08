@@ -1,4 +1,4 @@
-/** Misma redacción que los logs: tokens, claves y JWT no quedan en el historial. */
+/** Same writing that the log: tokens, keys and JWT are not left in the history. */
 export function redactSecrets(text) {
   return String(text ?? '')
     .replace(/nonce=[a-f0-9]{16,}/g, 'nonce=[redactado]')

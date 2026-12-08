@@ -18,7 +18,7 @@ const NAMES = [
   'silka_decisions',
 ];
 
-test('a profundidad máxima solo quedan lecturas de silka', () => {
+test('at maximum depth only silka readings remain', () => {
   const blocked = visibleToolNames(NAMES, { depth: 2, max: 2, manager: false });
   assert.deepEqual(blocked.sort(), ['silka_changes', 'silka_decisions', 'silka_state']);
   assert.equal(blocked.includes('agent_session_send'), false);
@@ -30,7 +30,7 @@ test('a profundidad máxima solo quedan lecturas de silka', () => {
   assert.equal(visibleToolNames(NAMES, { depth: 0, max: 2, manager: true }).includes('silka_notes'), true);
 });
 
-test('el workspace tiene que ser canónico y estar permitido', () => {
+test('the workspace has to be canonical and allowed', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-ws-'));
   const proj = path.join(root, 'proj');
   fs.mkdirSync(proj);

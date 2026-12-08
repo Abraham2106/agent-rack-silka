@@ -5,19 +5,19 @@
 //   node agent-shim.mjs opencode [--model m] [--resume id] [--permission-mode m] <prompt>
 //   node agent-shim.mjs cursor   [--model m] [--resume id] [--permission-mode m] <prompt>
 //
-// OpenCode y Cursor se traducen al protocolo JSON de Claude Code (transporte
-// `claude_stream_json` de agent-rack). stdout queda en una sola línea final:
+// OpenCode and Cursor are translated into JSON protocol of Claude Code (transport)
+// `claude_stream_json` by agent-rack). stdout is in one final line:
 //   {"type":"result","is_error":bool,"result":"...","session_id":"..."}
-// Cada paso se escribe al momento en stderr, en una línea corta (`→ read a.ts`,
-// `→ $ npm test`, `✎ texto`). agent-rack guarda ese stderr como evento de
-// estado y no lo mete en el resumen.
+// Each step is written at the moment in stderr, in a short line (`→ read a.ts`,
+// `→ $ npm test`, `✎ texto`). agent-rack save that stderr as an event
+// and don't put it in the summary.
 //
-// Por qué existe:
-//  - En Windows, execa (dentro de agent-rack) rechaza prompts multilínea cuando el CLI es
-//    un .cmd. Aquí resolvemos el binario real (.exe o .js) y lo lanzamos sin shell, así el
-//    prompt llega intacto aunque tenga saltos de línea, comillas, &, %, etc.
-//  - agent-rack no trae transporte para Cursor, y su transporte PTY para OpenCode
-//    devuelve texto crudo con ruido de terminal.
+// Why there is:
+//  - In Windows, execa (within agent-rack) rejects multiline prompts when the CLI is
+//    a .cm.Here we solve the real binary (.exe or .js) and we launch it without shell, so the
+//    prompt comes intact even if it has line jumps, quotes, &,%, etc.
+//  - agent-rack no trae transporte para Cursor, and their PTY transport for OpenCode
+//    returns raw text with terminal noise.
 //
 // Variables opcionales: CODEX_BIN, OPENCODE_BIN, CURSOR_AGENT_BIN (ruta al binario/JS),
 // OPENCODE_DEFAULT_MODEL, AGENT_SHIM_NO_LOG=1.
@@ -77,7 +77,7 @@ let prompt = '';
 let target = '';
 let userStop = false;
 
-/** La espera que usa el canal de interrupción: suelta la herramienta, con tope. */
+/** The waiting that uses the interruption channel: release the tool, with a cap. */
 export function waitOutTool(gate, timeoutMs) {
   return holdForCurrentTool(gate, timeoutMs);
 }
@@ -86,7 +86,7 @@ function silkaChildEnv(agent, rawPrompt) {
   const mark = readSilkaMark(rawPrompt);
   const base = mark.depth == null ? Number(process.env.SILKA_DEPTH || 0) : mark.depth;
   const depth = Number.isFinite(base) ? base + 1 : 1;
-  // SEC-16: el bridge del agente sabe de qué tarea es por la carpeta de trabajo (vacío = no es tarea).
+  // SEC-16: The agent bridge knows what task it is for the work folder (empty = not task).
   return { SILKA_DEPTH: String(depth), SILKA_AGENT: agent, SILKA_TASK_ID: taskIdFromWorktree(process.cwd()) };
 }
 
@@ -115,7 +115,7 @@ function closeTurn(turnId, status, summary) {
   if (!turnId) return;
   try {
     finishTurn({ workspace: process.cwd(), id: turnId, status, summary: oneLine(summary, 80) });
-  } catch { /* el registro no debe tumbar al agente */ }
+  } catch { /* the registration must not bring the agent down */ }
 }
 
 export function codexStep(item) {
@@ -144,7 +144,7 @@ export function codexStep(item) {
   return '';
 }
 
-/** El stdout de Codex se queda con el hilo y el mensaje final. El resto sale como paso. */
+/** The stdout of Codex is left with the thread and the final message. The rest comes as a step. */
 export function classifyCodexEvent(data) {
   if (!data || typeof data !== 'object') return { keep: false, step: '' };
   const type = String(data.type || '');
@@ -176,18 +176,18 @@ function clipStep(value, max = 88) {
   return `${text.slice(0, max - 1)}…`;
 }
 
-// ---- resolución de binarios -------------------------------------------------
-/** Convierte una ruta de binario en {cmd, pre}: .exe/ejecutable directo, .js con node. */
+// ---- binary resolution -------------------------------------------------
+/** Convert a binary path to {cmd, pre}: direct .exe/executable, .js with node. */
 function launcher(bin) {
   if (/\.(c|m)?js$/i.test(bin)) return { cmd: process.execPath, pre: [bin] };
   if (IS_WIN && !/\.(exe|com)$/i.test(bin)) {
-    // En Windows un script sin extensión (launcher JS de npm) se corre con node.
+    // In Windows a non-extension script (launcher JS of npm) is run with node.
     return { cmd: process.execPath, pre: [bin] };
   }
   return { cmd: bin, pre: [] };
 }
 
-/** Windows: lee `<name>.cmd` de npm en el PATH y devuelve el .exe/.js real que ejecuta. */
+/** Windows: Read `<name>.cmd` of npm on the PATH and return the actual .exe/.js it runs. */
 function binFromCmdShim(name) {
   for (const dir of (process.env.PATH || '').split(path.delimiter)) {
     if (!dir) continue;
@@ -211,7 +211,7 @@ function binFromPath(name) {
   return undefined;
 }
 
-/** Cursor en Windows usa un launcher .ps1 → buscamos la última versión instalada. */
+/** Cursor in Windows uses a launcher .ps1 → we look for the latest installed version. */
 function cursorFromVersions() {
   const base = process.env.CURSOR_AGENT_HOME
     || (IS_WIN ? path.join(process.env.LOCALAPPDATA || '', 'cursor-agent')
@@ -332,7 +332,7 @@ function pencilLine(text) {
   return clean ? [`✎ ${clean}`] : [];
 }
 
-/** Junta los deltas hasta un salto de línea. El corte a media palabra queda para el flush de la pausa. */
+/** Gather the deltas up to a line jump. The half-word cut is left for the flush of the pause. */
 function takeText(state, chunk) {
   if (!chunk) return [];
   if (state.acc && chunk.startsWith(state.acc)) state.acc = chunk;
@@ -362,7 +362,7 @@ function rememberCall(state, id, line) {
   return [line];
 }
 
-/** Traduce un evento stream-json de Cursor a líneas de actividad. */
+/** Translate a stream-json event from Cursor to activity lines. */
 export function onCursorEvent(ev, state) {
   if (!ev || typeof ev !== 'object') return [];
   if (typeof ev.session_id === 'string' && ev.session_id) state.session_id = ev.session_id;
@@ -403,7 +403,7 @@ export function onCursorEvent(ev, state) {
   return [];
 }
 
-/** Traduce un evento JSONL de OpenCode a líneas de actividad y acumula el texto final. */
+/** Translates JSONL's OpenCode event to activity lines and accumulates the final text. */
 export function onOpencodeEvent(ev, state) {
   if (!ev || typeof ev !== 'object') return [];
   state.session_id ||= ev.sessionID || ev.session_id;
@@ -436,7 +436,7 @@ function scanCursorResult(stdout) {
       if (parsed && parsed.type === 'result' && typeof parsed.result === 'string') {
         return parsed.result;
       }
-    } catch { /* línea no JSON */ }
+    } catch { /* line No JSON */ }
   }
   return '';
 }
@@ -459,14 +459,14 @@ function opencodeErrorText(ev) {
   return found.find((item) => !/^error$/i.test(item)) || found[0] || 'error';
 }
 
-/** Un "error" pelado con modelo pedido se dice claro. No se pega el stream. */
+/** A peeled "error" with the requested model is said to be clear. You don't stick the stream. */
 export function clarifyErrorText(agent, model, text) {
   const raw = String(text ?? '').replace(/\s+/g, ' ').trim();
   const vague = !raw || /^error\.?$/i.test(raw);
   const missing = /not found|does not exist|unknown model|invalid model|no such model|is not valid|isn't valid|not supported|not available|no existe/i.test(raw);
-  // El selector de modelos del TUI lo mostrará como "no disponible con tu cuenta".
+  // The model selector of the TUI will show it as "not available with your account."
   if (model && missing) { try { noteModelError(agent, model, raw); } catch { /* opcional */ } }
-  if (model && (vague || missing)) return `modelo '${model}' no existe para ${agent}`;
+  if (model && (vague || missing)) return `model '${model}' does not exist for ${agent}`;
   return raw || `error de ${agent}`;
 }
 
@@ -485,7 +485,7 @@ export function finishCursor(state, stdout, err, model = '') {
     const last = String(err || '').split(/\n/).map((line) => line.trim()).filter(Boolean).at(-1) || '';
     return {
       is_error: true,
-      result: capResult(clarifyErrorText('cursor', model, last || 'Cursor no devolvió JSON.')),
+      result: capResult(clarifyErrorText('cursor', model, last || 'Cursor did not return JSON.')),
       session_id: state.session_id,
     };
   }
@@ -501,7 +501,7 @@ export function finishOpencode(state, model = '') {
   const raw = state.errors.length ? state.errors.at(-1) : (state.texts.at(-1) ?? '').trim();
   const text = state.errors.length
     ? clarifyErrorText('opencode', model, raw)
-    : (raw || 'OpenCode no devolvió texto.');
+    : (raw || 'OpenCode did not return text.');
   return {
     is_error: state.errors.length > 0 || !raw,
     result: capResult(text),
@@ -512,14 +512,14 @@ export function finishOpencode(state, model = '') {
 // ---- adaptadores ------------------------------------------------------------
 function opencodeSpec() {
   const l = resolve('opencode', 'OPENCODE_BIN');
-  if (!l) fail('No encontré OpenCode en el PATH (instálalo o define OPENCODE_BIN).');
+  if (!l) fail('I did not find OpenCode in the PATH (install it or define OPENCODE_BIN).');
   const args = ['run', ...opencodeSubagentArgs(opencodeHasStandalone(l)), '--format', 'json'];
   const model = opts.model || process.env.OPENCODE_DEFAULT_MODEL;
   if (model) args.push('-m', model);
   if (opts.resume) args.push('-s', opts.resume);
   if (opts['permission-mode'] === 'plan') args.push('--agent', 'plan');
   const turned = attachTurn('opencode', prompt);
-  // OpenCode resuelve rutas relativas contra la raíz del repo git, no contra el cwd.
+  // OpenCode resolves relative paths against the git repo root, not against the cwd.
   const text = `[Directorio de trabajo: ${process.cwd()} (las rutas relativas son relativas a este directorio)]\n\n${turned.prompt}`;
   args.push(text);
   return {
@@ -536,8 +536,8 @@ function opencodeSpec() {
 }
 
 /**
- * Política → flags de Cursor en modo headless (-p). Sin --force, Cursor rechaza todo
- * comando de shell fuera de su allowlist (por defecto solo `ls`), así que no puede
+ * Policy → Cursor flags in headless mode (-p). Without --force, Cursor rejects all
+ * shell command out of your allowlist (default only `ls`), so you can't
  * correr tests ni git.
  *  - read-only / plan  → --mode plan (sin escritura ni shell)
  *  - workspace-write   → macOS/Linux: --sandbox enabled --force (sandbox real de Cursor)
@@ -569,9 +569,9 @@ function executionPolicy() {
 
 function cursorSpec() {
   const l = resolve('cursor-agent', 'CURSOR_AGENT_BIN');
-  if (!l) fail('No encontré cursor-agent (instálalo con https://cursor.com/cli o define CURSOR_AGENT_BIN).');
-  // stream-json emite cada herramienta al usarla. --stream-partial-output manda
-  // el texto en deltas, así el ✎ aparece mientras el modelo escribe.
+  if (!l) fail('I did not find cursor-agent (install it with https://cursor.com/cli or define CURSOR_AGENT_BIN).');
+  // Stream-json emits every tool when using it. --stream-partial-output commands
+  // the text in deltas, so that the hue appears while the model writes.
   // --force solo con danger-full-access. plan sigue siendo --mode plan.
   const args = cursorLaunchArgs({
     model: opts.model,
@@ -595,15 +595,15 @@ function cursorSpec() {
 }
 
 // ---- Codex: passthrough -----------------------------------------------------
-// agent-rack ya parsea el JSONL de `codex exec --json`. Solo resolvemos el binario y
-// reordenamos `resume exec ...` -> `exec resume ...` (así arma agent-rack el resume
-// cuando el primer arg configurado es este script).
-/** `exec resume` de este Codex no acepta `--sandbox`; el hilo ya trae el suyo. */
+// agent-rack already stop JSONL from `codex exec --json`. We only solve the binary and
+// We reorder `resume exec ...` - > `exec resume ...` (so weapon agent-rack the summary
+// when the first arg configured is this script).
+/** `exec resume` of this Codex does not accept `--sandbox`; the thread already has its own. */
 export function normalizeCodexArgs(argv) {
   const args = argv[0] === 'resume' && argv[1] === 'exec' ? ['exec', 'resume', ...argv.slice(2)] : [...argv];
   if (args[0] !== 'exec' || args[1] !== 'resume') return args;
-  // `exec resume` rechaza --sandbox, pero acepta -c. Lo traducimos para que el turno
-  // reanudado conserve el mismo sandbox y no corra con el del config.toml del usuario.
+  // `exec resume` rejects --sandbox, but accepts -c. We translated it so that the turn
+  // resumed keep the same sandbox and do not run with the user's config.toml.
   const next = [];
   for (let i = 0; i < args.length; i += 1) {
     let mode;
@@ -616,11 +616,11 @@ export function normalizeCodexArgs(argv) {
 }
 
 /**
- * SEC-15 (1.1): todo agente que lanza este shim es un sub-agente de Silka (su SILKA_DEPTH es al
- * menos 1). Si ese nivel ya alcanza la profundidad máxima, Codex arranca sin el servidor agent-rack
- * de la config global del usuario. Es un override por ejecución (-c), no un cambio de config; el
- * efecto está verificado con `codex mcp list --json` (enabled:false). Con una profundidad máxima
- * mayor, el servidor queda y el bridge oculta él mismo las herramientas que delegan.
+ * SEC-15 (1.1): every agent who launches this shim is a sub- agent of Silka (su SILKA_DEPTH es al
+ * minus 1). If that level already reaches the maximum depth, Codex starts without the agent-rack server
+ * of the overall user config. It is an override by execution (-c), not a change of config; the
+ * effect is verified with `codex mcp list --json` (enabled: false).
+ * major, the server remains and the bridge itself hides the tools they delegate.
  */
 export function codexSubagentArgs(env = process.env, childDepth = null) {
   const depth = childDepth ?? Number(env.SILKA_DEPTH || 0) + 1;
@@ -629,17 +629,17 @@ export function codexSubagentArgs(env = process.env, childDepth = null) {
 }
 
 /**
- * SEC-15 (1.1): OpenCode 2.x lanza sus servidores MCP desde un servicio en segundo plano que NO hereda
- * el entorno de `opencode run`; el bridge de la sesión nacía sin SILKA_DEPTH y ofrecía agent_session_create.
- * Con --standalone el servidor es privado y sus bridges heredan SILKA_DEPTH, así que el bridge oculta las
- * herramientas que delegan (verificado con opencode real: depth 0 expone agent_*, depth 1 solo silka_state,
+ * SEC-15 (1.1): OpenCode 2.x launches its MCP servers from a background service that does not inherit
+ * the `opencode run` environment; the session bridge was born without SILKA_DEPTH and offered agent_session_create.
+ * With --standalone the server is private and its gridges inherit SILKA_DEPTH, so the bridge hides the
+ * tools that delegate (verified with real opencode: depth 0 exposes agent_*, depth 1 only silka_state,
  * silka_changes y silka_decisions).
  */
 export function opencodeSubagentArgs(supportsStandalone = true) {
   return supportsStandalone ? ['--standalone'] : [];
 }
 
-/** Versiones de OpenCode sin servicio en segundo plano no traen --standalone: se detecta en su ayuda. */
+/** Versions of OpenCode without service in the background do not support --standalone: it is detected in their help. */
 function opencodeHasStandalone(l) {
   try {
     const r = spawnSync(l.cmd, [...l.pre, 'run', '--help'], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
@@ -651,7 +651,7 @@ function opencodeHasStandalone(l) {
 
 function runCodex(argv) {
   const l = resolve('codex', 'CODEX_BIN');
-  if (!l) { process.stderr.write('No encontré Codex en el PATH (npm i -g @openai/codex o define CODEX_BIN).\n'); process.exit(127); }
+  if (!l) { process.stderr.write('I did not find Codex in the PATH (npm install -g @openai/codex or define CODEX_BIN).\n'); process.exit(127); }
   const args = normalizeCodexArgs(argv);
   const rawPrompt = args.at(-1) ?? '';
   const turned = attachTurn('codex', rawPrompt);
@@ -730,9 +730,9 @@ function runCodex(argv) {
   child.on('error', (e) => { process.stderr.write(`No pude iniciar codex: ${e.message}\n`); process.exit(127); });
   whenAgentExits(child, (code) => {
     if (userStop) {
-      closeTurn(turned.turnId, 'done', 'interrumpido por el usuario');
-      try { turnLog.interrupt('interrumpido por el usuario'); } catch { /* el historial no frena la salida */ }
-      Promise.resolve(turnLog.finish('interrumpido por el usuario')).finally(() => process.exit(0));
+      closeTurn(turned.turnId, 'done', 'interrupted by the user');
+      try { turnLog.interrupt('interrupted by the user'); } catch { /* the history does not stop the output */ }
+      Promise.resolve(turnLog.finish('interrupted by the user')).finally(() => process.exit(0));
       return;
     }
     if (buf.trim()) take(buf);
@@ -842,8 +842,8 @@ function watchInterrupt(child, gate, turnId) {
       clearInterrupt(id);
       if (child.exitCode != null || child.signalCode != null) return;
       userStop = true;
-      // Interrupción pedida por el usuario: forzado de una vez. En Windows taskkill sin /F
-      // no detiene procesos de consola y solo sumaba 2 s de espera.
+      // User-requested interference: forced at once. Windows taskkill without / F
+      // it does not stop console processes and it was only 2 s of waiting.
       signalProcessTree(child.pid, { force: true });
       killTracked(trackerFor(child));
     });
@@ -868,7 +868,7 @@ function listenStop(child, gate, turnId) {
   if (IS_WIN) process.on('SIGBREAK', stop);
 }
 
-/** El fin es `exit` más un margen corto. `close` puede no llegar si un hijo deja el stdout abierto. */
+/** The end is `exit` plus a short margin. `close` may not arrive if a child leaves stdout open. */
 function whenAgentExits(child, after) {
   let armed = false;
   const arm = (code) => {
@@ -876,7 +876,7 @@ function whenAgentExits(child, after) {
     armed = true;
     setTimeout(() => {
       signalProcessTree(child.pid, { force: true });
-      killTracked(trackerFor(child)); // huérfanos de `start /b` que taskkill /T ya no ve
+      killTracked(trackerFor(child)); // `start /b` orphans that taskkill / T no longer sees
       setTimeout(() => after(code ?? 1), 50);
     }, 400);
   };
@@ -925,7 +925,7 @@ function runTranslated(spec) {
       turnLog.conversation(spec.kind === 'cursor' ? 'chat' : 'session', state.session_id);
       try {
         writeSessionTurnLink({ sessionId: state.session_id, turnId: spec.turnId, workspace: process.cwd() });
-      } catch { /* el enlace no debe tumbar al shim */ }
+      } catch { /* the link should not lie to the shim */ }
     }
     armPause();
   };
@@ -940,17 +940,17 @@ function runTranslated(spec) {
       nl = buf.indexOf('\n');
     }
   });
-  // El stderr del CLI no se reenvía: el nuestro es solo la actividad corta.
+  // The CLI stderr is not sent back: ours is only short activity.
   child.stderr.on('data', (chunk) => { err += chunk.toString('utf8'); });
   listenStop(child, gate, spec.turnId);
   child.on('error', (e) => fail(`No pude iniciar ${target}: ${e.message}`));
   whenAgentExits(child, (code) => {
     if (userStop) {
       clearTimeout(pause);
-      closeTurn(spec.turnId, 'done', 'interrumpido por el usuario');
-      try { turnLog.interrupt('interrumpido por el usuario'); } catch { /* el historial no frena la salida */ }
-      Promise.resolve(turnLog.finish('interrumpido por el usuario')).finally(() => {
-        emit({ is_error: false, result: 'interrumpido por el usuario', session_id: state.session_id }, 0);
+      closeTurn(spec.turnId, 'done', 'interrupted by the user');
+      try { turnLog.interrupt('interrupted by the user'); } catch { /* the history does not stop the output */ }
+      Promise.resolve(turnLog.finish('interrupted by the user')).finally(() => {
+        emit({ is_error: false, result: 'interrupted by the user', session_id: state.session_id }, 0);
       });
       return;
     }
@@ -994,11 +994,11 @@ if (isDirectRun()) {
   if (target === 'codex') {
     runCodex(rest);
   } else if (target === 'resume' && rest[0] === 'codex') {
-    // agent-rack inserta `resume` justo después del primer arg (este script).
+    // agent-rack inserts `resume` just after the first arg (this script).
     runCodex(['resume', ...rest.slice(1)]);
   } else if (target === 'opencode' || target === 'cursor') {
     runTranslated(target === 'opencode' ? opencodeSpec() : cursorSpec());
   } else {
-    fail(`Agente desconocido: ${target}. Usa codex | opencode | cursor.`);
+    fail(`Unknown agent: ${target}. Use codex | opencode | cursor.`);
   }
 }

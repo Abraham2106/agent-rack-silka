@@ -22,7 +22,7 @@ const CLAUDE_RESULT = JSON.stringify({
   },
 });
 
-test('TB-02: uso real del manager sale del reporte del proveedor, con fuente explícita', () => {
+test('TB-02: manager\'s real usage comes from the provider\'s report, with explicit source', () => {
   const u = managerUsageFromClaudeJson(CLAUDE_RESULT);
   assert.equal(u.tokensIn, 1200 + 5000 + 20000);
   assert.equal(u.tokensOut, 300);
@@ -31,7 +31,7 @@ test('TB-02: uso real del manager sale del reporte del proveedor, con fuente exp
   assert.equal(u.sources.tokensIn, 'claude-cli:usage');
 });
 
-test('TB-02: una corrida sin dato queda como "sin dato" y no inventa cifras', () => {
+test('TB-02: a run with no data stays "sin dato" and invents no figures', () => {
   for (const stdout of ['', 'no es json', '{"type":"result"}', '{"usage":{"input_tokens":"x"}}']) {
     const u = managerUsageFromClaudeJson(stdout);
     assert.equal(u.tokensIn, null, stdout);
@@ -41,12 +41,12 @@ test('TB-02: una corrida sin dato queda como "sin dato" y no inventa cifras', ()
   }
 });
 
-test('TB-02: el uso también llega dentro de una lista de eventos (stream-json)', () => {
+test('TB-02: usage also comes in a list of events (stream-json)', () => {
   const lines = JSON.stringify([{ type: 'assistant' }, JSON.parse(CLAUDE_RESULT)]);
   assert.equal(managerUsageFromClaudeJson(lines).tokensOut, 300);
 });
 
-test('TB-03: los dos caminos producen exactamente los mismos campos de calidad', () => {
+test('TB-03: the two paths produce exactly the same quality fields', () => {
   const solo = buildQualityRecord({ id: 'T1', agent: 'manager-solo', verify: 'pass', firstPass: true, mergeBroke: false, repairs: 0, outOfScope: 0 });
   const silka = buildQualityRecord({ id: 'T1', agent: 'manager-silka', verify: false, firstPass: false, mergeBroke: true, repairs: 2, outOfScope: 1 });
   assert.deepEqual(Object.keys(solo.quality), QUALITY_FIELDS);
@@ -56,21 +56,21 @@ test('TB-03: los dos caminos producen exactamente los mismos campos de calidad',
   assert.equal(silka.quality.mergeBroke, true);
 });
 
-test('TB-03: un dato de calidad que falta queda como sin dato, no como cero', () => {
+test('TB-03: a missing quality datum is left as no data, not as zero', () => {
   const r = buildQualityRecord({ id: 'T2', agent: 'manager-solo', verify: true });
   assert.equal(r.quality.repairs, null);
   assert.equal(r.quality.outOfScope, null);
   assert.equal(r.sources.repairs, 'sin dato');
 });
 
-test('archivos fuera de alcance se cuentan por prefijo de ruta', () => {
+test('out-of-scope files are counted per path prefix', () => {
   const allowed = ['src/silka/codemode/', 'test/codemode.test.mjs'];
   const changed = ['src/silka/codemode/token-metrics.mjs', 'test/codemode.test.mjs', 'src/silka/hub.mjs', 'docs/x.md'];
   assert.equal(outOfScopeCount(changed, allowed), 2);
   assert.equal(outOfScopeCount(['src/silka/codemodeX/a.mjs'], allowed), 1);
 });
 
-// --- Informe sobre datos fijos (TB-02, TB-03, TB-04, TB-05) ---
+// --- Report on fixed data (TB-02, TB-03, TB-04, TB-05) ---
 
 const usage = (tokensIn, costUsd = 0.1) => ({
   tokensIn, tokensOut: 100, tokensCache: 0, costUsd,
@@ -80,37 +80,37 @@ const quality = (over = {}) => ({ verify: true, firstPass: true, repairs: 0, mer
 const path3 = (tokensIn, q = quality()) => [1, 2, 3].map((i) => ({ taskId: `T${i}`, usage: usage(tokensIn), quality: q }));
 const NO_DATA = { tokensIn: null, tokensOut: null, tokensCache: null, costUsd: null, sources: {} };
 
-test('TB-04: 80% de ahorro con calidad igual cumple la meta', () => {
+test('TB-04: 80% savings with equal quality meet the goal', () => {
   const md = buildReport({ date: '2026-11-22', commit: 'abc', solo: path3(10000), silka: path3(2000) });
   assert.match(md, /80\.0%/);
-  assert.match(md, /\*\*cumple\*\*/);
+  assert.match(md, /\*\*met\*\*/);
 });
 
-test('TB-04: 60% de ahorro no cumple la meta del 70%', () => {
+test('TB-04: 60% savings do not meet the 70% target', () => {
   const md = buildReport({ date: '2026-11-22', commit: 'abc', solo: path3(10000), silka: path3(4000) });
   assert.match(md, /60\.0%/);
-  assert.match(md, /\*\*no cumple\*\*/);
+  assert.match(md, /\*\*not met\*\*/);
 });
 
-test('TB-03: más ahorro con más roturas al mezclar no se declara mejora neta', () => {
+test('TB-03: more savings with more merge breakage is not reported as net improvement', () => {
   const solo = path3(10000);
   const silka = path3(2000, quality({ mergeBroke: true }));
   const e = evaluate(aggregatePath(solo), aggregatePath(silka));
   assert.equal(e.verdict, 'no cumple');
   const md = buildReport({ date: '2026-11-22', commit: 'abc', solo, silka });
-  assert.match(md, /Ahorro con peor calidad: no es mejora neta/);
-  assert.match(md, /Roturas al mezclar \| 0 \| 3/);
+  assert.match(md, /Savings come at lower quality: no net improvement/);
+  assert.match(md, /Merge failures \| 0 \| 3/);
 });
 
-test('TB-02: si un camino no reporta uso, el informe dice "sin dato" y no calcula ahorro', () => {
+test('TB-02: If a path does not report usage, the report says "no data" and does not calculate savings', () => {
   const silka = [1, 2, 3].map((i) => ({ taskId: `T${i}`, usage: NO_DATA, quality: quality() }));
   const md = buildReport({ date: '2026-11-22', commit: 'abc', solo: path3(10000), silka });
-  assert.match(md, /Ahorro de tokens de entrada: sin dato \(no se calcula\)/);
-  assert.match(md, /\*\*sin dato\*\*/);
-  assert.doesNotMatch(md, /Ahorro de tokens de entrada: \d/);
+  assert.match(md, /Input token savings: unavailable \(not calculated\)/);
+  assert.match(md, /\*\*unavailable\*\*/);
+  assert.doesNotMatch(md, /Input token savings: \d/);
 });
 
-test('TB-05: el informe se guarda en docs/benchmarks con commit, modelos y tabla', () => {
+test('TB-05: the report is saved in docs/benchmarks with commit, models and table', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-report-'));
   const md = buildReport({
     date: '2026-11-22', commit: 'deadbeef', tasksHash: 'h1', models: { solo: 'm-a', silka: 'm-b' },
@@ -121,13 +121,13 @@ test('TB-05: el informe se guarda en docs/benchmarks con commit, modelos y tabla
   const text = fs.readFileSync(file, 'utf8');
   assert.match(text, /deadbeef/);
   assert.match(text, /m-a/);
-  assert.match(text, /\| Tokens de entrada del manager \|/);
-  assert.match(text, /## Límites de la medición/);
+  assert.match(text, /\| Manager input tokens \|/);
+  assert.match(text, /## Measurement limitations/);
 });
 
-// --- Orquestación con runners falsos (TB-01) ---
+// --- Orchestration with fake runners (TB-01) ---
 
-test('TB-01: ambos caminos corren las mismas tareas desde el mismo commit', async () => {
+test('TB-01: both paths run the same tasks from the same commit', async () => {
   const { tasks, hash } = loadTasks(TASKS_FILE);
   assert.ok(tasks.length >= 3);
   const seen = [];
@@ -150,20 +150,20 @@ test('TB-01: ambos caminos corren las mismas tareas desde el mismo commit', asyn
   assert.equal(r.solo.length, tasks.length);
   assert.equal(r.silka.length, tasks.length);
   assert.match(r.markdown, /c0ffee/);
-  assert.match(r.markdown, /Ahorro de tokens de entrada: 66\.7%/);
+  assert.match(r.markdown, /Input token savings: 66\.7%/);
   assert.equal(r.date, '2026-11-22');
 });
 
-test('loadTasks exige al menos 3 tareas con verify y permitidos', () => {
+test('loadTasks requires at least 3 tasks with verify and allowed paths', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-tasks-'));
   const bad = path.join(dir, 'tasks.json');
   fs.writeFileSync(bad, JSON.stringify({ tasks: [{ id: 'T1', verify: 'x', permitidos: [] }] }));
-  assert.throws(() => loadTasks(bad), /N >= 3/);
+  assert.throws(() => loadTasks(bad), /requires at least 3 tasks/);
 });
 
-test('el comando documentado arranca y muestra el uso', () => {
+test('the documented command starts and shows usage', () => {
   const script = fileURLToPath(new URL('../scripts/benchmark/run.mjs', import.meta.url));
   const r = spawnSync(process.execPath, [script, '--help'], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /Uso: node scripts\/benchmark\/run\.mjs/);
+  assert.match(r.stdout, /Usage: node scripts\/benchmark\/run\.mjs/);
 });

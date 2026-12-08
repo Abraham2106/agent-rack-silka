@@ -1,55 +1,55 @@
-# Benchmark de tokens del manager
+# Manager token benchmark
 
-Mide cuánto se ahorra en tokens de entrada del manager cuando delega con Silka (Code Mode) frente a
-trabajar solo, y si se cumple la meta v1 (NFR-TOK-01: al menos 70% menos, con calidad igual o mejor).
+It measures how much is saved in the manager's input tokens when it delegates with Silka (Code Mode) versus
+working solo, and whether the v1 goal is met (NFR-TOK-01: at least 70% less, with equal or better quality).
 
-## Qué se compara
+## What is compared
 
-- **Camino solo:** el manager resuelve cada tarea sin Silka.
-- **Camino con Silka:** el manager delega la misma tarea con Silka (Code Mode).
+- **Solo path:** the manager solves each task without Silka.
+- **With-Silka path:** the manager delegates the same task with Silka (Code Mode).
 
-Ambos caminos parten del mismo commit y usan las mismas instrucciones, definidas en
-`scripts/benchmark/tasks.json` (3 tareas acotadas, cada una con su `verify`).
+Both paths start from the same commit and use the same instructions, defined in
+`scripts/benchmark/tasks.json` (3 tasks, each with its `verify`).
 
-## Cómo se eligieron las tareas
+## How the tasks were chosen
 
-Son cambios pequeños y reales sobre el propio repo, con un verify que ya existe en la suite
-(`test/metrics.test.mjs`, `test/codemode.test.mjs`). Son pocas a propósito: el benchmark cuesta
-cuota real y cada corrida ejecuta cada tarea dos veces. Cada tarea declara sus rutas `permitidos`
-para contar los archivos fuera de alcance. Cambiar el archivo de tareas invalida la comparación con
-informes anteriores; el informe guarda su sha256 para que se pueda verificar.
+They are small, real changes to the repo itself, with a verify that already exists in the suite
+(`test/metrics.test.mjs`, `test/codemode.test.mjs`).
+They are few on purpose: the benchmark consumes real quota and each run runs each task twice. Each task declares its
+allowed paths (`permitidos` key in tasks.json) to count out-of-scope files. Changing the task file invalidates comparison with
+previous reports; the report keeps its sha256 for verification.
 
-## Cómo se corre
+## How to run
 
 ```
 node scripts/benchmark/run.mjs --help
-node scripts/benchmark/run.mjs                      # solo muestra el plan, no gasta nada
-node scripts/benchmark/run.mjs --confirmar-gasto    # corre los dos caminos (consume cuota real)
+node scripts/benchmark/run.mjs                      # only shows the plan, spends nothing
+node scripts/benchmark/run.mjs --confirm-spend    # run both paths using real provider quota
 ```
 
-Opciones: `--modelo-solo <m>` y `--modelo-silka <m>` para fijar el modelo de cada camino.
+Options: `--standalone-model <m>` and `--silka-model <m>` to set the model for each path.
 
-Requisitos: el árbol de trabajo debe estar limpio (el benchmark parte de un commit), y `claude` debe
-estar en el PATH. Cada tarea corre en un worktree temporal detached en ese commit.
+Requirements: the working tree must be clean (the benchmark starts from a commit), and `claude` must be
+on the PATH. Every task runs in a temporary detached worktree at that commit.
 
-## Qué se mide
+## What is measured
 
-- **Tokens del manager** (entrada, salida, caché y costo) del reporte que devuelve el proveedor
-  (`claude -p --output-format json`). Nunca se estiman por caracteres. Si una corrida no trae uso,
-  la celda dice "sin dato" y el informe no calcula ahorro.
-- **Calidad** con la misma vara en los dos caminos: verify a la primera, reparaciones, roturas al
-  mezclar y archivos fuera de alcance.
+- **Tokens from the provider report** (input, output, cache, and cost)
+  (`claude -p --output-format json`). They are never estimated from characters. If a run reports no usage,
+  the cell says "no data" ('sin dato') and the report calculates no savings.
+- **Quality**, measured with the same yardstick on both paths: first-pass verify, repairs, merge breakage
+  and out-of-scope files.
 
-## Dónde queda el informe
+## Where is the report?
 
-`docs/benchmarks/<fecha>.md`: commit, sha256 de las tareas, modelos, tabla comparativa, ahorro,
-veredicto de la meta del 70% y los límites de la medición. Un ahorro con peor calidad se muestra
-como tal, nunca como mejora neta.
+`docs/benchmarks/<date>.md`: commit, task-file sha256, models, comparison table, savings,
+70% goal verdict and measurement limits. Savings at lower quality are shown
+as such, never as net improvement.
 
-## Límites
+## Limits
 
-- Solo cuenta los tokens del manager; los tokens internos de cada agente delegado quedan fuera.
-- Una corrida por camino y por tarea: la varianza no está medida.
-- Tareas pequeñas del repo: no representan todo el trabajo de un proyecto.
-- Las cifras de reparaciones y roturas al mezclar quedan "sin dato" hasta que el runner de Silka las
-  registre; sin ellas, la calidad no se puede declarar igual o mejor.
+- It only counts the manager's tokens; the internal tokens of each delegated agent are excluded.
+- One run per path and task: run-to-run variance is not measured.
+- Small repo tasks: they do not represent all the work of a project.
+- Repair and merge-breakage figures stay 'sin dato' until the Silka runner
+  records them; without them, quality cannot be declared equal or better.

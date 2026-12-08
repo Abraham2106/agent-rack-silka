@@ -21,20 +21,20 @@ function repoRootsWithMergeQueue() {
   for (const repo of listTaskRepos()) roots.add(repo);
   try {
     for (const task of readTaskStore(main).tasks) {
-      if (task.state === STATES.COLA_MEZCLA && task.worktreePath) {
+      if (task.state === STATES.QUEUED_FOR_MERGE && task.worktreePath) {
         const wtRoot = findGitRoot(task.worktreePath);
         if (wtRoot) roots.add(wtRoot);
       }
     }
-  } catch { /* sin store */ }
+  } catch { /* no store */ }
   return [...roots];
 }
 
 /**
- * Con `jobs` (el hub): la mezcla y la integración de oleada corren en un proceso aparte, de a una
- * por repo, y el ciclo no espera. Antes corrían aquí con spawnSync (setup + verify sobre main):
- * visto con agent-rack real, la mezcla de una tarea con verify de 25 s dejó el hub quieto 27 s y se
- * cayó su conexión (lo mismo que BUG-11 en las tareas).
+ * With `jobs` (the hub): the merge and wave integration run in a separate process, one
+ * per repo, and the cycle does not wait. They used to run here with spawnSync (setup + verify on main):
+ * with real agent-rack, merging a task with a 25 s verify froze the hub for 27 s and
+ * its connection (as in BUG-11 in tasks) dropped.
  */
 function mergeJobAlive(repoRoot, jobs, key) {
   if (jobs.busyKey(key)) return true;
@@ -108,9 +108,9 @@ export function startMergeSupervisor({ readRuntime, connect, intervalMs = 500, r
       if (client) await superviseMergeOnce(client, { repoRoots, jobs });
       lastError = '';
     } catch (err) {
-      // Antes se tragaba en silencio (como BUG-03 en el de tareas): una mezcla atascada no dejaba rastro.
+      // Before it was swallowed in silence (as BUG-03 in the task): a stuck merge left no trace.
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg !== lastError) log(`[silka] supervisor de mezcla: ${msg}`);
+      if (msg !== lastError) log(`[silka] merge supervisor: ${msg}`);
       lastError = msg;
       if (client) await client.close().catch(() => {});
       client = null;
@@ -125,7 +125,7 @@ export function startMergeSupervisor({ readRuntime, connect, intervalMs = 500, r
     if (client) await client.close().catch(() => {});
     client = null;
   };
-  // Una mezcla en curso no se mata al parar: termina sola y su diario permite recuperarla.
+  // An ongoing merge is not killed when it stops: it ends on its own and its journal allows it to be recovered.
   stop.jobs = jobs;
   return stop;
 }

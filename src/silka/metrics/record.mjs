@@ -3,7 +3,7 @@ import path from 'node:path';
 import { redactSecrets } from '../redact.mjs';
 import { silkaDir } from '../state.mjs';
 import { withFileLock } from '../lock.mjs';
-import { METRIC_FIELDS, SIN_DATO, withSources } from './fields.mjs';
+import { METRIC_FIELDS, NO_DATA, withSources } from './fields.mjs';
 import { tokensFromAgentReport } from './tokens.mjs';
 
 export function metricsFile(workspace) {
@@ -21,7 +21,7 @@ function normalizeRecord(input) {
   const sources = { ...(input.sources || {}) };
   for (const key of METRIC_FIELDS) {
     values[key] = input[key] ?? null;
-    if (!sources[key]) sources[key] = values[key] == null ? SIN_DATO : sources[key];
+    if (!sources[key]) sources[key] = values[key] == null ? NO_DATA : sources[key];
   }
   const usage = tokensFromAgentReport(base.agent, input.usage);
   for (const key of ['tokensIn', 'tokensOut', 'tokensCache']) {

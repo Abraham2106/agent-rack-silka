@@ -23,7 +23,7 @@ function sleep(ms) {
 
 function hubText(result) {
   const text = result?.content?.find((item) => item.type === 'text')?.text ?? '';
-  if (result?.isError) throw silkaError('E_HUB', text || 'El hub devolvió un error.');
+  if (result?.isError) throw silkaError('E_HUB', text || 'The hub returned an error.');
   return text;
 }
 
@@ -68,7 +68,7 @@ export function createApiDispatcher(ctx) {
   return async function dispatchApi(path, args) {
     const method = path.join('.');
     const validated = validateApiArgs(path, args);
-    // SEC-16: una tarea solo toca su propio estado; el intento queda auditado y avisa al manager.
+    // SEC-16: a task only touches its own state; the attempt is audited and the manager is informed.
     const violation = taskScopeViolation(method, validated, ctx.ownTaskId);
     if (violation) {
       auditBlocked({ taskId: ctx.ownTaskId, action: `codemode ${method}`, rule: 'SEC-16', message: violation });
@@ -107,7 +107,7 @@ export function createApiDispatcher(ctx) {
       if (method === 'workspace.stop') return mgr.stopTaskRun(taskId, name ?? null);
       if (method === 'workspace.runs') return mgr.listTaskRuns(taskId);
       if (method === 'workspace.archive') return mgr.archiveTaskWorkspace(taskId);
-      throw silkaError('E_NOT_FOUND', `Método no existe: ${method}`);
+      throw silkaError('E_NOT_FOUND', `Method not available: ${method}`);
     }
 
     if (method === 'launch') {
@@ -125,14 +125,14 @@ export function createApiDispatcher(ctx) {
           defaultAgent: opts.agent,
           defaultModel: opts.model,
           replaceDiscarded: Boolean(opts.replaceDiscarded),
-          // El hub arranca setup y sesión: el bridge no queda bloqueado (BUG-05).
+          // The hub starts setup and session: the bridge is not blocked (BUG-05).
           deferStart: true,
         });
       }
       const launched = [];
       for (const task of tasks) {
         const prompt = taskPrompt(task);
-        if (!prompt) throw silkaError('E_POLICY', 'Cada tarea necesita title o prompt.');
+        if (!prompt) throw silkaError('E_POLICY', 'Each task requires a title or prompt.');
         const payload = {
           agent: task.agent || opts.agent || 'codex',
           prompt,
@@ -299,6 +299,6 @@ export function createApiDispatcher(ctx) {
       return aggregateAgentStats(ctx.workspace, { agent, model });
     }
 
-    throw silkaError('E_NOT_IMPLEMENTED', `Método de API desconocido: ${method}`);
+    throw silkaError('E_NOT_IMPLEMENTED', `Unknown API method: ${method}`);
   };
 }

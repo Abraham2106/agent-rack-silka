@@ -23,7 +23,7 @@ export function sessionTranscriptPath(sessionId) {
 
 function safeId(value) {
   const id = String(value || '');
-  if (!/^[A-Za-z0-9._-]{1,80}$/.test(id)) throw new Error('Id de historial inválido.');
+  if (!/^[A-Za-z0-9._-]{1,80}$/.test(id)) throw new Error('Invalid transcript ID.');
   return id;
 }
 
@@ -44,7 +44,7 @@ function readJsonl(file) {
     try {
       const event = JSON.parse(line);
       if (event && typeof event === 'object') events.push(event);
-    } catch { /* una línea rota no tira el resto */ }
+    } catch { /* a broken line does not pull the rest */ }
   }
   return events;
 }
@@ -56,21 +56,21 @@ function clipText(value, max = 4000) {
 }
 
 /**
- * Asociación turno ↔ sesión de agent-rack.
+ * Association turn ↔ agent-rack session.
  *
- * El shim no recibe el sessionId: agent-rack crea la sesión en el hub y
- * después lanza este proceso. En disco solo queda la tarea
- * (.silka/tasks.json: id, agent, workspace, startedAt, pid) y, si el hub
- * responde, la lista de sesiones (sessionId, agentId, workspace, createdAt).
+ * The shim does not receive the sessionId: agent-rack creates the session in the hub and
+ * then launches this process. In disk only the task remains
+ * (.silka/tasks.json: id, agent, workspace, startedAt, pid) and, if the hub
+ * the list of meetings (sessionId, agentId, workspace, createdAt).
  *
- * 1. Si la tarea ya tiene sessionId, es ese. No se vuelve a adivinar.
- * 2. Si no, matchTaskSession se queda con las sesiones del mismo workspace
- *    y el mismo agente, y elige la de createdAt más cercano a startedAt.
- *    El hub crea la sesión y enseguida arranca el shim, así que esa
- *    distancia es de segundos. Las sesiones viejas quedan lejos.
- * 3. Si dos sesiones quedan a menos de 1.5s (dos agentes iguales lanzados
- *    juntos), se prefiere la que no tenga ya otro turno en curso en
- *    `claimed` (sessionId → turnId). Así no se pisan.
+ * 1. If the task already has sessionId, it is that. You don't guess again.
+ * 2. If not, matchTaskSession takes the sessions of the same workspace
+ *    and the same agent, and choose the createdAt's closest to startedAt.
+ *    The hub creates the session and immediately starts the shim, so that
+ *    The old sessions are far away.
+ * 3. If two meetings are less than 1.5s (two equal actors launched
+ *    (a) the one that has no other turn in progress in the
+ *    `claimed` (sessionId → turnId).
  */
 export function associateTurn(task, sessions, claimed = new Map()) {
   if (!task) return '';
@@ -97,7 +97,7 @@ export function associateTurn(task, sessions, claimed = new Map()) {
   return (free || best).session.sessionId || match.sessionId;
 }
 
-/** Turnos en curso que ya tienen sesión, para el desempate de associateTurn. */
+/** In-progress turns that already have session, for the untying of associateTurn. */
 export function claimedSessions(tasks) {
   const map = new Map();
   for (const task of tasks || []) {
@@ -171,7 +171,7 @@ function withTimeout(promise, ms) {
   ]);
 }
 
-/** Copia el turno al jsonl de la sesión en cuanto se puede asociar. */
+/** Copy the turn to the jsonl of the session as soon as you can associate. */
 export async function flushTurn(ctx, listSessions = defaultListSessions) {
   if (!ctx?.turnId) return '';
   if (!ctx.sessionId) {
@@ -194,14 +194,14 @@ export async function flushTurn(ctx, listSessions = defaultListSessions) {
       sessionId: ctx.sessionId,
       conversation: ctx.conversationId ? { kind: ctx.conversationKind, id: ctx.conversationId } : null,
     });
-  } catch { /* el enlace no debe tumbar al agente */ }
+  } catch { /* the link should not lie down the agent */ }
   try { copyTurn(ctx.turnId, ctx.sessionId); } catch { /* se reintenta al leer */ }
   return ctx.sessionId;
 }
 
 /**
- * Historial de un turno. Escribe ya en transcripts/turns/<turnId>.jsonl
- * (redactado) y, cuando conoce la sesión, también en transcripts/<sesión>.jsonl.
+ * History of a turn. transcripts/turns/<turnId>.jsonl
+ * (written) and, when you know the session, also in transcripts/<session>.jsonl.
  */
 export function createTurnLog({ turnId, workspace, agent, author, prompt, listSessions } = {}) {
   const ctx = {
@@ -236,7 +236,7 @@ export function createTurnLog({ turnId, workspace, agent, author, prompt, listSe
     },
     interrupt(text) {
       if (!turnId) return;
-      writeEvent(ctx, { kind: 'interrupt', author: 'tú', text: text || 'interrumpido por el usuario' });
+      writeEvent(ctx, { kind: 'interrupt', author: 'tú', text: text || 'interrupted by the user' });
       kick();
     },
     conversation(kind, id) {
@@ -255,7 +255,7 @@ export function createTurnLog({ turnId, workspace, agent, author, prompt, listSe
           id: turnId,
           conversation: { kind: ctx.conversationKind, id: ctx.conversationId },
         });
-      } catch { /* sigue el turno */ }
+      } catch { /* the turn continues */ }
       kick();
     },
     finish(text) {
@@ -266,7 +266,7 @@ export function createTurnLog({ turnId, workspace, agent, author, prompt, listSe
   };
 }
 
-/** Reconstruye la conversación desde el jsonl de la sesión y los turnos que le corresponden. */
+/** It restructures the conversation from the jsonl of the session and the turns that correspond to it. */
 export function readConversation(sessionId, { tasks = [], sessions = [] } = {}) {
   if (!sessionId) return [];
   const events = [];
@@ -278,7 +278,7 @@ export function readConversation(sessionId, { tasks = [], sessions = [] } = {}) 
   };
   try {
     for (const event of readJsonl(sessionTranscriptPath(sessionId))) push(event);
-  } catch { /* sin archivo de sesión: valen los turnos */ }
+  } catch { /* without session file: they value turns */ }
   const others = (tasks || []).filter((task) => task?.sessionId && task.sessionId !== sessionId);
   const claimed = claimedSessions(others);
   for (const task of tasks || []) {
@@ -295,7 +295,7 @@ export function readConversation(sessionId, { tasks = [], sessions = [] } = {}) 
     if (!task.sessionId) claimed.set(sessionId, task.id);
     try {
       for (const event of readJsonl(turnTranscriptPath(task.id))) push(event);
-    } catch { /* un turno ilegible no borra el resto */ }
+    } catch { /* an illegible turn does not erase the rest */ }
   }
   events.sort((a, b) => String(a.at).localeCompare(String(b.at)) || (Number(a.n) || 0) - (Number(b.n) || 0));
   return events;

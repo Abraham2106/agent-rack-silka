@@ -1,26 +1,26 @@
-// Lanza un lote de tareas con el código actual de Silka (sin pasar por el bridge MCP, que puede
-// llevar código viejo si se arrancó antes de un cambio), con tope de tareas simultáneas.
-//   node scripts/silka-launch.mjs <tareas.json> [--max 4]
-// tareas.json: lista de TaskSpec (title, scope, deliver, prompt, agent, model, verify, dependsOn…).
+// Launch a batch of tasks with the current Silka code (without passing the MCP bridge, which can
+// carry old code if it was started before a change), with a simultaneous task cap.
+//   node scripts/silka-launch.mjs <tasks.json> [--max 4]
+// tasks.json: list of TaskSpec (title, scope, deliver, prompt, agent, model, verify, dependsOn...).
 import fs from 'node:fs';
 import { ensureHub, withClient } from '../src/silka/hub.mjs';
 import { createHubCallAdapter } from '../src/silka/tasks/hub-call.mjs';
 import { createTaskManager } from '../src/silka/tasks/manager.mjs';
 
 const [file, ...rest] = process.argv.slice(2);
-if (!file) { console.error('Uso: node scripts/silka-launch.mjs <tareas.json> [--max 4]'); process.exit(1); }
+if (!file) { console.error('Usage: node scripts/silka-launch.mjs <tasks.json> [--max 4]'); process.exit(1); }
 const max = Number(rest[rest.indexOf('--max') + 1]) || 4;
-const rules = '\n\nReglas: trabaja solo en este directorio, sin commits ni cambio de rama, sin dependencias nuevas. '
-  + 'Lee la spec indicada en openspec/specs/. Las pruebas van en test/*.test.mjs (node:test); npm test las toma solas, '
-  + 'no edites el script "test" de package.json. Corre `npm test` antes de terminar. '
-  + 'Termina con un mensaje de 6 líneas o menos con el resultado REAL de npm test.';
+const rules = '\n\nRules: work only in this directory. Do not commit, switch branches, or add dependencies. '
+  + 'Read the referenced specification in openspec/specs/. Add tests under test/*.test.mjs with node:test; npm test discovers them automatically. '
+  + 'Do not edit the test script in package.json. Run `npm test` before finishing. '
+  + 'Report the actual npm test result in at most six lines.';
 const tasks = JSON.parse(fs.readFileSync(file, 'utf8'))
   .map((t) => ({ verify: ['npm test'], maxRepairs: 1, ...t, prompt: `${t.prompt}${rules}` }));
 
 await ensureHub();
 await withClient(async (client) => {
   const mgr = createTaskManager(process.cwd(), { maxConcurrentTasks: max, preferManual: false });
-  // El hub hace setup y crea las sesiones (BUG-05): aquí solo se registran y se crean los worktrees.
+  // The hub sets up and creates sessions (BUG-05): here only the worktrees are recorded and created.
   await mgr.launch(tasks, { cause: 'cli', callHub: createHubCallAdapter(client), manual: false, deferStart: true });
   const local = process.env.LOCALAPPDATA || '';
   for (const t of mgr.list().filter((x) => tasks.some((y) => y.id === x.id))) {

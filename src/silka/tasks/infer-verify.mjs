@@ -16,7 +16,7 @@ function runScript(pm, script) {
   return `npm run ${script}`;
 }
 
-/** Infiere verify del worktree (test, lint, typecheck, pytest, cargo, go). */
+/** Infers verify from the worktree (test, lint, typecheck, pytest, cargo, go). */
 export function inferVerifyCommands(worktreePath) {
   const root = path.resolve(worktreePath);
   const pkg = path.join(root, 'package.json');

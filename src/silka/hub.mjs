@@ -14,7 +14,7 @@ import { createHubLink, describeNetError } from './hub-link.mjs';
 import { claimHubOwnership, releaseHubOwnership, shouldSpawnHub } from './hub-owner.mjs';
 import { silkaConfigDir, silkaDataDir } from './paths.mjs';
 
-/** Log del hub en archivo: su consola va minimizada y nadie la lee. */
+/** Hub log in file: your console is minimized and no one reads it. */
 export function hubLogPath() {
   return path.join(silkaConfigDir(), 'hub.log');
 }
@@ -25,18 +25,18 @@ function hubLog(message) {
   try {
     const file = hubLogPath();
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    // Tope simple: si pasa de 1 MB se empieza de nuevo.
+    // Simple Tope: If it goes beyond 1 MB it starts again.
     if (fs.existsSync(file) && fs.statSync(file).size > 1_000_000) fs.writeFileSync(file, '');
     fs.appendFileSync(file, `${line}
 `);
-  } catch { /* el log nunca tumba al hub */ }
+  } catch { /* logging must not stop the hub */ }
 }
 
-export const HUB_HINT = 'corre: silka hub';
+export const HUB_HINT = 'Run: silka hub';
 
 export class HubError extends Error {
   constructor(detail) {
-    super(detail ? `No hay hub. ${HUB_HINT} (${detail})` : `No hay hub. ${HUB_HINT}`);
+    super(detail ? `No hub is running. ${HUB_HINT} (${detail})` : `No hub is running. ${HUB_HINT}`);
     this.name = 'HubError';
   }
 }
@@ -51,14 +51,14 @@ export function loadSilkaConfig() {
     ? path.resolve(process.env.SILKA_CONFIG)
     : path.join(root, 'agent-rack.config.json');
   if (!fs.existsSync(configPath)) {
-    throw new Error('Falta agent-rack.config.json. Corre: npm run setup');
+    throw new Error('Missing agent-rack.config.json. Run: npm run setup');
   }
   let config;
   try {
     config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
-    throw new Error(`No se pudo leer ${configPath}: ${detail}`);
+    throw new Error(`${configPath} could not be read: ${detail}`);
   }
   const port = Number.isInteger(config.port) ? config.port : DEFAULT_SSE_PORT;
   const agents = Object.keys(config.agents ?? {});
@@ -145,11 +145,11 @@ export function rememberPrompt(port, sessionId, prompt) {
 const runtimeChecks = new Map();
 
 /**
- * ¿El runtime de agent-rack es de un proceso vivo? No basta con que el pid exista: tras reiniciar
- * el equipo queda el archivo del agent-rack anterior y su pid puede ser ahora de otro proceso
- * (visto: `explorer.exe`). Entonces `silka hub` creía que el hub estaba en marcha y salía al
- * instante, mientras agent-rack directo sí arrancaba (el puerto estaba libre). El proceso debe
- * haber arrancado poco antes de escribir el runtime (`createdAt`).
+ * Is the agent-rack runtime a living process? It is not enough that the pid exists: after reboot
+ * the computer remains the file of the previous agent-rack and your pid can now be from another process
+ * (see: `explorer.exe`). Then `silka hub` believed that the hub was on and off to the
+ * instant, while agent-rack direct did start (the port was free).
+ * have started shortly before writing the runtime (`createdAt`).
  */
 export function runtimeAlive(runtime, { startOf = readProcessStartMs } = {}) {
   if (!runtime || !pidAlive(runtime.pid)) return false;
@@ -179,15 +179,15 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Arranca `silka hub` (agent-rack + despachador) si no hay uno vivo, y espera el token. */
+/** Start `silka hub` (agent-rack + dispatcher) if there is no live one, and wait for the token. */
 /**
- * Entorno sin variables del harness que lanzó a Silka (TH-11): si el hub nace dentro de
- * Claude Code, heredaría CLAUDE_CODE_* (token de mensajería, email, ids de cuenta) y CI,
- * y se los pasaría a cada sub-agente. Ningún agente las necesita.
+ * No-variable environment of the Harness that launched Silka (TH-11): if the hub is born within
+ * Claude Code, would inherit CLAUDE_CODE_* (messaging, email, account ids) and CI,
+ * And I'd pass them to every subagent.
  */
 export function harnessFreeEnv(env = process.env) {
   const out = {};
-  // `silka ui` pone NODE_ENV=production solo para su React; no debe llegar a los agentes.
+  // `silka ui` puts NODE_ENV = production only for your React; it should not reach the agents.
   const uiNodeEnv = env.SILKA_UI_NODE_ENV === '1';
   for (const [key, value] of Object.entries(env)) {
     if (/^CLAUDE_CODE_|^CLAUDECODE$|^CLAUDE_AGENT_SDK_|^CLAUDE_PROJECT_DIR$|^CLAUDE_PID$|^CI$/i.test(key)) continue;
@@ -200,13 +200,13 @@ export function harnessFreeEnv(env = process.env) {
 export async function ensureHub() {
   const current = hubStatus();
   if (current.alive && current.runtime?.token) return current;
-  // BUG-04: bajo candado, un solo cliente lanza el hub; los demás esperan a que aparezca.
+  // BUG-04: under lock, a single client launches the hub; the others wait for it to appear.
   const spawnIt = shouldSpawnHub(current.port, { isAlive: () => hubStatus().alive });
   if (spawnIt) {
     const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
     const env = harnessFreeEnv(process.env);
-    // En Windows el hub necesita consola propia: sin ella, las terminales de los agentes
-    // (Cursor) fallan con "Can't find Bash". Se abre minimizada con `start /min`.
+    // In Windows the hub needs its own console: without it, the agent terminals
+    // (Cursor) fail with "Can't find Bash." It opens minimized with `start /min`.
     const child = process.platform === 'win32'
       ? spawn('cmd.exe', ['/d', '/c', 'start', '"silka hub"', '/min', `"${process.execPath}"`, `"${cli}"`, 'hub'], {
         cwd: current.root, detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true, env,
@@ -220,21 +220,21 @@ export async function ensureHub() {
     if (status.alive && status.runtime?.token) return status;
     await sleep(250);
   }
-  throw new HubError('el hub no respondió a tiempo');
+  throw new HubError('the hub did not respond in time');
 }
 
 const normPath = (p) => path.resolve(String(p)).replaceAll('\\', '/').replace(/\/$/, '').toLowerCase();
 
-/** Carpeta donde Silka crea los worktrees de las tareas (fuera de cualquier repo, BUG-06). */
+/** Folder where Silka creates the worktrees tasks (outside any repo, BUG-06). */
 export function silkaWorktreesRoot() {
   return path.join(silkaDataDir(), 'wt');
 }
 
 /**
- * Config que recibe agent-rack: la del usuario sin cambios, más la carpeta de worktrees de
- * Silka en allowedWorkspaces. Sin esto agent-rack rechaza crear la sesión del agente en el
- * worktree ("is not within allowedWorkspaces") y ninguna tarea aislada puede arrancar.
- * Solo se agrega esa carpeta; nada más se abre. Si ya estaba permitida, no cambia nada.
+ * Config that receives agent-rack: the user's no-change, plus the worktrees folder from
+ * Silka in allowedWorkspaces. Without this agent-rack refuses to create the agent session in the
+ * worktree ("is not within allowedWorkspaces") and no isolated task can start.
+ * Only that folder is added; nothing else is opened. If it was already allowed, nothing changes.
  */
 export function effectiveAgentRackConfig(config) {
   const allowed = Array.isArray(config?.allowedWorkspaces) ? config.allowedWorkspaces : [];
@@ -243,7 +243,7 @@ export function effectiveAgentRackConfig(config) {
   return covered ? config : { ...config, allowedWorkspaces: [...allowed, wt] };
 }
 
-/** Escribe la config efectiva (el archivo del usuario no se toca) y devuelve su ruta. */
+/** Write the effective config (the user file is not touched) and return its path. */
 export function writeEffectiveAgentRackConfig(config, port) {
   fs.mkdirSync(silkaWorktreesRoot(), { recursive: true });
   const file = path.join(silkaConfigDir(), `agent-rack.effective-${port}.json`);
@@ -253,9 +253,9 @@ export function writeEffectiveAgentRackConfig(config, port) {
 }
 
 /**
- * Línea de comando del proceso padre de `pid` si sigue vivo (y nació antes que el hijo, contra
- * reuso de pid); '' si el padre murió. Sirve para saber si un agent-rack vivo es de un hub (de
- * código anterior, sin registro de dueño) o quedó huérfano.
+ * `pid`'s parent process command line if it is still alive (and was born before the child, against
+ * reuse of pid); "if the father died. It serves to know if a living agent-rack is from a hub (from
+ * previous code, without owner registration) or became orphan.
  */
 export function liveParentCommandLine(pid) {
   const id = Number(pid);
@@ -274,13 +274,13 @@ const isHubCommandLine = (cmd) => /cli.mjs"?s+hub/i.test(String(cmd || ''));
 
 export async function startHub() {
   const status = hubStatus();
-  // BUG-04: un solo hub por puerto. Se reclama el puerto ANTES de arrancar supervisores: un hub
+  // BUG-04: one hub per port. Claim the port before starting supervisors: a hub
   // que ve a otro vivo no arranca nada.
   const claim = claimHubOwnership(status.port);
   if (!claim.ok) {
     const { pid, since } = claim.owner;
-    console.log(`Ya hay un hub de Silka en el puerto ${status.port} (pid ${pid}, desde ${since}); este no arranca.`);
-    console.log(`Un solo hub por puerto. Su log: ${hubLogPath()}`);
+    console.log(`There is already a Silka hub in ${status.port} port (pid ${pid}, from ${since}); this does not start.`);
+    console.log(`One hub per port. Your log: ${hubLogPath()}`);
     return;
   }
   process.once('exit', () => releaseHubOwnership(status.port));
@@ -288,13 +288,13 @@ export async function startHub() {
   if (status.alive) {
     const parent = liveParentCommandLine(status.runtime.pid);
     if (isHubCommandLine(parent)) {
-      // Un hub de código anterior (no registra dueño) sigue vivo con su agent-rack: no se compite.
+      // A previous code hub (no owner) is still alive with its agent-rack: it is not competing.
       releaseHubOwnership(status.port);
-      console.log(`Hub ya está en marcha en http://127.0.0.1:${status.port} (agent-rack pid ${status.runtime.pid}); este no arranca.`);
+      console.log(`Hub is already in operation in http://127.0.0.1:${status.port} (agent-rack pid ${status.runtime.pid}); this does not start.`);
       return;
     }
-    // Punto 4 del plan: agent-rack quedó huérfano (su hub murió y él no). Antes `silka hub` decía
-    // "ya está en marcha" y salía: nadie corría los supervisores. Ahora el hub lo adopta.
+    // Plan item 4: agent-rack was orphaned (its hub had died and it had not noticed). `silka hub` kept
+    // saying "already running" and exiting: nobody was running the supervisors. Now the hub adopts it.
     adopt = true;
   }
   const connectHub = async (runtime) => {
@@ -308,7 +308,7 @@ export async function startHub() {
     connect: connectHub,
   });
   hubLog(adopt
-    ? `hub arrancando en el puerto ${status.port}: adopta el agent-rack huérfano (pid ${status.runtime.pid})`
+    ? `hub starting at the port ${status.port}: adopts the orphan agent-rack (pid ${status.runtime.pid})`
     : `hub arrancando en el puerto ${status.port}`);
   const stopTasks = startTaskSupervisor({
     readRuntime: () => readRuntime(status.port),
@@ -326,10 +326,10 @@ export async function startHub() {
     if (process.platform === 'win32') process.once('SIGBREAK', stop);
   };
   if (adopt) {
-    console.log(`Hub en http://127.0.0.1:${status.port}/sse: agent-rack ya corría sin hub (pid ${status.runtime.pid}); se adopta.`);
+    console.log(`Hub in http://127.0.0.1:${status.port}/sse: agent-rack was already running without hub (pid ${status.runtime.pid}); it is adopted.`);
     const pid = status.runtime.pid;
     await new Promise((resolve) => {
-      // Sin handle de proceso hijo: se vigila el pid; el intervalo (con ref) mantiene vivo al hub.
+      // No child process handle: the pid is monitored; the interval (with ref) keeps the hub alive.
       const timer = setInterval(() => {
         if (!pidAlive(pid)) { clearInterval(timer); resolve(); }
       }, 2000);
@@ -338,12 +338,12 @@ export async function startHub() {
         setTimeout(() => signalProcessTree(pid, { force: true }), 2000).unref();
       });
     });
-    hubLog(`el agent-rack adoptado (pid ${pid}) terminó; el hub se cierra`);
+    hubLog(`the adopted agent-rack (pid ${pid}) is finished; the hub is closed`);
   } else {
     const bin = path.join(status.root, 'node_modules', 'agent-rack', 'bin', 'agent-rack.js');
     console.log(`Arrancando hub en http://127.0.0.1:${status.port}/sse`);
     const agentRackConfig = writeEffectiveAgentRackConfig(status.config, status.port);
-    hubLog(`agent-rack con worktrees permitidos en ${silkaWorktreesRoot()}`);
+    hubLog(`agent-rack with worktrees allowed in ${silkaWorktreesRoot()}`);
     const child = spawn(process.execPath, [bin, 'start', '-t', 'sse', '-c', agentRackConfig], {
       cwd: status.root,
       stdio: 'inherit',
@@ -353,7 +353,7 @@ export async function startHub() {
       child.once('error', reject);
       child.once('exit', (code, signal) => {
         if (code) process.exitCode = code;
-        hubLog(`agent-rack terminó (código ${code ?? '-'}${signal ? `, señal ${signal}` : ''}); el hub se cierra`);
+        hubLog(`agent-rack exited (code ${code ?? '-'}${signal ? `${signal} signal` : ''}); shutting down the hub`);
         resolve();
       });
       onSignal(() => {
@@ -369,7 +369,7 @@ export async function startHub() {
   releaseHubOwnership(status.port);
 }
 
-/** Abre un cliente del hub leyendo el token vigente (cambia si el hub se reinició). */
+/** Open a hub client reading the current token (changes if the hub was reinitiated). */
 export async function openHubClient() {
   const status = hubStatus();
   if (!status.alive || !status.runtime?.token) throw new HubError();
@@ -386,8 +386,8 @@ export async function openHubClient() {
 export async function withClient(fn, { onState } = {}) {
   const status = hubStatus();
   if (!status.alive || !status.runtime?.token) throw new HubError();
-  // Enlace que reconecta: si el hub se reinicia o la conexión SSE se cae, la siguiente
-  // llamada abre otra en vez de fallar para siempre con "fetch failed".
+  // Reconnecting link: if the hub is reinitiated or the SSE connection is dropped, the following
+  // Call opens again instead of failing forever with "fetch failed."
   const client = createHubLink(openHubClient, { onState });
   await client.connect();
   try {

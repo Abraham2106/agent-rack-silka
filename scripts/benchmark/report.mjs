@@ -1,17 +1,17 @@
-// Informe Markdown del benchmark (TB-04, TB-05). Solo usa datos ya medidos: no llama a proveedores.
+// Markdown report of the Benchmark (TB-04, TB-05). Just use measured data: do not call providers.
 import fs from 'node:fs';
 import path from 'node:path';
 
 export const GOAL_SAVINGS = 0.7;
 export const LIMITS = [
-  'Cuenta solo los tokens del manager (entrada, salida y caché). Los tokens internos de cada agente delegado quedan fuera.',
-  'Cada camino corre una vez por tarea: la varianza entre corridas no está medida.',
-  'Son tareas pequeñas y acotadas del propio repo; no representan todo el trabajo de un proyecto.',
-  'La calidad usa el verify de cada tarea como única vara de éxito; un verify débil sobreestima la calidad.',
-  'El costo viene del reporte del proveedor cuando lo trae; si falta, la celda dice "sin dato".',
+  'Counts only manager input, output, and cached tokens. Tokens used inside delegated agents are excluded.',
+  'Each mode runs once per task; run-to-run variance is not measured.',
+  'These are small, bounded repository tasks, not a representative sample of an entire project.',
+  'Task verification is the only quality measure. Weak checks can overstate quality.',
+  'Cost comes from provider reports; missing data is shown as unavailable.',
 ];
 
-const SIN_DATO = 'sin dato';
+const NO_DATA = 'sin dato';
 
 function sumOrNull(values) {
   if (values.some((v) => v == null)) return null;
@@ -23,7 +23,7 @@ function rateOrNull(values) {
   return values.filter(Boolean).length / values.length;
 }
 
-/** Totales de un camino a partir de sus resultados por tarea. Un dato faltante vuelve el total null. */
+/** Total of a path from its results per task. A missing data returns the total null. */
 export function aggregatePath(results) {
   const u = results.map((r) => r.usage);
   const q = results.map((r) => r.quality);
@@ -42,8 +42,8 @@ export function aggregatePath(results) {
 }
 
 /**
- * Compara los dos caminos. El ahorro solo existe si ambos tienen tokensIn. La calidad se compara
- * dimensión a dimensión: el ahorro con peor calidad se reporta como tal, nunca como mejora neta.
+ * Compare the two paths. Savings only exist if both have tokensIn. Quality is compared
+ * dimension to dimension: savings with lower quality are reported as such, never as net improvement.
  */
 export function evaluate(solo, silka) {
   const savings = solo.tokensIn && silka.tokensIn != null ? 1 - silka.tokensIn / solo.tokensIn : null;
@@ -59,30 +59,30 @@ export function evaluate(solo, silka) {
   const qualityEqualOrBetter = known ? !worse : null;
 
   let verdict;
-  if (savings == null) verdict = SIN_DATO;
+  if (savings == null) verdict = NO_DATA;
   else if (savings >= GOAL_SAVINGS && qualityEqualOrBetter === true) verdict = 'cumple';
   else verdict = 'no cumple';
 
   let note = '';
-  if (savings != null && savings > 0 && worse) note = 'Ahorro con peor calidad: no es mejora neta.';
+  if (savings != null && savings > 0 && worse) note = 'Savings come at lower quality: no net improvement.';
   else if (savings != null && savings >= GOAL_SAVINGS && qualityEqualOrBetter !== true) {
-    note = 'El ahorro supera el 70%, pero la calidad no es igual o mejor (o falta un dato).';
+    note = 'Savings reach the 70% target, but equal or better quality was not established.';
   }
   return { savings, qualityEqualOrBetter, verdict, note };
 }
 
-const pct = (x) => (x == null ? SIN_DATO : `${(x * 100).toFixed(1)}%`);
-const num = (x) => (x == null ? SIN_DATO : String(x));
-const money = (x) => (x == null ? SIN_DATO : `$${x.toFixed(4)}`);
+const pct = (x) => (x == null ? 'unavailable' : `${(x * 100).toFixed(1)}%`);
+const num = (x) => (x == null ? 'unavailable' : String(x));
+const money = (x) => (x == null ? 'unavailable' : `$${x.toFixed(4)}`);
 
 /**
  * @param {object} p
- * @param {string} p.date        fecha de la corrida (YYYY-MM-DD)
- * @param {string} p.commit      commit del que partieron ambos caminos
- * @param {object} p.models      { solo, silka } modelos usados
- * @param {object[]} p.solo      resultados por tarea del camino solo
- * @param {object[]} p.silka     resultados por tarea del camino con Silka
- * @param {string[]} [p.limits]  límites de la medición (por defecto LIMITS)
+ * @param {string} p.date        run date (YYYY-MM-DD)
+ * @param {string} p.commit      commit both paths started from
+ * @param {object} p.models      { solo, silka } models used
+ * @param {object[]} p.solo      per-task results for the solo path
+ * @param {object[]} p.silka     per-task results for the Silka path
+ * @param {string[]} [p.limits]  measurement limits (default LIMITS)
  */
 export function buildReport({ date, commit, tasksHash, models, solo, silka, limits = LIMITS }) {
   const a = aggregatePath(solo);
@@ -90,42 +90,42 @@ export function buildReport({ date, commit, tasksHash, models, solo, silka, limi
   const e = evaluate(a, b);
   const row = (label, f) => `| ${label} | ${f(a)} | ${f(b)} |`;
   const lines = [
-    `# Benchmark de tokens del manager: ${date}`,
+    `# Manager token benchmark: ${date}`,
     '',
-    `- Commit de partida (ambos caminos): \`${commit}\``,
-    `- Archivo de tareas (sha256): \`${tasksHash ?? SIN_DATO}\``,
-    `- Modelo camino solo: ${models?.solo ?? SIN_DATO}`,
-    `- Modelo camino con Silka: ${models?.silka ?? SIN_DATO}`,
-    `- Tareas: ${a.tasks} (camino solo) y ${b.tasks} (camino con Silka)`,
+    `- Base commit (both modes): \`${commit}\``,
+    `- Task file (SHA-256): \`${tasksHash ?? 'unavailable'}\``,
+    `- Standalone model: ${models?.solo ?? 'unavailable'}`,
+    `- Model with Silka: ${models?.silka ?? 'unavailable'}`,
+    `- Tasks: ${a.tasks} standalone and ${b.tasks} with Silka`,
     '',
-    '## Tabla comparativa',
+    '## Comparison',
     '',
-    '| Medida | Solo | Con Silka |',
+    '| Metric | Standalone | With Silka |',
     '| --- | ---: | ---: |',
-    row('Tokens de entrada del manager', (x) => num(x.tokensIn)),
-    row('Tokens de salida del manager', (x) => num(x.tokensOut)),
-    row('Tokens de caché leídos', (x) => num(x.tokensCache)),
-    row('Costo (USD, reportado)', (x) => money(x.costUsd)),
-    row('Verify a la primera (tasa)', (x) => pct(x.verifyRate)),
-    row('Éxito a la primera (tasa)', (x) => pct(x.firstPassRate)),
-    row('Reparaciones', (x) => num(x.repairs)),
-    row('Roturas al mezclar', (x) => num(x.mergeBroke)),
-    row('Archivos fuera de alcance', (x) => num(x.outOfScope)),
+    row('Manager input tokens', (x) => num(x.tokensIn)),
+    row('Manager output tokens', (x) => num(x.tokensOut)),
+    row('Cached tokens read', (x) => num(x.tokensCache)),
+    row('Reported cost (USD)', (x) => money(x.costUsd)),
+    row('Verification pass rate', (x) => pct(x.verifyRate)),
+    row('First-pass success rate', (x) => pct(x.firstPassRate)),
+    row('Repairs', (x) => num(x.repairs)),
+    row('Merge failures', (x) => num(x.mergeBroke)),
+    row('Out-of-scope files', (x) => num(x.outOfScope)),
     '',
-    '## Ahorro y meta',
+    '## Savings and target',
     '',
-    `- Ahorro de tokens de entrada: ${e.savings == null ? 'sin dato (no se calcula)' : pct(e.savings)}`,
-    `- Calidad igual o mejor con Silka: ${e.qualityEqualOrBetter == null ? SIN_DATO : e.qualityEqualOrBetter ? 'sí' : 'no'}`,
-    `- Meta v1 (NFR-TOK-01, al menos 70% menos con calidad igual o mejor): **${e.verdict}**`,
+    `- Input token savings: ${e.savings == null ? 'unavailable (not calculated)' : pct(e.savings)}`,
+    `- Equal or better quality with Silka: ${e.qualityEqualOrBetter == null ? 'unavailable' : e.qualityEqualOrBetter ? 'yes' : 'no'}`,
+    `- v1 target (NFR-TOK-01: at least 70% fewer input tokens with equal or better quality): **${e.verdict === 'cumple' ? 'met' : e.verdict === 'no cumple' ? 'not met' : 'unavailable'}**`,
   ];
   if (e.note) lines.push(`- ${e.note}`);
-  lines.push('', '## Límites de la medición', '', ...limits.map((l) => `- ${l}`), '');
+  lines.push('', '## Measurement limitations', '', ...limits.map((l) => `- ${l}`), '');
   return lines.join('\n');
 }
 
 /**
- * Guarda el informe en docs/benchmarks/<fecha>.md y devuelve la ruta. Si ese archivo ya existe
- * (otra corrida del mismo día), usa <fecha>-2.md, -3.md...: nunca sobrescribe un informe anterior.
+ * Save the report in docs/benchmarks/<date>.md and return the path. If that file already exists
+ * (another run of the same day), use <date>-2.md, -3.md...: never overwrite an earlier report.
  */
 export function writeReport(dir, date, markdown) {
   fs.mkdirSync(dir, { recursive: true });

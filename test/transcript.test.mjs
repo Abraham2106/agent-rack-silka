@@ -19,7 +19,7 @@ function session(id, agent, workspace, createdAt) {
   return { sessionId: id, agentId: agent, workspace, createdAt, status: 'running', turnCount: 1 };
 }
 
-test('associateTurn une el turno con la sesión del mismo agente más cercana', () => {
+test('associateTurn joins the turn with the session of the same nearest agent', () => {
   const workspace = 'C:/repo';
   const startedAt = '2026-11-21T00:00:10.000Z';
   const task = { id: 'turn-a', agent: 'opencode', workspace, startedAt, status: 'running' };
@@ -30,7 +30,7 @@ test('associateTurn une el turno con la sesión del mismo agente más cercana', 
   assert.equal(associateTurn({ ...task, workspace: 'C:/otro' }, [near]), '');
 });
 
-test('associateTurn desempatan dos sesiones casi juntas y no pisa un turno ya ligado', () => {
+test('associateTurn disentangles two nearly simultaneous sessions and does not overwrite an already linked turn', () => {
   const workspace = 'C:/repo';
   const startedAt = '2026-11-21T00:00:10.000Z';
   const task = { id: 'turn-b', agent: 'codex', workspace, startedAt, status: 'running' };
@@ -41,7 +41,7 @@ test('associateTurn desempatan dos sesiones casi juntas y no pisa un turno ya li
   assert.equal(associateTurn({ ...task, sessionId: first.sessionId }, [second]), first.sessionId);
 });
 
-test('el historial se redacta, se guarda en jsonl y se reconstruye igual al reabrir', async () => {
+test('the history is written, stored in jsonl and reconstructed equal to the reopening', async () => {
   const workspace = fs.mkdtempSync(path.join(root, 'ws-'));
   const turn = beginTurn({
     workspace,

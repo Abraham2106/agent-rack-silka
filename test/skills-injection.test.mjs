@@ -1,5 +1,5 @@
-// role-skills 2.2: las skills del rol y alcance de la tarea van en el payload de agent_session_create,
-// junto a la memoria y antes del encargo. Hub falso: solo registra lo que recibe.
+// Role-skills 2.2: the skills of the role and scope of the task go on the payload of agent_session_create,
+// next to the memory and before the order. Fake Hub: just records what you receive.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -29,7 +29,7 @@ function writeRepoSkill(repo, role, fileName, text) {
   fs.writeFileSync(path.join(dir, fileName), text);
 }
 
-test('RS-02 (2.2): el payload del agente lleva la skill del rol implementador para su alcance', async () => {
+test('RS-02 (2.2): the agent\'s payload carries the skill of the implementing role for its scope', async () => {
   const repo = initRepo();
   writeRepoSkill(repo, 'implementador', 'ui.md',
     '---\nrol: implementador\nalcance: src/silka/ui/\n---\nREGLA-UI-RS: no tocar el render sin prueba.\n');
@@ -50,9 +50,9 @@ test('RS-02 (2.2): el payload del agente lleva la skill del rol implementador pa
   const logs = [];
   await mgr.startPendingSessions({ callHub: fakeHub, defaultAgent: 'codex', log: (m) => logs.push(m) });
 
-  assert.equal(payloads.length, 1, `una sesión creada; estado=${JSON.stringify(mgr.list().map((t) => [t.state, t.awaitingHubSession, t.worktreePath, t.startError]))} logs=${JSON.stringify(logs)}`);
+  assert.equal(payloads.length, 1, `one session created; state=${JSON.stringify(mgr.list().map((t) => [t.state, t.awaitingHubSession, t.worktreePath, t.startError]))} logs=${JSON.stringify(logs)}`);
   const prompt = payloads[0].prompt;
-  assert.match(prompt, /Skills del rol implementador/);
+  assert.match(prompt, /Skills for the implementer role/);
   assert.match(prompt, /REGLA-UI-RS/);
   assert.doesNotMatch(prompt, /REGLA-REVISOR-RS/, 'no entra la skill de revisor');
   assert.ok(prompt.indexOf('REGLA-UI-RS') < prompt.indexOf('Entregar: x'), 'la skill va antes del encargo');

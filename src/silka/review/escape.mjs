@@ -1,4 +1,4 @@
-/** SEC-09: el texto del agente se muestra como dato, sin secuencias de terminal. */
+/** SEC-09: the agent text is shown as a data, without terminal sequences. */
 export function escapeAgentText(text) {
   let s = String(text ?? '');
   // OSC … BEL o ST
@@ -7,7 +7,7 @@ export function escapeAgentText(text) {
   // CSI / ESC
   s = s.replace(/\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, '');
   s = s.replace(/\x9b[0-?]*[ -/]*[@-~]/g, '');
-  // C0 de control salvo tab y newline
+  // C0 controls except tab and newline
   s = s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
   return s;
 }

@@ -8,8 +8,8 @@ import { validateIpcPayload } from './api-schema.mjs';
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const CHILD = path.join(DIR, 'sandbox-child.mjs');
 const PRELOAD = path.join(DIR, 'sandbox-preload.mjs');
-// Con --permission y sin --allow-fs-read, Node no puede ni cargar el propio sandbox.
-// Se permite leer SOLO sus archivos (ninguna otra ruta, ninguna escritura).
+// With --permission and without --allow-fs-read, Node cannot even load the sandbox itself.
+// You can read only your files (no other paths, no writing).
 const SANDBOX_FILES = ['sandbox-child.mjs', 'sandbox-preload.mjs', 'sandbox-hook.mjs', 'errors.mjs']
   .map((name) => path.join(DIR, name));
 
@@ -43,7 +43,7 @@ export class SandboxRunner {
           ...SANDBOX_FILES.map((file) => `--allow-fs-read=${file}`),
           `--max-old-space-size=${this.heapMb}`,
           '--import',
-          pathToFileURL(PRELOAD).href, // en Windows --import exige una URL file://, no 'C:…'
+          pathToFileURL(PRELOAD).href, // in Windows --import requires a file:// URL, no 'C:...'
         ],
         stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
         env: { ...process.env, SILKA_SANDBOX: '1' },
@@ -60,7 +60,7 @@ export class SandboxRunner {
       const watch = setInterval(() => {
         if (Date.now() > deadline) {
           this.cancel();
-          finish(reject, silkaError('E_LIMIT', 'Tiempo de ejecución agotado.', { limit: 'wallSeconds', max: wallMs(this.timeoutSeconds) / 1000 }));
+          finish(reject, silkaError('E_LIMIT', 'Execution timed out.', { limit: 'wallSeconds', max: wallMs(this.timeoutSeconds) / 1000 }));
         }
       }, 250);
 
@@ -100,16 +100,16 @@ export class SandboxRunner {
         finish(reject, formatRuntimeError(err));
       });
 
-      child.on('close', (code, signal) => { // 'close' espera a que stderr se vacíe (con 'exit' se perdía el detalle)
+      child.on('close', (code, signal) => { // 'close 'waits for stderr to empty (with' exit 'the detail was lost)
         if (settled) return;
         if (this.cancelled) {
-          finish(reject, silkaError('E_LIMIT', 'Ejecución cancelada.'));
+          finish(reject, silkaError('E_LIMIT', 'Execution cancelled.'));
           return;
         }
         if (code !== 0) {
-          // FR-CM-05: el error vuelve íntegro (antes se descartaba stderr y solo quedaba el código).
+          // FR-CM-05: the error returns complete (before it was discarded stderr and only the code was left).
           const detail = stderrText.trim().split('\n').slice(-8).join('\n');
-          finish(reject, silkaError('E_RUNTIME', `El sandbox terminó con código ${code}${signal ? ` (${signal})` : ''}.${detail ? `\n${detail}` : ''}`));
+          finish(reject, silkaError('E_RUNTIME', `The sandbox ended with code ${code}${signal ? ` (${signal})` : ''}.${detail ? `\n${detail}` : ''}`));
         }
       });
       let stderrText = '';
@@ -120,7 +120,7 @@ export class SandboxRunner {
   }
 }
 
-/** Ejecuta un snippet de prueba de seguridad en el sandbox (sin API). */
+/** Run a safety test snippet on the sandbox (without API). */
 export async function runSandboxSnippet(code, { timeoutSeconds = 15, heapMb = HEAP_MB, ipcCallLimit = 5 } = {}) {
   const runner = new SandboxRunner({
     timeoutSeconds,

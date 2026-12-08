@@ -7,12 +7,12 @@ function warn(sessionId, text) {
   try { appendNote({ sessionId, text, kind: 'entrega-fallida' }); } catch { /* la nota es opcional */ }
 }
 
-/** Migra el archivo global de notas una vez y aplica los volátiles (FR-SN-01, FR-SN-03). Sin lista válida del hub no borra nada. */
+/** It migrates the global note file once and applies the volatile (FR-SN-01, FR-SN-03). Without a valid list of the hub it does not erase anything. */
 function maintainNotes(list) {
   if (!Array.isArray(list)) return;
   const liveSessionIds = list.map((session) => session?.sessionId).filter(Boolean);
-  try { migrateLegacyNotes({ liveSessionIds }); } catch { /* la migración se reintenta en el siguiente ciclo */ }
-  try { pruneNotes({ sessions: list }); } catch { /* los volátiles son best effort */ }
+  try { migrateLegacyNotes({ liveSessionIds }); } catch { /* migration is retried in the next cycle */ }
+  try { pruneNotes({ sessions: list }); } catch { /* the volatile are best effort */ }
 }
 
 function stillRunning(message) {
@@ -20,9 +20,9 @@ function stillRunning(message) {
 }
 
 /**
- * Cuando una sesión no está en un turno, manda toda su cola en un solo
- * sendInput. Cada mensaje tiene id: si este proceso se cae a medias, el
- * siguiente arranque retoma el lote o lo da por entregado si el turno ya avanzó.
+ * When a session is not on one turn, it sends its full queue in one
+ * sendInput. Each message has id: if this process falls half, the
+ * next start takes the batch back or drops it if the turn has already advanced.
  */
 export async function dispatchOnce(client) {
   const list = await client.listSessions();
@@ -48,32 +48,32 @@ export async function dispatchOnce(client) {
       const detail = describeNetError(err);
       if (stillRunning(detail)) { releaseDelivery(session.sessionId, ids); continue; }
       if (isNotSentError(err)) {
-        // El mensaje no llegó al hub (se reinició o se cortó el SSE): vuelve a la cola y
-        // el ciclo de fuera reconecta. Antes se daba por fallido y se perdía.
+        // The message did not reach the hub (the SSE was reinitiated or cut): it goes back to the queue and
+        // the cycle of out reconnect. Before it was considered failed and lost.
         releaseDelivery(session.sessionId, ids);
         throw err;
       }
-      // Antes solo iba a stderr. Ahora queda en el chat (✗) y como nota para el manager.
-      console.error(`cola ${String(session.sessionId).slice(0, 8)}: ${detail}`);
+      // He was only going to stderr before. He's now in the chat and as a note for the manager.
+      console.error(`queue ${String(session.sessionId).slice(0, 8)}: ${detail}`);
       failDelivery(session.sessionId, ids, detail);
-      warn(session.sessionId, `No se pudo entregar ${ids.length} mensaje(s) a ${String(session.sessionId).slice(0, 8)}: ${detail}`);
+      warn(session.sessionId, `${ids.length} message (s) could not be delivered to ${String(session.sessionId).slice(0, 8)}: ${detail}`);
     }
   }
-  // Colas de sesiones que el hub ya no conoce (p. ej. se reinició): se marcan y se avisa,
-  // en vez de esperar para siempre.
+  // Sessions that the hub no longer knows (e.g. reinitiated): are marked and warned,
+  // instead of waiting forever.
   const known = new Set(sessions.map((s) => s?.sessionId).filter(Boolean));
   for (const id of queuedSessionIds()) {
     if (known.has(id)) continue;
     const ids = listQueue(id).filter((m) => m.status === 'pending' || m.status === 'delivering').map((m) => m.id);
     if (!ids.length) continue;
-    const reason = 'la sesión ya no existe en el hub (¿se reinició?); vuelve a enviarlo a una sesión nueva';
+    const reason = 'the session no longer exists in the hub (did it reboot?); send it back to a new session';
     failDelivery(id, ids, reason);
-    warn(id, `${ids.length} mensaje(s) en cola para ${id.slice(0, 8)} no se entregaron: ${reason}.`);
+    warn(id, `${ids.length} queue message (s) for ${id.slice(0, 8)} were not delivered: ${reason}.`);
   }
   return sent;
 }
 
-/** Corre al lado del hub. `readRuntime` y `connect` los pone silka hub. */
+/** He runs next to the hub. `readRuntime` and `connect` puts them silka hub. */
 export function startQueueDispatcher({ port, readRuntime, connect, intervalMs = 300 } = {}) {
   let client = null;
   let token = '';

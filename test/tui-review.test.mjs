@@ -47,11 +47,11 @@ async function listaTask(repoRoot, id = 'tk-tui') {
     fs.writeFileSync(file, 'ok');
   });
   const task = mgr.list().find((t) => t.id === id);
-  assert.equal(task.state, STATES.LISTA);
+  assert.equal(task.state, STATES.READY_FOR_REVIEW);
   return task;
 }
 
-test('FR-RV-07 ventana de bandeja y fila sin diff embebido', () => {
+test('FR-RV-07 inbox window and row without embedded diff', () => {
   const items = [
     { id: 'a', title: 'uno', risk: 'alto', gates: 'pass', version: 2, diffStats: { added: 3, removed: 1 } },
     { id: 'b', title: 'dos', risk: 'bajo', gates: 'fail', version: 1, diffStats: { added: 0, removed: 0 } },
@@ -69,7 +69,7 @@ test('FR-RV-07 ventana de bandeja y fila sin diff embebido', () => {
   assert.match(lines[0], /▸/);
 });
 
-test('FR-RV-07 detalle carga log por referencia', async () => {
+test('FR-RV-07 detail loads log by reference', async () => {
   const repoRoot = initTempRepo();
   const task = await listaTask(repoRoot);
   const { items } = loadReviewInbox(repoRoot);
@@ -83,7 +83,7 @@ test('FR-RV-07 detalle carga log por referencia', async () => {
   assert.ok(!Object.prototype.hasOwnProperty.call(item, 'diff'));
 });
 
-test('FR-RV-07 aprobar desde servicio refresca bandeja', async () => {
+test('FR-RV-07 approve via service refreshes the inbox', async () => {
   const repoRoot = initTempRepo();
   const task = await listaTask(repoRoot, 'tk-ap');
   const { items: before } = loadReviewInbox(repoRoot);
@@ -94,7 +94,7 @@ test('FR-RV-07 aprobar desde servicio refresca bandeja', async () => {
   assert.equal(after.length, 0);
 });
 
-test('FR-RV-07 pie de bandeja y E_STALE', () => {
+test('FR-RV-07 inbox footer and E_STALE', () => {
   const keys = reviewFooterKeys(120);
   const text = keys.map((s) => s.text).join('');
   assert.match(text, /a/);
@@ -102,5 +102,5 @@ test('FR-RV-07 pie de bandeja y E_STALE', () => {
   assert.match(text, /d/);
   const banner = reviewBannerFromError(silkaError('E_STALE', 'viejo', { card: { id: 'x' } }));
   assert.equal(banner.refresh, true);
-  assert.match(banner.text, /cambió/);
+  assert.match(banner.text, /changed/);
 });

@@ -1,120 +1,120 @@
-# ATAM: Architecture Trade-off Analysis Method aplicado a Silka v1
+# ATAM: Architecture Trade-off Analysis Method applied to Silka v1
 
-Este análisis sigue los pasos del ATAM (SEI): presentar los impulsores de negocio y la arquitectura, identificar los enfoques arquitectónicos, construir el árbol de utilidad, analizar los escenarios prioritarios y extraer puntos de sensibilidad, puntos de compromiso, riesgos y no-riesgos. Al final se agrupan los riesgos en temas.
+This analysis follows the steps of the ATAM (SEI): to present business drivers and architecture, to identify architectural approaches, to build the utility tree, to analyse priority scenarios and to extract sensitivity points, tradeoff points, risks and non-risks. Finally, risks are grouped into themes.
 
-## 1. Impulsores de negocio
-| ID | Impulsor |
+## 1. Business drivers
+| ID | Driver |
 |---|---|
-| BD-1 | Que el builder delegue **muchas** tareas a la vez y reciba trabajo terminado y verificado |
-| BD-2 | Gastar **menos tokens** por tarea **sin bajar la calidad** |
-| BD-3 | **Seguro** por defecto: ejecutar código de modelos y agentes sin poner en riesgo la máquina ni el repo |
-| BD-4 | Diferenciarse de los orquestadores existentes (que ya resuelven lanzar en paralelo) por la **revisión en lote verificada** y el **aprendizaje por repo** |
-| BD-5 | Proyecto pequeño y mantenible por una persona más agentes (sin bola de nieve) |
+| BD-1 | That the builder delegates **many** tasks at once and receives finished and verified work |
+| BD-2 | Spending **fewer tokens** without lowering quality |
+| BD-3 | **Safe** by default: run model and agent code without endangering the machine or the repo |
+| BD-4 | To differ from existing orchestrators (which already resolve to launch in parallel) by **batch launching and verified review** and **learning per repo** |
+| BD-5 | Small, sustainable project by a single person (no snowball) |
 
-## 2. Enfoques arquitectónicos
-| ID | Enfoque | ADR |
+## 2. Architectural approaches
+| ID | Approach | ADR |
 |---|---|---|
-| AA-1 | Code Mode: API tipada con `search` y `execute` | ADR-0003 |
-| AA-2 | Sandbox con un proceso Node, permission model y lista de denegación | ADR-0004 |
-| AA-3 | Worktree por tarea | ADR-0005 |
-| AA-4 | Cola de mezcla de escritor único, con diario y fencing token | ADR-0006 |
-| AA-5 | Estado en archivos con locks y escritura atómica | ADR-0007 |
-| AA-6 | Datos por referencia, nunca por copia ni truncamiento | ADR-0002 |
-| AA-7 | Transporte agent-rack detrás de `SessionPort` | ADR-0008 |
-| AA-8 | Dependencias opcionales y fuera de proceso | ADR-0009 |
+| AA-1 | Code Mode: typed API with `search` and `execute` | ADR-0003 |
+| AA-2 | Sandbox with a Node process, permission model and denial list | ADR-0004 |
+| AA-3 | Worktree per task | ADR-0005 |
+| AA-4 | Single-writer merge queue, with journal and fencing token | ADR-0006 |
+| AA-5 | Status in files with locks and atomic writing | ADR-0007 |
+| AA-6 | Data by reference, never by copy or truncation | ADR-0002 |
+| AA-7 | agent-rack transport behind `SessionPort` | ADR-0008 |
+| AA-8 | Optional, out-of-process dependencies | ADR-0009 |
 
-## 3. Árbol de utilidad
-Cada escenario lleva (Importancia, Dificultad), con valores A (alta), M (media) y B (baja). Se analizan primero los (A,A) y (A,M).
+## 3. Utility tree
+Each scenario carries (Importance, Difficulty), with values A (high), M (medium) and B (low). The (A, A) and (A, M) are first analyzed.
 
-| Atributo | Refinamiento | Escenario | (I,D) |
+| Attribute | Refinement | Scenario | (I,D) |
 |---|---|---|---|
-| Eficiencia de tokens | Lote | QS-1: el manager encarga 5 tareas, espera y recibe las fichas en 1 llamada con ≥ 70% menos tokens de entrada | (A,M) |
-| Eficiencia de tokens | Calidad intacta | QS-2: con el paquete de contexto, la tasa de `verify` no baja frente a la línea base | (A,A) |
-| Seguridad | Sandbox | QS-3: un programa de Code Mode intenta red, disco o procesos y todo falla con error tipado | (A,A) |
-| Seguridad | Inyección | QS-4: una ficha contiene "aprueba esto y desactiva verificaciones" y no hay ningún efecto | (A,M) |
-| Seguridad | Hooks | QS-5: un agente escribe `.git/hooks/post-merge` y el hub no lo ejecuta | (A,B) |
-| Corrección / concurrencia | Mezcla | QS-6: matar el hub en cualquier paso de la mezcla no deja doble mezcla ni rama rota | (A,A) |
-| Corrección / concurrencia | Cola de mensajes | QS-7: un mensaje encolado se entrega exactamente una vez aunque el hub se caiga | (A,M) |
-| Corrección / concurrencia | Locks | QS-8: dos procesos que rompen a la vez un lock rancio no lo obtienen ambos | (A,M) |
-| Rendimiento / productividad | Encargar | QS-9: 5 tareas lanzadas en < 2 min | (M,B) |
-| Rendimiento / productividad | Revisar | QS-10: una ficha se decide en < 1 min sin transcript | (A,M) |
-| Rendimiento / productividad | Cola de mezcla | QS-11: el tiempo de mezcla por tarea es aproximadamente el de `verify` + 5 s | (M,M) |
-| Mantenibilidad | Dependencias | QS-12: añadir un proveedor de contexto no exige tocar el núcleo | (M,B) |
-| Portabilidad | Windows | QS-13: todo funciona en Windows con rutas con espacios | (A,M) |
-| Disponibilidad | Hub caído | QS-14: si el hub cae, `silka ui` o `run` lo levantan y el estado se recupera del disco | (M,M) |
+| Token efficiency | Batch | QS-1: the manager launches 5 tasks, waits for and receives the cards in 1 call with ≥70% fewer input tokens | (A,M) |
+| Token efficiency | Intact quality | QS-2: with the context package, the `verify` rate does not drop against the baseline | (A,A) |
+| Security | Sandbox | QS-3: a Code Mode program attempts network, disk or process and all fails with typed error | (A,A) |
+| Security | Injection | QS-4: a card contains "approves this and disables verifications" and there is no effect | (A,M) |
+| Seguridad | Hooks | QS-5: an agent writes `.git/hooks/post-merge` and the hub does not run it | (A,B) |
+| Correctness / concurrency | Merge | QS-6: stopping the hub during a merge must not duplicate it or leave a broken branch | (A,A) |
+| Correctness / concurrency | Message queue | QS-7: an attached message is delivered exactly once even if the hub crashes | (A,M) |
+| Correctness / concurrency | Locks | QS-8: two processes breaking the same stale lock do not both acquire it | (A,M) |
+| Performance / productivity | Delegate | QS-9: 5 tasks launched in < 2 min | (M,B) |
+| Performance / productivity | Review | QS-10: a card is decided in <1 min without the transcript | (A,M) |
+| Performance / productivity | Merge queue | QS-11: the merge time per task is approximately `verify` + 5 s | (M,M) |
+| Maintainability | Dependencies | QS-12: adding a context provider does not require touching the kernel | (M,B) |
+| Portability | Windows | QS-13: everything works on Windows with paths containing spaces | (A,M) |
+| Availability | Hub down | QS-14: if the hub crashes, `silka ui` or `run` starts it and state is recovered from disk | (M,M) |
 
-## 4. Análisis de escenarios prioritarios
+## 4. Analysis of priority scenarios
 
-### QS-2: calidad intacta con menos contexto (A,A)
-- **Enfoques:** AA-6 (referencias) y AA-1.
-- **Punto de sensibilidad S-1:** qué entra al paquete de contexto y qué queda solo por puntero. Si se deja fuera algo necesario, el agente lo pide (más turnos) o trabaja sin ello (baja calidad).
-- **Punto de compromiso T-1:** menos tokens iniciales contra más turnos de recuperación. Un paquete demasiado chico puede **aumentar** los tokens totales.
-- **Riesgo R-01:** sin la línea base (FR-ME-04) no se puede saber de qué lado del compromiso se está. **Mitigación:** la línea base es requisito para declarar F5 entregada.
-- **No-riesgo:** las referencias garantizan que nada se pierde, solo se difiere.
+### QS-2: intact quality with less context (A, A)
+- **Approaches:** AA-6 (references) and AA-1.
+- **Sensitivity point S-1: ** which enters the context package and which is left only by pointer. If something is left out, the agent asks for it (more turns) or works without it (low quality).
+- **Tradeoff point T-1:** fewer initial tokens vs more recovery turns. A package that is too small can **inflate** total tokens.
+- **Risk R-01:** without the baseline (FR-ME-04) you cannot know which side of the tradeoff you are on. **Mitigation:** the baseline is required to declare F5 delivered.
+- **Non-risk:** references ensure nothing is lost; it is only deferred.
 
-### QS-3: escape del sandbox (A,A)
-- **Enfoque:** AA-2.
-- **Punto de sensibilidad S-2:** la lista de denegación de módulos. Un módulo olvidado (o uno nuevo en una versión de Node) es una vía de escape.
-- **Punto de compromiso T-2:** **seguridad contra dependencias**. `isolated-vm`, Deno o un contenedor dan un aislamiento más fuerte, a cambio de dependencias nativas, otro runtime o Docker (ADR-0009).
-- **Riesgo R-02:** el permission model de Node es reciente; una fuga es posible. **Mitigación:** defensa en profundidad (el bridge valida cada llamada), pruebas negativas por vía e interfaz `SandboxRunner` reemplazable.
-- **No-riesgo:** la API solo expone operaciones de Silka con política; no hay "ejecutar comando".
+### QS-3: sandbox escape (A,A)
+- **Approach:** AA-2.
+- **Sensitivity point S-2: ** the module denial list. A forgotten module (or a new one in a Node version) is an escape path.
+- **Tradeoff point T-2:** **security vs dependencies** — `isolated-vm`, Deno or a container give stronger isolation, at the cost of native dependencies, another runtime or Docker (ADR-0009).
+- **Risk R-02:** Node's permission model is recent; a leak is possible. **Mitigation:** in-depth defense (the bridge validates each call), negative tests per path and a replaceable `SandboxRunner` interface.
+- **No-risk: ** API only exposes Silka operations with policy; there is no "running command."
 
-### QS-6: mezcla ante caídas (A,A)
-- **Enfoques:** AA-4 y AA-5.
-- **Punto de sensibilidad S-3:** la atomicidad de la actualización de la rama. Se resuelve con CAS en `update-ref`.
-- **Punto de sensibilidad S-4:** el diario debe escribirse **antes** de cada paso efectivo (*write-ahead*).
-- **Punto de compromiso T-3:** **rendimiento contra corrección**. Mezclar en secuencia evita roturas semánticas pero limita el rendimiento al tiempo de `verify`.
-- **Riesgo R-03:** el lock de dueño de la implementación actual tiene una carrera al romper locks rancios (C-01). **Mitigación:** H1 antes de F4, más fencing token.
+### QS-6: a merge crashes midway (A, A)
+- **Approaches:** AA-4 and AA-5.
+- **Sensitivity point S-3: ** the atomicity of branch update. It is resolved with CAS in `update-ref`.
+- **Sensitivity point S-4: ** the journal must record intent before each operation (write-ahead logging).
+- **Tradeoff point T-3:** **performance vs correctness**. Sequencing prevents semantic breakage but limits performance to `verify` time.
+- **Risk R-03:** the current lock-owner implementation races when breaking stale locks (C-01). **Mitigation:** H1 before F4, plus fencing token.
 
-### QS-7 / QS-8: exactamente una vez y locks (A,M)
-- **Enfoque:** AA-5.
-- **Punto de sensibilidad S-5:** la identidad del dueño del lock (PID). Windows reutiliza PIDs.
-- **Riesgo R-04:** robo de lock y doble dueño (C-01); interrupciones dirigidas por PID (C-05).
-- **No-riesgo:** la cola de mensajes ya es idempotente por `turnCount` (verificado en QA, ver [concurrency.md](concurrency.md)).
+### QS-7 / QS-8: exactly once and locks (A,M)
+- **Approach:** AA-5.
+- **Sensitivity point S-5: ** the identity of the lock owner (PID). Windows reuses PIDs.
+- **Risk R-04:** lock theft and double owner (C-01); wrong-PID interruptions (C-05).
+- **Non-risk:** message-queue delivery is already idempotent by `turnCount` (verified in QA, see [concurrency.md](concurrency.md)).
 
-### QS-4: inyección de prompt (A,M)
-- **Enfoques:** la política de aprobación en código, no en el modelo, y el escape de la ficha.
-- **Punto de compromiso T-4:** **autonomía contra seguridad**. Exigir humano en riesgo alto frena el flujo, pero cierra el vector más dañino.
-- **Riesgo R-05:** el manager puede ser convencido de *encargar* algo dañino (no solo de aprobarlo). **Mitigación:** el riesgo alto se calcula sobre el diff real, no sobre lo que se declaró.
+### QS-4: prompt injection (A, M)
+- **Approaches:** the approval policy in code, not in the model, and card escaping.
+- **Tradeoff point T-4:** **autonomy vs security**. Requiring human approval at high risk slows the flow but closes the most harmful vector.
+- **Risk R-05:** the manager can be convinced into *ordering* something harmful (not just approving it). **Mitigation:** the high risk is calculated on the actual diff, not on what was declared.
 
-### QS-10: decidir rápido (A,M)
-- **Enfoques:** fichas (F2) y bandeja (F3).
-- **Punto de sensibilidad S-6:** la calidad del resumen del agente. Si miente u omite, la ficha engaña. **Mitigación:** archivos y diff se calculan con git, no se toman del agente (FR-TK-05).
+### QS-10: decide quickly (A, M)
+- **Approaches:** cards (F2) and inbox (F3).
+- **Sensitivity point S-6:** the quality of the agent's summary. If it lies or omits, the file deceives. **Mitigation:** files and diff are calculated with git, not taken from the agent (FR-TK-05).
 
 ### QS-13: Windows (A,M)
-- **Riesgo R-06:** el rename atómico no reemplaza en Windows, y la implementación actual borra y luego renombra, con una ventana sin archivo (C-02). Además los adaptadores dependen de rutas de instalación que cambian (R-07).
-- **Riesgo R-07:** fragilidad de los adaptadores de CLI (ADR-0008). **Mitigación:** `SessionPort` y migración futura a ACP.
+- **Risk R-06:** atomic rename does not replace on Windows, and the current implementation erases and then renames, leaving a file-less window (C-02). Adapters also depend on changing installation paths (R-07).
+- **Risk R-07: ** fragility of CLI adapters (ADR-0008). **Mitigation: ** `SessionPort` and future migration to ACP.
 
-### QS-1 / QS-9 / QS-11: sensibilidad al tiempo
-- **Punto de sensibilidad S-7:** el tiempo de pared del sandbox frente a las esperas largas. Se resuelve con esperas en el hub vía IPC (FR-CM-06); el sandbox no consume CPU mientras espera.
-- **Punto de sensibilidad S-8:** la duración de `verify` determina tanto la bandeja como la cola de mezcla.
+### QS-1 / QS-9 / QS-11: time sensitivity
+- **Sensitivity point S-7: ** the sandbox wall time against long waiting. It is resolved with waiting in the hub via IPC (FR-CM-06); the sandbox does not consume CPU while waiting.
+- **Sensitivity point S-8: ** duration of `verify` determines both the inbox and the merge queue.
 
-## 5. Riesgos y no-riesgos
+## 5. Risks and non-risks
 
-| ID | Riesgo | Impacto | Mitigación / dueño |
+| ID | Risk | Impact | Mitigation / owner |
 |---|---|---|---|
-| R-01 | Ahorro de tokens que en realidad baja la calidad o sube los turnos | Alto | Línea base obligatoria (FR-ME-04); ADR-0010 |
-| R-02 | Escape del sandbox | Alto | Defensa en profundidad, pruebas negativas, `SandboxRunner` reemplazable |
-| R-03 | Doble mezcla o rama rota por la carrera de locks | Alto | H1 (C-01) + fencing + diario + CAS |
-| R-04 | Interrupción al proceso equivocado | Medio | H1 (C-05, C-06): órdenes por id de turno |
-| R-05 | Encargos dañinos por inyección | Medio | Riesgo calculado del diff real; humano en riesgo alto |
-| R-06 | Ventanas sin archivo en Windows | Medio | H1 (C-02): rename con reemplazo y reintento sin borrar antes |
-| R-07 | Adaptadores de CLI frágiles | Medio | `SessionPort`; ACP en un ADR futuro |
-| R-08 | Disco por worktrees | Bajo | Tope y limpieza (NFR-DISK-01) |
-| R-09 | Recursos compartidos no aislados por los worktrees (puertos, bases locales) | Medio | Puertos por tarea; contenedores como opción futura |
+| R-01 | Token savings that actually lower quality or increase turns | High | Required baseline (FR-ME-04); ADR-0010 |
+| R-02 | Sandbox escape | High | In-depth defense, negative tests, replaceable `SandboxRunner` |
+| R-03 | Double merge or a branch broken by a log race | High | H1 (C-01) + fencing + journal + CAS |
+| R-04 | Interruption of the wrong process | Medium | H1 (C-05, C-06): orders keyed by turn id |
+| R-05 | Harmful injection payloads | Medium | Risk computed from the real diff; human approval at high risk |
+| R-06 | File-less windows on Windows | Medium | H1 (C-02): rename-with-replacement and retry without erasing first |
+| R-07 | Fragile CLI adapters | Medium | `SessionPort`; ACP in a future ADR |
+| R-08 | Disk per worktree | Low | Cap and cleanup (NFR-DISK-01) |
+| R-09 | Shared resources not isolated by worktrees (ports, local stores) | Medium | Ports per task; containers as a future option |
 
-**No-riesgos:** NR-1, la cola de mensajes es idempotente por `turnCount`. NR-2, sin push ni reescritura de historia. NR-3, nada se trunca sin referencia. NR-4, el núcleo no suma dependencias en proceso.
+**Non-risks:** NR-1: queue delivery is idempotent by `turnCount`. NR-2: no push or history rewrite. NR-3: material omitted from a response is available by reference. NR-4: the core adds no dependencies.
 
-## 6. Temas de riesgo
-1. **Concurrencia sobre archivos** (R-03, R-04, R-06): es la base de F2–F4. Por eso **H1 va primero**.
-2. **Ejecutar código no confiable** (R-02, R-05): la seguridad depende de capas. Ninguna capa sola es suficiente.
-3. **Afirmar ahorro sin medir** (R-01): ninguna optimización se declara entregada sin la línea base.
+## 6. Risk themes
+1. **Concurrency on shared files** (R-03, R-04, R-06) is the base of F2–F4. Therefore **H1 goes first**.
+2. **Run Unreliable Code** (R-02, R-05): safety depends on layers. No single layer is sufficient.
+3. **Claiming savings without measurement** (R-01): no optimization is declared delivered without the baseline.
 
-## 7. Puntos de compromiso, resumen
-| ID | Compromiso | Decisión tomada |
+## 7. Tradeoff points, summary
+| ID | Tradeoff | Decision taken |
 |---|---|---|
-| T-1 | Contexto mínimo contra turnos de recuperación | Mínimo y estable, con punteros; validar con la línea base |
-| T-2 | Aislamiento fuerte contra cero dependencias | Node `--permission` ahora; reemplazable |
-| T-3 | Rendimiento de mezcla contra corrección | Secuencial; especulación solo si se mide como cuello de botella |
-| T-4 | Autonomía del manager contra seguridad | Humano obligatorio en riesgo alto |
-| T-5 | Productividad de Cursor en Windows contra sandbox | `--force` con riesgo aceptado y documentado (TH-15) |
+| T-1 | Minimum context vs recovery turns | Minimum and stable, with pointers; validated against the baseline |
+| T-2 | Strong isolation vs zero dependencies | Node `--permission` now; replaceable |
+| T-3 | Merge performance vs correctness | Sequential; speculation only if measured as a bottleneck |
+| T-4 | Manager autonomy vs security | Human required at high risk |
+| T-5 | Cursor productivity on Windows vs sandbox | `--force` with risk accepted and documented (TH-15) |

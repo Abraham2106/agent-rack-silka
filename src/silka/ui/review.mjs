@@ -42,7 +42,7 @@ export function inboxListLines(items, index, height) {
   const { start, at, rows } = inboxWindow(items, index, vis);
   const lines = [];
   if (!items.length) {
-    lines.push('Bandeja vacía.');
+    lines.push('Review inbox is empty.');
     return { lines, at: 0 };
   }
   for (let i = 0; i < rows.length; i += 1) {
@@ -53,31 +53,31 @@ export function inboxListLines(items, index, height) {
   return { lines, at };
 }
 
-/** Detalle bajo demanda: stat de diff y logs por ref; sin diff completo en la ficha de lista (FR-RV-05). */
+/** Load diff stats and log references on demand; list cards omit the full diff (FR-RV-05). */
 export function reviewDetailLines(workspace, item, { logMax = 14, transcriptMax = 5 } = {}) {
   const lines = [];
   lines.push(`${item.id}  ·  ${item.title || ''}`);
-  lines.push(`riesgo ${item.risk}  gates ${item.gates}  v${item.version}  ${item.state || ''}`);
-  if (item.declared) lines.push(`entrega: ${clip(String(item.declared), 220)}`);
-  if (item.files?.length) lines.push(`archivos: ${item.files.slice(0, 10).join(', ')}`);
-  if (item.outOfScope?.length) lines.push(`fuera de ámbito: ${item.outOfScope.join(', ')}`);
+  lines.push(`risk ${item.risk}  gates ${item.gates}  v${item.version}  ${item.state || ''}`);
+  if (item.declared) lines.push(`delivery: ${clip(String(item.declared), 220)}`);
+  if (item.files?.length) lines.push(`files: ${item.files.slice(0, 10).join(', ')}`);
+  if (item.outOfScope?.length) lines.push(`out of scope: ${item.outOfScope.join(', ')}`);
   const notes = item.agentSaid?.notes;
-  if (notes) lines.push(`agente (${item.agentSaid?.from || 'agente'}): ${clip(notes, 240)}`);
+  if (notes) lines.push(`agent (${item.agentSaid?.from || 'agent'}): ${clip(notes, 240)}`);
   for (const q of (item.agentSaid?.openQuestions || []).slice(0, 4)) {
     lines.push(`? ${clip(q, 120)}`);
   }
   const stats = item.diffStats;
-  if (stats) lines.push(`diff (resumen): +${stats.added} -${stats.removed}`);
+  if (stats) lines.push(`diff summary: +${stats.added} -${stats.removed}`);
 
-  // review-guardrails: revisión automática con sus hallazgos (dato, ya escapado).
+  // review-guardrails: display escaped automated review findings.
   const review = item.review;
   if (review) {
     if (review.sinRevision) {
-      lines.push(`sin revisión automática${review.reason ? `: ${clip(review.reason, 160)}` : ''}`);
+      lines.push(`no automated review${review.reason ? `: ${clip(review.reason, 160)}` : ''}`);
     } else {
-      lines.push(`revisión automática (${review.reviewer || '?'}${review.model ? ` ${review.model}` : ''}): ${review.findings.length} hallazgo(s)`);
+      lines.push(`automated review (${review.reviewer || '?'}${review.model ? ` ${review.model}` : ''}): ${review.findings.length} finding(s)`);
     }
-    if (review.worktreeAlterado) lines.push('aviso: el revisor tocó el worktree; su revisión se descartó');
+    if (review.worktreeAlterado) lines.push('warning: the reviewer changed the worktree; the review was discarded');
     for (const f of (review.findings || []).slice(0, 10)) {
       lines.push(`  [${f.severity}] ${clip(f.file, 60)} — ${clip(f.motivo, 110)}`);
     }
@@ -96,7 +96,7 @@ export function reviewDetailLines(workspace, item, { logMax = 14, transcriptMax 
 
   for (const ev of (item.evidence || []).slice(0, 6)) {
     const bit = `${ev.kind}: ${ev.ok ? 'ok' : 'fail'}${ev.cmd ? ` ${ev.cmd}` : ''}`;
-    lines.push(`evidencia ${bit}`);
+    lines.push(`evidence ${bit}`);
   }
 
   if (item.verifyRef) {
@@ -107,7 +107,7 @@ export function reviewDetailLines(workspace, item, { logMax = 14, transcriptMax 
         if (line.trim()) lines.push(`  ${clip(line, 116)}`);
       }
     } catch {
-      lines.push(`log: ${item.verifyRef} (no disponible)`);
+      lines.push(`log: ${item.verifyRef} (unavailable)`);
     }
   }
 
@@ -115,14 +115,14 @@ export function reviewDetailLines(workspace, item, { logMax = 14, transcriptMax 
     try {
       const events = readConversation(item.sessionId, { tasks: [], sessions: [] });
       if (events.length) {
-        lines.push('transcript (reciente):');
+        lines.push('recent transcript:');
         for (const ev of events.slice(-transcriptMax)) {
           const text = clip(ev.text || ev.summary || ev.kind || '', 96);
           lines.push(`  ${ev.role || ev.author || ev.kind || '?'}: ${text}`);
         }
       }
     } catch {
-      lines.push(`sesión: ${item.sessionId}`);
+      lines.push(`session: ${item.sessionId}`);
     }
   }
   return lines;
@@ -133,25 +133,25 @@ export function reviewBannerFromError(err) {
     return { text: err instanceof Error ? err.message : String(err), color: 'red', refresh: false };
   }
   if (err.code === 'E_STALE') {
-    return { text: 'La ficha cambió; bandeja actualizada.', color: 'yellow', refresh: true, staleCard: err.card };
+    return { text: 'The card changed; the inbox was refreshed.', color: 'yellow', refresh: true, staleCard: err.card };
   }
   return { text: `${err.code}: ${err.message}`, color: 'red', refresh: false };
 }
 
 export function reviewBannerFromResult(action, res) {
-  if (res?.noop) return { text: `${action}: sin cambios (idempotente).`, color: 'yellow', refresh: false };
-  return { text: `${action}: aplicado.`, color: 'green', refresh: true };
+  if (res?.noop) return { text: `${action}: no changes (already applied).`, color: 'yellow', refresh: false };
+  return { text: `${action}: applied.`, color: 'green', refresh: true };
 }
 
 export function reviewFooterKeys(width) {
   const keys = [
-    ['↑↓', 'elige'],
-    ['a', 'aprueba'],
-    ['x', 'rechaza'],
-    ['d', 'descarta'],
-    ['enter', 'detalle'],
-    ['r', 'refresca'],
-    ['esc', 'vuelve'],
+    ['↑↓', 'select'],
+    ['a', 'approve'],
+    ['x', 'reject'],
+    ['d', 'discard'],
+    ['enter', 'details'],
+    ['r', 'refresh'],
+    ['esc', 'back'],
   ];
   const segs = [];
   let used = 0;
@@ -169,7 +169,7 @@ export function renderReviewInbox(h, Box, Text, { height, columns, items, index 
   return h(
     Box,
     { flexGrow: 1, height, borderStyle: 'single', borderColor: 'gray', paddingX: 1, flexDirection: 'column', overflow: 'hidden' },
-    h(Text, { bold: true }, 'Bandeja de revisión'),
+    h(Text, { bold: true }, 'Review inbox'),
     ...lines.map((line, i) => h(
       Text,
       {
@@ -188,7 +188,7 @@ export function renderReviewDetail(h, Box, Text, { height, columns, lines }) {
   return h(
     Box,
     { flexGrow: 1, height, borderStyle: 'single', borderColor: 'gray', paddingX: 1, flexDirection: 'column', overflow: 'hidden' },
-    h(Text, { bold: true }, 'Detalle de ficha'),
+    h(Text, { bold: true }, 'Review details'),
     ...shown.map((line, index) => h(
       Text,
       { key: `rvd-${index}`, wrap: 'truncate', dimColor: line.startsWith('  ') },
@@ -199,9 +199,9 @@ export function renderReviewDetail(h, Box, Text, { height, columns, lines }) {
 
 export function reviewComposerLine(h, Text, mode, width) {
   const hints = {
-    review: 'Bandeja · ↑↓ elige · a aprueba · x rechaza con nota · d descarta · enter detalle · r refresca · esc vuelve',
-    'review-detail': 'Detalle · enter o esc vuelve a la bandeja',
-    'review-reject': 'Nota de rechazo · enter envía a la misma sesión · esc cancela',
+    review: 'Review · ↑↓ select · a approve · x reject with note · d discard · enter details · r refresh · esc back',
+    'review-detail': 'Details · enter or esc returns to the inbox',
+    'review-reject': 'Rejection note · enter sends to the same session · esc cancels',
   };
   return segLine(h, Text, [{ text: clip(hints[mode] || hints.review, width), color: palette.muted }], 'rv-hint');
 }
