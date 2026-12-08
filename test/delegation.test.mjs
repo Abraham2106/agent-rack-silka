@@ -575,3 +575,73 @@ test('runtime observation preserves scope and normalizes failed exit without rea
   f.move();
   await assert.rejects(api.observeRuntime({ sessionId }), { code: 'E_SCOPE' });
 });
+
+
+test('cancelled cold connection leaves no claim and the same key can launch once', async (t) => {
+  const f = fixture(t);
+  const ready = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const controller = new AbortController();
+  const api = createDelegation({ ...f.options, ensureLaunchReady: () => {
+    entered.resolve();
+    return ready.promise;
+  } });
+  const first = api.delegate(args, () => assert.fail('cancelled before follow-up reservation'), controller.signal);
+  const cancelled = assert.rejects(first, { code: 'E_NOT_SENT' });
+  await entered.promise;
+  controller.abort();
+  ready.resolve();
+  await cancelled;
+  assert.equal(fs.existsSync(f.file), false);
+  assert.equal(f.calls.length, 0);
+  assert.equal((await api.delegate(args)).sessionId, sessionId);
+  assert.equal(f.calls.filter(([name]) => name === 'agent_session_create').length, 1);
+});
+
+test('cold connection rejection does not reserve a launch or lose its safe retry', async (t) => {
+  const f = fixture(t);
+  let connect = false;
+  const api = createDelegation({ ...f.options, ensureLaunchReady() {
+    if (!connect) throw Error('readiness failed');
+  } });
+  await assert.rejects(api.delegate(args), { code: 'E_NOT_SENT' });
+  assert.equal(fs.existsSync(f.file), false);
+  assert.equal(f.calls.length, 0);
+  connect = true;
+  assert.equal((await api.delegate(args)).sessionId, sessionId);
+  assert.equal(f.calls.filter(([name]) => name === 'agent_session_create').length, 1);
+});
+
+
+test('MCP cancellation during readiness leaves the same delegation key usable', async (t) => {
+  const f = fixture(t);
+  const entered = Promise.withResolvers();
+  const ready = Promise.withResolvers();
+  const cancelled = Promise.withResolvers();
+  const api = createDelegation({ ...f.options, ensureLaunchReady: async () => {
+    entered.resolve();
+    await ready.promise;
+  } });
+  const server = new Server({ name: 'silka-test', version: '0.0.0' }, { capabilities: { tools: {} } });
+  registerDelegationTools(server, { ...api, delegate: (raw, beforeLaunch, signal) => {
+    signal.addEventListener('abort', cancelled.resolve, { once: true });
+    return api.delegate(raw, beforeLaunch, signal);
+  } });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'dot-test', version: '0.0.0' });
+  await server.connect(a);
+  await client.connect(b);
+  t.after(async () => { await client.close(); await server.close(); });
+  const controller = new AbortController();
+  const request = { name: 'silka_delegate', arguments: args };
+  const first = assert.rejects(client.callTool(request, undefined, { signal: controller.signal }));
+  await entered.promise;
+  controller.abort();
+  await cancelled.promise;
+  ready.resolve();
+  await first;
+  const result = await client.callTool(request);
+  assert.equal(result.isError, undefined);
+  assert.equal(JSON.parse(result.content[0].text).reused, false);
+  assert.equal(f.calls.filter(([name]) => name === 'agent_session_create').length, 1);
+});

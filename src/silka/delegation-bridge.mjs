@@ -72,7 +72,7 @@ export function stampForServer(server, prompt, depth) {
 
 export function registerDelegationTools(server, delegation, projects, runTools) {
   const actions = new Map([
-    [tools[0].name, delegation.delegate], [tools[1].name, delegation.status], [tools[2].name, delegation.send],
+    [tools[0].name, (args, _operation, signal) => delegation.delegate(args, undefined, signal)], [tools[1].name, delegation.status], [tools[2].name, delegation.send],
   ]);
   const exposed = projects ? [...tools.map((tool, index) => {
     const properties = { ...tool.inputSchema.properties, projectSessionId: projectSessionIdProp };
@@ -97,20 +97,20 @@ export function registerDelegationTools(server, delegation, projects, runTools) 
     });
     for (const [index, method] of ['delegate', 'status', 'send'].entries()) {
       const original = actions.get(tools[index].name);
-      actions.set(tools[index].name, (args) => {
+      actions.set(tools[index].name, (args, operation, signal) => {
         if (method === 'delegate' && args && Object.hasOwn(args, 'runId')) {
           if (!runTools?.reserveDelegation || !Object.hasOwn(args, 'projectSessionId')) throw error('E_INPUT', 'The run requires a project and enabled follow-up.');
           const { runId, projectSessionId, ...rest } = args;
           const group = projects.delegation(projectSessionId);
-          return group.delegateProject(rest, () => runTools.reserveDelegation(runId, projectSessionId, rest.idempotencyKey));
+          return group.delegateProject(rest, () => runTools.reserveDelegation(runId, projectSessionId, rest.idempotencyKey), signal);
         }
         if (method === 'delegate' && args && Object.hasOwn(args, 'harness')) {
           throw error('E_INPUT', 'Explicit OpenCode requires projectSessionId and runId.');
         }
-        if (!args || !Object.hasOwn(args, 'projectSessionId')) return original(args);
+        if (!args || !Object.hasOwn(args, 'projectSessionId')) return original(args, operation, signal);
         const { projectSessionId, ...rest } = args;
         const group = projects.delegation(projectSessionId);
-        return method === 'delegate' ? group.delegateProject(rest) : group[method](rest);
+        return method === 'delegate' ? group.delegateProject(rest, undefined, signal) : group[method](rest);
       });
     }
   }
@@ -120,13 +120,13 @@ export function registerDelegationTools(server, delegation, projects, runTools) 
     for (const [name, fn] of runActions) actions.set(name, fn);
   }
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: exposed }));
-  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
     let result;
     let isError = false;
     try {
       const fn = actions.get(params.name);
       if (!fn) throw error('E_POLICY', 'This tool is not enabled in the connector.');
-      result = await fn(params.arguments, runActions?.has(params.name) ? params._meta?.['silka/operation-id'] : undefined);
+      result = await fn(params.arguments, runActions?.has(params.name) ? params._meta?.['silka/operation-id'] : undefined, signal);
     } catch (err) {
       isError = true;
       const code = typeof err?.code === 'string' && /^E_[A-Z_]+$/.test(err.code) ? err.code : 'E_RUNTIME';
@@ -244,7 +244,7 @@ export async function startDelegationBridge(configFile) {
     // must not launch the same idempotency key twice. The project route
     // overrides this with null (its per-project ledger is already shared).
     sharedFile: path.join(silkaConfigDir(), 'delegation', 'shared.json'),
-    resolveWorkspace, selectAgent,
+    resolveWorkspace, selectAgent, ensureLaunchReady: () => hub.connect(),
     validateResume: (entry) => {
       if (entry.agent === 'opencode' && !openCodeWorker()) {
         throw error('E_POLICY', 'The approved OpenCode launcher is no longer available.');
@@ -299,11 +299,11 @@ export async function startDelegationBridge(configFile) {
     });
     const group = {
       ...api,
-      delegateProject(args, beforeLaunch) {
+      delegateProject(args, beforeLaunch, signal) {
         if (Object.hasOwn(args, 'workspace') && !pathsEqual(resolveWorkspace(args.workspace), project.root)) {
           throw error('E_SCOPE', 'The workspace does not match this session.');
         }
-        return api.delegate({ ...args, workspace: 'shared-project' }, beforeLaunch);
+        return api.delegate({ ...args, workspace: 'shared-project' }, beforeLaunch, signal);
       },
     };
     byProject.set(id, group);
