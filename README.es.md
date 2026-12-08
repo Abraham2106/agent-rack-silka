@@ -14,6 +14,8 @@
   Un coordinador local para agentes de código. Armado sobre <a href="https://github.com/lakpriya1s/agent-rack">agent-rack</a>.
 </p>
 
+<p align="center">Funciona en Windows, macOS y <a href="#instalación">Linux</a>.</p>
+
 <p align="center">
   <a href="#instalación">Empezar</a> ·
   <a href="#compartir-una-sesión-de-proyecto-entre-clientes">Compartir un proyecto</a> ·

@@ -14,6 +14,8 @@
   A local coordinator for coding agents, built on <a href="https://github.com/lakpriya1s/agent-rack">agent-rack</a>.
 </p>
 
+<p align="center">Runs on Windows, macOS, and <a href="#installation">Linux</a>.</p>
+
 <p align="center">
   <a href="#installation">Get started</a> ·
   <a href="#share-a-project-session-across-clients">Share a project</a> ·
