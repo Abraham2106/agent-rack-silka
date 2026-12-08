@@ -120,6 +120,7 @@ test('desktop V2 binds an exact user message to the durable idle marker, not a m
   const observe = createOpenCodeObserver('http://127.0.0.1:12345', { env: {}, async fetchImpl(url) {
     calls.push(url.pathname);
     if (url.pathname === base) return Response.json({ data: { id: sessionId, location: { directory } } });
+    if (url.pathname === '/session/' + sessionId) return new Response(null, { status: 404 });
     assert.equal(url.pathname, base + '/message');
     return Response.json({ data: messages, cursor: { previous: null, next: null } });
   }});
@@ -142,4 +143,25 @@ test('V2 authentication failure does not silently downgrade to legacy paths', as
   }});
   await assert.rejects(observe(os.tmpdir(), sessionId, messageId), { code: 'E_OPENCODE' });
   assert.deepEqual(calls, ['/api/session/' + sessionId]);
+});
+
+
+test('transitional V2 metadata can recover an exact V1 turn after rechecking workspace identity', async () => {
+  const root = fs.realpathSync(os.tmpdir());
+  const endpoint = '/session/' + sessionId;
+  let legacyRoot = root;
+  const observe = createOpenCodeObserver('http://127.0.0.1:12345', { env: {}, async fetchImpl(url) {
+    const responses = {
+      ['/api' + endpoint]: { data: { id: sessionId, location: { directory: root } } },
+      ['/api' + endpoint + '/message']: { data: [] },
+      [endpoint]: { id: sessionId, directory: legacyRoot },
+      [endpoint + '/message']: [user, assistant],
+      '/session/status': {},
+    };
+    assert.ok(Object.hasOwn(responses, url.pathname));
+    return Response.json(responses[url.pathname]);
+  }});
+  assert.deepEqual(await observe(root, sessionId, messageId), { state: 'terminal', status: 'completed' });
+  legacyRoot = path.dirname(root);
+  await assert.rejects(observe(root, sessionId, messageId), { code: 'E_NOT_FOUND' });
 });

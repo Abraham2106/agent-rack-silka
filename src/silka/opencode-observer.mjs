@@ -17,7 +17,7 @@ function observeV2(page, messageId) {
   // The V2 page is newest-first (including messages in the same millisecond).
   const ordered = [...messages].reverse();
   const index = ordered.findIndex((m) => m.id === messageId && m.type === 'user');
-  if (index === -1) throw failure('E_NOT_FOUND', 'El mensaje de usuario no está en el historial reciente de esta sesión.');
+  if (index === -1) throw failure('E_NOT_FOUND', 'El mensaje de usuario no est� en el historial reciente de esta sesi�n.');
   const boundary = ordered.slice(index + 1).find((m) => m.type === 'idle');
   if (!boundary) return { state: 'pending' };
   const status = v2Outcome.get(boundary.outcome);
@@ -31,7 +31,7 @@ export function createOpenCodeObserver(origin, { fetchImpl = fetch, env = proces
   if (typeof origin !== 'string' || endpoint?.protocol !== 'http:'
     || !['127.0.0.1', '[::1]'].includes(endpoint.hostname) || !endpoint.port
     || endpoint.username || endpoint.password || endpoint.pathname !== '/' || endpoint.search || endpoint.hash) {
-    throw failure('E_INPUT', 'openCodeUrl requiere un origen HTTP de loopback con puerto explícito.');
+    throw failure('E_INPUT', 'openCodeUrl requiere un origen HTTP de loopback con puerto expl�cito.');
   }
   const headers = { accept: 'application/json' };
   if (env.OPENCODE_SERVER_PASSWORD) {
@@ -48,11 +48,11 @@ export function createOpenCodeObserver(origin, { fetchImpl = fetch, env = proces
       if (!response.ok) {
         await response.body?.cancel();
         if (response.status === 404 && optionalRoute) return undefined;
-        if (response.status === 404) throw failure('E_NOT_FOUND', 'OpenCode no confirmó la sesión solicitada.');
+        if (response.status === 404) throw failure('E_NOT_FOUND', 'OpenCode no confirm� la sesi�n solicitada.');
         if (response.status === 401 || response.status === 403) {
-          throw failure('E_OPENCODE', 'OpenCode rechazó la autenticación del observador local.');
+          throw failure('E_OPENCODE', 'OpenCode rechaz� la autenticaci�n del observador local.');
         }
-        throw failure('E_OPENCODE', 'El servidor local de OpenCode no confirmó la consulta.');
+        throw failure('E_OPENCODE', 'El servidor local de OpenCode no confirm� la consulta.');
       }
       if (!/^application\/json\b/i.test(response.headers.get('content-type') ?? '')) {
         await response.body?.cancel();
@@ -75,7 +75,7 @@ export function createOpenCodeObserver(origin, { fetchImpl = fetch, env = proces
 
   return async function observe(root, sessionId, messageId) {
     if (!openCodeSessionId.test(sessionId) || !openCodeMessageId.test(messageId)) {
-      throw failure('E_INPUT', 'La observación requiere IDs de sesión y mensaje de usuario de OpenCode.');
+      throw failure('E_INPUT', 'La observaci�n requiere IDs de sesi�n y mensaje de usuario de OpenCode.');
     }
     const sessionPath = '/session/' + sessionId;
     const scope = '?directory=' + encodeURIComponent(root);
@@ -85,10 +85,20 @@ export function createOpenCodeObserver(origin, { fetchImpl = fetch, env = proces
     let canonical;
     try { canonical = fs.realpathSync(directory); } catch { /* checked below */ }
     if (info?.id !== sessionId || !canonical || !pathsEqual(root, canonical)) {
-      throw failure('E_NOT_FOUND', 'La sesión de OpenCode no corresponde al workspace autorizado.');
+      throw failure('E_NOT_FOUND', 'La sesi�n de OpenCode no corresponde al workspace autorizado.');
     }
     if (v2 !== undefined) {
-      return observeV2(await get('/api' + sessionPath + '/message?limit=128'), messageId);
+      try {
+        return observeV2(await get('/api' + sessionPath + '/message?limit=128'), messageId);
+      } catch (err) {
+        if (err.code !== 'E_NOT_FOUND') throw err;
+        // Some transitional servers expose V2 session metadata but write a
+        // V1 turn only to the legacy history. Recheck identity before reading it.
+        const legacy = await get(sessionPath + scope, { optionalRoute: true });
+        let legacyRoot;
+        try { legacyRoot = fs.realpathSync(legacy.directory); } catch { /* checked below */ }
+        if (legacy?.id !== sessionId || !legacyRoot || !pathsEqual(root, legacyRoot)) throw err;
+      }
     }
     const status = await get('/session/status' + scope);
     if (!status || typeof status !== 'object' || Array.isArray(status)) {
@@ -103,7 +113,7 @@ export function createOpenCodeObserver(origin, { fetchImpl = fetch, env = proces
     }
     // V1 returns the page in chronological order. Use parentID, not a guessed turn count.
     const userIndex = messages.findIndex(({ info }) => info.id === messageId && info.role === 'user');
-    if (userIndex === -1) throw failure('E_NOT_FOUND', 'El mensaje de usuario no está en el historial reciente de esta sesión.');
+    if (userIndex === -1) throw failure('E_NOT_FOUND', 'El mensaje de usuario no est� en el historial reciente de esta sesi�n.');
     const nextUser = messages.findIndex(({ info }, i) => i > userIndex && info.role === 'user');
     const replies = messages.slice(userIndex + 1, nextUser === -1 ? undefined : nextUser);
     const last = replies.at(-1);
