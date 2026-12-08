@@ -37,7 +37,7 @@ export function parseCompletionArgs([projectSessionId, sessionId, ...args]) {
   return { projectSessionId, sessionId, ...(messageId ? { messageId } : { turn }), profile, ...(runId ? { runId } : {}), repo: repo.toLowerCase(), pr, stateFile: path.resolve(stateFile), timeoutMs };
 }
 
-function makeState(file, binding) {
+function makeState(file, binding, statuses = terminal) {
   return {
     mutate(fn) {
       return withFileLock(file + '.lock', () => {
@@ -45,7 +45,7 @@ function makeState(file, binding) {
         try { current = JSON.parse(fs.readFileSync(file, 'utf8')); }
         catch (err) { if (err.code !== 'ENOENT') throw fail('E_STATE: no se pudo leer el registro local.'); }
         if (current && (current.version !== 1 || current.binding !== binding || !uuid.test(current.eventId)
-          || !['pending', 'sent'].includes(current.phase) || !terminal.has(current.status)
+          || !['pending', 'sent'].includes(current.phase) || !statuses.has(current.status)
           || (current.phase === 'sent' && !positive(current.commentId)))) {
           throw fail('E_STATE: registro inválido o ligado a otro turno, sesión o destino.');
         }
@@ -149,7 +149,30 @@ export async function watchCompletion(opts, { status, publisher, now = Date.now,
   } finally { await connection?.close().catch(() => {}); }
   if (current.phase === 'sent') return current;
 
-  const signal = 'silka:completed ' + current.eventId;
+  return deliverSignal(state, current, post, publisher, 'silka:completed ');
+}
+
+export async function publishRunMessage(opts, publisher = githubCompletionPublisher(opts)) {
+  const { projectSessionId, runId, eventId, repo, pr, stateFile } = opts;
+  if (![projectSessionId, runId, eventId].every((value) => typeof value === 'string' && uuid.test(value))) {
+    throw fail('E_INPUT: mensaje de corrida inválido.');
+  }
+  const binding = JSON.stringify([projectSessionId, runId, eventId, repo, pr, 'message']);
+  const state = makeState(stateFile, binding, new Set(['message']));
+  const existing = state.mutate((value) => ({ value }));
+  if (existing?.phase === 'sent') return existing;
+  if (!existing) await publisher.checkTarget?.();
+  const { current, post } = state.mutate((value) => {
+    if (value) return { value: { current: value, post: false } };
+    const next = { version: 1, binding, phase: 'pending', eventId, status: 'message' };
+    return { value: { current: next, post: true }, next };
+  });
+  if (current.phase === 'sent') return current;
+  return deliverSignal(state, current, post, publisher, 'silka:message ');
+}
+
+async function deliverSignal(state, current, post, publisher, prefix) {
+  const signal = prefix + current.eventId;
   const commentId = post ? await publisher.publish(signal) : await publisher.find(signal);
   if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: pendiente sin comprobante; no se reenvió.');
   return state.mutate((value) => {

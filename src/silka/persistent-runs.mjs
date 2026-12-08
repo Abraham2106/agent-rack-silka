@@ -132,8 +132,10 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const { projectSessionId, repo, pr } = completionTarget;
       authorize(projectSessionId);
       const rows = tx((db) => ({ value: Object.values(db.followups).filter((row) =>
-        row.projectSessionId === projectSessionId && row.repo === repo && row.pr === pr) }));
-      const targets = rows.map(({ id, runId, idempotencyKey, sessionId, messageId }) => {
+        row.projectSessionId === projectSessionId && row.repo === repo && row.pr === pr
+        && (!row.eventId || completionTarget.wakeOnMessages === true)) }));
+      const targets = rows.map(({ id, runId, idempotencyKey, sessionId, messageId, eventId }) => {
+        if (eventId) return { id, runId, projectSessionId, eventId };
         const resolved = idempotencyKey ? findRackSession(projectSessionId, idempotencyKey, id) : sessionId;
         return { id, runId, projectSessionId, sessionId: resolved ?? null,
           ...(messageId ? { messageId } : { turn: 1 }) };
@@ -175,11 +177,16 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       return tx((db) => {
         const run = runOf(db, runId);
         if (replyTo !== undefined && recordOf(db.events, replyTo)?.runId !== runId) throw unavailable();
-        return once(db, runId, 'send', operation, [text, to ?? null, replyTo ?? null], () => ({
-          value: { eventId: append(db, run, { source: 'participant', text: redactSecrets(text),
-            ...(to ? { to } : {}), ...(replyTo ? { replyTo } : {}) }) },
-          changed: true,
-        }));
+        return once(db, runId, 'send', operation, [text, to ?? null, replyTo ?? null], () => {
+          const eventId = append(db, run, { source: 'participant', text: redactSecrets(text),
+            ...(to ? { to } : {}), ...(replyTo ? { replyTo } : {}) });
+          if (to === 'dot' && completionTarget?.wakeOnMessages === true && completionTarget.projectSessionId === run.projectId) {
+            const { projectSessionId, repo, pr } = completionTarget;
+            const id = hash(['dot-message', projectSessionId, runId, eventId]);
+            db.followups[id] = { id, runId, projectSessionId, repo, pr, eventId };
+          }
+          return { value: { eventId }, changed: true };
+        });
       });
     },
     evidence(args) {
