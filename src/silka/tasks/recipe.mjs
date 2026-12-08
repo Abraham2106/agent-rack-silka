@@ -14,7 +14,8 @@ import { spawnSync } from 'node:child_process';
  *     "copy":    [".env*"],                    (patrones; ver workspace.mjs)
  *     "ports":   10,                           (tamaño del rango contiguo por tarea)
  *     "runMode": "concurrent" | "exclusive",
- *     "shell":   "pwsh" | "cmd" | "bash"
+ *     "shell":   "pwsh" | "cmd" | "bash",
+ *     "automaticMemory": true | false
  *   }
  */
 
@@ -22,7 +23,7 @@ export const RECIPE_FILE = 'silka.json';
 export const DEFAULT_PORT_COUNT = 10;
 export const RUN_MODES = Object.freeze(['concurrent', 'exclusive']);
 export const SHELLS = Object.freeze(['pwsh', 'cmd', 'bash']);
-const KEYS = Object.freeze(['setup', 'run', 'archive', 'copy', 'ports', 'runMode', 'shell']);
+const KEYS = Object.freeze(['setup', 'run', 'archive', 'copy', 'ports', 'runMode', 'shell', 'automaticMemory']);
 const NAME_RE = /^[A-Za-z0-9][\w-]{0,40}$/;
 
 /** Un comando o lista de comandos; variantes `win`/`posix` opcionales. */
@@ -99,6 +100,9 @@ export function validateRecipe(raw) {
   const shell = raw.shell ?? null;
   if (shell !== null && !SHELLS.includes(shell)) errors.push(`shell: debe ser ${SHELLS.join(', ')}`);
 
+  if (Object.hasOwn(raw, 'automaticMemory') && typeof raw.automaticMemory !== 'boolean') {
+    errors.push('automaticMemory: se esperaba true o false');
+  }
   if (errors.length) return { recipe: null, errors };
   return {
     recipe: {
@@ -109,6 +113,7 @@ export function validateRecipe(raw) {
       ports,
       runMode,
       shell,
+      automaticMemory: raw.automaticMemory ?? true,
     },
     errors: [],
   };
@@ -129,6 +134,12 @@ export function readRecipe(repoRoot) {
   }
   const { recipe, errors } = validateRecipe(raw);
   return { present: true, recipe, errors, file };
+}
+
+// No recipe keeps the current default. Invalid settings never cause optional writes or prompt injection.
+export function automaticMemoryEnabled(repoRoot) {
+  const { present, recipe } = readRecipe(repoRoot);
+  return !present || recipe?.automaticMemory === true;
 }
 
 /**

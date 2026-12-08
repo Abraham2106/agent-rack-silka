@@ -225,6 +225,7 @@ Commit a `silka.json` at the repository root to define how each task's worktree 
 }
 ```
 
+- Set `"automaticMemory": false` to skip automatic memory context, built-in advice and failure learning for this workspace. Explicit decisions, memory commands and notes remain available. The default is unchanged.
 - `ports` sets the size of each task's contiguous port range (default 10). `SILKA_PORT` is the first port.
 - `copy` and `.worktreeinclude` list untracked files to copy into the worktree. The secret denylist blocks `.env*` by default except for `.env.example`. To copy `.env.local`, list that exact name in `"copy": [".env.local"]` or on its own line in `.worktreeinclude`. An exact entry can override the `.env*` pattern, but never `.env.production`, `.env.*.production`, `*.pem`, `*.key`, `id_*`, `~/.ssh`, or paths outside the repository. A glob such as `.env*` is not an exact entry.
 - Silka passes `SILKA_PORT`, `SILKA_WORKSPACE_PATH`, `SILKA_ROOT_PATH`, `SILKA_WORKSPACE_NAME`, `SILKA_TASK_ID`, and `SILKA_DEFAULT_BRANCH` to the setup, run, verify, and archive hooks and to the agent.
