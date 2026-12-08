@@ -31,15 +31,16 @@ function promptText(text, max) {
 }
 
 function request(raw) {
-  assertFields(raw, ['workspace', 'role', 'task', 'access', 'acceptance', 'idempotencyKey']);
+  assertFields(raw, ['workspace', 'role', 'task', 'access', 'acceptance', 'idempotencyKey', 'harness']);
   if (typeof raw.workspace !== 'string' || !aliasPattern.test(raw.workspace)
     || !Object.hasOwn(roles, raw.role) || !accessModes.includes(raw.access)
     || typeof raw.idempotencyKey !== 'string' || !keyPattern.test(raw.idempotencyKey)
+    || (raw.harness !== undefined && raw.harness !== 'opencode')
     || (raw.role === 'review' && raw.access !== 'read-only')) {
     throw fail('E_INPUT', 'Specify a valid alias, role, compatible access level, and idempotency key.');
   }
   return { workspace: raw.workspace, role: raw.role, access: raw.access, task: promptText(raw.task, 12000),
-    acceptance: promptText(raw.acceptance, 3000), idempotencyKey: raw.idempotencyKey };
+    acceptance: promptText(raw.acceptance, 3000), idempotencyKey: raw.idempotencyKey, ...(raw.harness ? { harness: raw.harness } : {}) };
 }
 
 function readLedger(file) {
@@ -86,7 +87,7 @@ function metadataOf(entry) {
 }
 
 export function createDelegation({ file, sharedFile = null, launchPollMs = 100, launchWaitMs = 10_000,
-  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity }) {
+  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume }) {
   if (!Number.isFinite(launchPollMs) || launchPollMs <= 0) throw new RangeError('launchPollMs must be a finite positive number');
   if (!Number.isFinite(launchWaitMs) || launchWaitMs < 0) throw new RangeError('launchWaitMs must be a finite non-negative number');
   const inflight = new Map();
@@ -157,14 +158,14 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
     // over the normalized root key so case-separator differences cannot split it.
     const sharedKey = sharedFile ? digest([spec.idempotencyKey, pathKey(root)]) : null;
     const sharedFingerprint = sharedFile
-      ? digest([spec.role, spec.access, spec.task, spec.acceptance, pathKey(root)])
+      ? digest([spec.role, spec.access, spec.task, spec.acceptance, pathKey(root), ...(spec.harness ? [spec.harness] : [])])
       : null;
     const conflict = () => fail('E_CONFLICT', 'The same key already corresponds to another task or workspace.');
     const launchUnknown = () => fail('E_LAUNCH_UNKNOWN', 'The launch could not be confirmed. It will not be resent with this key.');
 
     const reserveOwn = () => ledger((entries) => {
       if (entries[key]) return { value: { entry: entries[key], created: false } };
-      const selected = selectAgent(root, roles[spec.role], spec.access);
+      const selected = selectAgent(root, roles[spec.role], spec.access, spec.harness);
       const entry = { fingerprint, workspace: spec.workspace, root, agent: selected.agent, model: selected.model,
         status: 'launch-unknown', criterionDigest: criterionDigest(spec.acceptance),
         ...(followupId ? { followupId } : {}) };
@@ -343,6 +344,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
     },
     async delegate(raw, beforeLaunch) {
       const spec = request(raw);
+      if (spec.harness) selectAgent(resolveWorkspace(spec.workspace), roles[spec.role], spec.access, spec.harness);
       const followupId = beforeLaunch?.()?.followupId;
       const key = digest(spec.idempotencyKey);
       const signature = digest(spec);
@@ -383,6 +385,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
     async send(args) {
       const entry = sessionId(args, ['sessionId', 'text']);
       const id = entry.sessionId;
+      validateResume?.(entry);
       if (validateTask && !validateTask(entry)) throw fail('E_WORKTREE', 'Can\'t continue: worktree is no longer available.');
       const text = promptText(args.text, 12000);
       const info = await lookup(id);

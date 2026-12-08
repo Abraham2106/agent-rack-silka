@@ -41,6 +41,7 @@ const workspace = path.join(temp, 'sample-api');
 const secondWorkspace = path.join(temp, 'sample-web');
 const bin = path.join(temp, 'bin');
 const fake = path.join(bin, 'codex.mjs');
+const fakeOpenCode = path.join(bin, 'opencode-read-only.mjs');
 const agentConfig = path.join(temp, 'agent-rack.json');
 const connector = path.join(temp, 'connector.json');
 const opencodeConnector = path.join(temp, 'opencode-connector.json');
@@ -117,11 +118,15 @@ try {
     'emit({type:"turn.completed", usage:{input_tokens:1,output_tokens:1}});',
   ].join('\n'));
   // An explicit JS fixture is used on every platform, never the installed Codex.
+  const openCodeFixture = "import fs from 'node:fs';\nconst args = process.argv.slice(2);\nif (args.includes('--resume') || fs.readFileSync('base.txt', 'utf8') !== 'pinned-base') process.exit(21);\nconst result = JSON.stringify({ summary: 'OpenCode fixture read the pinned worktree', files: [], tests: ['pinned-base checked'], blockers: [] });\nconsole.log(JSON.stringify({ type: 'result', is_error: false, result, session_id: 'ses_fixture_opencode' }));\n";
+  await fs.writeFile(fakeOpenCode, openCodeFixture);
+  const openCodeWorker = { launcher: fakeOpenCode, sha256: (await import('node:crypto')).createHash('sha256').update(openCodeFixture).digest('hex') };
   const listen = await port();
   await fs.writeFile(agentConfig, JSON.stringify({
     transport: 'sse', port: listen, allowedWorkspaces: [workspace, secondWorkspace],
     agents: { codex: { name: 'Synthetic Codex', command: 'node',
-      args: [path.join(root, 'shims', 'agent-shim.mjs'), 'codex', 'exec', '--json'], transport: 'codex_exec_json' } },
+      args: [path.join(root, 'shims', 'agent-shim.mjs'), 'codex', 'exec', '--json'], transport: 'codex_exec_json' },
+      opencode: { name: 'Synthetic OpenCode', command: process.execPath, args: [fakeOpenCode], transport: 'claude_stream_json' } },
     security: { executionPolicy: 'workspace-write', sanitizeEnv: true, requireSseAuth: true },
   }));
   await fs.writeFile(connector, JSON.stringify({ workspaces: { api: workspace, web: secondWorkspace } }));
@@ -246,7 +251,7 @@ try {
     task: 'Crear el artefacto sintético.', acceptance: 'El archivo queda solo en el worktree.' };
   const followTarget = { projectSessionId: project.projectSessionId, repo: 'fixture/silka', pr: 7, wakeOnMessages: true };
   await fs.writeFile(runsConnector, JSON.stringify({
-    workspaces: { api: workspace }, persistentRuns: true, runCompletion: followTarget,
+    workspaces: { api: workspace }, persistentRuns: true, runCompletion: followTarget, openCodeWorker,
   }));
   const coordinator = await open(runsConnector);
   const toolsV2 = (await coordinator.listTools()).tools;
@@ -378,6 +383,41 @@ try {
   assert.equal(await fs.readFile(excludes, 'utf8'), excludesBefore);
   assert.equal(await fs.readFile(path.join(workspace, 'base.txt'), 'utf8'), 'new-main');
   await assert.rejects(fs.access(path.join(workspace, 'worker-result.txt')), { code: 'ENOENT' });
+  const ocRequest = { ...projectArgs, runId, harness: 'opencode', role: 'review', access: 'read-only',
+    task: 'Read the pinned fixture.', acceptance: 'Check base.txt without editing it.', idempotencyKey: 'opencode-worker' };
+  const worker = await connectProjectClient(runsConnector, { env });
+  let launched;
+  try {
+    await assert.rejects(worker.call('silka_delegate', { ...ocRequest, role: 'implement', access: 'workspace-write' }));
+    launched = await worker.call('silka_delegate', ocRequest);
+    assert.equal(launched.agent, 'opencode');
+  } finally { await worker.close(); }
+  const opencodeStatus = await done(launched.sessionId, project.projectSessionId);
+  assert.equal(opencodeStatus.changes.baseCommit, project.baseCommit);
+  assert.deepEqual(opencodeStatus.changes.files, []);
+  assert.deepEqual(opencodeStatus.result.tests, ['pinned-base checked']);
+  const reconnect = await connectProjectClient(runsConnector, { env });
+  try {
+    const replay = await reconnect.call('silka_delegate', ocRequest);
+    assert.equal(replay.sessionId, launched.sessionId);
+    assert.equal(replay.reused, true);
+    const { harness: _harness, ...defaultRequest } = ocRequest;
+    await assert.rejects(reconnect.call('silka_delegate', defaultRequest));
+    await assert.rejects(reconnect.call('silka_delegate', { ...ocRequest, task: 'Different task' }));
+    const emitted = [];
+    const tick = () => runFollowupPass({ target: followTarget, directory: path.join(temp, 'followup'),
+      call: reconnect.call, publisher: { publish: async (body) => { emitted.push(body); return 87; } } });
+    const result = await tick();
+    assert.equal(result.length, 4);
+    assert.ok(result.every((row) => row.state === 'sent'));
+    assert.deepEqual(await tick(), result);
+    assert.equal(emitted.length, 1);
+    const eventId = emitted[0].split(' ')[1];
+    const proof = await reconnect.call('silka_run_evidence', { eventId });
+    assert.equal(proof.execution.binding.sessionId, launched.sessionId);
+    assert.equal(proof.execution.binding.turn, 1);
+  } finally { await reconnect.close(); }
+  console.log('OK: explicit OpenCode worker, pinned worktree and one terminal wake after reconnect (synthetic launcher).');
   await call('silka_project_open', { name: 'Catarina', workspace: 'web' });
   assert.equal((await call('silka_project_find', { name: 'Catarina' })).ambiguous, true);
   const privateFind = await opener.callTool({ name: 'silka_project_find', arguments: { name: 'Catarina' } });

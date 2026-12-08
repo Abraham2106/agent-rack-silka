@@ -77,7 +77,10 @@ export function registerDelegationTools(server, delegation, projects, runTools) 
   const exposed = projects ? [...tools.map((tool, index) => {
     const properties = { ...tool.inputSchema.properties, projectSessionId: projectSessionIdProp };
     if (index === 0) {
-      if (runTools?.reserveDelegation) properties.runId = projectSessionIdProp;
+      if (runTools?.reserveDelegation) {
+        properties.runId = projectSessionIdProp;
+        if (runTools.openCodeWorker) properties.harness = { enum: ['opencode'] };
+      }
       return { ...tool, inputSchema: { ...tool.inputSchema, properties,
         required: tool.inputSchema.required.filter((key) => key !== 'workspace'),
         anyOf: [{ required: ['workspace'] }, { required: ['projectSessionId'] }],
@@ -100,6 +103,9 @@ export function registerDelegationTools(server, delegation, projects, runTools) 
           const { runId, projectSessionId, ...rest } = args;
           const group = projects.delegation(projectSessionId);
           return group.delegateProject(rest, () => runTools.reserveDelegation(runId, projectSessionId, rest.idempotencyKey));
+        }
+        if (method === 'delegate' && args && Object.hasOwn(args, 'harness')) {
+          throw error('E_INPUT', 'Explicit OpenCode requires projectSessionId and runId.');
         }
         if (!args || !Object.hasOwn(args, 'projectSessionId')) return original(args);
         const { projectSessionId, ...rest } = args;
@@ -143,6 +149,22 @@ export function supportsSandboxedCodex(config, shim) {
     && tail.slice(1).every((flag) => ['--json', '--skip-git-repo-check'].includes(flag));
 }
 
+// The local operator owns the isolation of this launcher. Do not trust a
+// repository setting, a selectable CLI path, or OpenCode's plan mode as a sandbox.
+export function matchesOpenCodeLauncher(agent, profile) {
+  if (!profile || typeof profile.launcher !== 'string' || !path.isAbsolute(profile.launcher)
+    || !/^[a-f0-9]{64}$/.test(profile.sha256 ?? '') || agent?.transport !== 'claude_stream_json'
+    || agent.command !== process.execPath || !Array.isArray(agent.args) || agent.args.length !== 1
+    || agent.args[0] !== profile.launcher) return false;
+  try {
+    const file = fs.lstatSync(profile.launcher);
+    return file.isFile() && !file.isSymbolicLink()
+      && createHash('sha256').update(fs.readFileSync(profile.launcher)).digest('hex') === profile.sha256;
+  } catch {
+    return false;
+  }
+}
+
 export async function startDelegationBridge(configFile) {
   if (!configFile || process.env.SILKA_TASK_ID || Number(process.env.SILKA_DEPTH ?? 0) > 0 || process.env.SILKA_AGENT) {
     throw error('E_POLICY', 'The connector requires explicit local configuration and cannot run inside a subagent.');
@@ -174,9 +196,24 @@ export async function startDelegationBridge(configFile) {
   };
   const sources = new Set(Object.keys(workspaces).map(resolveWorkspace));
   const shim = path.join(repoRoot(), 'shims', 'agent-shim.mjs');
-  const selectAgent = (workspace, role, access) => {
+  const openCodeWorker = () => {
+    const profile = settings.openCodeWorker;
+    if (!matchesOpenCodeLauncher(hubConfig.config.agents?.opencode, profile)) return false;
+    const launcher = fs.realpathSync(profile.launcher);
+    return [...sources].every((root) => {
+      const relative = path.relative(root, launcher);
+      return relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative);
+    });
+  };
+  const selectAgent = (workspace, role, access, harness) => {
     if (![...sources].some((source) => pathsEqual(source, workspace)) || (access === 'workspace-write' && policy === 'read-only')) {
       throw error('E_POLICY', 'The connector does not authorize that access.');
+    }
+    if (harness === 'opencode') {
+      if (access !== 'read-only' || !openCodeWorker()) {
+        throw error('E_POLICY', 'OpenCode requires a trusted read-only launcher in the local connector and hub.');
+      }
+      return { agent: 'opencode' };
     }
     const routed = resolveRouting({ role }, { routing: loadRouting(workspace) });
     const agents = hubConfig.config.agents ?? {};
@@ -208,8 +245,16 @@ export async function startDelegationBridge(configFile) {
     // overrides this with null (its per-project ledger is already shared).
     sharedFile: path.join(silkaConfigDir(), 'delegation', 'shared.json'),
     resolveWorkspace, selectAgent,
+    validateResume: (entry) => {
+      if (entry.agent === 'opencode' && !openCodeWorker()) {
+        throw error('E_POLICY', 'The approved OpenCode launcher is no longer available.');
+      }
+    },
     stamp: (prompt) => stampForServer(server, prompt, Math.max(1, Number(process.env.SILKA_MAX_DEPTH) || 1)),
     async callHub(name, args) {
+      if (name === 'agent_session_create' && args.agent === 'opencode' && !openCodeWorker()) {
+        throw error('E_NOT_SENT', 'The OpenCode launcher changed before launch.');
+      }
       try {
         const result = await hub.callTool(name, args);
         return typeof result === 'string' && name !== 'agent_session_send' ? JSON.parse(result) : result;
@@ -271,6 +316,7 @@ export async function startDelegationBridge(configFile) {
     runTools = createRunTools({ settings, projects, ensureReady: () => hub.connect(),
       connectorId, schema, projectSessionIdProp, sessionIdProp });
   }
+  if (runTools) runTools.openCodeWorker = openCodeWorker();
   registerDelegationTools(server, delegation, projects, runTools);
   // MCP stdio does not report stdin EOF as a transport close. Once the
   // client leaves, close our SSE link instead of waiting for a forced kill.
