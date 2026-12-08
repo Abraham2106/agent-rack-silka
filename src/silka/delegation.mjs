@@ -87,7 +87,7 @@ function metadataOf(entry) {
 }
 
 export function createDelegation({ file, sharedFile = null, launchPollMs = 100, launchWaitMs = 10_000,
-  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume }) {
+  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume, ensureLaunchReady }) {
   if (!Number.isFinite(launchPollMs) || launchPollMs <= 0) throw new RangeError('launchPollMs must be a finite positive number');
   if (!Number.isFinite(launchWaitMs) || launchWaitMs < 0) throw new RangeError('launchWaitMs must be a finite non-negative number');
   const inflight = new Map();
@@ -342,9 +342,18 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       }));
       return { tasks, total: rows.length };
     },
-    async delegate(raw, beforeLaunch) {
+    async delegate(raw, beforeLaunch, signal) {
       const spec = request(raw);
       if (spec.harness) selectAgent(resolveWorkspace(spec.workspace), roles[spec.role], spec.access, spec.harness);
+      // A cold hub is preparation, not a launch. Do not claim the key before it is ready.
+      if (signal?.aborted) throw fail('E_NOT_SENT', 'Delegation was cancelled before launch.');
+      if (ensureLaunchReady) {
+        try { await ensureLaunchReady(); } catch (err) {
+          if (err?.code === 'E_POLICY') throw err;
+          throw fail('E_NOT_SENT', 'The local hub was not ready; no delegation was sent.');
+        }
+        if (signal?.aborted) throw fail('E_NOT_SENT', 'Delegation was cancelled before launch.');
+      }
       const followupId = beforeLaunch?.()?.followupId;
       const key = digest(spec.idempotencyKey);
       const signature = digest(spec);
