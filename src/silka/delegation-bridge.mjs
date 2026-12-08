@@ -17,6 +17,7 @@ import { stampPrompt } from './mark.mjs';
 import { redactSecrets } from './redact.mjs';
 import { readTrustedVerification } from './evidence.mjs';
 import { createOpenCodeObserver, openCodeMessageId } from './opencode-observer.mjs';
+import { completionTarget } from './run-followup.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 
 const schema = (name, description, properties, required = Object.keys(properties)) => ({ name, description, inputSchema: {
@@ -72,13 +73,14 @@ export function stampForServer(server, prompt, depth) {
 }
 
 
-export function registerDelegationTools(server, delegation, projects, runs, openCodeEnabled = false) {
+export function registerDelegationTools(server, delegation, projects, runs, openCodeEnabled = false, followEnabled = false) {
   const actions = new Map([
     [tools[0].name, delegation.delegate], [tools[1].name, delegation.status], [tools[2].name, delegation.send],
   ]);
   const exposed = projects ? [...tools.map((tool, index) => {
     const properties = { ...tool.inputSchema.properties, projectSessionId: projectSessionIdProp };
     if (index === 0) {
+      if (followEnabled) properties.runId = projectSessionIdProp;
       return { ...tool, inputSchema: { ...tool.inputSchema, properties,
         required: tool.inputSchema.required.filter((key) => key !== 'workspace'),
         anyOf: [{ required: ['workspace'] }, { required: ['projectSessionId'] }],
@@ -96,6 +98,12 @@ export function registerDelegationTools(server, delegation, projects, runs, open
     for (const [index, method] of ['delegate', 'status', 'send'].entries()) {
       const original = actions.get(tools[index].name);
       actions.set(tools[index].name, (args) => {
+        if (method === 'delegate' && args && Object.hasOwn(args, 'runId')) {
+          if (!followEnabled || !Object.hasOwn(args, 'projectSessionId')) throw error('E_INPUT', 'La corrida requiere un proyecto y seguimiento habilitado.');
+          const { runId, projectSessionId, ...rest } = args;
+          const group = projects.delegation(projectSessionId);
+          return group.delegateProject(rest, () => runs.reserveDelegation(runId, projectSessionId, rest.idempotencyKey));
+        }
         if (!args || !Object.hasOwn(args, 'projectSessionId')) return original(args);
         const { projectSessionId, ...rest } = args;
         const group = projects.delegation(projectSessionId);
@@ -118,6 +126,16 @@ export function registerDelegationTools(server, delegation, projects, runs, open
     runActions.set('silka_run_send', runs.send);
     runActions.set('silka_run_evidence', runs.evidence);
     runActions.set('silka_run_observe', runs.observe);
+    if (followEnabled) {
+      exposed.push(schema('silka_run_followups', 'Lista el seguimiento del proyecto configurado.', {}));
+      runActions.set('silka_run_followups', runs.followups);
+      if (openCodeEnabled) {
+        exposed.push(schema('silka_run_follow', 'Registra un turno existente de OpenCode.', {
+          runId: projectSessionIdProp, sessionId: sessionIdProp, messageId: { type: 'string', pattern: openCodeMessageId.source },
+        }));
+        runActions.set('silka_run_follow', runs.follow);
+      }
+    }
     for (const [name, fn] of runActions) actions.set(name, fn);
   }
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: exposed }));
@@ -261,11 +279,11 @@ export async function startDelegationBridge(configFile) {
     });
     const group = {
       ...api,
-      delegateProject(args) {
+      delegateProject(args, beforeLaunch) {
         if (Object.hasOwn(args, 'workspace') && !pathsEqual(resolveWorkspace(args.workspace), project.root)) {
           throw error('E_SCOPE', 'El workspace no corresponde a esta sesión.');
         }
-        return api.delegate({ ...args, workspace: 'shared-project' });
+        return api.delegate({ ...args, workspace: 'shared-project' }, beforeLaunch);
       },
     };
     byProject.set(id, group);
@@ -274,14 +292,18 @@ export async function startDelegationBridge(configFile) {
 
   const openCode = settings.persistentRuns === true && settings.openCodeUrl !== undefined
     ? createOpenCodeObserver(settings.openCodeUrl) : undefined;
+  const destination = settings.persistentRuns === true && settings.runCompletion !== undefined
+    ? completionTarget(settings.runCompletion) : undefined;
   const runs = settings.persistentRuns === true ? createPersistentRuns({
     directory: path.join(silkaConfigDir(), 'persistent-runs'),
     authorize: projects.requireProject,
     observe: (projectId, sessionId) => projects.delegation(projectId).status({ sessionId }),
     observeOpenCode: openCode && ((id, sid, mid) => openCode(projects.requireProject(id).root, sid, mid)),
+    completionTarget: destination,
+    findRackSession: (id, key, followupId) => projects.delegation(id).confirmedSession(key, followupId),
     actor: connectorId,
   }) : undefined;
-  registerDelegationTools(server, delegation, projects, runs, Boolean(openCode));
+  registerDelegationTools(server, delegation, projects, runs, Boolean(openCode), Boolean(destination));
   server.onclose = () => { void hub.close(); };
   await server.connect(new StdioServerTransport());
 }

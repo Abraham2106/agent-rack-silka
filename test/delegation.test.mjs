@@ -540,3 +540,18 @@ test('shared key ignores root case grafía on win32 (item 5)', async (t) => {
   assert.equal(hub.creates(), 1);
   assert.equal((await b.status({ sessionId })).status, 'running');
 });
+
+test('follow-up intent is reserved before launch and only its own confirmed session is recovered', async (t) => {
+  const { options, calls } = fixture(t);
+  const api = createDelegation(options);
+  const result = await api.delegate(args, () => {
+    assert.equal(calls.length, 0);
+    return { followupId: 'followup-one' };
+  });
+  assert.equal(result.sessionId, sessionId);
+  const restarted = createDelegation(options);
+  assert.equal(restarted.confirmedSession(args.idempotencyKey, 'followup-one'), sessionId);
+  assert.equal(restarted.confirmedSession(args.idempotencyKey, 'wrong'), null);
+  await restarted.delegate(args, () => ({ followupId: 'followup-one' }));
+  assert.equal(calls.filter(([name]) => name === 'agent_session_create').length, 1);
+});
