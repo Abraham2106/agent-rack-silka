@@ -241,7 +241,7 @@ try {
   const excludesBefore = await fs.readFile(excludes, 'utf8');
   const workers = { projectSessionId: project.projectSessionId, role: 'implement', access: 'workspace-write',
     task: 'Crear el artefacto sintético.', acceptance: 'El archivo queda solo en el worktree.' };
-  const followTarget = { projectSessionId: project.projectSessionId, repo: 'fixture/silka', pr: 7 };
+  const followTarget = { projectSessionId: project.projectSessionId, repo: 'fixture/silka', pr: 7, wakeOnMessages: true };
   await fs.writeFile(runsConnector, JSON.stringify({
     workspaces: { api: workspace }, persistentRuns: true, runCompletion: followTarget,
   }));
@@ -258,7 +258,7 @@ try {
   };
   const projectArgs = { projectSessionId: project.projectSessionId };
   const { runId } = await runCall('silka_run_open', projectArgs, 'open-live-run');
-  const note = { runId, text: 'Acordemos el alcance sin un formato obligatorio.' };
+  const note = { runId, to: 'dot', text: '¿Cuál es el alcance de esta entrega?' };
   const sent = await runCall('silka_run_send', note, 'msg-live-1');
   assert.deepEqual(await runCall('silka_run_send', note, 'msg-live-1'), sent);
   const page = await runCall('silka_run_inbox', { runId });
@@ -311,15 +311,22 @@ try {
     const emitted = [];
     const tick = () => runFollowupPass({ target: followTarget, directory: path.join(temp, 'followup'),
       call: recoveredConnector.call,
-      publisher: { publish: async (body) => { emitted.push(body); return 47; } },
+      publisher: { publish: async (body) => { emitted.push(body); return 46 + emitted.length; } },
     });
     const recovered = await tick();
-    assert.deepEqual(recovered.map((row) => row.state), ['sent']);
+    assert.deepEqual(recovered.map((row) => row.state), ['sent', 'sent']);
+    const question = await recoveredConnector.call('silka_run_inbox', { runId });
+    assert.equal(question.items.find((item) => item.eventId === sent.eventId).text, note.text);
+    const reply = await recoveredConnector.call('silka_run_send', {
+      runId, to: 'worker', replyTo: sent.eventId, text: 'Solo el archivo del fixture.',
+    });
+    const answered = await recoveredConnector.call('silka_run_inbox', { runId });
+    assert.equal(answered.items.find((item) => item.eventId === reply.eventId).replyTo, sent.eventId);
     assert.deepEqual(await tick(), recovered);
-    assert.deepEqual(emitted, ['silka:completed ' + recovered[0].eventId]);
-    const proof = await recoveredConnector.call('silka_run_evidence', { eventId: recovered[0].eventId });
+    assert.deepEqual(emitted, ['silka:message ' + sent.eventId, 'silka:completed ' + recovered[1].eventId]);
+    const proof = await recoveredConnector.call('silka_run_evidence', { eventId: recovered[1].eventId });
     assert.equal(proof.execution.binding.sessionId, secondWorker.sessionId);
-    console.log('OK: seguimiento Rack recuperado tras reconectar, un solo marcador (CLI sintético).');
+    console.log('OK: pregunta, respuesta y recibo recuperados; un marcador por evento (CLI sintético).');
   } finally { await recoveredConnector.close(); }
   assert.notEqual(receipts[0].changes.branch, receipts[1].changes.branch);
   for (const receipt of receipts) {
