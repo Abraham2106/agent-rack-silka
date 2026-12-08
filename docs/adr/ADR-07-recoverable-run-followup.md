@@ -12,3 +12,6 @@ The driver may run once or stay alive. A restart uses the same run and delivery 
 
 ## Verification and ablation protocol
 Compare the existing manual watcher per turn with the registered follow-up, on the same tasks. Interrupt once before turn end and once with an ambiguous response after publication. Check duplicate launches, duplicate comments, preserved event identity and required manual setup. Exercise Rack/Codex and real OpenCode where available; label fixtures and live runs separately. Do not infer task quality from a successful execution receipt.
+
+## Setup
+Set `persistentRuns: true` and `runCompletion: {projectSessionId, repo, pr}` in the private MCP profile. Run `silka project watch-runs --config <profile>` once per host (or `--once` for an external supervisor). A run-scoped `silka_delegate` registers the Rack first turn; `silka_run_follow` explicitly registers an OpenCode user message if OpenCode observation is enabled. Clearing or changing the profile does not move an existing delivery to a new PR. No GitHub requests are made while a turn is pending. Reusing a legacy delegation key does not silently adopt an earlier delegation; the ledger must carry the matching follow-up identity.
