@@ -1,5 +1,7 @@
 <p align="center">
-  <img src="docs/assets/logo.png" alt="Silka" width="180">
+  <a href="https://github.com/Abraham2106/agent-rack-silka">
+    <img src="docs/assets/logo-silka.png" alt="Silka — One project session across tools, one Git worktree per task" width="100%" />
+  </a>
 </p>
 
 <h1 align="center">Silka</h1>
