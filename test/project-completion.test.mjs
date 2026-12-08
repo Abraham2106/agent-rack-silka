@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseCompletionArgs, watchCompletion, githubCompletionPublisher } from '../src/silka/project-completion.mjs';
+import { parseCompletionArgs, watchCompletion, publishRunMessage, githubCompletionPublisher } from '../src/silka/project-completion.mjs';
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-completion-'));
@@ -114,4 +114,33 @@ test('publisher refuses a closed or misbound PR before watching or writing', asy
   });
   await assert.rejects(watchCompletion(opts, { publisher, status: () => assert.fail('must not watch') }), /E_GITHUB/);
   assert.equal(fs.existsSync(opts.stateFile), false);
+});
+
+test('bound sent completion and message replay do not take a lock or use the network', async (t) => {
+  const opts = fixture(t);
+  const message = { ...opts, stateFile: opts.stateFile + '.message',
+    runId: '00000000-0000-4000-8000-000000000003', eventId: '00000000-0000-4000-8000-000000000004' };
+  const status = async () => ({ sessionId: opts.sessionId, turn: 1, status: 'completed' });
+  const publisher = { publish: async () => 42 };
+  const completion = await watchCompletion(opts, { status, publisher });
+  const note = await publishRunMessage(message, publisher);
+  const forbidden = () => assert.fail('must not contact runtime or GitHub');
+  let locks = 0;
+  const open = fs.openSync;
+  const spy = t.mock.method(fs, 'openSync', function (file, ...args) {
+    if (typeof file === 'string' && file.endsWith('.lock')) locks++;
+    return open.call(this, file, ...args);
+  });
+  t.after(() => spy.mock.restore());
+  const offline = { checkTarget: forbidden, publish: forbidden, find: forbidden };
+  assert.deepEqual(await watchCompletion(opts, { status: forbidden, publisher: offline }), completion);
+  assert.deepEqual(await publishRunMessage(message, offline), note);
+  assert.equal(locks, 0);
+  await assert.rejects(watchCompletion({ ...opts, pr: opts.pr + 1 }, { status: forbidden, publisher: offline }), /E_STATE/);
+  await assert.rejects(publishRunMessage({ ...message, eventId: opts.sessionId }, offline), /E_STATE/);
+  fs.writeFileSync(opts.stateFile, JSON.stringify({ ...completion, commentId: 0 }));
+  await assert.rejects(watchCompletion(opts, { status: forbidden, publisher: offline }), /E_STATE/);
+  fs.writeFileSync(message.stateFile, JSON.stringify({ ...note, eventId: opts.sessionId }));
+  await assert.rejects(publishRunMessage(message, offline), /E_STATE/);
+  assert.equal(locks, 4);
 });
