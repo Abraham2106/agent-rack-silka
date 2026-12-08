@@ -76,13 +76,21 @@ async function main() {
       if (argv[2] !== '--config' || !argv[3] || (argv[4] && argv[4] !== '--once') || argv.length > 5) {
         throw new Error('Uso: silka project watch-runs --config <file> [--once]');
       }
+      const { requireRunsProfile } = await import('./connector-profile.mjs');
+      requireRunsProfile(argv[3]);
       const { watchRunFollowups } = await import('./run-followup.mjs');
       await watchRunFollowups(argv[3], { once: argv[4] === '--once' });
       return;
     }
     if (argv[1] === 'watch-completion') {
-      const { parseCompletionArgs, watchCompletion } = await import('./project-completion.mjs');
-      const { status, eventId, commentId } = await watchCompletion(parseCompletionArgs(argv.slice(2)));
+      const { parseCompletionArgs } = await import('./completion-args.mjs');
+      const opts = parseCompletionArgs(argv.slice(2));
+      if (opts.runId) {
+        const { requireRunsProfile } = await import('./connector-profile.mjs');
+        requireRunsProfile(opts.profile);
+      }
+      const { watchCompletion } = await import('./project-completion.mjs');
+      const { status, eventId, commentId } = await watchCompletion(opts);
       console.log(JSON.stringify({ status, eventId, commentId }));
       return;
     }

@@ -6,6 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isRuns } from './rack-boundary-probe.mjs';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -212,14 +213,14 @@ try {
   });
   assert.ok(listed.includes(replay.sessionId.slice(0, 8)), 'direct Rack CLI lists the same session');
   const rackFiles = await loaded('rack'), bridgeFiles = await loaded('bridge');
+  assert.deepEqual([...bridgeFiles].filter(isRuns), []);
   assert.ok(rackFiles.has('hub.mjs') && rackFiles.has('commands.mjs') && bridgeFiles.has('delegation-bridge.mjs'),
     'load guard must have observed the real entries');
   await assert.rejects(fs.access(path.join(configDir, 'persistent-runs')), { code: 'ENOENT' });
   console.log('Rack baseline: ' + JSON.stringify({
     node: process.version, platform: process.platform, hubReadyMs: hubReady.elapsedMs, bridgeReadyMs,
     rackModules: rackFiles.size, bridgeModules: bridgeFiles.size,
-    bridgeOptionalLoads: [...bridgeFiles].filter((file) =>
-      /^(?:opencode-observer|persistent-runs|project-completion|run-followup)\.mjs$/.test(file)).sort(),
+    bridgeOptionalLoads: [...bridgeFiles].filter(isRuns).sort(),
   }));
   opener = await open(opencodeConnector, 'OpenCode');
   const openResponse = await opener.callTool({
