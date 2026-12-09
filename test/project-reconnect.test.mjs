@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { projectToolTransportError } from '../src/silka/project-reconnect.mjs';
 import { test } from 'node:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -83,4 +84,14 @@ test('real stdio project reconnect uses an existing profile; no launch or worktr
   assert.deepEqual(fs.readdirSync(directory), ['projects.json']);
   assert.deepEqual([git('status', '--porcelain'), git('worktree', 'list', '--porcelain')], beforeGit);
   assert.equal(fs.existsSync(env.SILKA_DATA_DIR), false);
+});
+
+test('a lost delegation response stays ambiguous instead of becoming a generic connector error', () => {
+  const timeout = { code: -32001, message: 'private details must not escape' };
+  const error = projectToolTransportError('silka_delegate', timeout);
+  assert.equal(error.code, 'E_LAUNCH_UNKNOWN');
+  assert.match(error.message, /same idempotency key/);
+  assert.doesNotMatch(error.message, /private details/);
+  assert.equal(projectToolTransportError('silka_project_status', timeout).code, 'E_CONNECTOR');
+  assert.equal(projectToolTransportError('silka_delegate', { code: -32601 }).code, 'E_CONNECTOR');
 });

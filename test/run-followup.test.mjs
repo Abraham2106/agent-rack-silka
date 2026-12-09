@@ -120,3 +120,50 @@ test('setup is discoverable without GitHub and queues only one native ready noti
   assert.deepEqual(await sweep(), await sweep());
   assert.deepEqual(posted, ['silka:message ' + setup.eventId]);
 });
+
+
+test('worker replies bind to one observed turn and survive reconnect without duplicate dispatch', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-reply-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const project = '00000000-0000-4000-8000-000000000001';
+  const session = '00000000-0000-4000-8000-000000000002';
+  let turn = 1, dispatches = 0, behavior = 'send';
+  const make = (authorize = () => {}) => createPersistentRuns({ directory, authorize, actor: 'fixture',
+    observe: async () => ({ sessionId: session, turn, status: 'completed', evidence: { observed: { exitCode: 0 } } }),
+    resumeWorker: async (id, sid, expectedTurn, text) => {
+      assert.deepEqual([id, sid, expectedTurn, text], [project, session, turn, 'Make the link describe its action.']);
+      dispatches++;
+      if (behavior === 'ambiguous') throw Error('lost connection');
+      if (behavior === 'stale') throw Object.assign(Error('wrong turn'), { code: 'E_STALE_TURN' });
+      return { sessionId: session, accepted: true };
+    },
+  });
+  const { runId } = make().open({ projectSessionId: project });
+  const question = async () => {
+    const receipt = await make().observe({ runId, projectSessionId: project, sessionId: session, turn });
+    return make().send({ runId, to: 'dot', text: 'What should the link say?', replyTo: receipt.eventId }).eventId;
+  };
+  const text = 'Make the link describe its action.';
+  const loose = make().send({ runId, text, to: 'dot' }).eventId;
+  await assert.rejects(make().replyWorker({ eventId: loose, text }), { code: 'E_NOT_FOUND' });
+  const eventId = await question();
+  await assert.rejects(make(() => { throw Object.assign(Error(), { code: 'E_SCOPE' }); }).replyWorker({ eventId, text }), { code: 'E_SCOPE' });
+  const results = await Promise.all([make().replyWorker({ eventId, text }), make().replyWorker({ eventId, text })]);
+  assert.equal(results[0].eventId, results[1].eventId);
+  assert.equal((await make().replyWorker({ eventId, text })).state, 'sent');
+  assert.equal(dispatches, 1);
+  assert.equal(make().inbox({ runId }).items.filter(x => x.replyTo === eventId).length, 1);
+  await assert.rejects(make().replyWorker({ eventId, text: 'Different guidance' }), { code: 'E_CONFLICT' });
+  turn = 2;
+  behavior = 'ambiguous';
+  const missing = await question();
+  assert.equal((await make().replyWorker({ eventId: missing, text })).state, 'dispatch_unknown');
+  assert.equal((await make().replyWorker({ eventId: missing, text })).state, 'dispatch_unknown');
+  assert.equal(dispatches, 2);
+  turn = 3;
+  behavior = 'stale';
+  const stale = await question();
+  assert.equal((await make().replyWorker({ eventId: stale, text })).state, 'stale');
+  assert.equal((await make().replyWorker({ eventId: stale, text })).state, 'stale');
+  assert.equal(dispatches, 3);
+});

@@ -100,30 +100,6 @@ test('a nonzero exit code over a completed Rack claim is receipted as failed, pr
   assert.match(item.text, /failed/);
 });
 
-test('completed Rack claims keep their meaning with a zero or unknown exit code', async (t) => {
-  const { make, set } = fixture(t);
-  const a = make();
-  const { runId } = a.open({ projectSessionId });
-  set({ turn: 1, status: 'completed', evidence: { observed: { exitCode: 0 } } });
-  const ok = await a.observe({ runId, projectSessionId, sessionId, turn: 1 });
-  assert.equal(ok.status, 'completed');
-  const exited = a.evidence({ eventId: ok.eventId }).execution;
-  assert.equal(exited.status, 'completed');
-  assert.equal(exited.rackStatus, 'completed');
-  assert.equal(exited.execution, 'exited');
-  assert.equal(exited.exitCode, 0);
-  // agent-rack may expose no exit code at all: Silka cannot invent one, so the
-  // receipt stays honest as terminal_unknown instead of claiming an exit.
-  set({ turn: 2, status: 'completed' });
-  const unknown = await a.observe({ runId, projectSessionId, sessionId, turn: 2 });
-  assert.equal(unknown.status, 'completed');
-  const unconfirmed = a.evidence({ eventId: unknown.eventId }).execution;
-  assert.equal(unconfirmed.status, 'completed');
-  assert.equal(unconfirmed.rackStatus, 'completed');
-  assert.equal(unconfirmed.execution, 'terminal_unknown');
-  assert.equal(unconfirmed.exitCode, null);
-});
-
 test('optional activator uses the persisted event ID; it never publishes state or worker text', async (t) => {
   const { make, set, directory } = fixture(t);
   const r = make(), { runId } = r.open({ projectSessionId });

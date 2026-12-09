@@ -22,6 +22,7 @@ function printHelp() {
   silka mcp
   silka bridge
   silka delegation-mcp <config-local.json>
+  silka project reply <eventId> --config <file> <text>
   silka project reconnect <projectSessionId> --config <config-local.json>
   silka project watch-runs --config <file> [--once]
   silka project watch-completion <projectSessionId> <sessionId> --config <file> --repo <owner/name> --pr <n> --state <file> [--run <runId>] [--turn <n> | --message <msg_id>]
@@ -72,6 +73,19 @@ async function main() {
     return 'stay';
   }
   if (cmd === 'project') {
+    if (argv[1] === 'reply') {
+      if (argv.length !== 6 || argv[3] !== '--config' || !argv[4] || !argv[5]) {
+        throw new Error('Usage: silka project reply <eventId> --config <file> <text>');
+      }
+      const { requireRunsProfile } = await import('./connector-profile.mjs');
+      requireRunsProfile(argv[4]);
+      const { connectProjectClient } = await import('./project-reconnect.mjs');
+      const connection = await connectProjectClient(argv[4]);
+      try {
+        console.log(JSON.stringify(await connection.call('silka_run_reply_worker', { eventId: argv[2], text: argv[5] })));
+      } finally { await connection.close(); }
+      return;
+    }
     if (argv[1] === 'watch-runs') {
       if (argv[2] !== '--config' || !argv[3] || (argv[4] && argv[4] !== '--once') || argv.length > 5) {
         throw new Error('Usage: silka project watch-runs --config <file> [--once]');

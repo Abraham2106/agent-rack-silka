@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -6,6 +7,13 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
 const fullId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const makeError = (code, message) => Object.assign(new Error(code + ': ' + message), { code });
+
+export function projectToolTransportError(name, err) {
+  if (name === 'silka_delegate' && err?.code === ErrorCode.RequestTimeout) {
+    return makeError('E_LAUNCH_UNKNOWN', 'The delegation response timed out; reconcile the original request using the same idempotency key.');
+  }
+  return makeError('E_CONNECTOR', 'The connector request could not complete.');
+}
 
 function validateId(projectSessionId) {
   if (typeof projectSessionId !== 'string' || !fullId.test(projectSessionId)) {
@@ -32,8 +40,8 @@ export async function connectProjectClient(profile, { env = process.env } = {}) 
       let raw;
       try {
         raw = await client.callTool({ name, arguments: args }, undefined, { timeout: 15_000 });
-      } catch {
-        throw makeError('E_CONNECTOR', 'The connector request could not complete.');
+      } catch (err) {
+        throw projectToolTransportError(name, err);
       }
       let result;
       try {

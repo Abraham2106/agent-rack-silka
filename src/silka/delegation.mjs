@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { criterionDigest, delegationEvidence } from './evidence.mjs';
 import { withFileLock, writeAtomic } from './lock.mjs';
 import { redactSecrets } from './redact.mjs';
@@ -87,7 +87,7 @@ function metadataOf(entry) {
 }
 
 export function createDelegation({ file, sharedFile = null, launchPollMs = 100, launchWaitMs = 10_000,
-  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume }) {
+  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume, ensureLaunchReady, durableLaunch }) {
   if (!Number.isFinite(launchPollMs) || launchPollMs <= 0) throw new RangeError('launchPollMs must be a finite positive number');
   if (!Number.isFinite(launchWaitMs) || launchWaitMs < 0) throw new RangeError('launchWaitMs must be a finite non-negative number');
   const inflight = new Map();
@@ -168,6 +168,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       const selected = selectAgent(root, roles[spec.role], spec.access, spec.harness);
       const entry = { fingerprint, workspace: spec.workspace, root, agent: selected.agent, model: selected.model,
         status: 'launch-unknown', criterionDigest: criterionDigest(spec.acceptance),
+        ...(durableLaunch && followupId ? { launchOperation: randomUUID() } : {}),
         ...(followupId ? { followupId } : {}) };
       entries[key] = entry;
       return { value: { entry, created: true }, write: true };
@@ -187,6 +188,9 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
 
     const adoptEntry = async (entry) => {
       const info = await lookup(entry.sessionId);
+      if (entry.launchOperation && info.status === 'unavailable') {
+        return { sessionId: entry.sessionId, status: 'interrupted', agent: entry.agent, reused: true };
+      }
       if (entry.launchUnverified) {
         // Candidate adoption requires a positive agent match: silence from
         // the hub does not confirm the launch was the one requested.
@@ -237,6 +241,13 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       }
     };
 
+    const dispatch = (entry, metadata) => {
+      const payload = { agent: entry.agent, model: entry.model, mode: spec.access,
+        workspace: metadata.worktreePath ?? root, prompt: stamp(taskEnvelope(spec)) };
+      return entry.launchOperation
+        ? durableLaunch(entry.launchOperation, payload)
+        : callHub('agent_session_create', payload);
+    };
     const launch = async ({ ownEntry, sharedEntry }) => {
       const persistBoth = (fields, metadata) => {
         ledger((entries) => { entries[key] = { ...ownEntry, ...metadata, ...fields }; return { write: true }; });
@@ -261,10 +272,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       }
       let info;
       try {
-        info = await callHub('agent_session_create', {
-          agent: ownEntry.agent, model: ownEntry.model, mode: spec.access, workspace: metadata.worktreePath ?? root,
-          prompt: stamp(taskEnvelope(spec)),
-        });
+        info = await dispatch(ownEntry, metadata);
       } catch (err) {
         if (err?.code === 'E_NOT_SENT') {
           clearReservations();
@@ -282,7 +290,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         throw launchUnknown();
       }
       persistBoth({ sessionId: info.sessionId, status: info.status }, metadata);
-      return { sessionId: info.sessionId, status: info.status || 'queued', agent: ownEntry.agent, reused: false };
+      return { sessionId: info.sessionId, status: info.status || 'queued', agent: ownEntry.agent, reused: info.reused === true };
     };
 
     for (let cycle = 0; cycle < 3; cycle += 1) {
@@ -315,6 +323,19 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         return launch({ ownEntry, sharedEntry: sharedReserved.entry });
       }
       if (!ownReserved.created) {
+        // Only the new Rack tool can prove absence of a prior launch. A
+        // prepared worktree is required; legacy reservations remain untouched.
+        if (ownEntry.launchOperation && durableLaunch && ownEntry.worktreePath && validateTask?.(ownEntry)) {
+          const info = await dispatch(ownEntry, ownEntry);
+          if (!idPattern.test(info?.sessionId ?? '') || info.agentId !== ownEntry.agent) throw launchUnknown();
+          ledger((entries) => {
+            const current = entries[key];
+            if (current?.launchOperation !== ownEntry.launchOperation || (current.sessionId && current.sessionId !== info.sessionId)) throw conflict();
+            entries[key] = { ...current, sessionId: info.sessionId, status: info.status };
+            return { write: true };
+          });
+          return { sessionId: info.sessionId, agent: info.agentId, status: info.status, reused: info.reused === true };
+        }
         const waited = await waitForLaunch(file, key, fingerprint);
         if (waited.kind === 'session') return adoptEntry(waited.entry);
         if (waited.kind === 'gone') continue;
@@ -337,14 +358,24 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         let status = row.sessionId ? 'unknown' : 'launch-unknown';
         if (row.sessionId) {
           try { status = (await lookup(row.sessionId)).status; } catch { /* the hub did not give status */ }
+          if (row.launchOperation && status === 'unavailable') status = 'interrupted';
         }
         return { taskId: row.taskId ?? null, sessionId: row.sessionId ?? null, agent: row.agent, status };
       }));
       return { tasks, total: rows.length };
     },
-    async delegate(raw, beforeLaunch) {
+    async delegate(raw, beforeLaunch, signal) {
       const spec = request(raw);
       if (spec.harness) selectAgent(resolveWorkspace(spec.workspace), roles[spec.role], spec.access, spec.harness);
+      // A cold hub is preparation, not a launch. Do not claim the key before it is ready.
+      if (signal?.aborted) throw fail('E_NOT_SENT', 'Delegation was cancelled before launch.');
+      if (ensureLaunchReady) {
+        try { await ensureLaunchReady(); } catch (err) {
+          if (err?.code === 'E_POLICY') throw err;
+          throw fail('E_NOT_SENT', 'The local hub was not ready; no delegation was sent.');
+        }
+        if (signal?.aborted) throw fail('E_NOT_SENT', 'Delegation was cancelled before launch.');
+      }
       const followupId = beforeLaunch?.()?.followupId;
       const key = digest(spec.idempotencyKey);
       const signature = digest(spec);
@@ -359,8 +390,11 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
     },
     // A wake confirms execution only. The public status still computes evidence.
     async observeRuntime(args) {
-      const { sessionId: id } = sessionId(args, ['sessionId']);
-      const { status, turnCount, exitCode } = await lookup(id);
+      const entry = sessionId(args, ['sessionId']);
+      const { sessionId: id } = entry;
+      const info = await lookup(id);
+      if (entry.launchOperation && info.status === 'unavailable') return { sessionId: id, status: 'interrupted' };
+      const { status, turnCount, exitCode } = info;
       return { sessionId: id, status, turn: turnCount || undefined,
         ...(terminal.has(status) ? { evidence: { observed: { exitCode } } } : {}) };
     },
@@ -368,6 +402,9 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       const entry = sessionId(args, ['sessionId']);
       const id = entry.sessionId;
       const info = await lookup(id);
+      if (entry.launchOperation && info.status === 'unavailable') {
+        return { sessionId: id, status: 'interrupted', nextAction: 'review-worktree' };
+      }
       const failedByExitCode = info.status === 'failed'
         && Number.isSafeInteger(info.exitCode) && info.exitCode !== 0;
       const receipt = { sessionId: id, status: info.status, ...(info.turnCount ? { turn: info.turnCount } : {}),
@@ -382,7 +419,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       return { ...receipt, result, ...(changes ? { changes } : {}),
         evidence: delegationEvidence({ info, entry, result, changes, readVerification, artifactIdentity }) };
     },
-    async send(args) {
+    async send(args, expectedTurn) {
       const entry = sessionId(args, ['sessionId', 'text']);
       const id = entry.sessionId;
       validateResume?.(entry);
@@ -395,8 +432,14 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         }
         clearLaunchUnverifiedFor(entry);
       }
+      if (Number.isSafeInteger(expectedTurn) && info.turnCount !== expectedTurn) {
+        throw fail('E_STALE_TURN', 'The worker is no longer at the question turn.');
+      }
       if (info.status === 'cancelled') throw fail('E_CANCELLED', 'The session was cancelled; it cannot be continued.');
-      if (info.status === 'unavailable') throw fail('E_EXPIRED', 'The session is no longer in the hub.');
+      if (info.status === 'unavailable') {
+        if (entry.launchOperation) throw fail('E_LAUNCH_INTERRUPTED', 'The launch receipt survived, but the worker is no longer available. Review its worktree before starting new work.');
+        throw fail('E_EXPIRED', 'The session is no longer in the hub.');
+      }
       if (!terminal.has(info.status) || !info.supportsFollowUp) throw fail('E_NOT_READY', 'The session is not ready for another turn.');
       await callHub('agent_session_send', { sessionId: id, message: stamp(followUpEnvelope(text)) });
       return { sessionId: id, accepted: true };

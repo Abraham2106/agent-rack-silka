@@ -125,6 +125,38 @@ test('concurrent run-message publishers using the same state publish exactly onc
   assert.deepEqual(second, first);
 });
 
+test('concurrent publishers with different state files publish once and both resolve sent', async (t) => {
+  const opts = fixture(t);
+  opts.runId = '00000000-0000-4000-8000-000000000003';
+  const eventId = '00000000-0000-4000-8000-000000000004';
+  const deliveryDirectory = path.join(path.dirname(opts.stateFile), 'shared');
+  let publishes = 0, posted;
+  const make = () => {
+    const publisher = githubCompletionPublisher(opts, { deliveryDirectory });
+    publisher.checkTarget = async () => {};
+    publisher.publish = async () => {
+      publishes++;
+      await new Promise((resolve) => setTimeout(resolve, 80)); // First POST stays in flight.
+      return (posted = 81);
+    };
+    publisher.find = async () => posted;
+    return publisher;
+  };
+  const status = async () => ({ state: 'terminal', status: 'failed', eventId });
+  const secondOpts = { ...opts, stateFile: opts.stateFile + '.second' };
+  const results = await Promise.allSettled([
+    watchCompletion(opts, { status, publisher: make() }),
+    watchCompletion(secondOpts, { status, publisher: make() }),
+  ]);
+  // (a) duplicate delivery would show publishes === 2 here.
+  assert.equal(publishes, 1, 'expected exactly one publish() call');
+  // (b) a single POST whose loser never confirms shows a rejected loser here.
+  assert.equal(results[0].status, 'fulfilled', `first publisher must resolve sent, got ${results[0].reason}`);
+  assert.equal(results[1].status, 'fulfilled', `second publisher must resolve sent, got ${results[1].reason}`);
+  assert.equal(results[0].value.commentId, 81);
+  assert.equal(results[1].value.commentId, 81);
+});
+
 test('publisher refuses a closed or misbound PR before watching or writing', async (t) => {
   const opts = fixture(t);
   const publisher = githubCompletionPublisher(opts, {
@@ -164,4 +196,80 @@ test('bound sent completion and message replay do not take a lock or use the net
   fs.writeFileSync(message.stateFile, JSON.stringify({ ...note, eventId: opts.sessionId }));
   await assert.rejects(publishRunMessage(message, offline), /E_STATE/);
   assert.equal(locks, 4);
+});
+
+test('different watcher state files share a single GitHub POST for one run receipt', async (t) => {
+  const opts = fixture(t);
+  opts.runId = '00000000-0000-4000-8000-000000000003';
+  const eventId = '00000000-0000-4000-8000-000000000004';
+  const postReady = Promise.withResolvers(), unblocked = Promise.withResolvers();
+  let actual = null, count = 0;
+  const exec = async (_, args) => {
+    if (args.at(-1).endsWith('pulls/7')) return { stdout: '{"number":7,"state":"open","base":{"repo":{"full_name":"owner/repo"}}}' };
+    if (args.at(-1) === 'user') return { stdout: '{"login":"owner"}' };
+    if (args.includes('POST')) {
+      count++;
+      if (count > 1) return { stdout: '{"id":82}' };
+      postReady.resolve();
+      await unblocked.promise;
+      actual = { id: 81, body: args.at(-1).slice(5), user: { login: 'owner' } };
+      return { stdout: '{"id":81}' };
+    }
+    return { stdout: JSON.stringify([actual ? [actual] : []]) };
+  };
+  const make = () => githubCompletionPublisher(opts, { exec, deliveryDirectory: path.join(path.dirname(opts.stateFile), 'shared') });
+  const status = async () => ({ state: 'terminal', status: 'failed', eventId });
+  const first = watchCompletion(opts, { status, publisher: make() });
+  await postReady.promise;
+  const second = watchCompletion({ ...opts, stateFile: opts.stateFile + '.second' }, { status, publisher: make() });
+  await new Promise((resolve) => setTimeout(resolve, 50)); // Let the loser reach reconciliation while the POST is in flight.
+  unblocked.resolve();
+  assert.equal((await first).commentId, 81);
+  assert.equal((await second).commentId, 81);
+  const replay = await watchCompletion({ ...opts, stateFile: opts.stateFile + '.second' }, { status, publisher: make() });
+  assert.equal(replay.commentId, 81);
+  assert.equal(replay.status, 'failed');
+  assert.equal(count, 1);
+});
+test('a recovery reader cannot reserve publication before the designated publisher', async (t) => {
+  const opts = fixture(t);
+  const signal = 'silka:completed 00000000-0000-4000-8000-000000000004';
+  const make = () => githubCompletionPublisher(opts, {
+    deliveryDirectory: path.join(path.dirname(opts.stateFile), 'shared'),
+  });
+  let posts = 0;
+  let posted;
+  const reader = make();
+  const writer = make();
+  for (const publisher of [reader, writer]) {
+    publisher.find = async () => posted;
+    publisher.publish = async () => { posts++; return (posted = 81); };
+  }
+  assert.equal(await reader.deliver(signal, { mayPost: false }), undefined);
+  assert.equal(posts, 0);
+  assert.equal(await writer.deliver(signal, { mayPost: true }), 81);
+  assert.equal(await reader.deliver(signal, { mayPost: false }), 81);
+  assert.equal(posts, 1);
+});
+
+test('the shared claim reconciles an accepted POST after its response is lost', async (t) => {
+  const opts = fixture(t);
+  const signal = 'silka:completed 00000000-0000-4000-8000-000000000004';
+  const make = () => githubCompletionPublisher(opts, {
+    deliveryDirectory: path.join(path.dirname(opts.stateFile), 'shared'),
+  });
+  const publisher = make();
+  let posts = 0;
+  publisher.find = async () => undefined;
+  publisher.publish = async () => { posts++; throw Error('lost response'); };
+  await assert.rejects(publisher.deliver(signal, { mayPost: true }), /lost response/);
+  const restarted = make();
+  restarted.find = async () => undefined;
+  restarted.publish = () => assert.fail('must not repeat an uncertain POST');
+  assert.equal(await restarted.deliver(signal, { mayPost: true }), undefined);
+  restarted.find = async () => 81;
+  assert.equal(await restarted.deliver(signal, { mayPost: false }), 81);
+  restarted.find = () => assert.fail('must use the durable receipt');
+  assert.equal(await restarted.deliver(signal, { mayPost: false }), 81);
+  assert.equal(posts, 1);
 });

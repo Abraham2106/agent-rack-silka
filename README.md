@@ -150,6 +150,12 @@ Adjust the paths, then open Claude Code and use `/mcp` to check the connection. 
 
 Claude Code coordinates and workers run in their own worktrees using Codex's native sandbox. This flow does not publish the hub, merge branches, or open PRs. The tests exercise the local transport a connected computer would use. They do not establish a live connection to a cloud Dot client.
 
+### Reply to a waiting worker
+
+After a successful worker turn, observe it with `silka_run_observe`. Send the worker's question to `dot` with `silka_run_send`, using that terminal event as `replyTo`. If the project's configured watcher has message wakes enabled, GitHub receives only an opaque notification.
+
+Reply with `silka_run_reply_worker({ eventId, text })` (or `silka project reply <eventId> --config <profile> "<text>"`), using the **question's** event ID. Silka records the answer in the run and resumes the same worker at the linked turn. `sent` means the hub accepted the reply, not that the next turn passed. `stale` means that the worker has already moved past that turn. If delivery is `dispatch_unknown`, inspect the worker's status; Silka will not send the same reply again automatically. No file is needed to carry the answer.
+
 ### Let your agent set up Silka + Persistent Runs + Dot
 
 Want a notification? Tell Dot **once**: "Listen for Silka messages on `owner/repo#PR`." Use an open PR you control. Wait until Dot confirms that it's listening before running the setup below. Skip GitHub entirely if you only want local runs.
@@ -375,3 +381,14 @@ The default policy is `workspace-write`. Codex applies it through its sandbox. A
 ## License
 
 MIT. [agent-rack](https://github.com/lakpriya1s/agent-rack), a dependency, is also MIT-licensed. The original design proposal is in [`docs/project-proposal.md`](docs/project-proposal.md).
+
+## Experimental durable launches
+
+Start the local hub and the project's MCP connector with `SILKA_DURABLE_LAUNCH=1`. The hub must use authenticated loopback transport. This is an opt-in path for new tasks linked to a Persistent Run. It does not change existing sessions, their permissions, or the task prompt.
+
+- **Launch not recorded**: the worker has not crossed the dispatch boundary. Resubmit the *same* request and idempotency key; Rack can start it once.
+- **Session available**: Silka returns the existing session ID. Continue monitoring it, rather than creating a new worker.
+- **Interrupted**: the launch identity survived, but a restarted hub no longer holds the live session. Silka preserves the ID, does not claim completion, and does not start another worker. Review the isolated worktree before deciding whether to issue new work.
+- **Unknown**: older attempts without a durable identity cannot be reconciled by guessing. Silka leaves them untouched.
+
+The receipt stores an operation binding and session ID, not chat, results or credentials. The check covers process crashes. It is not a guarantee against filesystem loss or against losing the live worker when the hub dies.

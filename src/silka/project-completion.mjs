@@ -1,5 +1,7 @@
 import fs from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { silkaConfigDir } from './paths.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -9,6 +11,9 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const terminal = new Set(['completed', 'failed', 'cancelled']);
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
 const fail = (message) => new Error(message);
+// A pending record with an mtime older than this has no live claimant: its
+// publisher stopped refreshing it (see the heartbeats in deliver/deliverSignal).
+const CLAIM_STALE_MS = 2000;
 
 export { parseCompletionArgs } from './completion-args.mjs';
 
@@ -45,7 +50,8 @@ function makeState(file, binding, statuses = terminal, expectedEventId) {
   };
 }
 
-export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execFile), env = process.env } = {}) {
+export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execFile), env = process.env,
+  deliveryDirectory = path.join(silkaConfigDir(), 'persistent-runs', 'github-delivery') } = {}) {
   const endpoint = `repos/${repo}/issues/${pr}/comments`;
   async function api(...args) {
     try {
@@ -55,7 +61,68 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
       return JSON.parse(stdout);
     } catch { throw fail('E_GITHUB: operation not confirmed; check local gh access.'); }
   }
-  return {
+  const publisher = {
+    async deliver(signal, { mayPost }) {
+      // Both watch-completion and watch-runs may observe the same event.
+      // Reserve by destination and the opaque marker, never by caller state path.
+      const key = createHash('sha256').update(JSON.stringify([repo.toLowerCase(), pr, signal])).digest('hex');
+      const file = path.join(deliveryDirectory, key + '.json');
+      fs.mkdirSync(deliveryDirectory, { recursive: true, mode: 0o700 });
+      const eventId = signal.split(' ')[1];
+      const state = makeState(file, key, new Set(['message']), eventId);
+      const current = state.readSent();
+      if (current) return current.commentId;
+      const pending = { version: 1, binding: key, eventId, status: 'message', phase: 'pending' };
+      const decision = state.mutate((existing) => {
+        // A reconciliation-only caller must not take the publisher's claim.
+        if (existing || !mayPost) return { value: { post: false, existing } };
+        return { value: { post: true }, next: pending };
+      });
+      if (decision.existing?.phase === 'sent') return decision.existing.commentId;
+      const markSent = (id) => state.mutate((existing) => {
+        if (existing?.phase === 'sent' && existing.commentId !== id) throw fail('E_STATE: inconsistent GitHub receipt.');
+        return { value: id, next: existing?.phase === 'sent' ? undefined : { ...pending, phase: 'sent', commentId: id } };
+      });
+      if (decision.post) {
+        // The pending record is the claim. Refresh its mtime while find/POST are
+        // in flight so a concurrent reconciler can tell a live claimant (wait
+        // for its sent record) from a crashed one (exact-marker reconcile).
+        const beat = setInterval(() => {
+          try { fs.utimesSync(file, new Date(), new Date()); } catch { /* replaced by the sent record */ }
+        }, 200);
+        beat.unref?.();
+        try {
+          // Reconcile historical deliveries before POST; a lost response is never retried blindly.
+          const found = await publisher.find(signal);
+          const id = positive(found) ? found : await publisher.publish(signal);
+          if (!positive(id)) return state.readSent()?.commentId;
+          return markSent(id);
+        } finally { clearInterval(beat); }
+      }
+      if (!decision.existing) {
+        // No claimant: reconcile once, promptly; never take the publisher's claim.
+        const found = await publisher.find(signal);
+        if (!positive(found)) return state.readSent()?.commentId;
+        return markSent(found);
+      }
+      // A claimant owns the pending record. Its POST may have landed without a
+      // sent record yet; otherwise wait while it heartbeats, and only a stale
+      // claimant falls back to exact-marker reconciliation. Never publish again.
+      const found = await publisher.find(signal);
+      if (positive(found)) return markSent(found);
+      for (;;) {
+        const sent = state.readSent();
+        if (sent) return sent.commentId;
+        let stale = true;
+        try { stale = Date.now() - fs.statSync(file).mtimeMs > CLAIM_STALE_MS; } catch { /* no live claimant heartbeat */ }
+        if (stale) {
+          const id = await publisher.find(signal);
+          if (!positive(id)) return state.readSent()?.commentId;
+          return markSent(id);
+        }
+        await delay(25);
+      }
+    },
     async checkTarget() {
       const target = await api(`repos/${repo}/pulls/${pr}`);
       if (target?.number !== pr || target?.state !== 'open'
@@ -77,6 +144,7 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
       return matches[0]?.id;
     },
   };
+  return publisher;
 }
 
 export async function watchCompletion(opts, { status, publisher, now = Date.now, sleep = delay } = {}) {
@@ -151,10 +219,6 @@ export async function publishRunMessage(opts, publisher = githubCompletionPublis
   return deliverSignal(state, current, post, publisher, 'silka:message ');
 }
 
-// A pending record with an mtime older than this has no live claimant: its
-// publisher stopped refreshing it (see the heartbeat in deliverSignal).
-const CLAIM_STALE_MS = 2000;
-
 async function deliverSignal(state, current, post, publisher, prefix) {
   const signal = prefix + current.eventId;
   const markSent = (commentId) => state.mutate((value) => {
@@ -164,6 +228,12 @@ async function deliverSignal(state, current, post, publisher, prefix) {
     const next = { ...current, phase: 'sent', commentId };
     return { value: next, next: value.phase === 'sent' ? undefined : next };
   });
+  if (publisher.deliver) {
+    // The publisher's shared claim (publisher.deliver) arbitrates and waits.
+    const commentId = await publisher.deliver(signal, { mayPost: post });
+    if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
+    return markSent(commentId);
+  }
   if (post) {
     // The pending record is the claim, made atomic by the locked mutate in the
     // caller. Refresh its mtime while the POST is in flight so a concurrent
