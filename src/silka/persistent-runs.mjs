@@ -275,6 +275,9 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         atTarget = true;
       } else {
         observed = await observe(projectSessionId, sessionId);
+        if (observed?.sessionId === sessionId && observed.status === 'interrupted') {
+          throw fail('E_LAUNCH_INTERRUPTED', 'The launch receipt survived, but completion is unverified. Review the worktree before starting new work.');
+        }
         if (observed?.sessionId !== sessionId || (observed.turn != null && (!integer(observed.turn) || observed.turn < 1))
             || (observed.turn ?? 1) > turn || ['unavailable', 'launch-unknown'].includes(observed.status)) {
           throw fail('E_STATUS', 'Silka did not confirm that turn.');

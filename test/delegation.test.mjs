@@ -645,3 +645,24 @@ test('MCP cancellation during readiness leaves the same delegation key usable', 
   assert.equal(JSON.parse(result.content[0].text).reused, false);
   assert.equal(f.calls.filter(([name]) => name === 'agent_session_create').length, 1);
 });
+
+test('persistent project retry keeps the same host operation after losing the acknowledgement', async (t) => {
+  const f = fixture(t);
+  const worktree = path.join(path.dirname(f.file), 'worktree');
+  const calls = [];
+  const options = { ...f.options, prepareTask: () => ({ worktreePath: worktree }), validateTask: () => true,
+    async durableLaunch(operation, payload) {
+      calls.push({ operation, workspace: payload.workspace });
+      if (calls.length === 1) throw Error('client lost connection');
+      return { sessionId, agentId: 'codex', status: 'interrupted', reused: true };
+    },
+  };
+  const followup = () => ({ followupId: 'fixture-followup' });
+  await assert.rejects(createDelegation(options).delegate(args, followup), { code: 'E_LAUNCH_UNKNOWN' });
+  const result = await createDelegation(options).delegate(args, followup);
+  assert.deepEqual(result, { sessionId, status: 'interrupted', agent: 'codex', reused: true });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.equal(calls[0].workspace, worktree);
+  assert.equal(f.calls.length, 0);
+});

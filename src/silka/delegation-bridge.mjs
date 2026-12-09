@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { launchTool } from './rack-launch-receipts.mjs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
@@ -289,6 +290,14 @@ export async function startDelegationBridge(configFile) {
     const api = createDelegation({
       ...dependencies,
       sharedFile: null,
+      ...(process.env.SILKA_DURABLE_LAUNCH === '1' ? { async durableLaunch(operation, payload) {
+        if (payload.agent === 'opencode' && !openCodeWorker()) throw error('E_NOT_SENT', 'The OpenCode launcher changed before launch.');
+        const raw = await hub.callTool(launchTool, { ...payload, project: project.id, operation });
+        const info = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (info?.code) throw error(info.code, info.code === 'E_CONFLICT'
+          ? 'This launch matches a different request. No worker was started.' : 'Silka could not verify the launch. Check the project before retrying.');
+        return info;
+      } } : {}),
       file: path.join(projectDirectory, project.id + '.json'),
       resolveWorkspace: () => projects.requireProject(id).root,
       prepareTask: (key) => prepareProjectWorktree(project, key),
