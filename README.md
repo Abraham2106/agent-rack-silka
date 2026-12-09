@@ -375,3 +375,14 @@ The default policy is `workspace-write`. Codex applies it through its sandbox. A
 ## License
 
 MIT. [agent-rack](https://github.com/lakpriya1s/agent-rack), a dependency, is also MIT-licensed. The original design proposal is in [`docs/project-proposal.md`](docs/project-proposal.md).
+
+## Experimental durable launches
+
+Start the local hub and the project's MCP connector with `SILKA_DURABLE_LAUNCH=1`. The hub must use authenticated loopback transport. This is an opt-in path for new tasks linked to a Persistent Run. It does not change existing sessions, their permissions, or the task prompt.
+
+- **Launch not recorded**: the worker has not crossed the dispatch boundary. Resubmit the *same* request and idempotency key; Rack can start it once.
+- **Session available**: Silka returns the existing session ID. Continue monitoring it, rather than creating a new worker.
+- **Interrupted**: the launch identity survived, but a restarted hub no longer holds the live session. Silka preserves the ID, does not claim completion, and does not start another worker. Review the isolated worktree before deciding whether to issue new work.
+- **Unknown**: older attempts without a durable identity cannot be reconciled by guessing. Silka leaves them untouched.
+
+The receipt stores an operation binding and session ID, not chat, results or credentials. The check covers process crashes. It is not a guarantee against filesystem loss or against losing the live worker when the hub dies.
