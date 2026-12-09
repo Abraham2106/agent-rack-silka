@@ -87,21 +87,74 @@ test('GitHub adapter binds explicit host, target, exact body and authenticated s
   assert.deepEqual(calls[0], ['gh', 'api', '--hostname', 'github.com', 'repos/owner/repo/issues/7/comments', '--method', 'POST', '-f', 'body=marker']);
 });
 
-test('concurrent observers using the same state cannot both publish', async (t) => {
+test('concurrent observers using the same state cannot both publish; the loser returns the sent record', async (t) => {
   const opts = fixture(t);
   const status = async () => ({ sessionId: opts.sessionId, turn: 1, status: 'completed' });
-  let release, entered;
+  let release, entered, publishes = 0;
   const started = new Promise((resolve) => { entered = resolve; });
   const publisher = {
-    publish: async () => { entered(); await new Promise((resolve) => { release = resolve; }); return 9; },
+    publish: async () => { publishes++; entered(); await new Promise((resolve) => { release = resolve; }); return 9; },
     find: async () => undefined,
   };
-  const first = watchCompletion(opts, { status, publisher });
+  const noWait = { sleep: async () => {} }; // An instant polling sleep must not starve the in-flight POST.
+  const first = watchCompletion(opts, { status, publisher, ...noWait });
+  const second = watchCompletion(opts, { status, publisher, ...noWait });
   await started;
-  try {
-    await assert.rejects(watchCompletion(opts, { status, publisher }), /E_DELIVERY_UNKNOWN/);
-  } finally { release(); }
-  assert.equal((await first).commentId, 9);
+  await new Promise((resolve) => setTimeout(resolve, 50)); // Let the loser reach reconciliation while the POST is in flight.
+  release();
+  const [winner, loser] = await Promise.all([first, second]);
+  assert.equal(publishes, 1);
+  assert.equal(winner.commentId, 9);
+  assert.deepEqual(loser, winner);
+});
+
+test('concurrent run-message publishers using the same state publish exactly once', async (t) => {
+  const opts = fixture(t);
+  const message = { ...opts, stateFile: opts.stateFile + '.message',
+    runId: '00000000-0000-4000-8000-000000000003', eventId: '00000000-0000-4000-8000-000000000004' };
+  let publishes = 0;
+  const publisher = {
+    publish: async () => { publishes++; await new Promise((resolve) => setTimeout(resolve, 60)); return 13; },
+    find: async () => undefined,
+  };
+  const [first, second] = await Promise.all([
+    publishRunMessage(message, publisher), publishRunMessage(message, publisher),
+  ]);
+  assert.equal(publishes, 1);
+  assert.equal(first.commentId, 13);
+  assert.deepEqual(second, first);
+});
+
+test('concurrent publishers with different state files publish once and both resolve sent', async (t) => {
+  const opts = fixture(t);
+  opts.runId = '00000000-0000-4000-8000-000000000003';
+  const eventId = '00000000-0000-4000-8000-000000000004';
+  const deliveryDirectory = path.join(path.dirname(opts.stateFile), 'shared');
+  let publishes = 0, posted;
+  const make = () => {
+    const publisher = githubCompletionPublisher(opts, { deliveryDirectory });
+    publisher.checkTarget = async () => {};
+    publisher.publish = async () => {
+      publishes++;
+      await new Promise((resolve) => setTimeout(resolve, 80)); // First POST stays in flight.
+      return (posted = 81);
+    };
+    publisher.find = async () => posted;
+    return publisher;
+  };
+  const status = async () => ({ state: 'terminal', status: 'failed', eventId });
+  const secondOpts = { ...opts, stateFile: opts.stateFile + '.second' };
+  const results = await Promise.allSettled([
+    watchCompletion(opts, { status, publisher: make() }),
+    watchCompletion(secondOpts, { status, publisher: make() }),
+  ]);
+  // (a) duplicate delivery would show publishes === 2 here.
+  assert.equal(publishes, 1, 'expected exactly one publish() call');
+  // (b) a single POST whose loser never confirms shows a rejected loser here.
+  assert.equal(results[0].status, 'fulfilled', `first publisher must resolve sent, got ${results[0].reason}`);
+  assert.equal(results[1].status, 'fulfilled', `second publisher must resolve sent, got ${results[1].reason}`);
+  assert.equal(results[0].value.commentId, 81);
+  assert.equal(results[1].value.commentId, 81);
 });
 
 test('publisher refuses a closed or misbound PR before watching or writing', async (t) => {
@@ -168,10 +221,11 @@ test('different watcher state files share a single GitHub POST for one run recei
   const status = async () => ({ state: 'terminal', status: 'failed', eventId });
   const first = watchCompletion(opts, { status, publisher: make() });
   await postReady.promise;
-  try {
-    await assert.rejects(watchCompletion({ ...opts, stateFile: opts.stateFile + '.second' }, { status, publisher: make() }), /E_DELIVERY_UNKNOWN/);
-  } finally { unblocked.resolve(); }
+  const second = watchCompletion({ ...opts, stateFile: opts.stateFile + '.second' }, { status, publisher: make() });
+  await new Promise((resolve) => setTimeout(resolve, 50)); // Let the loser reach reconciliation while the POST is in flight.
+  unblocked.resolve();
   assert.equal((await first).commentId, 81);
+  assert.equal((await second).commentId, 81);
   const replay = await watchCompletion({ ...opts, stateFile: opts.stateFile + '.second' }, { status, publisher: make() });
   assert.equal(replay.commentId, 81);
   assert.equal(replay.status, 'failed');

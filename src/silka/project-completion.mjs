@@ -11,6 +11,9 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const terminal = new Set(['completed', 'failed', 'cancelled']);
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
 const fail = (message) => new Error(message);
+// A pending record with an mtime older than this has no live claimant: its
+// publisher stopped refreshing it (see the heartbeats in deliver/deliverSignal).
+const CLAIM_STALE_MS = 2000;
 
 export { parseCompletionArgs } from './completion-args.mjs';
 
@@ -29,6 +32,7 @@ function makeState(file, binding, statuses = terminal, expectedEventId) {
   }
 
   return {
+    file,
     readSent() {
       // An exact sent receipt is terminal; its writer only uses atomic rename.
       try {
@@ -75,14 +79,49 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
         return { value: { post: true }, next: pending };
       });
       if (decision.existing?.phase === 'sent') return decision.existing.commentId;
-      // Reconcile historical deliveries before POST; a lost response is never retried blindly.
-      const found = await publisher.find(signal);
-      const id = positive(found) || !decision.post ? found : await publisher.publish(signal);
-      if (!positive(id)) return state.readSent()?.commentId;
-      return state.mutate((existing) => {
+      const markSent = (id) => state.mutate((existing) => {
         if (existing?.phase === 'sent' && existing.commentId !== id) throw fail('E_STATE: inconsistent GitHub receipt.');
         return { value: id, next: existing?.phase === 'sent' ? undefined : { ...pending, phase: 'sent', commentId: id } };
       });
+      if (decision.post) {
+        // The pending record is the claim. Refresh its mtime while find/POST are
+        // in flight so a concurrent reconciler can tell a live claimant (wait
+        // for its sent record) from a crashed one (exact-marker reconcile).
+        const beat = setInterval(() => {
+          try { fs.utimesSync(file, new Date(), new Date()); } catch { /* replaced by the sent record */ }
+        }, 200);
+        beat.unref?.();
+        try {
+          // Reconcile historical deliveries before POST; a lost response is never retried blindly.
+          const found = await publisher.find(signal);
+          const id = positive(found) ? found : await publisher.publish(signal);
+          if (!positive(id)) return state.readSent()?.commentId;
+          return markSent(id);
+        } finally { clearInterval(beat); }
+      }
+      if (!decision.existing) {
+        // No claimant: reconcile once, promptly; never take the publisher's claim.
+        const found = await publisher.find(signal);
+        if (!positive(found)) return state.readSent()?.commentId;
+        return markSent(found);
+      }
+      // A claimant owns the pending record. Its POST may have landed without a
+      // sent record yet; otherwise wait while it heartbeats, and only a stale
+      // claimant falls back to exact-marker reconciliation. Never publish again.
+      const found = await publisher.find(signal);
+      if (positive(found)) return markSent(found);
+      for (;;) {
+        const sent = state.readSent();
+        if (sent) return sent.commentId;
+        let stale = true;
+        try { stale = Date.now() - fs.statSync(file).mtimeMs > CLAIM_STALE_MS; } catch { /* no live claimant heartbeat */ }
+        if (stale) {
+          const id = await publisher.find(signal);
+          if (!positive(id)) return state.readSent()?.commentId;
+          return markSent(id);
+        }
+        await delay(25);
+      }
     },
     async checkTarget() {
       const target = await api(`repos/${repo}/pulls/${pr}`);
@@ -182,14 +221,46 @@ export async function publishRunMessage(opts, publisher = githubCompletionPublis
 
 async function deliverSignal(state, current, post, publisher, prefix) {
   const signal = prefix + current.eventId;
-  const commentId = publisher.deliver ? await publisher.deliver(signal, { mayPost: post })
-    : post ? await publisher.publish(signal) : await publisher.find(signal);
-  if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
-  return state.mutate((value) => {
+  const markSent = (commentId) => state.mutate((value) => {
     if (value?.eventId !== current.eventId || (value.phase === 'sent' && value.commentId !== commentId)) {
       throw fail('E_STATE: the receipt does not match the reserved event.');
     }
     const next = { ...current, phase: 'sent', commentId };
     return { value: next, next: value.phase === 'sent' ? undefined : next };
   });
+  if (publisher.deliver) {
+    // The publisher's shared claim (publisher.deliver) arbitrates and waits.
+    const commentId = await publisher.deliver(signal, { mayPost: post });
+    if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
+    return markSent(commentId);
+  }
+  if (post) {
+    // The pending record is the claim, made atomic by the locked mutate in the
+    // caller. Refresh its mtime while the POST is in flight so a concurrent
+    // reconciler can tell a live claimant (wait for its sent record) from a
+    // crashed one (reconcile by exact marker; never publish again blindly).
+    const beat = setInterval(() => {
+      try { fs.utimesSync(state.file, new Date(), new Date()); } catch { /* replaced by the sent record */ }
+    }, 200);
+    beat.unref?.();
+    try {
+      const commentId = await publisher.publish(signal);
+      if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
+      return markSent(commentId);
+    } finally { clearInterval(beat); }
+  }
+  for (;;) {
+    const sent = state.readSent();
+    if (sent) return sent;
+    let stale = true;
+    try { stale = Date.now() - fs.statSync(state.file).mtimeMs > CLAIM_STALE_MS; } catch { /* no live claimant heartbeat */ }
+    if (stale) {
+      const commentId = await publisher.find(signal);
+      if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
+      return markSent(commentId);
+    }
+    // Pace with a real timer, not the caller's polling sleep: an instant
+    // injected sleep would spin on microtasks and starve the claimant's POST.
+    await delay(25);
+  }
 }
