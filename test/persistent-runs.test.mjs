@@ -79,6 +79,27 @@ test('runtime receipt binds once to an authenticated exact project, session and 
   await assert.rejects(a.observe({ ...bind, turn: 3 }), check('E_STATUS'));
 });
 
+test('a nonzero exit code over a completed Rack claim is receipted as failed, preserving the Rack claim', async (t) => {
+  const { make, set } = fixture(t);
+  const a = make();
+  const { runId } = a.open({ projectSessionId });
+  const bind = { runId, projectSessionId, sessionId, turn: 1 };
+  set({ turn: 1, status: 'completed', evidence: { observed: { exitCode: 1 } } });
+  const result = await a.observe(bind);
+  assert.equal(result.status, 'failed');
+  assert.deepEqual(await make().observe(bind), result); // Replay sees the same normalized status.
+  const { execution } = a.evidence({ eventId: result.eventId });
+  assert.equal(execution.status, 'failed');
+  assert.equal(execution.rackStatus, 'completed');
+  assert.equal(execution.execution, 'exited');
+  assert.equal(execution.exitCode, 1);
+  assert.equal(execution.binding.adapter, 'agent-rack');
+  assert.equal(execution.binding.sessionId, sessionId);
+  const [item] = a.inbox({ runId }).items;
+  assert.deepEqual(item.receipt, { execution: 'exited', exitCode: 1, verification: 'not_verified' });
+  assert.match(item.text, /failed/);
+});
+
 test('optional activator uses the persisted event ID; it never publishes state or worker text', async (t) => {
   const { make, set, directory } = fixture(t);
   const r = make(), { runId } = r.open({ projectSessionId });
