@@ -37,7 +37,7 @@ function position(after, id, count) {
   return n;
 }
 
-export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, actor, now = () => new Date().toISOString() }) {
+export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, now = () => new Date().toISOString() }) {
   const file = path.join(directory, 'runs.json');
   function tx(fn) {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -224,6 +224,53 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           if (to === 'dot') queueDotMessage(db, run, eventId);
           return { value: { eventId }, changed: true };
         });
+      });
+    },
+    async replyWorker(args) {
+      fields(args, ['eventId', 'text']);
+      const { eventId } = args;
+      assertUuid(eventId);
+      if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 12000) throw input();
+      const text = redactSecrets(args.text);
+      const claim = tx((db) => {
+        const question = recordOf(db.events, eventId);
+        if (question?.view.source !== 'participant' || question.view.to !== 'dot') throw unavailable();
+        const run = runOf(db, question.runId);
+        const origin = recordOf(db.events, question.view.replyTo);
+        const receipt = origin?.receipt;
+        if (origin?.runId !== run.id || receipt?.binding?.adapter !== 'agent-rack'
+            || receipt.rackStatus !== 'completed' || receipt.exitCode !== 0 || !resumeWorker) throw unavailable();
+        const { sessionId, turn } = receipt.binding;
+        const key = hash(['worker-reply', origin.view.eventId]);
+        const fingerprint = hash([eventId, text]);
+        const old = recordOf(db.operations, key);
+        if (old) {
+          if (old.fingerprint !== fingerprint) throw fail('E_CONFLICT', 'This turn already has a different reply.');
+          return { value: { result: old.value } };
+        }
+        const answer = append(db, run, { source: 'participant', text, to: 'worker', replyTo: eventId });
+        const result = { eventId: answer, state: 'dispatch_unknown' };
+        db.operations[key] = { fingerprint, value: result };
+        return { value: { key, projectId: run.projectId, sessionId, turn, result }, changed: true };
+      });
+      if (!claim.key) return claim.result;
+      // Never resend an ambiguous request: the hub may already have accepted it.
+      try {
+        const result = await resumeWorker(claim.projectId, claim.sessionId, claim.turn, text);
+        if (result?.accepted !== true || result.sessionId !== claim.sessionId) return claim.result;
+      } catch (err) {
+        // This specific error is raised before dispatch by the existing send path.
+        if (err?.code !== 'E_STALE_TURN') return claim.result;
+        return tx((db) => {
+          const value = { ...claim.result, state: 'stale' };
+          db.operations[claim.key].value = value;
+          return { value, changed: true };
+        });
+      }
+      return tx((db) => {
+        const value = { ...claim.result, state: 'sent' };
+        db.operations[claim.key].value = value;
+        return { value, changed: true };
       });
     },
     evidence(args) {

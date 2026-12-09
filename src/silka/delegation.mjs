@@ -419,7 +419,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       return { ...receipt, result, ...(changes ? { changes } : {}),
         evidence: delegationEvidence({ info, entry, result, changes, readVerification, artifactIdentity }) };
     },
-    async send(args) {
+    async send(args, expectedTurn) {
       const entry = sessionId(args, ['sessionId', 'text']);
       const id = entry.sessionId;
       validateResume?.(entry);
@@ -431,6 +431,9 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
           throw fail('E_LAUNCH_UNKNOWN', 'The launch could not be confirmed. It will not be resent with this key.');
         }
         clearLaunchUnverifiedFor(entry);
+      }
+      if (Number.isSafeInteger(expectedTurn) && info.turnCount !== expectedTurn) {
+        throw fail('E_STALE_TURN', 'The worker is no longer at the question turn.');
       }
       if (info.status === 'cancelled') throw fail('E_CANCELLED', 'The session was cancelled; it cannot be continued.');
       if (info.status === 'unavailable') {

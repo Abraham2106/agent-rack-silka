@@ -150,6 +150,12 @@ Adjust the paths, then open Claude Code and use `/mcp` to check the connection. 
 
 Claude Code coordinates and workers run in their own worktrees using Codex's native sandbox. This flow does not publish the hub, merge branches, or open PRs. The tests exercise the local transport a connected computer would use. They do not establish a live connection to a cloud Dot client.
 
+### Reply to a waiting worker
+
+After a successful worker turn, observe it with `silka_run_observe`. Send the worker's question to `dot` with `silka_run_send`, using that terminal event as `replyTo`. If the project's configured watcher has message wakes enabled, GitHub receives only an opaque notification.
+
+Reply with `silka_run_reply_worker({ eventId, text })` (or `silka project reply <eventId> --config <profile> "<text>"`), using the **question's** event ID. Silka records the answer in the run and resumes the same worker at the linked turn. `sent` means the hub accepted the reply, not that the next turn passed. `stale` means that the worker has already moved past that turn. If delivery is `dispatch_unknown`, inspect the worker's status; Silka will not send the same reply again automatically. No file is needed to carry the answer.
+
 ### Let your agent set up Silka + Persistent Runs + Dot
 
 Want a notification? Tell Dot **once**: "Listen for Silka messages on `owner/repo#PR`." Use an open PR you control. Wait until Dot confirms that it's listening before running the setup below. Skip GitHub entirely if you only want local runs.

@@ -17,6 +17,7 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     observeOpenCode: openCode && ((id, sid, mid) => openCode(projects.requireProject(id).root, sid, mid)),
     completionTarget: destination,
     findRackSession: (id, key, followupId) => projects.delegation(id).confirmedSession(key, followupId),
+    resumeWorker: (id, sessionId, turn, text) => projects.delegation(id).send({ sessionId, text }, turn),
     actor: connectorId,
   });
   const openCodeEnabled = Boolean(openCode);
@@ -30,6 +31,9 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     }),
     schema('silka_run_find_setup', 'Find the existing project setup run without creating anything or sending a notice.', {
       projectSessionId: projectSessionIdProp,
+    }),
+    schema('silka_run_reply_worker', 'Reply to a Dot question linked to a completed worker turn and resume that worker.', {
+      eventId: projectSessionIdProp, text: { type: 'string', minLength: 1, maxLength: 12000 },
     }),
     schema('silka_run_observe', openCodeEnabled ? 'Observe a Rack turn or an OpenCode user message.' : 'Record a completion confirmed by Rack.', {
       runId: projectSessionIdProp, projectSessionId: projectSessionIdProp, sessionId: sessionIdProp,
@@ -48,6 +52,7 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   runActions.set('silka_run_find_setup', (args) => ({ setup: runs.findSetup(args) }));
   runActions.set('silka_run_inbox', runs.inbox);
   runActions.set('silka_run_send', runs.send);
+  runActions.set('silka_run_reply_worker', runs.replyWorker);
   runActions.set('silka_run_evidence', runs.evidence);
   runActions.set('silka_run_observe', runs.observe);
   if (followEnabled) {
