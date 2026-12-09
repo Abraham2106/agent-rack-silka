@@ -253,7 +253,11 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         ? !openCodeSessionId.test(sessionId) || typeof messageId !== 'string' || !openCodeMessageId.test(messageId) || Object.hasOwn(args, 'turn')
         : !session.test(sessionId) || !integer(turn) || turn < 1)) throw input();
       const key = hash(external ? ['opencode', projectSessionId, sessionId, messageId] : [projectSessionId, sessionId, turn]);
-      const resultOf = (old) => ({ state: 'terminal', eventId: old.view.eventId, status: old.receipt.status ?? old.receipt.rackStatus });
+      // A nonzero exit over a completed Rack claim is a failure, whatever Rack
+      // reported. Older receipts without a status normalize the same way here.
+      const statusOf = (receipt) => receipt.status
+        ?? (receipt.rackStatus === 'completed' && integer(receipt.exitCode) && receipt.exitCode !== 0 ? 'failed' : receipt.rackStatus);
+      const resultOf = (old) => ({ state: 'terminal', eventId: old.view.eventId, status: statusOf(old.receipt) });
       function binding(db) {
         const run = runOf(db, runId);
         if (run.projectId !== projectSessionId) throw unavailable();
@@ -287,6 +291,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         exitCode = integer(exit) ? exit : null;
       }
       const finished = atTarget && terminal.has(observed.status);
+      const effective = observed.status === 'completed' && exitCode !== null && exitCode !== 0 ? 'failed' : observed.status;
       const execution = exitCode === null ? 'terminal_unknown' : 'exited';
       return tx((db) => {
         const { run, attempt: bound, old } = binding(db);
@@ -301,14 +306,15 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           receiptId: randomUUID(), projectId: run.projectId, runId,
           taskId: hash(external ? ['opencode', projectSessionId, sessionId] : [projectSessionId, sessionId]), attemptId: attempt.attemptId,
           binding: external ? { adapter: 'opencode', sessionId, messageId } : { adapter: 'agent-rack', sessionId, turn },
-          observedAt: now(), ...(external ? { status: observed.status } : { rackStatus: observed.status }), execution, exitCode,
+          observedAt: now(), status: effective, ...(external ? {} : { rackStatus: observed.status }), execution, exitCode,
         };
-        const text = (external ? 'Terminal status in OpenCode: ' : 'Terminal status in Rack: ') + observed.status
+        const text = (external ? 'Terminal status in OpenCode: ' : 'Terminal status in Rack: ') + effective
+          + (effective !== observed.status ? ' (reported ' + observed.status + ')' : '')
           + (exitCode === null ? '; exit code not confirmed.' : '; exit code ' + exitCode + '.');
         const eventId = append(db, run, { source: 'runtime', text,
           receipt: { execution, exitCode, verification: 'not_verified' } }, receipt);
         db.attempts[key] = { ...attempt, eventId };
-        return { value: { state: 'terminal', eventId, status: observed.status }, changed: true };
+        return { value: { state: 'terminal', eventId, status: effective }, changed: true };
       });
     },
   };
