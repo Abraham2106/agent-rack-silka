@@ -5,6 +5,7 @@ import { completionTarget } from './run-followup.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 import { NODE_ID_PATTERN, exportRun, failoverRun, importRun } from './run-sync.mjs';
 import { diffRunStates, replayRun, replaySummary } from './run-snapshots.mjs';
+import { A2A_KINDS, A2AMailbox, createA2AChannel } from './a2a-protocol.mjs';
 import { silkaConfigDir } from './paths.mjs';
 import { createJsonlTelemetrySink, resolveTelemetryEmitter, telemetryFileFromConfig } from './telemetry.mjs';
 
@@ -196,6 +197,33 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
       eventCount: { type: 'integer', minimum: 0 },
     }, required: ['writeEpoch', 'stateHash', 'eventsHash', 'eventCount'] },
   }, required: ['schemaVersion', 'kind', 'runId', 'projectSessionId', 'stateHash', 'events', 'sync'] };
+  // A2A protocol transport extras (a2a-protocol.mjs, like sync above: the
+  // pinned contract is unchanged). The envelope schema is closed at the top
+  // level; kind-specific payloads stay open here (additionalProperties) and
+  // are validated authoritatively server-side by validateEnvelope — the
+  // syncReceiptProp precedent for adapter-varying nested shapes. Only the
+  // transport (send/inbox) is exposed: accept->dispatch execution needs the
+  // hub delegate owned by delegation-bridge, which createRunTools does not
+  // receive, so negotiation execution stays library-only (see spec).
+  const tokenIdProp = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' };
+  const a2aEnvelopeProp = { type: 'object', additionalProperties: false, properties: {
+    protocol: { const: 'silka-a2a' },
+    version: { type: 'integer', minimum: 1, maximum: 1 },
+    id: projectSessionIdProp,
+    kind: { enum: [...A2A_KINDS] },
+    from: { type: 'object', additionalProperties: false, properties: {
+      nodeId: nullableNodeIdProp, participantId: tokenIdProp,
+      actor: { type: ['string', 'null'], pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' },
+    }, required: ['participantId'] },
+    to: { type: 'object', additionalProperties: true, properties: {
+      participantId: tokenIdProp, nodeId: syncNodeIdProp, broadcast: { type: 'boolean' },
+    } },
+    runId: projectSessionIdProp, projectSessionId: projectSessionIdProp,
+    replyTo: nullableUuidProp,
+    payload: { type: 'object', additionalProperties: true },
+    sentAt: { type: 'string', minLength: 1, maxLength: 64 },
+    expiresAt: { type: ['string', 'null'], maxLength: 64 },
+  }, required: ['protocol', 'version', 'kind', 'from', 'to', 'projectSessionId', 'payload'] };
   const exposed = [...contract.tools,
     schema('silka_run_open', 'Open a run in an authorized project.', {
       projectSessionId: projectSessionIdProp,
@@ -246,6 +274,16 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
       expectedWriterNodeId: syncNodeIdProp,
       participantId: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' },
     }, ['runId', 'toNodeId', 'expectedEpoch']),
+    schema('silka_a2a_send', 'Send one versioned Silka A2A message over the run journal (the only transport in this slice). The envelope schema is closed; kind payloads are validated server-side. Unknown kinds and versions above 1 refuse typed with zero writes. Negotiation execution (accept -> delegate) is library-only.', {
+      envelope: a2aEnvelopeProp,
+    }, ['envelope']),
+    schema('silka_a2a_inbox', 'Poll A2A messages addressed to a participant (or broadcast) on one run, from a caller-held journal cursor. Re-polling an old cursor replays messages (at-least-once); dedupe by message id at consumption.', {
+      runId: projectSessionIdProp,
+      participantId: tokenIdProp,
+      nodeId: syncNodeIdProp,
+      cursor: { type: 'string', minLength: 1, maxLength: 96 },
+      limit: { type: 'integer', minimum: 1, maximum: 500 },
+    }, ['runId', 'participantId']),
     schema('silka_run_observe', openCodeEnabled ? 'Observe a Rack turn or an OpenCode user message.' : 'Record a completion confirmed by Rack.', {
       runId: projectSessionIdProp, projectSessionId: projectSessionIdProp, sessionId: sessionIdProp,
       turn: { type: 'integer', minimum: 1 },
@@ -360,6 +398,22 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     ...(args.expectedWriterNodeId !== undefined ? { expectedWriterNodeId: args.expectedWriterNodeId } : {}),
     ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
     telemetry: telemetryEmit,
+  }));
+  // A2A transport extras: a channel/mailbox over this same store instance.
+  // The envelope from.participantId is a claim recorded beside the connector
+  // actor (the callerOf honesty rule); authorization stays the store's.
+  runActions.set('silka_a2a_send', (args) => createA2AChannel({
+    runs,
+    participantId: args.envelope.from.participantId,
+    actor: connectorId,
+    nodeId: syncNodeId ?? null,
+  }).send(args.envelope));
+  runActions.set('silka_a2a_inbox', (args) => new A2AMailbox(runs, {
+    runId: args.runId, participantId: args.participantId,
+    nodeId: args.nodeId ?? syncNodeId ?? null,
+  }).poll({
+    ...(args.cursor !== undefined ? { cursor: args.cursor } : {}),
+    ...(args.limit !== undefined ? { limit: args.limit } : {}),
   }));
   runActions.set('silka_run_snapshot', runs.runSnapshot);
   runActions.set('silka_run_fork', runs.forkRun);
