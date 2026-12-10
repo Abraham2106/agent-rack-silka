@@ -87,6 +87,14 @@ import { redactSecrets } from './redact.mjs';
 //                            agent/model ids only, never prompt text)
 //   cache.hit / cache.miss   persistent-runs semantic cache lookup (key hash
 //                            only; exact normalized-text equality, §budget.mjs)
+//   sync.exported            run-sync exportRun (runId/fromEventId, counts,
+//                            writer/epoch, stateHash — never event texts)
+//   sync.imported            run-sync importRun commits (appended/already
+//                            imported counts, writer/epoch after adoption)
+//   sync.conflict            run-sync refusal (errorCode E_CONFLICT,
+//                            divergenceIndex when canonical prefix diverged)
+//   sync.failover            run-sync failoverRun writer transfer (from/to
+//                            node ids + epochs; ids only)
 //
 // Hot-path budget: the default sink is a no-op. resolveTelemetryEmitter(undefined)
 // returns one shared disabled emitter; call sites guard on `emit.enabled`
@@ -118,6 +126,7 @@ export const TELEMETRY_EVENT_NAMES = Object.freeze([
   'budget.exhausted', 'budget.paused', 'budget.resumed',
   'route.escalated', 'cache.hit', 'cache.miss',
   'run.halted', 'run.resumed', 'rack.snapshot_taken',
+  'sync.exported', 'sync.imported', 'sync.conflict', 'sync.failover',
 ]);
 
 const TOP_LEVEL_KEYS = ['runId', 'projectSessionId', 'sessionId', 'turn', 'eventId', 'followupId', 'outcome', 'errorCode'];
@@ -132,7 +141,9 @@ const ATTRIBUTE_KEYS = ['status', 'execution', 'exitCode', 'action', 'state', 'c
   'attempt', 'agent', 'model', 'dimension', 'cacheKey',
   'spentTurns', 'spentWallMs', 'spentTokensReported', 'tokensState',
   'maxTurns', 'maxWallMs', 'maxTokensReported',
-  'halted', 'missions', 'activeWorkers', 'errors'];
+  'halted', 'missions', 'activeWorkers', 'errors',
+  'writerNodeId', 'writeEpoch', 'eventCount', 'appendedCount', 'divergenceIndex',
+  'stateHash', 'fromNodeId', 'toNodeId', 'alreadyImported', 'fresh'];
 const errorCodePattern = /^E_[A-Z_]+$/;
 
 function noopEmit() { return false; }

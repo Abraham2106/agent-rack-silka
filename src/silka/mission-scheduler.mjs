@@ -247,6 +247,7 @@ export function createMissionScheduler(deps = {}) {
     } else {
       sup = createMissionSupervisor({
         projectSessionId, runId: mission.runId, checkpoints: mission.checkpoints,
+        ...(shared.nodeId !== undefined ? { nodeId: shared.nodeId } : {}),
         call: callAdapter, target: shared.target, directory: shared.directory,
         delegate: (args, beforeLaunch) => shared.delegate(args, beforeLaunch, mission.runId),
         reserveDelegation: shared.reserveDelegation,
@@ -661,6 +662,7 @@ export async function watchMissions(profile, opts = {}) {
       ...(opts.projectRoot ? { projectRoot: opts.projectRoot } : {}),
       telemetry, now: opts.now,
       supervisorDeps: {
+        ...(typeof config.nodeId === 'string' ? { nodeId: config.nodeId } : {}),
         target, directory, publisher: opts.publisher, verify: opts.verify,
         connector: opts.connector, connectors: opts.connectors, connectorRegistry: effectiveConnectorRegistry,
         delegate: (args, _beforeLaunch, runId) => connection.call('silka_delegate',

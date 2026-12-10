@@ -3,11 +3,19 @@ import path from 'node:path';
 import { createOpenCodeObserver, openCodeMessageId } from './opencode-observer.mjs';
 import { completionTarget } from './run-followup.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
+import { NODE_ID_PATTERN, exportRun, failoverRun, importRun } from './run-sync.mjs';
 import { diffRunStates, replayRun, replaySummary } from './run-snapshots.mjs';
 import { silkaConfigDir } from './paths.mjs';
 import { createJsonlTelemetrySink, resolveTelemetryEmitter, telemetryFileFromConfig } from './telemetry.mjs';
 
 export function createRunTools({ settings, projects, ensureReady, connectorId, schema, projectSessionIdProp, sessionIdProp }) {
+  // Cross-node sync node identity (run-sync.mjs): additive profile setting.
+  // Unset keeps the bridge store legacy (no writer gate, exactly as today).
+  const syncNodeId = settings.nodeId;
+  if (syncNodeId !== undefined && (typeof syncNodeId !== 'string' || !NODE_ID_PATTERN.test(syncNodeId))) {
+    throw Object.assign(new Error('Invalid nodeId in connector settings.'), { code: 'E_INPUT' });
+  }
+  const defaultDeliveryDirectory = path.join(silkaConfigDir(), 'persistent-runs', 'delivery');
   const openCode = settings.openCodeUrl !== undefined
     ? createOpenCodeObserver(settings.openCodeUrl) : undefined;
   const destination = settings.runCompletion !== undefined
@@ -25,6 +33,7 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     // (settings.defaultBudget, same shape as a per-run budget; validated in
     // the store constructor with field-named errors). Absent = no default.
     ...(settings.defaultBudget !== undefined ? { defaultBudget: settings.defaultBudget } : {}),
+    ...(syncNodeId !== undefined ? { nodeId: syncNodeId } : {}),
     telemetry: telemetrySink,
     directory: path.join(silkaConfigDir(), 'persistent-runs'),
     authorize: projects.requireProject,
@@ -66,6 +75,127 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     maxWallMs: { type: 'integer', minimum: 1 },
     maxTokensReported: { type: 'integer', minimum: 1 },
   } };
+  // Cross-node sync tools (run-sync.mjs) ship as extras like halt/open
+  // above: the pinned run-tools-v2 contract is unchanged. The packet
+  // schema bounds the envelope (closed packet/view/decision/binding);
+  // fail-closed deep validation stays in persistent-runs (the wakeProp
+  // precedent) because receipt/follow-up record shapes vary by adapter
+  // version — those nested objects therefore allow additional properties
+  // and are validated authoritatively server-side before any claim.
+  const syncNodeIdProp = { type: 'string', pattern: NODE_ID_PATTERN.source };
+  const nullableNodeIdProp = { type: ['string', 'null'], pattern: NODE_ID_PATTERN.source };
+  const nullableUuidProp = { type: ['string', 'null'], pattern: '^[0-9a-f-]{36}$' };
+  const sha256Prop = { type: 'string', pattern: '^[0-9a-f]{64}$' };
+  const syncTextProp = { type: 'string', minLength: 1, maxLength: 12000 };
+  const syncDecisionProp = { type: 'object', additionalProperties: false, properties: {
+    commentId: { type: 'integer', minimum: 1 }, draftSha256: sha256Prop,
+    criterion: syncTextProp, rationale: syncTextProp, reference: syncTextProp, verification: syncTextProp,
+    acceptedAt: { type: 'string', minLength: 1, maxLength: 64 },
+  }, required: ['commentId', 'draftSha256', 'criterion'] };
+  const syncViewReceiptProp = { type: 'object', additionalProperties: false, properties: {
+    execution: { enum: ['not_observed', 'exited', 'signaled', 'blocked', 'terminal_unknown'] },
+    exitCode: { type: ['integer', 'null'] },
+    verification: { enum: ['not_verified', 'passed', 'failed', 'stale'] },
+    scope: { type: 'string', maxLength: 256 },
+  }, required: ['execution', 'exitCode', 'verification'] };
+  const syncBindingProp = { type: 'object', additionalProperties: false, properties: {
+    adapter: { type: 'string', minLength: 1, maxLength: 64 },
+    sessionId: { type: 'string', minLength: 1, maxLength: 128 },
+    turn: { type: 'integer', minimum: 1 },
+    messageId: { type: 'string', minLength: 1, maxLength: 128 },
+  }, required: ['adapter', 'sessionId'] };
+  const syncReceiptProp = { type: 'object', additionalProperties: true, properties: {
+    receiptId: projectSessionIdProp, projectId: projectSessionIdProp, runId: projectSessionIdProp,
+    taskId: sha256Prop, attemptId: projectSessionIdProp, binding: syncBindingProp,
+    observedAt: { type: 'string', maxLength: 64 }, status: { type: 'string', maxLength: 64 },
+    rackStatus: { type: 'string', maxLength: 64 }, execution: { type: 'string', maxLength: 64 },
+    exitCode: { type: ['integer', 'null'] },
+  } };
+  const syncEventRecordProp = { type: 'object', additionalProperties: false, properties: {
+    runId: projectSessionIdProp,
+    at: { type: 'string', minLength: 1, maxLength: 64 },
+    actor: { type: ['string', 'null'], maxLength: 128 },
+    view: { type: 'object', additionalProperties: false, properties: {
+      eventId: projectSessionIdProp,
+      source: { enum: ['participant', 'runtime', 'system'] },
+      kind: { type: 'string', maxLength: 64 },
+      text: { type: 'string', maxLength: 12000 },
+      to: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' },
+      replyTo: nullableUuidProp, receipt: syncViewReceiptProp, decision: syncDecisionProp,
+    }, required: ['eventId', 'source'] },
+    receipt: syncReceiptProp,
+  }, required: ['view'] };
+  const syncPacketProp = { type: 'object', additionalProperties: false, properties: {
+    schemaVersion: { type: 'integer', minimum: 1, maximum: 1 },
+    kind: { const: 'silka-run-sync' },
+    runId: projectSessionIdProp, projectSessionId: projectSessionIdProp, stateHash: sha256Prop,
+    atEventId: nullableUuidProp,
+    includedEventIds: { type: 'array', items: projectSessionIdProp },
+    capturedAt: { type: 'string', minLength: 1, maxLength: 64 },
+    forkedFrom: { type: 'object', additionalProperties: false, properties: {
+      runId: projectSessionIdProp, eventId: projectSessionIdProp, stateHash: sha256Prop,
+      at: { type: 'string', maxLength: 64 }, eventCount: { type: 'integer', minimum: 0 },
+    }, required: ['runId', 'eventId', 'stateHash', 'at', 'eventCount'] },
+    events: { type: 'array', items: syncEventRecordProp },
+    followups: { type: 'array', items: { type: 'object', additionalProperties: true, properties: {
+      id: sha256Prop, runId: projectSessionIdProp, projectSessionId: projectSessionIdProp,
+      repo: { type: 'string', maxLength: 128 }, pr: { type: 'integer', minimum: 1 },
+      idempotencyKey: { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,128}$' },
+      kind: { enum: ['send-turn'] }, sessionId: sessionIdProp,
+      turn: { type: 'integer', minimum: 1 }, messageId: { type: 'string', minLength: 1, maxLength: 128 },
+      eventId: projectSessionIdProp,
+    } } },
+    grants: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+      participantId: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' },
+      role: { enum: ['viewer', 'editor', 'coordinator', 'owner'] },
+      grantedBy: { type: ['string', 'null'], pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' },
+      grantedAt: { type: ['string', 'null'], maxLength: 64 },
+    }, required: ['participantId', 'role'] } },
+    variants: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+      checkpointIndex: { type: 'integer', minimum: 0 },
+      count: { type: 'integer', minimum: 2, maximum: 8 },
+      baseKey: { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,128}$' },
+      budget: { type: 'object', additionalProperties: true, properties: {
+        maxTurns: { type: 'integer', minimum: 1 }, maxWallMs: { type: 'integer', minimum: 1 } } },
+      spawnedAt: { type: ['string', 'null'], maxLength: 64 },
+      exhausted: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+        index: { type: 'integer', minimum: 0, maximum: 7 },
+        exhaustReason: { type: 'string', minLength: 1, maxLength: 64 },
+        exhaustedAt: { type: ['string', 'null'], maxLength: 64 },
+        exhaustedTurnCount: { type: 'integer', minimum: 0 },
+        exhaustedWallMs: { type: 'integer', minimum: 0 },
+      }, required: ['index', 'exhaustReason'] } },
+      selection: { type: ['object', 'null'], additionalProperties: false, properties: {
+        winnerIndex: { type: 'integer', minimum: 0, maximum: 7 },
+        selectedAt: { type: ['string', 'null'], maxLength: 64 },
+      }, required: ['winnerIndex'] },
+    }, required: ['checkpointIndex', 'count', 'baseKey'] } },
+    delivery: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+      followupId: sha256Prop,
+      claim: { type: 'object', additionalProperties: true, properties: {
+        version: { type: 'integer' }, phase: { const: 'sent' }, eventId: projectSessionIdProp,
+        commentId: { type: 'integer' }, status: { type: 'string' }, binding: { type: 'string' },
+      } },
+    }, required: ['followupId', 'claim'] } },
+    runMeta: { type: 'object', additionalProperties: false, properties: {
+      createdAt: { type: ['string', 'null'], maxLength: 64 },
+      schedulerConfig: { type: 'object', additionalProperties: true },
+      budget: { type: 'object', additionalProperties: true },
+      halted: { type: ['object', 'null'], additionalProperties: false, properties: {
+        at: { type: 'string', maxLength: 64 }, by: { type: 'string', maxLength: 128 },
+        reason: { type: 'string', maxLength: 256 },
+      }, required: ['at', 'by'] },
+    } },
+    sync: { type: 'object', additionalProperties: false, properties: {
+      nodeId: nullableNodeIdProp,
+      exportedAt: { type: ['string', 'null'], maxLength: 64 },
+      writerNodeId: nullableNodeIdProp,
+      writeEpoch: { type: 'integer', minimum: 0 },
+      fromEventId: nullableUuidProp,
+      stateHash: sha256Prop, eventsHash: sha256Prop,
+      eventCount: { type: 'integer', minimum: 0 },
+    }, required: ['writeEpoch', 'stateHash', 'eventsHash', 'eventCount'] },
+  }, required: ['schemaVersion', 'kind', 'runId', 'projectSessionId', 'stateHash', 'events', 'sync'] };
   const exposed = [...contract.tools,
     schema('silka_run_open', 'Open a run in an authorized project.', {
       projectSessionId: projectSessionIdProp,
@@ -94,6 +224,28 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
       participantId: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' },
       reason: { type: 'string', minLength: 1, maxLength: 256 },
     }, ['runId', 'halted']),
+    // Cross-node sync (run-sync.mjs, extras like halt above; the pinned
+    // contract is unchanged). Export is a read; import/failover require
+    // coordinator+ per the multiplayer matrix, enforced server-side.
+    schema('silka_run_sync_export', 'Export a run as a hash-validated sync packet (journal snapshot plus writer/epoch metadata) for import on another node. Read-only.', {
+      runId: projectSessionIdProp,
+      cursor: projectSessionIdProp,
+      nodeId: syncNodeIdProp,
+      deliveryDirectory: { type: 'string', minLength: 1, maxLength: 512 },
+    }, ['runId']),
+    schema('silka_run_sync_import', 'Import a sync packet: canonical-prefix merge adopting receipts/decisions/follow-ups through their one-time claims. Coordinator+; divergent or tampered packets refuse with zero writes.', {
+      packet: syncPacketProp,
+      participantId: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' },
+      nodeId: syncNodeIdProp,
+      deliveryDirectory: { type: 'string', minLength: 1, maxLength: 512 },
+    }, ['packet']),
+    schema('silka_run_sync_failover', 'Transfer a run writer to another node by epoch CAS: expectedEpoch must match the durable write epoch. Coordinator+.', {
+      runId: projectSessionIdProp,
+      toNodeId: syncNodeIdProp,
+      expectedEpoch: { type: 'integer', minimum: 0 },
+      expectedWriterNodeId: syncNodeIdProp,
+      participantId: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' },
+    }, ['runId', 'toNodeId', 'expectedEpoch']),
     schema('silka_run_observe', openCodeEnabled ? 'Observe a Rack turn or an OpenCode user message.' : 'Record a completion confirmed by Rack.', {
       runId: projectSessionIdProp, projectSessionId: projectSessionIdProp, sessionId: sessionIdProp,
       turn: { type: 'integer', minimum: 1 },
@@ -188,6 +340,27 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   runActions.set('silka_run_request_approval', runs.requestApproval);
   runActions.set('silka_run_decide_approval', runs.decideApproval);
   runActions.set('silka_run_list_approvals', runs.listApprovals);
+  // Cross-node sync (extras): bound to the run-sync wrappers so packet
+  // validation, telemetry and delivery-claim transfer live in one place;
+  // the store methods they call re-authorize and re-check roles/writer.
+  runActions.set('silka_run_sync_export', (args) => exportRun(runs, args.runId, {
+    ...(args.cursor !== undefined ? { cursor: args.cursor } : {}),
+    ...(args.nodeId !== undefined ? { nodeId: args.nodeId } : {}),
+    deliveryDirectory: args.deliveryDirectory ?? defaultDeliveryDirectory,
+    telemetry: telemetryEmit,
+  }));
+  runActions.set('silka_run_sync_import', (args) => importRun(runs, args.packet, {
+    ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
+    ...(args.nodeId !== undefined ? { nodeId: args.nodeId } : syncNodeId !== undefined ? { nodeId: syncNodeId } : {}),
+    deliveryDirectory: args.deliveryDirectory ?? defaultDeliveryDirectory,
+    telemetry: telemetryEmit,
+  }));
+  runActions.set('silka_run_sync_failover', (args) => failoverRun(runs, args.runId, {
+    toNodeId: args.toNodeId, expectedEpoch: args.expectedEpoch,
+    ...(args.expectedWriterNodeId !== undefined ? { expectedWriterNodeId: args.expectedWriterNodeId } : {}),
+    ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
+    telemetry: telemetryEmit,
+  }));
   runActions.set('silka_run_snapshot', runs.runSnapshot);
   runActions.set('silka_run_fork', runs.forkRun);
   runActions.set('silka_run_replay', async (args) => replaySummary(await replayRun(

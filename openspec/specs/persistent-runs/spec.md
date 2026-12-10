@@ -106,3 +106,9 @@ The system SHALL derive per-run spend live from journal receipts (turns/wall har
 #### Scenario: Pause, honesty, escalation, cache (budget.test.mjs, T1–T5)
 - **WHEN** turns/wall exhaust, usage is all-null vs reported, verification fails with/without retries and budget, and a normalized task repeats or expires
 - **THEN** delegation stops durably with zero new creates and resumes on raise, null tokens never pause or fabricate totals, retries route cheap→next→top then terminate, and cache hits return the prior receipt while failures/expired/mismatched artifacts miss
+
+### Requirement: FR-PR-12 Cross-node sync with a single writer (distributed-rack slice)
+The system SHALL sync a run between nodes as a hash-validated packet (canonical stateHash + full-events hash): import requires exact canonical-prefix agreement (divergence refuses E_CONFLICT, zero writes), adopts state only through existing one-time claims, and advances a run only on its current writer node (`writerNodeId`/`writeEpoch` CAS; stale writers fail held-by-node). Explicit pull only; no auto-sync loop or network transport here.
+#### Scenario: Node move, split-brain refusal, failover recovery (run-sync.test.mjs, T1–T6)
+- **WHEN** a run is exported, imported fresh, failed over, continued, merged back, diverged on both sides, and imported twice or tampered
+- **THEN** hashes/receipts/decisions match, continuation launches each checkpoint once with exactly-once publish, divergence and stale epochs refuse with zero writes, and viewers/foreign projects are refused

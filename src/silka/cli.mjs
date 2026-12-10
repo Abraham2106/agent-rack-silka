@@ -32,6 +32,9 @@ function printHelp() {
   silka rack kill|halt <runId> --config <file>   (halt mission advancement durably; journal preserved, hub sessions untouched)
   silka rack resume <runId> --config <file>
   silka rack talk <runId>   (prints the existing silka_run_send guidance; sends nothing)
+  silka runs sync export <runId> --config <file> --file <packet.json> [--node <id>] [--cursor <eventId>] [--delivery-dir <dir>]   (export a run sync packet for another node; explicit pull, no auto-sync loop)
+  silka runs sync import --config <file> --file <packet.json> [--node <id>] [--participant <id>] [--delivery-dir <dir>]   (import/merge a packet; divergent or tampered packets refuse with zero writes)
+  silka runs sync failover <runId> --config <file> --node <newWriterNodeId> --epoch <expectedEpoch>   (transfer the single writer by epoch CAS)
   silka connect <claude|codex|cursor|opencode|all> [--dry-run] [--with-graph]
   silka disconnect <claude|codex|cursor|opencode|all> [--dry-run]
   silka graph status [workspace]
@@ -401,6 +404,15 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` of ${cat.tota
   if (cmd === 'rack') {
     const { runRackCommand } = await import('./rack-view.mjs');
     await runRackCommand(argv.slice(1));
+    return;
+  }
+  if (cmd === 'runs') {
+    if (argv[1] !== 'sync') {
+      printHelp();
+      throw new Error('Usage: silka runs sync export|import|failover --config <file> --file <packet.json>');
+    }
+    const { runSyncCommand } = await import('./run-sync.mjs');
+    await runSyncCommand(argv.slice(2));
     return;
   }
   if (!['ls', 'run', 'send', 'queue', 'steer', 'note', 'ui'].includes(cmd)) {

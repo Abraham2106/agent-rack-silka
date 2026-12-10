@@ -1,0 +1,392 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { stateHashForEvents } from './run-snapshots.mjs';
+import { requireRunsProfile } from './connector-profile.mjs';
+import { resolveTelemetryEmitter } from './telemetry.mjs';
+
+// Cross-node run sync (MISSION §7.13 smallest honest slice): the same rack
+// works across machines local-first by moving a run's journal as a
+// hash-validated packet file. There is NO network server, consensus or CRDT
+// in this slice and NO auto-sync loop (scheduler/wake integration is a
+// later slice): sync is explicit pull — exportRun / importRun /
+// failoverRun here, the `silka runs sync` CLI verbs, and the matching MCP
+// extras in run-connector.mjs. The test topology is two local store dirs
+// simulating two machines; a real network transport is a later connector.
+//
+// Split of duties mirrors run-snapshots.mjs: this module owns packet
+// assembly/validation, delivery-claim file transfer and sync telemetry;
+// persistent-runs.mjs owns the single import/failover transactions, role
+// gates and every one-time claim. Merge semantics (justified in the store
+// method): canonical-projection prefix agreement, suffix adoption through
+// the existing attempts/operations/followup claims, event ids preserved
+// (the run identity is preserved, unlike forkRun), writer adoption only
+// with a clean prefix at a higher epoch. Split-brain therefore fails
+// CLOSED: divergent journals refuse E_CONFLICT at the divergence index and
+// a stale writer's coordinator actions refuse E_HELD held-by-node once the
+// failover packet reaches its store.
+//
+// Delivery claims (the watchCompletion claim files in a delivery
+// directory) are NOT part of the journal snapshot. When the caller passes
+// deliveryDirectory, exportRun carries the sent claims for this run's
+// follow-ups and importRun materializes them on the target (only where
+// absent — the local claim always arbitrates). Without a delivery
+// directory the packet still imports and continues; the publish marker
+// reconcile on the publisher side is then the exactly-once backstop, and a
+// follow-up whose session the target cannot resolve stays unpublished
+// until its session resolves. Both behaviors are stated, not hidden.
+
+export const NODE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const sha256Hex = /^[0-9a-f]{64}$/;
+const fail = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra);
+const input = (message = 'Invalid run sync arguments.') => fail('E_INPUT', message);
+const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+function nowIso(now) {
+  const value = now ? now() : new Date().toISOString();
+  const parsed = value instanceof Date ? value.getTime()
+    : typeof value === 'number' ? value : Date.parse(value);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : new Date().toISOString();
+}
+
+function assertNodeId(value, field) {
+  if (value !== undefined && value !== null
+      && (typeof value !== 'string' || !NODE_ID_PATTERN.test(value))) throw input(`Invalid ${field}.`);
+}
+
+// Lightweight envelope preflight (hashes + closed top level). The store
+// re-validates every record class authoritatively inside its tx; this pass
+// exists so tampering refuses before any store call and so telemetry can
+// name the refusal.
+function validatePacketEnvelope(packet) {
+  if (!packet || typeof packet !== 'object' || Array.isArray(packet)) throw input();
+  const allow = ['schemaVersion', 'kind', 'runId', 'projectSessionId', 'stateHash', 'atEventId',
+    'includedEventIds', 'capturedAt', 'forkedFrom', 'events', 'followups', 'grants', 'variants', 'delivery', 'runMeta', 'sync'];
+  if (Object.keys(packet).some((key) => !allow.includes(key))) throw input();
+  if (packet.schemaVersion !== 1 || packet.kind !== 'silka-run-sync') throw input();
+  if (typeof packet.runId !== 'string' || !uuidPattern.test(packet.runId)
+      || typeof packet.projectSessionId !== 'string' || !uuidPattern.test(packet.projectSessionId)) throw input();
+  if (typeof packet.stateHash !== 'string' || !sha256Hex.test(packet.stateHash)) throw input();
+  const sync = packet.sync;
+  if (!sync || typeof sync !== 'object' || Array.isArray(sync)) throw input();
+  assertNodeId(sync.nodeId, 'packet.sync.nodeId');
+  assertNodeId(sync.writerNodeId, 'packet.sync.writerNodeId');
+  if (!Number.isSafeInteger(sync.writeEpoch) || sync.writeEpoch < 0) throw input();
+  if (typeof sync.stateHash !== 'string' || !sha256Hex.test(sync.stateHash)
+      || typeof sync.eventsHash !== 'string' || !sha256Hex.test(sync.eventsHash)) throw input();
+  if (!Array.isArray(packet.events) || packet.events.length > 100000 || sync.eventCount !== packet.events.length) throw input();
+  for (const key of ['followups', 'grants', 'variants', 'delivery']) {
+    if (packet[key] !== undefined && !Array.isArray(packet[key])) throw input();
+  }
+  let recomputed;
+  try {
+    recomputed = stateHashForEvents(packet.events, packet.projectSessionId);
+  } catch { throw input('Sync packet events are malformed.'); }
+  if (recomputed !== packet.stateHash || recomputed !== sync.stateHash) {
+    throw fail('E_CONFLICT', 'Sync packet state hash mismatch.');
+  }
+  if (hash(packet.events) !== sync.eventsHash) {
+    throw fail('E_CONFLICT', 'Sync packet events hash mismatch.');
+  }
+}
+
+function readDeliveryClaims(directory, followupIds, includedIds) {
+  const entries = [];
+  if (!directory) return entries;
+  for (const followupId of followupIds) {
+    let claim;
+    try { claim = JSON.parse(fs.readFileSync(path.join(directory, followupId + '.json'), 'utf8')); }
+    catch { continue; }
+    if (claim?.phase !== 'sent' || typeof claim.eventId !== 'string' || !includedIds.has(claim.eventId)) continue;
+    entries.push({ followupId, claim });
+  }
+  return entries;
+}
+
+function writeDeliveryClaims(directory, entries) {
+  if (!directory || !entries.length) return 0;
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  let applied = 0;
+  for (const entry of entries) {
+    const file = path.join(directory, entry.followupId + '.json');
+    if (fs.existsSync(file)) continue; // the local claim always arbitrates
+    fs.writeFileSync(file, JSON.stringify(entry.claim) + '\n', { mode: 0o600 });
+    applied += 1;
+  }
+  return applied;
+}
+
+function emitConflict(emit, packet, err, extra = {}) {
+  if (!emit.enabled || err?.code !== 'E_CONFLICT') return;
+  emit('sync.conflict', {
+    ...(typeof packet?.runId === 'string' ? { runId: packet.runId } : {}),
+    ...(typeof packet?.projectSessionId === 'string' ? { projectSessionId: packet.projectSessionId } : {}),
+    outcome: 'conflict', errorCode: 'E_CONFLICT',
+    attributes: {
+      ...(typeof packet?.sync?.nodeId === 'string' ? { fromNodeId: packet.sync.nodeId } : {}),
+      ...(Number.isSafeInteger(err.divergenceIndex) ? { divergenceIndex: err.divergenceIndex } : {}),
+      ...extra,
+    },
+  });
+}
+
+// exportRun(runs, runId, {cursor?, nodeId?, now?, telemetry?, deliveryDirectory?})
+// Pure read: snapshot at the cursor (whole journal when no cursor) plus the
+// sync metadata and the aux state (grants/follow-ups/variants/runMeta) the
+// store import needs to adopt the run through its claims. Zero writes.
+export function exportRun(runs, runId, opts = {}) {
+  if (!runs || typeof runs.runSnapshot !== 'function' || typeof runs.syncPacketState !== 'function') throw input();
+  if (typeof runId !== 'string' || !uuidPattern.test(runId)) throw input();
+  const { cursor, nodeId, now, telemetry, deliveryDirectory } = opts ?? {};
+  assertNodeId(nodeId, 'nodeId');
+  if (cursor !== undefined && (typeof cursor !== 'string' || !uuidPattern.test(cursor))) throw input();
+  const emit = resolveTelemetryEmitter(telemetry, { now });
+  const state = runs.syncPacketState({ runId });
+  const snapshot = runs.runSnapshot(cursor ? { runId, eventId: cursor } : { runId });
+  const included = new Set(snapshot.includedEventIds);
+  // Dot-message follow-ups reference a journal event; a row pointing past
+  // the export cursor cannot be adopted at this cursor, so it stays home.
+  const followups = state.followups.filter((row) => !(
+    typeof row.eventId === 'string' && row.idempotencyKey === undefined
+    && row.kind === undefined && row.sessionId === undefined && !included.has(row.eventId)));
+  const packet = {
+    schemaVersion: 1,
+    kind: 'silka-run-sync',
+    runId: snapshot.runId,
+    projectSessionId: snapshot.projectSessionId,
+    atEventId: snapshot.atEventId,
+    includedEventIds: snapshot.includedEventIds,
+    stateHash: snapshot.stateHash,
+    capturedAt: snapshot.capturedAt,
+    ...(snapshot.forkedFrom ? { forkedFrom: snapshot.forkedFrom } : {}),
+    events: snapshot.events,
+    followups,
+    grants: state.grants,
+    variants: state.variants,
+    delivery: readDeliveryClaims(deliveryDirectory, followups.map((row) => row.id), included),
+    runMeta: {
+      createdAt: state.createdAt,
+      ...(state.schedulerConfig ? { schedulerConfig: state.schedulerConfig } : {}),
+      ...(state.budget ? { budget: state.budget } : {}),
+      ...(state.halted ? { halted: state.halted } : {}),
+    },
+    sync: {
+      nodeId: nodeId ?? state.writerNodeId ?? 'local',
+      exportedAt: nowIso(now),
+      writerNodeId: state.writerNodeId,
+      writeEpoch: state.writeEpoch,
+      fromEventId: snapshot.atEventId,
+      stateHash: snapshot.stateHash,
+      eventsHash: hash(snapshot.events),
+      eventCount: snapshot.events.length,
+    },
+  };
+  if (emit.enabled) {
+    emit('sync.exported', {
+      runId: packet.runId, projectSessionId: packet.projectSessionId,
+      ...(packet.sync.fromEventId ? { eventId: packet.sync.fromEventId } : {}),
+      outcome: 'exported',
+      attributes: {
+        eventCount: packet.sync.eventCount, writeEpoch: packet.sync.writeEpoch,
+        ...(packet.sync.writerNodeId ? { writerNodeId: packet.sync.writerNodeId } : {}),
+        fromNodeId: packet.sync.nodeId, stateHash: packet.sync.stateHash,
+      },
+    });
+  }
+  return packet;
+}
+
+// importRun(runs, packet, {nodeId?, participantId?, now?, telemetry?, deliveryDirectory?})
+// Hash-validates the packet, then delegates to the store's single import
+// tx (canonical prefix rule + claim adoption + epoch rules). Delivery
+// claims materialize after the commit, only where absent.
+export function importRun(runs, packet, opts = {}) {
+  if (!runs || typeof runs.importSyncPacket !== 'function') throw input();
+  const { nodeId, participantId, now, telemetry, deliveryDirectory } = opts ?? {};
+  assertNodeId(nodeId, 'nodeId');
+  const emit = resolveTelemetryEmitter(telemetry, { now });
+  try {
+    validatePacketEnvelope(packet);
+    const result = runs.importSyncPacket({
+      packet, ...(participantId !== undefined ? { participantId } : {}),
+      ...(nodeId !== undefined ? { nodeId } : {}),
+    });
+    const deliveryApplied = deliveryDirectory
+      ? writeDeliveryClaims(deliveryDirectory, packet.delivery ?? []) : 0;
+    if (emit.enabled) {
+      emit('sync.imported', {
+        runId: result.runId, projectSessionId: result.projectSessionId,
+        ...(result.atEventId ? { eventId: result.atEventId } : {}),
+        outcome: result.alreadyImported ? 'already-imported' : 'imported',
+        attributes: {
+          appendedCount: result.appendedCount, eventCount: result.eventCount,
+          writeEpoch: result.writeEpoch,
+          ...(result.writerNodeId ? { writerNodeId: result.writerNodeId } : {}),
+          ...(typeof packet.sync?.nodeId === 'string' ? { fromNodeId: packet.sync.nodeId } : {}),
+          stateHash: result.stateHash, alreadyImported: result.alreadyImported, fresh: result.fresh,
+        },
+      });
+    }
+    return deliveryDirectory ? { ...result, deliveryApplied } : result;
+  } catch (err) {
+    emitConflict(emit, packet, err);
+    throw err;
+  }
+}
+
+// failoverRun(runs, runId, {toNodeId, expectedEpoch, expectedWriterNodeId?, participantId?, now?, telemetry?})
+export function failoverRun(runs, runId, opts = {}) {
+  if (!runs || typeof runs.failoverSync !== 'function') throw input();
+  if (typeof runId !== 'string' || !uuidPattern.test(runId)) throw input();
+  const { toNodeId, expectedEpoch, expectedWriterNodeId, participantId, now, telemetry } = opts ?? {};
+  if (typeof toNodeId !== 'string' || !NODE_ID_PATTERN.test(toNodeId)) throw input();
+  if (!Number.isSafeInteger(expectedEpoch) || expectedEpoch < 0) throw input();
+  assertNodeId(expectedWriterNodeId, 'expectedWriterNodeId');
+  const emit = resolveTelemetryEmitter(telemetry, { now });
+  try {
+    const result = runs.failoverSync({
+      runId, toNodeId, expectedEpoch,
+      ...(expectedWriterNodeId !== undefined ? { expectedWriterNodeId } : {}),
+      ...(participantId !== undefined ? { participantId } : {}),
+    });
+    if (emit.enabled && !result.alreadyWriter) {
+      emit('sync.failover', {
+        runId: result.runId, projectSessionId: result.projectSessionId,
+        ...(result.eventId ? { eventId: result.eventId } : {}),
+        outcome: 'failover',
+        attributes: {
+          writeEpoch: result.writeEpoch, toNodeId: result.writerNodeId,
+          ...(result.previousWriterNodeId ? { fromNodeId: result.previousWriterNodeId } : {}),
+        },
+      });
+    }
+    return result;
+  } catch (err) {
+    emitConflict(emit, { runId, sync: { nodeId: toNodeId } }, err,
+      Number.isSafeInteger(err?.actualEpoch) ? { writeEpoch: err.actualEpoch } : {});
+    throw err;
+  }
+}
+
+// --- CLI: silka runs sync export|import|failover (thin dispatch in
+// cli.mjs, handler here mirroring runRackCommand: requireRunsProfile gate,
+// bridge child via connectProjectClient with GH tokens stripped, the tools
+// do the work server-side). Sync stays explicit pull: these verbs move one
+// packet per invocation; no loop is started here or anywhere in this slice.
+export const RUN_SYNC_USAGE = 'Usage: silka runs sync export <runId> --config <file> --file <packet.json> [--node <id>] [--cursor <eventId>] [--delivery-dir <dir>]'
+  + ' | silka runs sync import --config <file> --file <packet.json> [--node <id>] [--participant <id>] [--delivery-dir <dir>]'
+  + ' | silka runs sync failover <runId> --config <file> --node <newWriterNodeId> --epoch <expectedEpoch> [--participant <id>] [--expected-writer <nodeId>]';
+
+export function parseSyncArgs(argv = []) {
+  if (!Array.isArray(argv)) throw input(RUN_SYNC_USAGE);
+  const verb = argv[0];
+  if (!['export', 'import', 'failover'].includes(verb)) throw input(RUN_SYNC_USAGE);
+  let runId = null;
+  let config = null;
+  let file = null;
+  let nodeId;
+  let cursor;
+  let participantId;
+  let deliveryDirectory;
+  let expectedWriterNodeId;
+  let expectedEpoch;
+  const positional = [];
+  const valueOf = (i) => {
+    if (i + 1 >= argv.length) throw input(RUN_SYNC_USAGE);
+    return argv[i + 1];
+  };
+  for (let i = 1; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--config') { config = valueOf(i); i += 1; }
+    else if (arg === '--file') { file = valueOf(i); i += 1; }
+    else if (arg === '--node') { nodeId = valueOf(i); i += 1; }
+    else if (arg === '--cursor') { cursor = valueOf(i); i += 1; }
+    else if (arg === '--participant' || arg === '--participant-id') { participantId = valueOf(i); i += 1; }
+    else if (arg === '--delivery-dir') { deliveryDirectory = valueOf(i); i += 1; }
+    else if (arg === '--expected-writer') { expectedWriterNodeId = valueOf(i); i += 1; }
+    else if (arg === '--epoch') {
+      expectedEpoch = Number(valueOf(i)); i += 1;
+      if (!Number.isSafeInteger(expectedEpoch) || expectedEpoch < 0) throw input(RUN_SYNC_USAGE);
+    } else if (typeof arg === 'string' && arg.startsWith('--')) throw input(RUN_SYNC_USAGE);
+    else positional.push(arg);
+  }
+  if (verb === 'import') {
+    if (positional.length || !file || expectedEpoch !== undefined || cursor !== undefined) throw input(RUN_SYNC_USAGE);
+  } else {
+    if (positional.length !== 1) throw input(RUN_SYNC_USAGE);
+    runId = positional[0];
+  }
+  if (verb === 'export' && !file) throw input(RUN_SYNC_USAGE);
+  if (verb === 'failover' && (nodeId === undefined || expectedEpoch === undefined || file !== null)) throw input(RUN_SYNC_USAGE);
+  if (nodeId !== undefined) assertNodeId(nodeId, '--node');
+  if (expectedWriterNodeId !== undefined) assertNodeId(expectedWriterNodeId, '--expected-writer');
+  return { verb, runId, config, file, nodeId, cursor, participantId, deliveryDirectory, expectedWriterNodeId, expectedEpoch };
+}
+
+async function defaultSyncConnect(profile) {
+  const env = Object.fromEntries(Object.entries(process.env)
+    .filter(([key]) => !/^(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN$/i.test(key)));
+  const { connectProjectClient } = await import('./project-reconnect.mjs');
+  return connectProjectClient(profile, { env });
+}
+
+export async function runSyncCommand(argv, deps = {}) {
+  const args = parseSyncArgs(argv);
+  const print = deps.print ?? ((line) => console.log(line));
+  const profilePath = args.config ?? deps.profile ?? null;
+  let config = deps.config ?? null;
+  if (profilePath && !config) config = requireRunsProfile(profilePath);
+  let connection = null;
+  try {
+    if (deps.connect) {
+      connection = await deps.connect({ profile: profilePath, config });
+    } else {
+      if (!profilePath) throw input(RUN_SYNC_USAGE);
+      connection = await defaultSyncConnect(profilePath);
+    }
+    const call = connection.call;
+    if (args.verb === 'export') {
+      const packet = await call('silka_run_sync_export', {
+        runId: args.runId,
+        ...(args.nodeId !== undefined ? { nodeId: args.nodeId } : {}),
+        ...(args.cursor !== undefined ? { cursor: args.cursor } : {}),
+        ...(args.deliveryDirectory !== undefined ? { deliveryDirectory: args.deliveryDirectory } : {}),
+      });
+      fs.mkdirSync(path.dirname(path.resolve(args.file)), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(args.file, JSON.stringify(packet, null, 2) + '\n', { mode: 0o600 });
+      const summary = {
+        verb: 'export', runId: packet.runId, file: args.file,
+        stateHash: packet.stateHash ?? null,
+        eventCount: packet.sync?.eventCount ?? packet.events?.length ?? null,
+        writeEpoch: packet.sync?.writeEpoch ?? null,
+        writerNodeId: packet.sync?.writerNodeId ?? null,
+      };
+      print(JSON.stringify(summary));
+      return summary;
+    }
+    if (args.verb === 'import') {
+      let packet;
+      try { packet = JSON.parse(fs.readFileSync(args.file, 'utf8')); }
+      catch { throw input('Sync packet file is not valid JSON.'); }
+      const result = await call('silka_run_sync_import', {
+        packet,
+        ...(args.nodeId !== undefined ? { nodeId: args.nodeId } : {}),
+        ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
+        ...(args.deliveryDirectory !== undefined ? { deliveryDirectory: args.deliveryDirectory } : {}),
+      });
+      print(JSON.stringify(result));
+      return result;
+    }
+    const result = await call('silka_run_sync_failover', {
+      runId: args.runId, toNodeId: args.nodeId, expectedEpoch: args.expectedEpoch,
+      ...(args.expectedWriterNodeId !== undefined ? { expectedWriterNodeId: args.expectedWriterNodeId } : {}),
+      ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
+    });
+    print(JSON.stringify(result));
+    return result;
+  } finally {
+    await connection?.close?.().catch(() => {});
+  }
+}

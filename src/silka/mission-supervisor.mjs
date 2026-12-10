@@ -210,6 +210,9 @@ export function callFromRuns(runs) {
     // pure derivations over snapshots taken server-side here, so the bridge
     // never ships event texts back for recomputation. Replay/diff results
     // carry ids/hashes only (replaySummary strips the event records).
+    // Cross-node writer state (run-sync): read-only; the supervisor only
+    // fetches it when deps.nodeId is configured (see fetchWriter).
+    silka_run_writer_state: (args) => runs.writerState(args),
     silka_run_snapshot: (args) => runs.runSnapshot(args),
     silka_run_fork: (args) => runs.forkRun(args),
     silka_run_replay: async (args) => replaySummary(await replayRun(
@@ -244,6 +247,11 @@ export function createMissionSupervisor(deps = {}) {
   if (memory !== undefined && (!memory || typeof memory !== 'object' || Array.isArray(memory)
       || (memory.summarizeRun !== undefined && typeof memory.summarizeRun !== 'function')
       || (memory.memoryState !== undefined && typeof memory.memoryState !== 'function'))) throw input();
+  // Cross-node writer identity (run-sync): only when configured does the
+  // supervisor fetch writer state and report held on a non-writer node.
+  // Unset keeps the historical local-first pass byte-identical (no fetch).
+  if (deps.nodeId !== undefined && (typeof deps.nodeId !== 'string'
+      || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(deps.nodeId))) throw input();
 
   async function snapshot(sentIds = new Set()) {
     const items = [];
@@ -429,6 +437,32 @@ export function createMissionSupervisor(deps = {}) {
   const haltedResult = (halt) => ({
     state: 'halted', action: 'noop', runId, projectSessionId, reason: 'halted', halted: true,
     halt: { at: halt?.halt?.at ?? null, by: halt?.halt?.by ?? null },
+  });
+  // Writer fetch mirrors fetchHalt (missing route degrades; a real store
+  // failure fails the pass closed). The durable enforcement lives in the
+  // store claims (assertWriter): this fetch only lets pass/peek report a
+  // clean held noop — the same E_HELD surface selectVariant already uses —
+  // instead of throwing mid-delegate on a stale node. A race between peek
+  // and pass still fails closed at the claim with typed E_HELD.
+  let writerUnsupported = false;
+  async function fetchWriter() {
+    if (!deps.nodeId || writerUnsupported) return null;
+    try {
+      const state = await call('silka_run_writer_state', { runId });
+      if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('writer state unavailable');
+      return state;
+    } catch (err) {
+      const missingRoute = err?.code === 'E_INPUT' || err?.code === 'E_POLICY'
+        || /silka_run_writer_state|writerState|unexpected call|not enabled|Unsupported run call|not a function/i.test(String(err?.message ?? ''));
+      if (!missingRoute) throw err;
+      writerUnsupported = true;
+      return null;
+    }
+  }
+  const heldByWriter = (writer) => Boolean(deps.nodeId && writer?.writerNodeId && writer.writerNodeId !== deps.nodeId);
+  const heldWriterResult = (writer, extra = {}) => ({
+    state: 'held', action: 'noop', runId, projectSessionId, reason: 'held-by-node',
+    writerNodeId: writer.writerNodeId ?? null, writeEpoch: writer.writeEpoch ?? 0, ...extra,
   });
   async function markPaused(budget) {
     try {
@@ -628,6 +662,8 @@ export function createMissionSupervisor(deps = {}) {
     const budget = await fetchBudget();
     const halt = await fetchHalt();
     if (halt?.halted) return haltedResult(halt);
+    const writer = await fetchWriter();
+    if (heldByWriter(writer)) return heldWriterResult(writer, { checkpointIndex: 0 });
     for (let index = 0; index < plan.length; index += 1) {
       if (plan[index].variants) {
         const outcome = await variantPass(index, budget);
@@ -762,6 +798,15 @@ export function createMissionSupervisor(deps = {}) {
       return {
         state: 'halted', action: 'noop', runId, projectSessionId, checkpointIndex: 0,
         ready: false, active: false, terminal: false, reason: 'halted', halted: true,
+      };
+    }
+    const writer = await fetchWriter();
+    if (heldByWriter(writer)) {
+      // Non-writer node: never a scheduler candidate (ready false), so a
+      // stale node's scheduler idles this mission instead of spinning.
+      return {
+        ...heldWriterResult(writer, { checkpointIndex: 0 }),
+        ready: false, active: false, terminal: false,
       };
     }
     let started = false;
@@ -1051,6 +1096,9 @@ export async function watchMission(profile, opts = {}) {
     const supervisor = createMissionSupervisor({
       projectSessionId: target.projectSessionId, runId, checkpoints, target, directory,
       call: connection.call, publisher: opts.publisher, verify: opts.verify,
+      // Cross-node writer identity (run-sync): additive profile field; unset
+      // keeps the historical local-first watcher exactly.
+      ...(typeof config.nodeId === 'string' ? { nodeId: config.nodeId } : {}),
       connector: opts.connector, connectors: opts.connectors, connectorRegistry: effectiveConnectorRegistry,
       telemetry, now: opts.now,
       // Run memory over the bridge: older bridges without these tools make

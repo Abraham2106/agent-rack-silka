@@ -9,7 +9,7 @@ import { withFileLock, writeDurableJson } from './lock.mjs';
 import { openCodeSessionId, openCodeMessageId } from './opencode-observer.mjs';
 import { redactSecrets } from './redact.mjs';
 import { resolveTelemetryEmitter } from './telemetry.mjs';
-import { stateHashForEvents } from './run-snapshots.mjs';
+import { canonicalProjection, stateHashForEvents } from './run-snapshots.mjs';
 import { MEMORY_TYPES, addMemory, readMemory, setMemoryStatus } from './memory.mjs';
 import { DEFAULT_RESULT_FORMAT } from './task-envelope.mjs';
 import {
@@ -34,6 +34,12 @@ const input = () => fail('E_INPUT', 'Invalid run arguments.');
 const integer = (n) => Number.isSafeInteger(n);
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const variantKeyPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
+// Cross-node sync (DISTRIBUTED-RACK §7.13 smallest slice): a node id is a
+// bounded colon-free token so holder ids can embed it as
+// 'node:<nodeId>:<participant>' without ambiguity. The holder pattern is the
+// stored form; plain participant tokens stay valid for legacy rows.
+const syncNodeIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const syncNodeHolderPattern = /^node:[A-Za-z0-9][A-Za-z0-9_-]{0,63}:[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 const sleepMs = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 // Variant spawning (§7.6 smallest slice): N sibling follow-up rows for one
@@ -259,7 +265,12 @@ function position(after, id, count) {
   return n;
 }
 
-export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, telemetry, onChange, memoryWorkspaceFor, selfEditWorkspaceFor, runSelfEvals, defaultBudget, now = () => new Date().toISOString() }) {
+export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, telemetry, onChange, memoryWorkspaceFor, selfEditWorkspaceFor, runSelfEvals, defaultBudget, nodeId, now = () => new Date().toISOString() }) {
+  // Optional node identity for cross-node sync (run-sync.mjs): when unset the
+  // instance is a legacy local-first store — no writer gate ever fires and
+  // runs carry no writer fields, exactly as before this slice.
+  if (nodeId !== undefined && (typeof nodeId !== 'string' || !syncNodeIdPattern.test(nodeId))) throw input();
+  const localNodeId = nodeId ?? null;
   // Per-project default budget (connector settings.defaultBudget, injected by
   // run-connector): validated once here with the same field-named rules as a
   // per-run budget; a run opened without an explicit budget inherits it.
@@ -419,13 +430,34 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   const heldError = (run) => Object.assign(
     new Error(`Run is held by ${run.holderId} since ${run.holderSince}.`),
     { code: 'E_HELD', holderId: run.holderId, holderSince: run.holderSince ?? null });
+  // Holder ids are either a plain participant token (legacy rows and
+  // node-less instances, unchanged) or the cross-node form
+  // 'node:<nodeId>:<participant>' stored by takeoverRun on node-configured
+  // instances. Reads always split the form back apart, so legacy rows and
+  // legacy instances keep matching by participant alone.
+  function holderParts(holderId) {
+    if (typeof holderId !== 'string' || !holderId) return { nodeId: null, participantId: holderId ?? null };
+    if (!holderId.startsWith('node:')) return { nodeId: null, participantId: holderId };
+    const rest = holderId.slice('node:'.length);
+    const split = rest.indexOf(':');
+    if (split < 1) return { nodeId: null, participantId: holderId };
+    return { nodeId: rest.slice(0, split), participantId: rest.slice(split + 1) };
+  }
+  const storedHolderId = (effective) => (localNodeId ? `node:${localNodeId}:${effective}` : effective);
+  const isHolderCaller = (run, caller) => {
+    if (!caller.id || !run.holderId) return false;
+    const parts = holderParts(run.holderId);
+    if (caller.id !== parts.participantId) return false;
+    return parts.nodeId === null || localNodeId === null || parts.nodeId === localNodeId;
+  };
   // A holder is live while its claim is fresh: the later of holderSince and
   // its latest presence heartbeat, within PRESENCE_TTL_MS of now.
   function holderLive(db, run, atMs) {
     if (!run.holderId) return false;
+    const holderParticipant = holderParts(run.holderId).participantId;
     let last = Date.parse(run.holderSince ?? '');
     for (const row of Object.values(db.presence)) {
-      if (row.projectSessionId === run.projectId && row.effectiveParticipantId === run.holderId) {
+      if (row.projectSessionId === run.projectId && row.effectiveParticipantId === holderParticipant) {
         const seen = Date.parse(row.lastSeenAt ?? '');
         if (Number.isFinite(seen)) last = Number.isFinite(last) ? Math.max(last, seen) : seen;
       }
@@ -434,9 +466,35 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   }
   function assertHolder(db, run, caller, atMs) {
     if (!run.holderId) return;
-    if (caller.id && caller.id === run.holderId) return;
+    if (isHolderCaller(run, caller)) return;
     if (!holderLive(db, run, atMs)) return;
     throw heldError(run);
+  }
+  // --- Cross-node single writer (DISTRIBUTED-RACK): additive writerNodeId /
+  // writeEpoch fields on the run record (absent = unclaimed legacy writer,
+  // epoch 0). Only the current writer node may advance a run; a stale or
+  // foreign node instance fails CLOSED with E_HELD naming the writer node,
+  // mirroring the holder claim above. Failover (failoverSync) is the only
+  // writer transfer; sync import propagates a higher epoch (see
+  // importSyncPacket). Instances without a nodeId never gate (local-first
+  // legacy behavior is unchanged).
+  function writerOf(run) {
+    return {
+      writerNodeId: typeof run.writerNodeId === 'string' && run.writerNodeId ? run.writerNodeId : null,
+      writeEpoch: integer(run.writeEpoch) && run.writeEpoch >= 0 ? run.writeEpoch : 0,
+    };
+  }
+  function assertWriter(run) {
+    if (!localNodeId) return;
+    const writer = writerOf(run);
+    if (!writer.writerNodeId || writer.writerNodeId === localNodeId) return;
+    throw Object.assign(
+      new Error(`Run is held by node ${writer.writerNodeId} (write epoch ${writer.writeEpoch}); this node is ${localNodeId}.`),
+      { code: 'E_HELD', writerNodeId: writer.writerNodeId, writeEpoch: writer.writeEpoch,
+        holderId: run.holderId ?? null, holderSince: run.holderSince ?? null });
+  }
+  function seedWriter(run) {
+    if (localNodeId) { run.writerNodeId = localNodeId; run.writeEpoch = 0; }
   }
   // --- Sandbox-safety approvals (see APPROVAL_KINDS note). Expiry is lazy
   // from the injected now(): pending/approved-unconsumed rows flip to
@@ -746,7 +804,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const run = runOf(db, runId);
       // Delegation/send-turn reservations are the editor-gated delegate path
       // (multiplayer matrix); OpenCode follow() passes no minRole (system).
-      if (minRole) assertRole(db, run, callerOf(undefined), minRole);
+      // A configured non-writer node cannot reserve new work (single writer).
+      if (minRole) { assertRole(db, run, callerOf(undefined), minRole); assertWriter(run); }
       if (run.projectId !== projectSessionId) throw unavailable();
       const id = hash([projectSessionId, target]);
       const row = recordOf(db.followups, id);
@@ -841,6 +900,228 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       projectSessionId: marking.projectSessionId };
     auditSafetyDecision(evaluateSafetyPolicy(action), action, { emit, blocked: () => {} });
   }
+  // --- Cross-node sync packet validation (DISTRIBUTED-RACK). The packet is
+  // untrusted input (it crossed machines as a file): every record class is
+  // shape-validated closed before any claim is honored, and integrity binds
+  // twice — the canonical stateHash (the supervisor-relevant projection
+  // shared with run-snapshots.mjs) plus a full-events hash over the exact
+  // journal records, so tampering with non-canonical receipt extras also
+  // refuses. Validation runs on a JSON-normalized clone so the hashes are
+  // computed over exactly the bytes that were transported.
+  const syncConflict = (message, extra = {}) => Object.assign(fail('E_CONFLICT', message), extra);
+  const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  const closedKeys = (obj, allow) => isPlainObject(obj) && Object.keys(obj).every((key) => allow.includes(key));
+  const isoStamp = (value) => typeof value === 'string' && value.length >= 1 && value.length <= 64
+    && Number.isFinite(Date.parse(value));
+  function validateSyncDecision(decision) {
+    if (!closedKeys(decision, ['commentId', 'draftSha256', 'criterion', 'rationale', 'reference', 'verification', 'acceptedAt'])) throw input();
+    if (!integer(decision.commentId) || decision.commentId < 1
+        || typeof decision.draftSha256 !== 'string' || !sha256Hex.test(decision.draftSha256)
+        || typeof decision.criterion !== 'string' || !decision.criterion.trim() || decision.criterion.length > 12000) throw input();
+    for (const key of ['rationale', 'reference', 'verification']) {
+      if (decision[key] !== undefined && (typeof decision[key] !== 'string' || !decision[key].trim() || decision[key].length > 12000)) throw input();
+    }
+    if (decision.acceptedAt !== undefined && !isoStamp(decision.acceptedAt)) throw input();
+  }
+  function validateSyncViewReceipt(receipt) {
+    if (!closedKeys(receipt, ['execution', 'exitCode', 'verification', 'scope'])) throw input();
+    if (!['not_observed', 'exited', 'signaled', 'blocked', 'terminal_unknown'].includes(receipt.execution)) throw input();
+    if (!(receipt.exitCode === null || integer(receipt.exitCode))) throw input();
+    if (!['not_verified', 'passed', 'failed', 'stale'].includes(receipt.verification)) throw input();
+    if (receipt.scope !== undefined && (typeof receipt.scope !== 'string' || receipt.scope.length > 256)) throw input();
+  }
+  function validateSyncReceipt(receipt) {
+    if (!isPlainObject(receipt)) throw input();
+    const binding = receipt.binding;
+    if (!closedKeys(binding, ['adapter', 'sessionId', 'turn', 'messageId'])) throw input();
+    if (typeof binding.adapter !== 'string' || !binding.adapter || binding.adapter.length > 64
+        || typeof binding.sessionId !== 'string' || !binding.sessionId || binding.sessionId.length > 128) throw input();
+    if (binding.adapter === 'opencode') {
+      if (!openCodeSessionId.test(binding.sessionId) || typeof binding.messageId !== 'string'
+          || !openCodeMessageId.test(binding.messageId) || binding.turn !== undefined) throw input();
+    } else if (binding.adapter === 'agent-rack') {
+      if (!session.test(binding.sessionId) || !integer(binding.turn) || binding.turn < 1 || binding.messageId !== undefined) throw input();
+    } else {
+      if (binding.turn !== undefined && (!integer(binding.turn) || binding.turn < 1)) throw input();
+      if (binding.messageId !== undefined && (typeof binding.messageId !== 'string' || !binding.messageId || binding.messageId.length > 128)) throw input();
+    }
+    if (receipt.receiptId !== undefined && (typeof receipt.receiptId !== 'string' || !uuid.test(receipt.receiptId))) throw input();
+    if (receipt.attemptId !== undefined && (typeof receipt.attemptId !== 'string' || !uuid.test(receipt.attemptId))) throw input();
+    for (const key of ['status', 'rackStatus', 'execution']) {
+      if (receipt[key] !== undefined && (typeof receipt[key] !== 'string' || receipt[key].length > 64)) throw input();
+    }
+    if (receipt.exitCode !== undefined && !(receipt.exitCode === null || integer(receipt.exitCode))) throw input();
+  }
+  function validateSyncEventRecord(record, runId) {
+    if (!closedKeys(record, ['runId', 'at', 'actor', 'view', 'receipt'])) throw input();
+    if (record.runId !== runId || !isoStamp(record.at)) throw input();
+    if (record.actor !== undefined && record.actor !== null
+        && (typeof record.actor !== 'string' || record.actor.length > 128)) throw input();
+    const view = record.view;
+    if (!closedKeys(view, ['eventId', 'source', 'kind', 'text', 'to', 'replyTo', 'receipt', 'decision'])) throw input();
+    if (typeof view.eventId !== 'string' || !uuid.test(view.eventId)) throw input();
+    if (!['participant', 'runtime', 'system'].includes(view.source)) throw input();
+    if (view.kind !== undefined && (typeof view.kind !== 'string' || view.kind.length > 64)) throw input();
+    if (view.text !== undefined && (typeof view.text !== 'string' || view.text.length > 12000)) throw input();
+    if (view.to !== undefined && (typeof view.to !== 'string' || !token.test(view.to))) throw input();
+    if (view.replyTo !== undefined && view.replyTo !== null
+        && (typeof view.replyTo !== 'string' || !uuid.test(view.replyTo))) throw input();
+    if (view.receipt !== undefined) validateSyncViewReceipt(view.receipt);
+    if (view.decision !== undefined) {
+      if (view.source !== 'participant') throw input();
+      validateSyncDecision(view.decision);
+    }
+    if (view.source === 'runtime') {
+      validateSyncReceipt(record.receipt);
+      if (!view.receipt) throw input();
+    } else if (record.receipt !== undefined && record.receipt !== null) throw input();
+  }
+  function syncFollowupClass(followup) {
+    if (!closedKeys(followup, ['id', 'runId', 'projectSessionId', 'repo', 'pr', 'idempotencyKey', 'kind', 'sessionId', 'turn', 'messageId', 'eventId'])) throw input();
+    if (followup.runId !== undefined && (typeof followup.runId !== 'string' || !uuid.test(followup.runId))) throw input();
+    if (followup.projectSessionId !== undefined && (typeof followup.projectSessionId !== 'string' || !uuid.test(followup.projectSessionId))) throw input();
+    if (followup.repo !== undefined && (typeof followup.repo !== 'string'
+        || !/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i.test(followup.repo))) throw input();
+    if (followup.pr !== undefined && (!integer(followup.pr) || followup.pr < 1)) throw input();
+    if (followup.kind === 'send-turn') {
+      if (typeof followup.sessionId === 'string' && session.test(followup.sessionId)
+          && integer(followup.turn) && followup.turn >= 1
+          && followup.idempotencyKey === undefined && followup.messageId === undefined && followup.eventId === undefined) return 'send-turn';
+      throw input();
+    }
+    if (followup.kind !== undefined) throw input();
+    if (followup.idempotencyKey !== undefined) {
+      if (typeof followup.idempotencyKey !== 'string' || !variantKeyPattern.test(followup.idempotencyKey)
+          || followup.sessionId !== undefined || followup.messageId !== undefined
+          || followup.turn !== undefined || followup.eventId !== undefined) throw input();
+      return 'delegation';
+    }
+    if (followup.eventId !== undefined) {
+      if (typeof followup.eventId !== 'string' || !uuid.test(followup.eventId)
+          || followup.sessionId !== undefined || followup.messageId !== undefined || followup.turn !== undefined) throw input();
+      return 'dot';
+    }
+    if (followup.sessionId !== undefined && followup.messageId !== undefined) {
+      if (!openCodeSessionId.test(followup.sessionId) || !openCodeMessageId.test(followup.messageId)
+          || followup.turn !== undefined) throw input();
+      return 'opencode';
+    }
+    throw input();
+  }
+  function validateSyncGrants(grants) {
+    if (!Array.isArray(grants) || grants.length > 1000) throw input();
+    for (const grant of grants) {
+      if (!closedKeys(grant, ['participantId', 'role', 'grantedBy', 'grantedAt'])) throw input();
+      if (typeof grant.participantId !== 'string' || !token.test(grant.participantId) || !RUN_ROLES.includes(grant.role)) throw input();
+      if (grant.grantedBy !== undefined && grant.grantedBy !== null
+          && (typeof grant.grantedBy !== 'string' || !token.test(grant.grantedBy))) throw input();
+      if (grant.grantedAt !== undefined && grant.grantedAt !== null && !isoStamp(grant.grantedAt)) throw input();
+    }
+  }
+  function validateSyncVariants(variants) {
+    if (!Array.isArray(variants) || variants.length > 64) throw input();
+    for (const variant of variants) {
+      if (!closedKeys(variant, ['checkpointIndex', 'count', 'baseKey', 'budget', 'spawnedAt', 'exhausted', 'selection'])) throw input();
+      if (!integer(variant.checkpointIndex) || variant.checkpointIndex < 0
+          || !integer(variant.count) || variant.count < 2 || variant.count > 8) throw input();
+      if (typeof variant.baseKey !== 'string' || !variantKeyPattern.test(variant.baseKey)
+          || variantIdempotencyKey(variant.baseKey, 7).length > 128) throw input();
+      variantBudgetOf(variant.budget);
+      if (variant.spawnedAt !== undefined && variant.spawnedAt !== null && !isoStamp(variant.spawnedAt)) throw input();
+      if (variant.exhausted !== undefined) {
+        if (!Array.isArray(variant.exhausted) || variant.exhausted.length > 8) throw input();
+        for (const exhausted of variant.exhausted) {
+          if (!closedKeys(exhausted, ['index', 'exhaustReason', 'exhaustedAt', 'exhaustedTurnCount', 'exhaustedWallMs'])) throw input();
+          if (!integer(exhausted.index) || exhausted.index < 0 || exhausted.index > 7
+              || typeof exhausted.exhaustReason !== 'string' || !exhausted.exhaustReason) throw input();
+          if (exhausted.exhaustedAt !== undefined && exhausted.exhaustedAt !== null && !isoStamp(exhausted.exhaustedAt)) throw input();
+          if (exhausted.exhaustedTurnCount !== undefined && (!integer(exhausted.exhaustedTurnCount) || exhausted.exhaustedTurnCount < 0)) throw input();
+          if (exhausted.exhaustedWallMs !== undefined && (!integer(exhausted.exhaustedWallMs) || exhausted.exhaustedWallMs < 0)) throw input();
+        }
+      }
+      if (variant.selection !== undefined && variant.selection !== null) {
+        if (!closedKeys(variant.selection, ['winnerIndex', 'selectedAt'])) throw input();
+        if (!integer(variant.selection.winnerIndex) || variant.selection.winnerIndex < 0 || variant.selection.winnerIndex > 7) throw input();
+        if (variant.selection.selectedAt !== undefined && variant.selection.selectedAt !== null && !isoStamp(variant.selection.selectedAt)) throw input();
+      }
+    }
+  }
+  function validateSyncPacket(raw) {
+    if (!closedKeys(raw, ['schemaVersion', 'kind', 'runId', 'projectSessionId', 'stateHash', 'atEventId',
+      'includedEventIds', 'capturedAt', 'forkedFrom', 'events', 'followups', 'grants', 'variants', 'delivery', 'runMeta', 'sync'])) throw input();
+    if (raw.schemaVersion !== 1 || raw.kind !== 'silka-run-sync') throw input();
+    assertUuid(raw.runId);
+    assertUuid(raw.projectSessionId);
+    if (typeof raw.stateHash !== 'string' || !sha256Hex.test(raw.stateHash)) throw input();
+    const sync = raw.sync;
+    if (!closedKeys(sync, ['nodeId', 'exportedAt', 'writerNodeId', 'writeEpoch', 'fromEventId', 'stateHash', 'eventsHash', 'eventCount'])) throw input();
+    if (sync.nodeId !== undefined && sync.nodeId !== null
+        && (typeof sync.nodeId !== 'string' || !syncNodeIdPattern.test(sync.nodeId))) throw input();
+    if (sync.exportedAt !== undefined && sync.exportedAt !== null && !isoStamp(sync.exportedAt)) throw input();
+    if (sync.writerNodeId !== undefined && sync.writerNodeId !== null
+        && (typeof sync.writerNodeId !== 'string' || !syncNodeIdPattern.test(sync.writerNodeId))) throw input();
+    if (!integer(sync.writeEpoch) || sync.writeEpoch < 0) throw input();
+    if (sync.writeEpoch > 0 && !sync.writerNodeId) throw input();
+    if (sync.fromEventId !== undefined && sync.fromEventId !== null
+        && (typeof sync.fromEventId !== 'string' || !uuid.test(sync.fromEventId))) throw input();
+    if (typeof sync.stateHash !== 'string' || !sha256Hex.test(sync.stateHash)
+        || typeof sync.eventsHash !== 'string' || !sha256Hex.test(sync.eventsHash)) throw input();
+    if (!Array.isArray(raw.events) || raw.events.length > 100000 || sync.eventCount !== raw.events.length) throw input();
+    let packet;
+    try { packet = JSON.parse(JSON.stringify(raw)); } catch { throw input(); }
+    const seen = new Set();
+    for (const record of packet.events) {
+      validateSyncEventRecord(record, packet.runId);
+      if (seen.has(record.view.eventId)) throw input();
+      seen.add(record.view.eventId);
+    }
+    const lastId = packet.events.length ? packet.events[packet.events.length - 1].view.eventId : null;
+    if (packet.atEventId !== undefined && packet.atEventId !== null
+        && (typeof packet.atEventId !== 'string' || !uuid.test(packet.atEventId))) throw input();
+    if (packet.atEventId !== undefined && (packet.atEventId ?? null) !== lastId) throw input();
+    if ((packet.sync.fromEventId ?? null) !== lastId && packet.sync.fromEventId !== undefined) throw input();
+    if (packet.includedEventIds !== undefined
+        && (!Array.isArray(packet.includedEventIds) || packet.includedEventIds.length !== packet.events.length
+          || packet.includedEventIds.some((id, i) => id !== packet.events[i].view.eventId))) throw input();
+    if (packet.forkedFrom !== undefined && packet.forkedFrom !== null) {
+      const forkedFrom = packet.forkedFrom;
+      if (!closedKeys(forkedFrom, ['runId', 'eventId', 'stateHash', 'at', 'eventCount'])
+          || typeof forkedFrom.runId !== 'string' || !uuid.test(forkedFrom.runId)
+          || typeof forkedFrom.eventId !== 'string' || !uuid.test(forkedFrom.eventId)
+          || typeof forkedFrom.stateHash !== 'string' || !sha256Hex.test(forkedFrom.stateHash)
+          || !isoStamp(forkedFrom.at) || !integer(forkedFrom.eventCount) || forkedFrom.eventCount < 0) throw input();
+    }
+    const recomputed = stateHashForEvents(packet.events, packet.projectSessionId);
+    if (recomputed !== packet.stateHash || recomputed !== packet.sync.stateHash) {
+      throw syncConflict('Sync packet state hash mismatch.');
+    }
+    if (hash(packet.events) !== packet.sync.eventsHash) {
+      throw syncConflict('Sync packet events hash mismatch.');
+    }
+    packet.followups ??= [];
+    packet.grants ??= [];
+    packet.variants ??= [];
+    if (!Array.isArray(packet.followups) || packet.followups.length > 10000) throw input();
+    for (const followup of packet.followups) {
+      syncFollowupClass(followup);
+      if (followup.runId !== undefined && followup.runId !== packet.runId) throw input();
+      if (followup.projectSessionId !== undefined && followup.projectSessionId !== packet.projectSessionId) throw input();
+    }
+    validateSyncGrants(packet.grants);
+    validateSyncVariants(packet.variants);
+    const meta = packet.runMeta;
+    if (!closedKeys(meta, ['createdAt', 'schedulerConfig', 'budget', 'halted'])) throw input();
+    if (meta.createdAt !== undefined && meta.createdAt !== null && !isoStamp(meta.createdAt)) throw input();
+    if (meta.schedulerConfig !== undefined && meta.schedulerConfig !== null) normalizeSchedulerConfig(meta.schedulerConfig);
+    if (meta.budget !== undefined && meta.budget !== null) normalizeBudget(meta.budget);
+    if (meta.halted !== undefined && meta.halted !== null) {
+      if (!closedKeys(meta.halted, ['at', 'by', 'reason']) || !isoStamp(meta.halted.at)
+          || typeof meta.halted.by !== 'string' || !meta.halted.by || meta.halted.by.length > 128
+          || (meta.halted.reason !== undefined && (typeof meta.halted.reason !== 'string' || meta.halted.reason.length > 256))) throw input();
+    }
+    return packet;
+  }
+
   return {
     // Process-local change subscription for this store directory (any
     // instance in this process writing commits notifies). Returns an
@@ -864,6 +1145,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         }
         const runId = randomUUID();
         const run = db.runs[runId] = { id: runId, projectId: projectSessionId, events: [], createdAt: now() };
+        seedWriter(run);
         const eventId = append(db, run, { source: 'system', kind: 'project-ready', to: 'dot',
           text: 'Persistent Runs is configured for this project.' });
         const setup = db.setups[projectSessionId] = { runId, eventId };
@@ -918,6 +1200,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const run = runOf(db, runId);
         if (run.projectId !== projectSessionId) throw unavailable();
         assertRole(db, run, callerOf(args.participantId), 'editor');
+        assertWriter(run);
         const existing = variantRowsOf(db, runId, checkpointIndex);
         if (existing.length) {
           const first = existing[0];
@@ -1082,6 +1365,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const caller = callerOf(args.participantId);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()));
+        assertWriter(run);
         const rows = variantRowsOf(db, runId, checkpointIndex);
         if (!rows.length) throw unavailable();
         const winner = rows.find((r) => r.index === winnerIndex);
@@ -1162,6 +1446,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       return tx((db) => once(db, projectSessionId, 'open', operation, [], () => {
         const runId = randomUUID();
         const run = { id: runId, projectId: projectSessionId, events: [], createdAt: now() };
+        seedWriter(run);
         if (config) run.schedulerConfig = { priority: config.priority, wake: config.wake };
         if (hasBudget(budget)) run.budget = { ...budget };
         db.runs[runId] = run;
@@ -1213,6 +1498,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const caller = callerOf(args.participantId);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()));
+        assertWriter(run);
         const changed = JSON.stringify(run.schedulerConfig ?? null) !== JSON.stringify(stored);
         if (changed) run.schedulerConfig = stored;
         return { value: { runId: run.id, priority: stored.priority, wake: stored.wake }, changed };
@@ -1240,6 +1526,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const run = runOf(db, args.runId);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()));
+        assertWriter(run);
         const changedBudget = JSON.stringify(run.budget ?? {}) !== JSON.stringify(budget);
         const previousReason = run.budgetPause?.reason ?? null;
         let next = changedBudget ? budget : (run.budget ?? {});
@@ -1320,6 +1607,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const run = runOf(db, args.runId);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()));
+        assertWriter(run);
         if (Boolean(run.halted) === args.halted) {
           return { value: { ...haltViewOf(run), changed: false } };
         }
@@ -1758,7 +2046,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const { runId } = args;
       assertUuid(runId);
       const expected = args.expectedHolderId ?? null;
-      if (expected !== null && (typeof expected !== 'string' || !token.test(expected))) throw input();
+      if (expected !== null && (typeof expected !== 'string'
+          || (!token.test(expected) && !syncNodeHolderPattern.test(expected)))) throw input();
       const caller = callerOf(args.participantId);
       const effective = effectiveOf(caller);
       if (!effective) throw input();
@@ -1773,19 +2062,22 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
             const at = now();
             const current = run.holderId ?? null;
             const live = current !== null && holderLive(db, run, Date.parse(at));
+            const stored = storedHolderId(effective);
+            const currentParts = holderParts(current);
+            const alreadyHolder = current !== null && currentParts.participantId === effective
+              && (currentParts.nodeId === null || localNodeId === null || currentParts.nodeId === localNodeId);
             const allowed = !current || !live || expected === current
-              || (effective === current && expected === null);
+              || (alreadyHolder && expected === null);
             if (!allowed) throw heldError(run);
-            const alreadyHolder = current === effective;
-            run.holderId = effective;
+            run.holderId = stored;
             run.holderSince = at;
             let eventId = null;
             if (!alreadyHolder) {
               eventId = append(db, run, { source: 'participant', to: 'coordinator',
-                text: `takeover:${current ?? '-'}->${effective}` });
+                text: `takeover:${current ?? '-'}->${stored}` });
             }
-            claimed = { previousHolderId: current, alreadyHolder, projectSessionId: run.projectId };
-            return { value: { runId, projectSessionId: run.projectId, holderId: effective,
+            claimed = { previousHolderId: current, alreadyHolder, storedHolderId: stored, projectSessionId: run.projectId };
+            return { value: { runId, projectSessionId: run.projectId, holderId: stored,
               previousHolderId: current, holderSince: at, eventId, alreadyHolder }, changed: true };
           });
         });
@@ -1800,7 +2092,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (emit.enabled && claimed && !claimed.alreadyHolder) {
         emit('run.takeover_claimed', { runId, projectSessionId: claimed.projectSessionId, outcome: 'claimed',
           attributes: { participantId: effective,
-            previousHolderId: claimed.previousHolderId ?? undefined, holderId: effective } }, startedAt);
+            previousHolderId: claimed.previousHolderId ?? undefined, holderId: claimed.storedHolderId } }, startedAt);
       }
       return value;
     },
@@ -1933,6 +2225,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
               at: now(), eventCount: prefixKeys.length };
             const run = { id: newRunId, projectId: source.projectId,
               events: [...included], forkedFrom, createdAt: now() };
+            seedWriter(run);
             if (config) run.schedulerConfig = { priority: config.priority, wake: config.wake };
             else if (source.schedulerConfig) {
               run.schedulerConfig = JSON.parse(JSON.stringify(source.schedulerConfig));
@@ -1974,6 +2267,471 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       }
       return value;
     },
+    writerState(args) {
+      fields(args, ['runId'], ['runId']);
+      assertUuid(args.runId);
+      return tx((db) => {
+        const run = runOf(db, args.runId);
+        const writer = writerOf(run);
+        return { value: {
+          runId: run.id, projectSessionId: run.projectId,
+          writerNodeId: writer.writerNodeId, writeEpoch: writer.writeEpoch,
+          nodeId: localNodeId,
+          isLocalWriter: localNodeId === null ? null
+            : (!writer.writerNodeId || writer.writerNodeId === localNodeId),
+        } };
+      });
+    },
+    // Export-side read for run-sync.mjs: everything a sync packet needs
+    // beyond the journal snapshot (writer/epoch, createdAt, run config,
+    // grants, raw follow-up rows for this run, variant descriptors),
+    // deep-copied in one tx. The live holder claim is deliberately NOT
+    // carried: presence is local and TTL-bound, unlike journal state.
+    syncPacketState(args) {
+      fields(args, ['runId'], ['runId']);
+      assertUuid(args.runId);
+      return tx((db) => {
+        const run = runOf(db, args.runId);
+        const events = run.events.map((key) => {
+          const record = recordOf(db.events, key);
+          if (!record) throw fail('E_STATE', 'The run store is invalid.');
+          return JSON.parse(JSON.stringify(record));
+        });
+        const variantsByCheckpoint = new Map();
+        for (const row of Object.values(db.variants).filter((r) => r.runId === run.id)) {
+          const list = variantsByCheckpoint.get(row.checkpointIndex) ?? [];
+          list.push(row);
+          variantsByCheckpoint.set(row.checkpointIndex, list);
+        }
+        const variants = [...variantsByCheckpoint.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([checkpointIndex, rows]) => {
+            const sorted = [...rows].sort((a, b) => a.index - b.index);
+            const first = sorted[0];
+            const selection = variantSelectionOf(db, run.id, checkpointIndex);
+            return {
+              checkpointIndex, count: first.count, baseKey: first.baseKey,
+              budget: { ...first.budget }, spawnedAt: first.spawnedAt ?? null,
+              exhausted: sorted.filter((r) => r.exhaustedAt).map((r) => ({
+                index: r.index, exhaustReason: r.exhaustReason, exhaustedAt: r.exhaustedAt ?? null,
+                ...(r.exhaustedTurnCount != null ? { exhaustedTurnCount: r.exhaustedTurnCount } : {}),
+                ...(r.exhaustedWallMs != null ? { exhaustedWallMs: r.exhaustedWallMs } : {}),
+              })),
+              selection: selection ? { winnerIndex: selection.winnerIndex, selectedAt: selection.selectedAt ?? null } : null,
+            };
+          });
+        const writer = writerOf(run);
+        return { value: {
+          runId: run.id, projectSessionId: run.projectId,
+          createdAt: run.createdAt ?? null,
+          writerNodeId: writer.writerNodeId, writeEpoch: writer.writeEpoch,
+          halted: run.halted ? JSON.parse(JSON.stringify(run.halted)) : null,
+          budget: run.budget ? { ...run.budget } : null,
+          schedulerConfig: run.schedulerConfig ? JSON.parse(JSON.stringify(run.schedulerConfig)) : null,
+          forkedFrom: run.forkedFrom ? { ...run.forkedFrom } : null,
+          atEventId: run.events.length ? run.events[run.events.length - 1] : null,
+          includedEventIds: [...run.events],
+          stateHash: stateHashForEvents(events, run.projectId),
+          capturedAt: now(), events,
+          followups: Object.values(db.followups)
+            .filter((row) => row.runId === run.id)
+            .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+            .map((row) => JSON.parse(JSON.stringify(row))),
+          grants: grantsOf(db, run.id)
+            .sort((a, b) => a.participantId.localeCompare(b.participantId))
+            .map((row) => ({
+              participantId: row.participantId, role: row.role,
+              grantedBy: row.grantedBy ?? null, grantedAt: row.grantedAt ?? null,
+            })),
+          variants,
+        } };
+      });
+    },
+    // Import one sync packet in ONE tx (run-sync.mjs is the thin wrapper).
+    // Merge rule, from the journal's nature: the packet journal must agree
+    // with the local journal on the canonical projection (run-snapshots)
+    // for their whole overlap — event ids are NOT the join key, because a
+    // forked lineage remaps them while hashing identically. The first
+    // canonical mismatch refuses E_CONFLICT with its divergence index and
+    // zero writes; a packet that is a canonical prefix of the local journal
+    // is an idempotent no-op. Suffix events adopt through their existing
+    // one-time claims only: receipts register their observe() attempts key,
+    // decisions land through the acceptDecision operations claim (identical
+    // replay is impossible without the journal event, a different claim is
+    // E_CONFLICT), follow-ups through the registerFollowup hash shape,
+    // variants through the spawn/select claim shapes. Event ids and receipt
+    // ids are PRESERVED (unlike forkRun): the run identity is the same run
+    // on both machines, and the publish marker keys on the receipt event
+    // id, so preserving it keeps corpus-wide exactly-once reconcile intact.
+    // Fresh creation carries the packet's writer/epoch (importing does not
+    // confer writer; failoverSync does) and its grants, so enforced mode
+    // cannot be laundered into legacy by a node move. A higher packet epoch
+    // is adopted only with a clean prefix — that is how a failover
+    // propagates to the old writer's store, after which its coordinator
+    // actions fail E_HELD held-by-node.
+    importSyncPacket(args) {
+      fields(args, ['packet', 'participantId', 'nodeId'], ['packet']);
+      if (args.nodeId !== undefined && args.nodeId !== null
+          && (typeof args.nodeId !== 'string' || !syncNodeIdPattern.test(args.nodeId))) throw input();
+      const packet = validateSyncPacket(args.packet);
+      const caller = callerOf(args.participantId);
+      const packetEpoch = packet.sync.writeEpoch;
+      const packetWriterNodeId = packet.sync.writerNodeId ?? null;
+      return tx((db) => {
+        authorize(packet.projectSessionId);
+        let run = recordOf(db.runs, packet.runId);
+        const fresh = !run;
+        if (run && run.projectId !== packet.projectSessionId) throw unavailable();
+        if (run) {
+          assertRole(db, run, caller, 'coordinator');
+        } else if (packet.grants.length) {
+          const effective = effectiveOf(caller);
+          const grant = effective ? packet.grants.find((g) => g.participantId === effective) : undefined;
+          if ((runRoleRank[grant?.role] ?? -1) < runRoleRank.coordinator) {
+            throw fail('E_FORBIDDEN', `Participant ${effective ?? 'unknown'} (${grant?.role ?? 'viewer'}) cannot perform this action; coordinator is required.`);
+          }
+        }
+        const targetRecords = fresh ? [] : run.events.map((key) => {
+          const record = recordOf(db.events, key);
+          if (!record) throw fail('E_STATE', 'The run store is invalid.');
+          return record;
+        });
+        const targetCanon = canonicalProjection(targetRecords);
+        const packetCanon = canonicalProjection(packet.events);
+        let common = 0;
+        const limit = Math.min(targetCanon.length, packetCanon.length);
+        while (common < limit && JSON.stringify(targetCanon[common]) === JSON.stringify(packetCanon[common])) common += 1;
+        if (common < limit) {
+          throw syncConflict('Sync packet diverges from the local journal.', { divergenceIndex: common });
+        }
+        const appending = packet.events.length > common;
+        if (!fresh && appending) {
+          const targetWriter = writerOf(run);
+          if (packetEpoch < targetWriter.writeEpoch) {
+            throw syncConflict('Sync packet write epoch is stale.', {
+              divergenceIndex: common, actualEpoch: targetWriter.writeEpoch,
+              actualWriterNodeId: targetWriter.writerNodeId,
+            });
+          }
+          if (packetEpoch === targetWriter.writeEpoch && packetWriterNodeId && targetWriter.writerNodeId
+              && packetWriterNodeId !== targetWriter.writerNodeId) {
+            throw syncConflict('Sync packet was written by a different writer at the same epoch (split-brain).', {
+              divergenceIndex: common, actualEpoch: targetWriter.writeEpoch,
+              actualWriterNodeId: targetWriter.writerNodeId,
+            });
+          }
+        }
+        let changed = false;
+        if (fresh) {
+          run = {
+            id: packet.runId, projectId: packet.projectSessionId, events: [],
+            createdAt: packet.runMeta.createdAt ?? now(),
+            writerNodeId: packetWriterNodeId, writeEpoch: packetEpoch,
+          };
+          if (packet.runMeta.schedulerConfig) {
+            const config = normalizeSchedulerConfig(packet.runMeta.schedulerConfig);
+            run.schedulerConfig = { priority: config.priority, wake: config.wake };
+          }
+          if (packet.runMeta.budget && hasBudget(packet.runMeta.budget)) run.budget = { ...packet.runMeta.budget };
+          if (packet.runMeta.halted) run.halted = JSON.parse(JSON.stringify(packet.runMeta.halted));
+          if (packet.forkedFrom) run.forkedFrom = { ...packet.forkedFrom };
+          db.runs[run.id] = run;
+          for (const grant of packet.grants) {
+            const key = hash(['grant', run.id, grant.participantId]);
+            db.grants[key] = { id: key, projectSessionId: run.projectId, runId: run.id,
+              participantId: grant.participantId, role: grant.role,
+              grantedBy: grant.grantedBy ?? null, grantedAt: grant.grantedAt ?? now() };
+          }
+          changed = true;
+        }
+        const idMap = new Map();
+        for (let i = 0; i < common; i += 1) idMap.set(packet.events[i].view.eventId, targetRecords[i].view.eventId);
+        const mapReply = (replyTo, index) => {
+          if (replyTo === undefined || replyTo === null) return undefined;
+          const mapped = idMap.get(replyTo);
+          if (!mapped) throw syncConflict('Sync packet event replies to an event outside the packet prefix.', { divergenceIndex: index });
+          return mapped;
+        };
+        let appendedCount = 0;
+        for (let i = common; i < packet.events.length; i += 1) {
+          const record = packet.events[i];
+          const view = record.view;
+          const targetId = view.eventId;
+          if (recordOf(db.events, targetId)) {
+            throw syncConflict('Sync packet event id already exists at a different journal position.', { divergenceIndex: i });
+          }
+          if (view.source === 'runtime') {
+            const receipt = JSON.parse(JSON.stringify(record.receipt));
+            const external = receipt.binding.adapter === 'opencode';
+            const attemptKey = hash(external
+              ? ['opencode', packet.projectSessionId, receipt.binding.sessionId, receipt.binding.messageId]
+              : [packet.projectSessionId, receipt.binding.sessionId, receipt.binding.turn]);
+            const attempt = recordOf(db.attempts, attemptKey);
+            if (attempt && attempt.runId !== run.id) {
+              throw syncConflict('Sync packet receipt turn already belongs to another run.', { divergenceIndex: i });
+            }
+            if (attempt?.eventId && attempt.eventId !== targetId) {
+              throw syncConflict('Sync packet receipt turn was already claimed by another event.', { divergenceIndex: i });
+            }
+            if (typeof receipt.receiptId !== 'string' || !uuid.test(receipt.receiptId)) receipt.receiptId = randomUUID();
+            if (attempt?.attemptId) receipt.attemptId = attempt.attemptId;
+            else if (typeof receipt.attemptId !== 'string' || !uuid.test(receipt.attemptId)) receipt.attemptId = randomUUID();
+            if (Object.hasOwn(receipt, 'runId')) receipt.runId = run.id;
+            if (Object.hasOwn(receipt, 'projectId')) receipt.projectId = packet.projectSessionId;
+            const newView = JSON.parse(JSON.stringify(view));
+            const mappedReply = mapReply(newView.replyTo, i);
+            if (mappedReply !== undefined) newView.replyTo = mappedReply; else delete newView.replyTo;
+            db.events[targetId] = {
+              runId: run.id, at: record.at,
+              actor: record.actor ?? (receipt.binding.adapter === 'opencode' ? 'opencode' : 'rack'),
+              view: newView, receipt,
+            };
+            db.attempts[attemptKey] = attempt
+              ? { ...attempt, eventId: targetId }
+              : { runId: run.id, attemptId: receipt.attemptId, eventId: targetId };
+          } else if (view.decision) {
+            const decision = view.decision;
+            // Decisions adopt ONLY through the acceptDecision claim shape:
+            // by construction that claim appends text = stored criterion,
+            // so a packet whose text differs cannot be honored faithfully.
+            if (view.text !== decision.criterion) {
+              throw syncConflict('Sync decision event text does not match its criterion; refusing to adopt outside the acceptDecision claim.', { divergenceIndex: i });
+            }
+            if (view.to !== undefined && view.to !== 'coordinator') {
+              throw syncConflict('Sync decision event is not addressed to the coordinator; refusing to adopt outside the acceptDecision claim.', { divergenceIndex: i });
+            }
+            const replyTarget = view.replyTo ? idMap.get(view.replyTo) : undefined;
+            const targetReceipt = replyTarget ? recordOf(db.events, replyTarget) : undefined;
+            if (!targetReceipt || targetReceipt.runId !== run.id || targetReceipt.view?.source !== 'runtime' || !targetReceipt.receipt) {
+              throw syncConflict('Sync decision does not bind to a known runtime receipt.', { divergenceIndex: i });
+            }
+            const stored = {
+              criterion: decision.criterion,
+              ...(decision.rationale !== undefined ? { rationale: decision.rationale } : {}),
+              ...(decision.reference !== undefined ? { reference: decision.reference } : {}),
+              ...(decision.verification !== undefined ? { verification: decision.verification } : {}),
+            };
+            const key = hash(['decision-accept', run.id, replyTarget]);
+            const fingerprint = hash([decision.commentId, decision.draftSha256, stored.criterion,
+              stored.rationale ?? null, stored.reference ?? null, stored.verification ?? null]);
+            if (recordOf(db.operations, key)) {
+              throw syncConflict('Sync decision receipt already has an accepted decision claim.', { divergenceIndex: i });
+            }
+            db.events[targetId] = {
+              runId: run.id, at: record.at,
+              ...(record.actor !== undefined ? { actor: record.actor } : {}),
+              view: { eventId: targetId, source: 'participant', to: 'coordinator', replyTo: replyTarget,
+                text: stored.criterion,
+                decision: { commentId: decision.commentId, draftSha256: decision.draftSha256, ...stored,
+                  acceptedAt: decision.acceptedAt ?? now() } },
+            };
+            db.operations[key] = { fingerprint, value: { eventId: targetId, accepted: true, alreadyAccepted: false, queued: false } };
+          } else {
+            const newView = JSON.parse(JSON.stringify(view));
+            const mappedReply = mapReply(newView.replyTo, i);
+            if (mappedReply !== undefined) newView.replyTo = mappedReply; else delete newView.replyTo;
+            db.events[targetId] = {
+              runId: run.id, at: record.at,
+              ...(record.actor !== undefined ? { actor: record.actor } : {}),
+              view: newView,
+            };
+            if (newView.source === 'participant' && newView.to === 'dot') queueDotMessage(db, run, targetId);
+          }
+          run.events.push(targetId);
+          idMap.set(targetId, targetId);
+          appendedCount += 1;
+        }
+        // Follow-ups adopt through the registerFollowup claim shapes (the
+        // hash input is the target shape, so ids are stable across nodes
+        // when the run identity is preserved; repo/pr come from the LOCAL
+        // completion target and a mismatch with the packet's refuses).
+        let followupsAdopted = 0;
+        let followupsSkipped = 0;
+        const classes = packet.followups.map((followup) => syncFollowupClass(followup));
+        if (classes.some((cls) => cls !== 'dot') && !completionTarget) {
+          throw fail('E_POLICY', 'Sync import of follow-ups requires a configured follow-up target.');
+        }
+        for (let idx = 0; idx < packet.followups.length; idx += 1) {
+          const followup = packet.followups[idx];
+          const cls = classes[idx];
+          if (cls === 'dot') {
+            const mapped = idMap.get(followup.eventId);
+            if (!mapped || completionTarget?.wakeOnMessages !== true || completionTarget.projectSessionId !== run.projectId) {
+              followupsSkipped += 1;
+              continue;
+            }
+            const id = hash(['dot-message', packet.projectSessionId, run.id, mapped]);
+            if (!recordOf(db.followups, id)) {
+              db.followups[id] = { id, runId: run.id, projectSessionId: packet.projectSessionId,
+                repo: completionTarget.repo, pr: completionTarget.pr, eventId: mapped };
+              followupsAdopted += 1;
+              changed = true;
+            }
+            continue;
+          }
+          if ((followup.repo !== undefined && followup.repo !== completionTarget.repo)
+              || (followup.pr !== undefined && followup.pr !== completionTarget.pr)) {
+            throw syncConflict('Sync follow-up target does not match the local follow-up target.');
+          }
+          const targetShape = cls === 'send-turn'
+            ? { kind: 'send-turn', sessionId: followup.sessionId, turn: followup.turn }
+            : cls === 'opencode'
+              ? { sessionId: followup.sessionId, messageId: followup.messageId }
+              : { idempotencyKey: followup.idempotencyKey };
+          const id = hash([packet.projectSessionId, targetShape]);
+          const row = recordOf(db.followups, id);
+          if (row && (row.runId !== run.id || row.repo !== completionTarget.repo || row.pr !== completionTarget.pr)) {
+            throw syncConflict('Sync follow-up is already bound to another run or target.');
+          }
+          if (!row) {
+            db.followups[id] = { id, runId: run.id, projectSessionId: packet.projectSessionId,
+              repo: completionTarget.repo, pr: completionTarget.pr, ...targetShape };
+            followupsAdopted += 1;
+            changed = true;
+          }
+        }
+        // Variants adopt through the spawnVariants/selectVariant claim
+        // shapes, including budget-validated exhaustion markings.
+        let variantsChanged = 0;
+        for (const variant of packet.variants) {
+          if (!completionTarget) throw fail('E_POLICY', 'Sync import of variants requires a configured follow-up target.');
+          const budget = variantBudgetOf(variant.budget);
+          const existing = variantRowsOf(db, run.id, variant.checkpointIndex);
+          if (existing.length && (existing[0].count !== variant.count || existing[0].baseKey !== variant.baseKey
+              || !sameVariantBudget(existing[0].budget, budget))) {
+            throw syncConflict('Sync variant checkpoint already spawned with a different shape.');
+          }
+          for (let vi = 0; vi < variant.count; vi += 1) {
+            const idempotencyKey = variantIdempotencyKey(variant.baseKey, vi);
+            const followupId = hash([packet.projectSessionId, { idempotencyKey }]);
+            const followup = recordOf(db.followups, followupId);
+            if (followup && (followup.runId !== run.id || followup.repo !== completionTarget.repo || followup.pr !== completionTarget.pr)) {
+              throw syncConflict('Sync variant follow-up is already bound to another run or target.');
+            }
+            if (!followup) {
+              db.followups[followupId] = { id: followupId, runId: run.id, projectSessionId: packet.projectSessionId,
+                repo: completionTarget.repo, pr: completionTarget.pr, idempotencyKey };
+              followupsAdopted += 1;
+              changed = true;
+            }
+            const variantRow = recordOf(db.variants, followupId);
+            if (!variantRow) {
+              db.variants[followupId] = { id: followupId, runId: run.id, checkpointIndex: variant.checkpointIndex, index: vi,
+                count: variant.count, baseKey: variant.baseKey, idempotencyKey, projectSessionId: packet.projectSessionId,
+                budget: { ...budget }, spawnedAt: variant.spawnedAt ?? now() };
+              variantsChanged += 1;
+              changed = true;
+            } else if (variantRow.runId !== run.id || variantRow.checkpointIndex !== variant.checkpointIndex || variantRow.index !== vi) {
+              throw syncConflict('Sync variant follow-up is already bound to another checkpoint or index.');
+            }
+          }
+          for (const exhausted of variant.exhausted ?? []) {
+            const variantRow = variantRowsOf(db, run.id, variant.checkpointIndex).find((r) => r.index === exhausted.index);
+            if (!variantRow) throw syncConflict('Sync variant exhaustion refers to an unknown variant.');
+            if (variantRow.exhaustedAt) {
+              if (variantRow.exhaustReason !== exhausted.exhaustReason) {
+                throw syncConflict('Sync variant exhaustion conflicts with the local marking.');
+              }
+              continue;
+            }
+            const variantBudget = variantRow.budget ?? {};
+            const reason = variantBudget.maxTurns != null && exhausted.exhaustedTurnCount != null
+                && exhausted.exhaustedTurnCount > variantBudget.maxTurns ? 'turns'
+              : variantBudget.maxWallMs != null && exhausted.exhaustedWallMs != null
+                && exhausted.exhaustedWallMs > variantBudget.maxWallMs ? 'wall-clock' : null;
+            if (reason !== exhausted.exhaustReason) {
+              throw syncConflict('Sync variant exhaustion does not validate against the local budget.');
+            }
+            variantRow.exhaustedAt = exhausted.exhaustedAt ?? now();
+            variantRow.exhaustReason = reason;
+            if (exhausted.exhaustedTurnCount != null) variantRow.exhaustedTurnCount = exhausted.exhaustedTurnCount;
+            if (exhausted.exhaustedWallMs != null) variantRow.exhaustedWallMs = exhausted.exhaustedWallMs;
+            variantsChanged += 1;
+            changed = true;
+          }
+          if (variant.selection) {
+            const winner = variantRowsOf(db, run.id, variant.checkpointIndex).find((r) => r.index === variant.selection.winnerIndex);
+            if (!winner) throw syncConflict('Sync variant selection refers to an unknown variant.');
+            if (winner.exhaustedAt) throw syncConflict('Sync variant selection names an exhausted variant.');
+            const key = hash(['variant-select', run.id, variant.checkpointIndex]);
+            const fingerprint = hash([variant.selection.winnerIndex, winner.id]);
+            const old = recordOf(db.operations, key);
+            if (!old) {
+              db.operations[key] = { fingerprint, value: { winnerIndex: variant.selection.winnerIndex, followupId: winner.id,
+                checkpointIndex: variant.checkpointIndex, selectedAt: variant.selection.selectedAt ?? now() } };
+              variantsChanged += 1;
+              changed = true;
+            } else if (old.fingerprint !== fingerprint) {
+              throw syncConflict('Sync variant selection conflicts with the local selection.');
+            }
+          }
+        }
+        let writerAdopted = false;
+        if (!fresh && packetEpoch > writerOf(run).writeEpoch) {
+          run.writerNodeId = packetWriterNodeId;
+          run.writeEpoch = packetEpoch;
+          writerAdopted = true;
+          changed = true;
+        }
+        if (appendedCount > 0) changed = true;
+        const writer = writerOf(run);
+        return { value: {
+          runId: run.id, projectSessionId: run.projectId, fresh,
+          alreadyImported: !fresh && appendedCount === 0 && !writerAdopted && followupsAdopted === 0 && variantsChanged === 0,
+          appendedCount, followupsAdopted, followupsSkipped, variantsChanged,
+          eventCount: run.events.length,
+          atEventId: run.events.length ? run.events[run.events.length - 1] : null,
+          stateHash: stateHashForEvents(run.events.map((key) => recordOf(db.events, key)), run.projectId),
+          writerNodeId: writer.writerNodeId, writeEpoch: writer.writeEpoch,
+          divergenceIndex: null,
+        }, changed };
+      });
+    },
+    // Writer failover CAS: expectedEpoch (and optionally expected writer)
+    // must match the durable (writerNodeId, writeEpoch) inside the same tx,
+    // then the epoch increments and exactly one journal event records the
+    // transfer. A stale epoch refuses E_CONFLICT with zero writes — that is
+    // what makes a stale writer's store fail closed once the failover
+    // packet reaches it (importSyncPacket adopts the higher epoch).
+    failoverSync(args) {
+      fields(args, ['runId', 'toNodeId', 'expectedEpoch', 'expectedWriterNodeId', 'participantId'],
+        ['runId', 'toNodeId', 'expectedEpoch']);
+      assertUuid(args.runId);
+      if (typeof args.toNodeId !== 'string' || !syncNodeIdPattern.test(args.toNodeId)) throw input();
+      if (!integer(args.expectedEpoch) || args.expectedEpoch < 0) throw input();
+      if (args.expectedWriterNodeId !== undefined && args.expectedWriterNodeId !== null
+          && (typeof args.expectedWriterNodeId !== 'string' || !syncNodeIdPattern.test(args.expectedWriterNodeId))) throw input();
+      const caller = callerOf(args.participantId);
+      return tx((db) => {
+        const run = runOf(db, args.runId);
+        assertRole(db, run, caller, 'coordinator');
+        const current = writerOf(run);
+        if (args.expectedWriterNodeId !== undefined && args.expectedWriterNodeId !== null
+            && args.expectedWriterNodeId !== current.writerNodeId) {
+          throw syncConflict('Sync failover expected writer does not match the current writer.', {
+            actualEpoch: current.writeEpoch, actualWriterNodeId: current.writerNodeId,
+          });
+        }
+        if (args.expectedEpoch !== current.writeEpoch) {
+          throw syncConflict('Sync failover epoch is stale.', {
+            actualEpoch: current.writeEpoch, actualWriterNodeId: current.writerNodeId,
+          });
+        }
+        if (current.writerNodeId === args.toNodeId) {
+          return { value: { runId: run.id, projectSessionId: run.projectId, writerNodeId: current.writerNodeId,
+            previousWriterNodeId: current.writerNodeId, writeEpoch: current.writeEpoch, previousEpoch: current.writeEpoch,
+            eventId: null, alreadyWriter: true } };
+        }
+        const previousEpoch = current.writeEpoch;
+        run.writerNodeId = args.toNodeId;
+        run.writeEpoch = previousEpoch + 1;
+        const eventId = append(db, run, { source: 'participant', to: 'coordinator',
+          text: `sync:failover:${current.writerNodeId ?? '-'}->${args.toNodeId}:epoch${run.writeEpoch}` });
+        return { value: { runId: run.id, projectSessionId: run.projectId, writerNodeId: run.writerNodeId,
+          previousWriterNodeId: current.writerNodeId, writeEpoch: run.writeEpoch, previousEpoch,
+          eventId, alreadyWriter: false }, changed: true };
+      });
+    },
     send(args, operation) {
       fields(args, ['runId', 'text', 'to', 'replyTo', 'participantId'], ['runId', 'text']);
       const { runId, text, to, replyTo } = args;
@@ -1987,6 +2745,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const run = runOf(db, runId);
         sentProjectId = run.projectId;
         assertRole(db, run, callerOf(args.participantId), 'editor');
+        assertWriter(run);
         if (replyTo !== undefined && recordOf(db.events, replyTo)?.runId !== runId) throw unavailable();
         return once(db, runId, 'send', operation, [text, to ?? null, replyTo ?? null], () => {
           const eventId = append(db, run, { source: 'participant', text: redactSecrets(text),
@@ -2037,6 +2796,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const caller = callerOf(args.participantId);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()));
+        assertWriter(run);
         const key = hash(['decision-accept', runId, eventId]);
         const fingerprint = hash([commentId, draftSha256, stored.criterion,
           stored.rationale ?? null, stored.reference ?? null, stored.verification ?? null]);
@@ -2085,6 +2845,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         if (question?.view.source !== 'participant' || question.view.to !== 'dot') throw unavailable();
         const run = runOf(db, question.runId);
         assertRole(db, run, callerOf(undefined), 'editor');
+        assertWriter(run);
         const origin = recordOf(db.events, question.view.replyTo);
         const receipt = origin?.receipt;
         if (origin?.runId !== run.id || receipt?.binding?.adapter !== 'agent-rack'
@@ -3205,7 +3966,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         }
         const attempt = bound ?? { runId, attemptId: randomUUID() };
         if (!finished) {
-          if (!bound) db.attempts[key] = attempt;
+          if (!bound) { assertWriter(run); db.attempts[key] = attempt; }
           if (emit.enabled) observedOutcome = { kind: 'pending' };
           return { value: { state: 'pending' }, changed: !bound };
         }
@@ -3223,6 +3984,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const text = (external ? 'Terminal status in OpenCode: ' : 'Terminal status in Rack: ') + effective
           + (effective !== observed.status ? ' (reported ' + observed.status + ')' : '')
           + (exitCode === null ? '; exit code not confirmed.' : '; exit code ' + exitCode + '.');
+        // Minting a new receipt is a journal write: only the writer node may.
+        assertWriter(run);
         const eventId = append(db, run, { source: 'runtime', text,
           receipt: { execution, exitCode, verification: 'not_verified' } }, receipt);
         db.attempts[key] = { ...attempt, eventId };
