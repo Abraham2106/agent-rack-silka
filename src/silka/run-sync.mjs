@@ -10,9 +10,11 @@ import { resolveTelemetryEmitter } from './telemetry.mjs';
 // hash-validated packet. The file verbs came first; the network slice
 // (run-sync-server.mjs) now carries the SAME packets over authenticated
 // loopback HTTP between two processes, reusing every claim below
-// unchanged. There is still NO consensus/CRDT, NO TLS and NO multi-host
-// transport in this slice and NO auto-sync loop (scheduler/wake
-// integration is a later slice): sync is explicit pull — exportRun /
+// unchanged. There is still NO consensus/CRDT and NO multi-host routing
+// (one explicit base URL / bind host per invocation); the network slice
+// allows non-loopback hosts ONLY over TLS (see run-sync-server.mjs), with
+// plaintext HTTP loopback-only as before. There is NO auto-sync loop
+// (scheduler/wake integration is a later slice): sync is explicit pull — exportRun /
 // importRun / failoverRun here, the `silka runs sync` CLI verbs, and the
 // matching MCP extras in run-connector.mjs.
 //
@@ -280,8 +282,8 @@ export function failoverRun(runs, runId, opts = {}) {
 export const RUN_SYNC_USAGE = 'Usage: silka runs sync export <runId> --config <file> --file <packet.json> [--node <id>] [--cursor <eventId>] [--delivery-dir <dir>]'
   + ' | silka runs sync import --config <file> --file <packet.json> [--node <id>] [--participant <id>] [--delivery-dir <dir>]'
   + ' | silka runs sync failover <runId> --config <file> --node <newWriterNodeId> --epoch <expectedEpoch> [--participant <id>] [--expected-writer <nodeId>]'
-  + ' | silka runs sync serve --config <file> [--port <n>] [--node <id>] [--delivery-dir <dir>] (loopback sync server; token from SILKA_SYNC_TOKEN env, refused when unset; runs until SIGINT)'
-  + ' | silka runs sync pull --url <loopbackBaseUrl> --run <runId> --config <file> [--failover] [--node <id>] [--participant <id>] [--delivery-dir <dir>] (fetch a packet over loopback HTTP and import it locally; --failover reads the expected epoch from the local writerState)';
+  + ' | silka runs sync serve --config <file> [--port <n>] [--host <host>] [--node <id>] [--delivery-dir <dir>] [--tls-cert <pemFile> --tls-key <pemFile> [--tls-ca <pemFile>]] (sync server; plaintext binds loopback only, a non-loopback --host requires --tls-cert/--tls-key; token from SILKA_SYNC_TOKEN env, refused when unset; runs until SIGINT)'
+  + ' | silka runs sync pull --url <baseUrl> --run <runId> --config <file> [--failover] [--node <id>] [--participant <id>] [--delivery-dir <dir>] [--tls-ca <pemFile>] [--tls-cert <pemFile> --tls-key <pemFile>] [--insecure] (fetch a packet and import it locally; http is loopback-only, non-loopback https requires the tls flags (or --insecure, warned loudly); --failover reads the expected epoch from the local writerState)';
 
 export function parseSyncArgs(argv = []) {
   if (!Array.isArray(argv)) throw input(RUN_SYNC_USAGE);
@@ -299,6 +301,11 @@ export function parseSyncArgs(argv = []) {
   let port;
   let url;
   let run;
+  let host;
+  let tlsCert;
+  let tlsKey;
+  let tlsCa;
+  let insecure = false;
   let failover = false;
   const positional = [];
   const valueOf = (i) => {
@@ -322,13 +329,20 @@ export function parseSyncArgs(argv = []) {
       if (!Number.isSafeInteger(port) || port < 0 || port > 65535) throw input(RUN_SYNC_USAGE);
     } else if (arg === '--url') { url = valueOf(i); i += 1; }
     else if (arg === '--run') { run = valueOf(i); i += 1; }
+    else if (arg === '--host') { host = valueOf(i); i += 1; }
+    else if (arg === '--tls-cert') { tlsCert = valueOf(i); i += 1; }
+    else if (arg === '--tls-key') { tlsKey = valueOf(i); i += 1; }
+    else if (arg === '--tls-ca') { tlsCa = valueOf(i); i += 1; }
+    else if (arg === '--insecure') { insecure = true; }
     else if (arg === '--failover') { failover = true; }
     else if (typeof arg === 'string' && arg.startsWith('--')) throw input(RUN_SYNC_USAGE);
     else positional.push(arg);
   }
+  const networkOnly = host !== undefined || tlsCert !== undefined || tlsKey !== undefined
+    || tlsCa !== undefined || insecure;
   if (verb === 'import') {
     if (positional.length || !file || expectedEpoch !== undefined || cursor !== undefined) throw input(RUN_SYNC_USAGE);
-    if (port !== undefined || url !== undefined || run !== undefined || failover) throw input(RUN_SYNC_USAGE);
+    if (port !== undefined || url !== undefined || run !== undefined || failover || networkOnly) throw input(RUN_SYNC_USAGE);
   } else if (verb === 'serve') {
     if (positional.length || file !== null || cursor !== undefined || expectedEpoch !== undefined
         || expectedWriterNodeId !== undefined || url !== undefined || run !== undefined || failover) {
@@ -338,13 +352,13 @@ export function parseSyncArgs(argv = []) {
     runId = run ?? null;
     if (positional.length || runId === null || !uuidPattern.test(runId) || !url
         || file !== null || cursor !== undefined || expectedEpoch !== undefined
-        || expectedWriterNodeId !== undefined || port !== undefined) {
+        || expectedWriterNodeId !== undefined || port !== undefined || host !== undefined) {
       throw input(RUN_SYNC_USAGE);
     }
   } else {
     if (positional.length !== 1) throw input(RUN_SYNC_USAGE);
     runId = positional[0];
-    if (port !== undefined || url !== undefined || run !== undefined || failover) throw input(RUN_SYNC_USAGE);
+    if (port !== undefined || url !== undefined || run !== undefined || failover || networkOnly) throw input(RUN_SYNC_USAGE);
   }
   if (verb === 'export' && !file) throw input(RUN_SYNC_USAGE);
   if (verb === 'failover' && (nodeId === undefined || expectedEpoch === undefined || file !== null)) throw input(RUN_SYNC_USAGE);
@@ -353,6 +367,7 @@ export function parseSyncArgs(argv = []) {
   return {
     verb, runId, config, file, nodeId, cursor, participantId, deliveryDirectory,
     expectedWriterNodeId, expectedEpoch, port, url, failover,
+    host, tlsCert, tlsKey, tlsCa, insecure,
   };
 }
 
@@ -374,6 +389,43 @@ function resolveSyncToken(deps = {}) {
   return value;
 }
 
+// CLI-layer TLS file reading: PEM files are read HERE and only buffers
+// reach run-sync-server.mjs (the module never reads profile files for key
+// material). Read failures are typed and never echo file contents.
+// Completeness (key+cert pairing) is refused by the server/client
+// normalizers, so a lone --tls-cert / --tls-key surfaces typed there.
+function readSyncPemFile(file, field) {
+  try { return fs.readFileSync(file); }
+  catch { throw input('Cannot read sync TLS ' + field + ' file.'); }
+}
+
+function resolveServeTls(args) {
+  if (args.tlsCert === undefined && args.tlsKey === undefined && args.tlsCa === undefined) return undefined;
+  return {
+    ...(args.tlsKey !== undefined ? { key: readSyncPemFile(args.tlsKey, 'key') } : {}),
+    ...(args.tlsCert !== undefined ? { cert: readSyncPemFile(args.tlsCert, 'cert') } : {}),
+    ...(args.tlsCa !== undefined ? { ca: readSyncPemFile(args.tlsCa, 'ca') } : {}),
+  };
+}
+
+// --insecure is pull-only and maps to rejectUnauthorized:false with a loud
+// stderr warning (deps.warn in tests). Without any tls material and
+// without --insecure, undefined is returned and the client's URL policy
+// refuses non-loopback targets (plaintext or bare https alike).
+function resolvePullTls(args, warn) {
+  const hasMaterial = args.tlsCert !== undefined || args.tlsKey !== undefined || args.tlsCa !== undefined;
+  if (!hasMaterial && !args.insecure) return undefined;
+  if (args.insecure) {
+    warn('WARNING: silka runs sync pull --insecure disables TLS certificate verification (rejectUnauthorized=false): traffic stays encrypted but the server identity is NOT authenticated. Prefer --tls-ca wherever possible.');
+  }
+  return {
+    ...(args.tlsCa !== undefined ? { ca: readSyncPemFile(args.tlsCa, 'ca') } : {}),
+    ...(args.tlsCert !== undefined ? { cert: readSyncPemFile(args.tlsCert, 'cert') } : {}),
+    ...(args.tlsKey !== undefined ? { key: readSyncPemFile(args.tlsKey, 'key') } : {}),
+    ...(args.insecure ? { rejectUnauthorized: false } : {}),
+  };
+}
+
 function waitForStopSignal(abortSignal) {
   if (abortSignal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
@@ -391,12 +443,18 @@ function waitForStopSignal(abortSignal) {
 export async function runSyncCommand(argv, deps = {}) {
   const args = parseSyncArgs(argv);
   const print = deps.print ?? ((line) => console.log(line));
+  const warn = deps.warn ?? ((line) => process.stderr.write(String(line) + '\n'));
   const profilePath = args.config ?? deps.profile ?? null;
   let config = deps.config ?? null;
   if (profilePath && !config) config = requireRunsProfile(profilePath);
 
   if (args.verb === 'serve') {
     const token = resolveSyncToken(deps);
+    if (args.insecure) {
+      throw input('Sync serve --insecure is a client-side (pull) option only; refusing it on serve rather than silently ignoring it.');
+    }
+    const serveTls = resolveServeTls(args);
+    const serveHost = args.host ?? '127.0.0.1';
     const { createSyncServer } = await import('./run-sync-server.mjs');
     let connection = null;
     let server = null;
@@ -406,7 +464,8 @@ export async function runSyncCommand(argv, deps = {}) {
       const deliveryDirectory = args.deliveryDirectory ?? deps.deliveryDirectory;
       if (deps.runs) {
         server = createSyncServer({
-          runs: deps.runs, token, port: args.port ?? 0,
+          runs: deps.runs, token, host: serveHost, port: args.port ?? 0,
+          ...(serveTls !== undefined ? { tls: serveTls } : {}),
           ...(serverNodeId !== undefined ? { nodeId: serverNodeId } : {}),
           ...(deliveryDirectory !== undefined ? { deliveryDirectory } : {}),
           ...(deps.now !== undefined ? { now: deps.now } : {}),
@@ -441,12 +500,16 @@ export async function runSyncCommand(argv, deps = {}) {
           },
         };
         server = createSyncServer({
-          handlers, token, port: args.port ?? 0,
+          handlers, token, host: serveHost, port: args.port ?? 0,
+          ...(serveTls !== undefined ? { tls: serveTls } : {}),
           ...(serverNodeId !== undefined ? { nodeId: serverNodeId } : {}),
         });
       }
       await server.listen();
-      const summary = { verb: 'serve', url: server.url, host: '127.0.0.1', port: server.port };
+      const summary = {
+        verb: 'serve', url: server.url, host: serveHost, port: server.port,
+        scheme: new URL(server.url).protocol.replace(/:$/, ''),
+      };
       print(JSON.stringify(summary));
       await waitForStopSignal(deps.abortSignal);
       return summary;
@@ -458,10 +521,12 @@ export async function runSyncCommand(argv, deps = {}) {
 
   if (args.verb === 'pull') {
     const token = resolveSyncToken(deps);
+    const clientTls = resolvePullTls(args, warn);
     const { fetchSyncPacket: networkFetchSyncPacket } = await import('./run-sync-server.mjs');
     const fetchPacket = deps.fetchSyncPacket ?? networkFetchSyncPacket;
     const packet = await fetchPacket({
       baseUrl: args.url, token, runId: args.runId,
+      ...(clientTls !== undefined ? { tls: clientTls } : {}),
       ...(deps.fetch !== undefined ? { fetch: deps.fetch } : {}),
       ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
     });

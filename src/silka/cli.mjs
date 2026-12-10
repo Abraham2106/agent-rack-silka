@@ -38,8 +38,8 @@ function printHelp() {
   silka runs sync export <runId> --config <file> --file <packet.json> [--node <id>] [--cursor <eventId>] [--delivery-dir <dir>]   (export a run sync packet for another node; explicit pull, no auto-sync loop)
   silka runs sync import --config <file> --file <packet.json> [--node <id>] [--participant <id>] [--delivery-dir <dir>]   (import/merge a packet; divergent or tampered packets refuse with zero writes)
   silka runs sync failover <runId> --config <file> --node <newWriterNodeId> --epoch <expectedEpoch>   (transfer the single writer by epoch CAS)
-  silka runs sync serve --config <file> [--port <n>]   (authenticated loopback HTTP sync server until SIGINT; token from SILKA_SYNC_TOKEN env, refused when unset)
-  silka runs sync pull --url <loopbackBaseUrl> --run <runId> --config <file> [--failover]   (fetch a packet over loopback HTTP and import it locally; --failover CASes from the local writerState)
+  silka runs sync serve --config <file> [--port <n>] [--host <host>] [--tls-cert <pemFile> --tls-key <pemFile> [--tls-ca <pemFile>]]   (authenticated sync server until SIGINT; plaintext binds loopback only, non-loopback --host requires TLS; token from SILKA_SYNC_TOKEN env, refused when unset)
+  silka runs sync pull --url <baseUrl> --run <runId> --config <file> [--failover] [--tls-ca <pemFile>] [--tls-cert <pemFile> --tls-key <pemFile>] [--insecure]   (fetch a packet and import it locally; http loopback-only, non-loopback https requires tls flags or --insecure; --failover CASes from the local writerState)
   silka connect <claude|codex|cursor|opencode|all> [--dry-run] [--with-graph]
   silka disconnect <claude|codex|cursor|opencode|all> [--dry-run]
   silka graph status [workspace]

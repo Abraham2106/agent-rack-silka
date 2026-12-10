@@ -1,20 +1,30 @@
 import http from 'node:http';
+import https from 'node:https';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { exportRun, importRun, failoverRun, NODE_ID_PATTERN } from './run-sync.mjs';
 import { redactSecrets } from './redact.mjs';
 
-// Authenticated loopback HTTP transport for run sync packets (MISSION
-// §7.13 network slice). The packet format and every import/failover claim
-// are reused UNCHANGED from run-sync.mjs / persistent-runs.mjs: this module
+// Authenticated HTTP/HTTPS transport for run sync packets (MISSION §7.13
+// network slice). The packet format and every import/failover claim are
+// reused UNCHANGED from run-sync.mjs / persistent-runs.mjs: this module
 // only moves bytes between two processes and maps the existing typed domain
 // errors onto HTTP statuses. There is NO auto-sync loop here (each verb is
-// an explicit request), NO consensus/CRDT, and NO TLS in this slice: the
-// server refuses any non-loopback bind (the documented constraint — a
-// bearer token over plaintext is only defensible on loopback), and a `tls`
-// option refuses too rather than half-implementing TLS. Mutating routes
-// reach the store only after bearer auth (constant-time compare over
-// hashed tokens) and a closed-shape JSON body within the size cap; every
-// refusal is a typed error with zero writes and no packet/token echo.
+// an explicit request) and NO consensus/CRDT. Transport policy defaults to
+// resistance: plaintext HTTP binds/targets loopback only, exactly as the
+// loopback slice did, because a bearer token over plaintext is only
+// defensible on loopback. A complete `tls` option ({key, cert} PEM strings
+// or Buffers supplied by the caller — paths are resolved by callers, this
+// module never reads profile files for key material; `pfx` is not accepted)
+// additionally allows non-loopback binds/targets over HTTPS, with the
+// bearer token retained as defense in depth (TLS provides
+// confidentiality/integrity, the token provides authorization). An optional
+// `ca` turns on mTLS client-certificate verification (requestCert +
+// rejectUnauthorized): a client presenting no/invalid cert fails the
+// handshake and sees a connection error client-side, never an ambiguous
+// 401. Mutating routes reach the store only after bearer auth
+// (constant-time compare over hashed tokens) and a closed-shape JSON body
+// within the size cap; every refusal is a typed error with zero writes and
+// no packet/token echo.
 //
 // Auth secret: the token is read by CALLERS from the SILKA_SYNC_TOKEN
 // environment variable and passed in as a string. It is never stored in a
@@ -23,6 +33,10 @@ import { redactSecrets } from './redact.mjs';
 // is out of this slice (restart the server with a new env value).
 
 export const SYNC_TOKEN_ENV = 'SILKA_SYNC_TOKEN';
+// Bridge env carrying the PATH of a TLS CA PEM file for
+// silka_run_sync_fetch (read by run-connector.mjs at fetch time; TLS
+// material never travels as a tool argument).
+export const SYNC_TLS_CA_ENV = 'SILKA_SYNC_TLS_CA';
 export const DEFAULT_MAX_BODY_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_SYNC_TIMEOUT_MS = 10000;
 export const LOOPBACK_HOSTS = Object.freeze(['127.0.0.1', '::1', 'localhost']);
@@ -37,26 +51,112 @@ export function isLoopbackHost(host) {
   return LOOPBACK_HOSTS.includes(normalized);
 }
 
-function assertLoopbackHost(host) {
-  if (!isLoopbackHost(host)) {
-    throw policy('Sync server binds loopback only in this slice (127.0.0.1, ::1 or localhost); TLS is not implemented here, so a non-loopback bind is refused.');
-  }
+// --- TLS option normalization (server + client) -----------------------------
+// Material is PEM strings/Buffers supplied BY THE CALLER (the CLI layer
+// reads files; the MCP bridge reads SILKA_SYNC_TLS_CA). Validation
+// failures are typed and never echo the material itself.
+const SERVER_TLS_KEYS = ['key', 'cert', 'ca'];
+const CLIENT_TLS_KEYS = ['ca', 'cert', 'key', 'rejectUnauthorized'];
+
+function pemMaterial(value, field) {
+  if (typeof value === 'string' && value.trim()) return value;
+  if (Buffer.isBuffer(value) && value.length > 0) return value;
+  throw input(`Sync TLS ${field} must be a non-empty PEM string or Buffer.`);
 }
 
-// Client-side base URL validation: same loopback constraint (a bearer
-// token must never be sent over plaintext HTTP off-host in this slice).
-// Credentials embedded in the URL refuse as well. Returns a URL whose
-// pathname has any trailing slash stripped for route joins.
-export function validateSyncBaseUrl(baseUrl) {
+// Server side: no tls => plaintext (loopback only, unchanged). A tls
+// option must be complete (key+cert together); `ca` additionally enables
+// mTLS client verification. Incomplete options refuse E_POLICY; malformed
+// material/E_INPUT shape refuse E_INPUT (PEM validity itself is proven by
+// https.createServer construction in createSyncServer).
+function normalizeServerTls(tls, host) {
+  if (tls === undefined) {
+    if (!isLoopbackHost(host)) {
+      throw policy('Sync server binds loopback only over plaintext HTTP (127.0.0.1, ::1 or localhost); a non-loopback bind requires TLS (the tls option with key and cert PEM material).');
+    }
+    return null;
+  }
+  if (!tls || typeof tls !== 'object' || Array.isArray(tls)) {
+    throw input('Sync server TLS options must be an object with key and cert PEM material.');
+  }
+  for (const key of Object.keys(tls)) {
+    if (!SERVER_TLS_KEYS.includes(key)) {
+      throw input('Unsupported sync server TLS option "' + key + '"; supply key and cert PEM material (callers resolve paths).');
+    }
+  }
+  const hasKey = tls.key !== undefined;
+  const hasCert = tls.cert !== undefined;
+  if (hasKey !== hasCert) throw policy('Sync server TLS options are incomplete: key and cert must be supplied together.');
+  if (!hasKey) throw policy('Sync server TLS options are incomplete: key and cert are required.');
+  const opts = { key: pemMaterial(tls.key, 'key'), cert: pemMaterial(tls.cert, 'cert') };
+  if (tls.ca !== undefined) {
+    // mTLS: ca set => request + verify client certs. rejectUnauthorized
+    // is always true here: an absent/invalid client cert fails the
+    // handshake (client-side connection error), never a silent pass.
+    opts.ca = pemMaterial(tls.ca, 'ca');
+    opts.requestCert = true;
+    opts.rejectUnauthorized = true;
+  }
+  return opts;
+}
+
+// Client side: {ca?, cert?, key?, rejectUnauthorized?}. cert+key are an
+// mTLS identity and must be paired. rejectUnauthorized defaults to true
+// (Node's verification); false is honored ONLY when the caller passes it
+// explicitly — this module never defaults to insecure.
+function normalizeClientTls(tls) {
+  if (tls === undefined) return undefined;
+  if (!tls || typeof tls !== 'object' || Array.isArray(tls)) {
+    throw input('Sync client TLS options must be an object (ca, cert, key, rejectUnauthorized).');
+  }
+  for (const key of Object.keys(tls)) {
+    if (!CLIENT_TLS_KEYS.includes(key)) throw input('Unsupported sync client TLS option "' + key + '".');
+  }
+  const hasCert = tls.cert !== undefined;
+  const hasKey = tls.key !== undefined;
+  if (hasCert !== hasKey) throw input('Sync client TLS cert and key must be supplied together (mTLS client identity).');
+  const opts = {};
+  if (tls.ca !== undefined) opts.ca = pemMaterial(tls.ca, 'ca');
+  if (hasCert) {
+    opts.cert = pemMaterial(tls.cert, 'cert');
+    opts.key = pemMaterial(tls.key, 'key');
+  }
+  if (tls.rejectUnauthorized !== undefined) {
+    if (typeof tls.rejectUnauthorized !== 'boolean') throw input('Sync client TLS rejectUnauthorized must be a boolean.');
+    opts.rejectUnauthorized = tls.rejectUnauthorized;
+  }
+  return opts;
+}
+
+// Client-side base URL validation (opts.tls = caller-supplied TLS options,
+// forwarded by syncRequest): plaintext http is loopback-only (a bearer
+// token must never be sent over plaintext HTTP off-host, and TLS options
+// over http refuse rather than silently downgrade); https is allowed on
+// loopback with or without tls options, and on ANY non-loopback host only
+// when tls options are supplied (an empty object means "default CA
+// verification via the https transport"). Credentials embedded in the URL
+// refuse as well. Returns a URL whose pathname has any trailing slash
+// stripped for route joins.
+export function validateSyncBaseUrl(baseUrl, opts = {}) {
+  const tls = opts?.tls;
   if (typeof baseUrl !== 'string' || !baseUrl.trim()) throw input('A sync base URL is required.');
   let url;
   try { url = new URL(baseUrl); } catch { throw input('Invalid sync base URL.'); }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw policy('Sync server URLs must use http or https on loopback in this slice.');
+    throw policy('Sync server URLs must use http or https.');
   }
   if (url.username || url.password) throw policy('Sync base URLs must not embed credentials.');
-  if (!isLoopbackHost(url.hostname)) {
-    throw policy('Sync client targets loopback only in this slice (127.0.0.1, ::1 or localhost); TLS/multi-host transport is a later slice.');
+  // Shape-validate TLS options eagerly so a bad combo refuses pre-network.
+  if (tls !== undefined) normalizeClientTls(tls);
+  if (url.protocol === 'http:') {
+    if (!isLoopbackHost(url.hostname)) {
+      throw policy('Sync client targets loopback only over plaintext HTTP (127.0.0.1, ::1 or localhost); a non-loopback target requires https with TLS options.');
+    }
+    if (tls !== undefined) {
+      throw policy('Sync client TLS options require an https URL; refusing to combine them with plaintext http.');
+    }
+  } else if (!isLoopbackHost(url.hostname) && tls === undefined) {
+    throw policy('Sync client targets a non-loopback host only over https with caller-supplied TLS options (the tls option: ca/cert/key); refusing without them.');
   }
   url.pathname = url.pathname.replace(/\/+$/, '');
   url.search = '';
@@ -121,21 +221,21 @@ function codeOf(err, fallback = 'E_INTERNAL') {
 }
 
 // createSyncServer({runs, token, host='127.0.0.1', port=0, now, telemetry,
-//   nodeId, deliveryDirectory, maxBodyBytes, handlers?})
+//   nodeId, deliveryDirectory, maxBodyBytes, tls?, handlers?})
 // `runs` is a persistent-runs store instance (the library/test path).
 // `handlers` is the CLI-serve bridge adapter ({exportPacket, importPacket,
 // failoverPacket} async fns over the MCP bridge tools) — exactly one of
-// runs/handlers is required. Returns {listen(), close(), url, port,
-// address()} where url/port reflect the bound ephemeral port after listen().
+// runs/handlers is required. `tls` ({key, cert, ca?} PEM strings/Buffers,
+// paths resolved by the caller) selects HTTPS; without it the server is
+// plaintext HTTP and binds loopback only. Returns {listen(), close(), url,
+// port, address()} where url/port reflect the bound ephemeral port after
+// listen() and url carries the https scheme exactly when tls was supplied.
 export function createSyncServer(opts = {}) {
   const {
     runs, handlers, token, host = '127.0.0.1', port = 0, now, telemetry,
     nodeId, deliveryDirectory, maxBodyBytes = DEFAULT_MAX_BODY_BYTES, tls,
   } = opts ?? {};
-  if (tls !== undefined) {
-    throw policy('TLS is not implemented in this sync slice; refusing a tls option instead of half-implementing it. Loopback-only binding is the documented constraint.');
-  }
-  assertLoopbackHost(host);
+  const serverTls = normalizeServerTls(tls, host);
   if (!Number.isSafeInteger(port) || port < 0 || port > 65535) throw input('Invalid sync server port.');
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1) throw input('Invalid sync body size cap.');
   if (nodeId !== undefined && nodeId !== null
@@ -288,7 +388,7 @@ export function createSyncServer(opts = {}) {
     { pattern: /^\/runs\/([^/]+)\/failover$/, method: 'POST', kind: 'failover' },
   ];
 
-  const httpServer = http.createServer(async (req, res) => {
+  const onRequest = async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       const pathname = url.pathname;
@@ -334,7 +434,21 @@ export function createSyncServer(opts = {}) {
       if (res.headersSent) { res.destroy(); return; }
       try { sendDomainError(res, err); } catch { /* socket already gone */ }
     }
-  });
+  };
+
+  let httpServer;
+  try {
+    httpServer = serverTls ? https.createServer(serverTls, onRequest) : http.createServer(onRequest);
+  } catch {
+    // Bad PEM fails SecureContext creation synchronously: refuse typed at
+    // construction with zero listening, never echoing the material.
+    throw input('Sync TLS key/cert/ca material is invalid PEM.');
+  }
+  if (serverTls) {
+    // Handshake failures (e.g. an mTLS client cert absent/invalid) surface
+    // client-side as connection errors; swallow the server-side noise.
+    httpServer.on('tlsClientError', () => {});
+  }
 
   let boundPort = port;
   let listening = false;
@@ -342,7 +456,7 @@ export function createSyncServer(opts = {}) {
     get url() {
       if (!listening) return null;
       const shown = host === '::1' ? '[::1]' : host;
-      return 'http://' + shown + ':' + boundPort;
+      return (serverTls ? 'https' : 'http') + '://' + shown + ':' + boundPort;
     },
     get port() { return boundPort; },
     address: () => httpServer.address(),
@@ -380,16 +494,76 @@ export function createSyncServer(opts = {}) {
 // --- Client -----------------------------------------------------------------
 // Each helper takes the bearer token as a string param (callers resolve it
 // from SILKA_SYNC_TOKEN; the fallback below reads only that env var, never
-// a profile file) and an injectable fetch (default: global fetch). Requests
-// are bounded by an AbortController timeout (10s default). Non-2xx replies
-// reject with a typed error carrying .status and the server's .code (plus
-// the safe extras) when present. Nothing here logs the token.
+// a profile file) and an injectable fetch (default: global fetch). When the
+// caller supplies `tls` options ({ca?, cert?, key?, rejectUnauthorized?}
+// PEM strings/Buffers resolved by the caller), requests go through the
+// node:https transport below instead of fetch: undici/global fetch cannot
+// take per-request TLS options, and no agent/undici dependency is added.
+// An explicit fetchImpl is then ignored (tls wins — documented choice).
+// Requests are bounded by an AbortController timeout (10s default).
+// Non-2xx replies reject with a typed error carrying .status and the
+// server's .code (plus the safe extras) when present; transport failures
+// (including TLS handshake failures) reject E_NETWORK and timeouts
+// E_TIMEOUT identically on both transports. Nothing here logs the token.
 
-async function syncRequest({ baseUrl, token, route, body, fetchImpl, timeoutMs, signal }) {
-  const base = validateSyncBaseUrl(baseUrl);
+function httpsSyncRequest({ url, bodyText, token, tls, signal }) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (fn, value) => { if (!settled) { settled = true; fn(value); } };
+    const req = https.request({
+      protocol: 'https:',
+      hostname: url.hostname,
+      port: url.port || 443,
+      path: url.pathname + url.search,
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer ' + token,
+        'content-type': 'application/json',
+        accept: 'application/json',
+        'content-length': Buffer.byteLength(bodyText),
+      },
+      // ca/cert/key/rejectUnauthorized forwarded verbatim from the
+      // normalized caller options (rejectUnauthorized only present when
+      // the caller set it explicitly; Node defaults verification on).
+      ...tls,
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        signal?.removeEventListener?.('abort', onAbort);
+        const text = Buffer.concat(chunks).toString('utf8');
+        done(resolve, { status: res.statusCode ?? 0, text: async () => text });
+      });
+      res.on('error', (err) => {
+        signal?.removeEventListener?.('abort', onAbort);
+        done(reject, err);
+      });
+    });
+    const onAbort = () => {
+      const err = new Error('Sync request was aborted.');
+      err.name = 'AbortError';
+      req.destroy(err);
+    };
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener?.('abort', onAbort, { once: true });
+    }
+    req.on('error', (err) => {
+      signal?.removeEventListener?.('abort', onAbort);
+      done(reject, err);
+    });
+    req.end(bodyText);
+  });
+}
+
+async function syncRequest({ baseUrl, token, route, body, fetchImpl, timeoutMs, signal, tls }) {
+  const base = validateSyncBaseUrl(baseUrl, { tls });
+  const clientTls = normalizeClientTls(tls);
   const resolvedToken = resolveTokenParam(token);
   const fetchFn = fetchImpl ?? globalThis.fetch;
-  if (typeof fetchFn !== 'function') throw fail('E_POLICY', 'No fetch implementation is available for sync requests.');
+  if (clientTls === undefined && typeof fetchFn !== 'function') {
+    throw fail('E_POLICY', 'No fetch implementation is available for sync requests.');
+  }
   const timeout = timeoutMs === undefined ? DEFAULT_SYNC_TIMEOUT_MS : timeoutMs;
   if (!Number.isFinite(timeout) || timeout <= 0) throw input('Invalid sync request timeout.');
   const controller = new AbortController();
@@ -404,16 +578,22 @@ async function syncRequest({ baseUrl, token, route, body, fetchImpl, timeoutMs, 
   try {
     // origin + trimmed pathname: a bare-origin URL serializes with a
     // trailing slash, which would double-slash the route join.
-    response = await fetchFn(base.origin + base.pathname.replace(/\/+$/, '') + route, {
-      method: 'POST',
-      headers: {
-        authorization: 'Bearer ' + resolvedToken,
-        'content-type': 'application/json',
-        accept: 'application/json',
-      },
-      body: JSON.stringify(body ?? {}),
-      signal: controller.signal,
-    });
+    const requestUrl = base.origin + base.pathname.replace(/\/+$/, '') + route;
+    const bodyText = JSON.stringify(body ?? {});
+    response = clientTls !== undefined
+      ? await httpsSyncRequest({
+        url: new URL(requestUrl), bodyText, token: resolvedToken, tls: clientTls, signal: controller.signal,
+      })
+      : await fetchFn(requestUrl, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + resolvedToken,
+          'content-type': 'application/json',
+          accept: 'application/json',
+        },
+        body: bodyText,
+        signal: controller.signal,
+      });
   } catch (err) {
     if (timedOut) throw fail('E_TIMEOUT', 'Sync request timed out.');
     if (err?.name === 'AbortError' || signal?.aborted) throw fail('E_ABORTED', 'Sync request was aborted.');
@@ -448,12 +628,13 @@ const uuidSegment = (runId, field = 'runId') => {
   return encodeURIComponent(runId);
 };
 
-// fetchSyncPacket({baseUrl, token, runId, cursor?, nodeId?, fetch?, timeoutMs?, signal?})
-// -> the exportRun packet from the remote loopback server.
+// fetchSyncPacket({baseUrl, token, runId, cursor?, nodeId?, fetch?, tls?, timeoutMs?, signal?})
+// -> the exportRun packet from the remote sync server (loopback http, or
+// https on any host when tls options are supplied).
 export async function fetchSyncPacket(opts = {}) {
-  const { baseUrl, token, runId, cursor, nodeId, fetch: fetchImpl, timeoutMs, signal } = opts ?? {};
+  const { baseUrl, token, runId, cursor, nodeId, fetch: fetchImpl, tls, timeoutMs, signal } = opts ?? {};
   return syncRequest({
-    baseUrl, token, fetchImpl, timeoutMs, signal,
+    baseUrl, token, fetchImpl, tls, timeoutMs, signal,
     route: '/runs/' + uuidSegment(runId) + '/packet',
     body: {
       ...(cursor !== undefined ? { cursor } : {}),
@@ -462,13 +643,13 @@ export async function fetchSyncPacket(opts = {}) {
   });
 }
 
-// pushSyncPacket({baseUrl, token, packet, participantId?, nodeId?, fetch?, timeoutMs?, signal?})
-// -> the import result from the remote loopback server.
+// pushSyncPacket({baseUrl, token, packet, participantId?, nodeId?, fetch?, tls?, timeoutMs?, signal?})
+// -> the import result from the remote sync server.
 export async function pushSyncPacket(opts = {}) {
-  const { baseUrl, token, packet, participantId, nodeId, fetch: fetchImpl, timeoutMs, signal } = opts ?? {};
+  const { baseUrl, token, packet, participantId, nodeId, fetch: fetchImpl, tls, timeoutMs, signal } = opts ?? {};
   if (!packet || typeof packet !== 'object' || Array.isArray(packet)) throw input('A sync packet is required.');
   return syncRequest({
-    baseUrl, token, fetchImpl, timeoutMs, signal,
+    baseUrl, token, fetchImpl, tls, timeoutMs, signal,
     route: '/runs/import',
     body: {
       packet,
@@ -478,17 +659,17 @@ export async function pushSyncPacket(opts = {}) {
   });
 }
 
-// remoteFailover({baseUrl, token, runId, toNodeId?, expectedEpoch, expectedWriterNodeId?, participantId?, fetch?, timeoutMs?, signal?})
+// remoteFailover({baseUrl, token, runId, toNodeId?, expectedEpoch, expectedWriterNodeId?, participantId?, fetch?, tls?, timeoutMs?, signal?})
 // -> the failover result. Without toNodeId the remote node takes writer
 // itself (the server's configured node identity).
 export async function remoteFailover(opts = {}) {
   const {
     baseUrl, token, runId, toNodeId, expectedEpoch, expectedWriterNodeId,
-    participantId, fetch: fetchImpl, timeoutMs, signal,
+    participantId, fetch: fetchImpl, tls, timeoutMs, signal,
   } = opts ?? {};
   if (!Number.isSafeInteger(expectedEpoch) || expectedEpoch < 0) throw input('Remote failover requires a non-negative expectedEpoch.');
   return syncRequest({
-    baseUrl, token, fetchImpl, timeoutMs, signal,
+    baseUrl, token, fetchImpl, tls, timeoutMs, signal,
     route: '/runs/' + uuidSegment(runId) + '/failover',
     body: {
       ...(toNodeId !== undefined ? { toNodeId } : {}),

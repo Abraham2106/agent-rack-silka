@@ -4,11 +4,34 @@ import { createOpenCodeObserver, openCodeMessageId } from './opencode-observer.m
 import { completionTarget } from './run-followup.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 import { NODE_ID_PATTERN, exportRun, failoverRun, importRun } from './run-sync.mjs';
-import { fetchSyncPacket } from './run-sync-server.mjs';
+import { SYNC_TLS_CA_ENV, fetchSyncPacket } from './run-sync-server.mjs';
 import { diffRunStates, replayRun, replaySummary } from './run-snapshots.mjs';
 import { A2A_KINDS, A2AMailbox, createA2AChannel } from './a2a-protocol.mjs';
 import { silkaConfigDir } from './paths.mjs';
 import { createJsonlTelemetrySink, resolveTelemetryEmitter, telemetryFileFromConfig } from './telemetry.mjs';
+
+// silka_run_sync_fetch TLS plumbing: TLS material comes ONLY from the
+// bridge process env (SILKA_SYNC_TLS_CA, a PEM file path), never from
+// tool arguments. Attached only for https URLs (plaintext http keeps the
+// loopback-only path unchanged; non-loopback https without the env CA is
+// refused by validateSyncBaseUrl). Read failures refuse typed, echoing
+// neither the material nor credentials.
+function syncFetchTlsOption(url) {
+  let protocol;
+  try { protocol = new URL(url).protocol; } catch { return {}; }
+  if (protocol !== 'https:') return {};
+  const caPath = process.env[SYNC_TLS_CA_ENV];
+  if (!caPath) return {};
+  let ca;
+  try { ca = fs.readFileSync(caPath); }
+  catch {
+    throw Object.assign(
+      new Error('Cannot read the sync TLS CA configured by ' + SYNC_TLS_CA_ENV + '.'),
+      { code: 'E_INPUT' },
+    );
+  }
+  return { tls: { ca } };
+}
 
 export function createRunTools({ settings, projects, ensureReady, connectorId, schema, projectSessionIdProp, sessionIdProp }) {
   // Cross-node sync node identity (run-sync.mjs): additive profile setting.
@@ -275,16 +298,17 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
       expectedWriterNodeId: syncNodeIdProp,
       participantId: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' },
     }, ['runId', 'toNodeId', 'expectedEpoch']),
-    // Network sync extras (run-sync-server.mjs, loopback slice): writer
-    // state is the read the CLI `pull --failover` CAS is built on, and
-    // sync_fetch pulls a packet from a loopback sync server into THIS
-    // bridge store. The bearer token is NEVER a tool argument: it comes
-    // only from the bridge process env (SILKA_SYNC_TOKEN), and the URL is
-    // validated loopback-only client-side before any request.
+    // Network sync extras (run-sync-server.mjs): writer state is the read
+    // the CLI `pull --failover` CAS is built on, and sync_fetch pulls a
+    // packet from a sync server into THIS bridge store. The bearer token
+    // is NEVER a tool argument: it comes only from the bridge process env
+    // (SILKA_SYNC_TOKEN). Plaintext http stays loopback-only; an https URL
+    // on a non-loopback host is allowed only when the bridge env configures
+    // SILKA_SYNC_TLS_CA (a PEM file path read here, never a tool argument).
     schema('silka_run_writer_state', 'Read a run\'s durable single-writer state (writerNodeId, writeEpoch, this node\'s identity). Read-only.', {
       runId: projectSessionIdProp,
     }, ['runId']),
-    schema('silka_run_sync_fetch', 'Fetch a sync packet from a loopback HTTP sync server (url + runId) and import it into this store through the usual hash-validated claims. Coordinator+ on import. The bearer token comes only from the bridge environment (SILKA_SYNC_TOKEN), never from tool arguments; non-loopback URLs refuse.', {
+    schema('silka_run_sync_fetch', 'Fetch a sync packet from a sync server (url + runId) and import it into this store through the usual hash-validated claims. Coordinator+ on import. The bearer token comes only from the bridge environment (SILKA_SYNC_TOKEN), never from tool arguments; plaintext http URLs are loopback-only, and https URLs on non-loopback hosts require the bridge env SILKA_SYNC_TLS_CA.', {
       url: { type: 'string', minLength: 1, maxLength: 512 },
       runId: projectSessionIdProp,
     }, ['url', 'runId']),
@@ -417,6 +441,7 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   runActions.set('silka_run_sync_fetch', async (args) => {
     const packet = await fetchSyncPacket({
       baseUrl: args.url, runId: args.runId, token: process.env.SILKA_SYNC_TOKEN,
+      ...syncFetchTlsOption(args.url),
     });
     return importRun(runs, packet, {
       ...(syncNodeId !== undefined ? { nodeId: syncNodeId } : {}),

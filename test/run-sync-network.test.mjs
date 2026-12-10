@@ -418,10 +418,18 @@ test('T5 policy/robustness: non-loopback bind and client URL refused, oversized 
       'host ' + host,
     );
   }
+  // SYNC-TLS slice: a COMPLETE tls option now allows the non-loopback
+  // bind over HTTPS (see run-sync-tls.test.mjs), but an incomplete one
+  // still refuses at construction — on any host.
   assert.throws(
     () => createSyncServer({ runs: a.runs, token: TOKEN, host: '0.0.0.0', tls: {} }),
-    (err) => err.code === 'E_POLICY' && /loopback only|TLS/.test(err.message),
-    'a tls option must not half-implement a non-loopback bind in this slice',
+    (err) => err.code === 'E_POLICY' && /incomplete|TLS/.test(err.message),
+    'an incomplete tls option must not half-implement a bind',
+  );
+  assert.throws(
+    () => createSyncServer({ runs: a.runs, token: TOKEN, host: '127.0.0.1', tls: { key: 'x' } }),
+    (err) => err.code === 'E_POLICY' && /incomplete|key and cert/.test(err.message),
+    'key-without-cert tls refuses on loopback too',
   );
   assert.throws(
     () => createSyncServer({ runs: a.runs, token: '' }),
