@@ -73,18 +73,30 @@ test('wrong session, advanced turn, and timeout never publish', async (t) => {
 
 test('GitHub adapter binds explicit host, target, exact body and authenticated sender', async () => {
   const calls = [];
+  let bodyFile = null;
+  let bodyFileContent = null;
   const publisher = githubCompletionPublisher({ repo: 'owner/repo', pr: 7 }, {
     async exec(file, args) {
       calls.push([file, ...args]);
       if (args.at(-1) === 'user') return { stdout: '{"login":"owner"}' };
-      if (args.includes('POST')) return { stdout: '{"id":37}' };
+      if (args.includes('POST')) {
+        // Body text must travel via the @file gh reads, never in argv.
+        assert.match(args.at(-1), /^body=@.+$/, 'publish passes the body by file reference');
+        assert.equal(args.join(' ').includes('body=marker'), false);
+        bodyFile = args.at(-1).slice('body=@'.length);
+        bodyFileContent = fs.readFileSync(bodyFile, 'utf8');
+        return { stdout: '{"id":37}' };
+      }
       return { stdout: JSON.stringify([[{ id: 71, body: 'marker', user: { login: 'other' } },
         { id: 37, body: 'marker', user: { login: 'Owner' } }]]) };
     },
   });
   assert.equal(await publisher.publish('marker'), 37);
+  assert.equal(bodyFileContent, 'marker', 'gh reads the exact body from the temp file');
+  assert.equal(fs.existsSync(bodyFile), false, 'temp body file removed after publish');
   assert.equal(await publisher.find('marker'), 37);
-  assert.deepEqual(calls[0], ['gh', 'api', '--hostname', 'github.com', 'repos/owner/repo/issues/7/comments', '--method', 'POST', '-f', 'body=marker']);
+  assert.deepEqual(calls[0].slice(0, -1),
+    ['gh', 'api', '--hostname', 'github.com', 'repos/owner/repo/issues/7/comments', '--method', 'POST', '-F']);
 });
 
 test('concurrent observers using the same state cannot both publish; the loser returns the sent record', async (t) => {

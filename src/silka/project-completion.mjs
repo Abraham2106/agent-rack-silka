@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 import { silkaConfigDir } from './paths.mjs';
 import { execFile } from 'node:child_process';
@@ -179,7 +180,17 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
       }
     },
     async publish(body) {
-      return (await api(endpoint, '--method', 'POST', '-f', 'body=' + body)).id;
+      // Body text travels in a 0600 temp file gh reads via -F body=@file
+      // (gh api --help: a field value starting with @ is read from that
+      // file), never in argv where any local process could read it from
+      // the process list. The file is removed once gh has consumed it.
+      const file = path.join(os.tmpdir(), 'silka-gh-body-' + randomUUID() + '.txt');
+      fs.writeFileSync(file, String(body), { mode: 0o600 });
+      try {
+        return (await api(endpoint, '--method', 'POST', '-F', 'body=@' + file)).id;
+      } finally {
+        fs.rmSync(file, { force: true });
+      }
     },
     async find(body) {
       const user = await api('user');

@@ -16,10 +16,14 @@ test('stable supervisor ticks do not replace the ledger or rescan disk twice', a
   const worktreePath = path.join(repo, 'worker');
   fs.mkdirSync(worktreePath);
   const storeFile = path.join(tasksRoot(repo), 'tasks.json');
-  writeTaskStore(repo, { version: 1, maxConcurrentTasks: 5, tasks: [
+  // Fixture in canonical readTaskStore key order (version, tasks, plans,
+  // maxConcurrentTasks): byte-identical to what a normalize-check writes,
+  // so stable ticks stay write-free (see manager normalization triage test
+  // for the legacy-file case that does write once).
+  writeTaskStore(repo, { version: 1, tasks: [
     { id: 'worker', state: STATES.WORKING, worktreePath, sessionId: 's1', sessionAlive: true },
     { id: 'discarded', state: STATES.DISCARDED },
-  ] });
+  ], plans: [], maxConcurrentTasks: 5 });
   let writes = 0;
   let diskChecks = 0;
   const renameSync = fs.renameSync;

@@ -534,7 +534,7 @@ test('T4 mTLS: server ca requires a valid client cert at handshake; no/wrong cer
   assert.equal(pushed.stateHash, packetB.stateHash);
 });
 
-test('CLI serve/pull TLS: serve refuses non-loopback without tls and with --insecure; tls flags serve the LAN; pull imports with --tls-ca and with --insecure (warning captured)', { skip: CERT_SKIP }, async (t) => {
+test('CLI serve/pull TLS: serve refuses non-loopback without tls and with --insecure; tls flags serve the LAN; pull imports with --tls-ca and --insecure to LAN is refused (warning captured)', { skip: CERT_SKIP }, async (t) => {
   const root = tempRoot(t, 'silka-synctls-cli-');
   const profile = path.join(root, 'profile.json');
   fs.writeFileSync(profile, JSON.stringify({ persistentRuns: true }));
@@ -595,13 +595,20 @@ test('CLI serve/pull TLS: serve refuses non-loopback without tls and with --inse
     assert.equal(pulled.imported.appendedCount, 1);
     assert.equal(b.runs.runSnapshot({ runId }).events[0].view.text, 'cli tls note');
 
-    // Pull with --insecure (no CA file): works, loud warning captured.
+    // Pull with --insecure to a LAN host: REFUSED before any dial under
+    // the fail-closed rule (insecure is loopback-only even with the
+    // SILKA_SYNC_TLS_INSECURE=1 opt-in), zero writes, warning emitted.
+    // (Changed expectation: --insecure previously disabled verification
+    // for LAN hosts; loopback+opt-in success is covered by triage-b tests.)
     const c = makeRuns(root, 'node-c', 'node-c');
-    const pulledInsecure = await runSyncCommand(
-      ['pull', '--url', ready.url, '--run', runId, '--config', profile, '--insecure'],
-      { runs: c.runs, token: TOKEN, print, warn },
+    await assert.rejects(
+      runSyncCommand(
+        ['pull', '--url', ready.url, '--run', runId, '--config', profile, '--insecure'],
+        { runs: c.runs, token: TOKEN, print, warn },
+      ),
+      (err) => err.code === 'E_POLICY' && /loopback/i.test(err.message),
     );
-    assert.equal(pulledInsecure.imported.appendedCount, 1);
+    assert.equal(fs.existsSync(c.file), false, 'refused insecure LAN pull writes nothing');
     assert.ok(warnings.some((w) => /WARNING/.test(w) && /insecure/i.test(w)),
       'insecure pull must warn loudly on stderr channel');
 
