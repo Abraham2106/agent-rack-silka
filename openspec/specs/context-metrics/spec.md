@@ -1,5 +1,22 @@
 # context-metrics Specification
 
+> **Status: WITHDRAWN (context assembly) — superseded by commit `e515c22`.**
+> `FR-CX-01`, `FR-CX-02`, `FR-CX-03`, `FR-CX-05` and `FR-CX-06` below are withdrawn
+> historical record, not normative SHALL requirements: commit `e515c22` deleted the
+> eight dead context modules (`assemble`, `budget`, `conventions`, `pointers`,
+> `providers`, `repo-package`, `structure`, `verify-commands`) — see
+> `docs/reports/triage-branch-c.md`. The Purpose line's context-package description
+> and the requirement text below are kept intact as historical record only.
+> `FR-CX-04` is likewise withdrawn as written (recovery of context-assembly
+> material); its narrowed survivor is recovery by reference for `ctx:` refs via
+> `silka.get`. `NFR-TOK-02` (stable-prefix cache tracking) and `NFR-QUA-01`
+> (quality with the context package) are withdrawn as written for the same reason:
+> they track and depend on the deleted stable prefix and context package.
+> Kept live: `src/silka/context/ref-store.mjs` and `src/silka/context/paths.mjs`
+> serve `silka.get` `ctx:` refs through Code Mode `api-dispatch`; `SEC-05` opaque
+> references survive for those refs, and `FR-ME-01` through `FR-ME-04` plus the
+> metrics half of `SEC-11` remain in force.
+
 ## Purpose
 Context by reference and metric by task: each agent starts with exact, stable and cacheable context; each task leaves measurable data for tokens, quality and base line.
 
