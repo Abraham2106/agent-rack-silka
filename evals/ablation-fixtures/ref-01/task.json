@@ -1,0 +1,8 @@
+{
+  "id": "ref-01",
+  "category": "tests-refactor",
+  "goal": "Add tests for greet in src/greeter.mjs by creating test/greeter.test.mjs using the built-in node:test runner. Cover at least: a normal name, a name with surrounding whitespace (trimmed in the greeting), and a blank name (plain 'Hello!'). Do not change src/greeter.mjs.",
+  "acceptanceCriterion": "test/greeter.test.mjs exists, contains at least three test() cases, passes under `node --test test/greeter.test.mjs`, greet keeps its current behaviour, and src/greeter.mjs is unchanged; the frozen task verifier passes.",
+  "environment": "Disposable temporary workspace with fictional data only, no secrets, no network; the original checkout is not modified; Node.js is available.",
+  "closingFormat": "summarize the change, the files touched, and the verification evidence."
+}

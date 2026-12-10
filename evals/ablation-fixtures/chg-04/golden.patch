@@ -1,0 +1,18 @@
+diff --git a/src/tags.mjs b/src/tags.mjs
+index 8364d13..37ee891 100644
+--- a/src/tags.mjs
++++ b/src/tags.mjs
+@@ -2,3 +2,13 @@
+ export function joinTags(tags) {
+   return tags.join(',');
+ }
++
++export function normalizeTags(tags) {
++  const seen = new Set();
++  const out = [];
++  for (const tag of tags) {
++    const normalized = tag.trim().toLowerCase();
++    if (normalized && !seen.has(normalized)) { seen.add(normalized); out.push(normalized); }
++  }
++  return out;
++}

@@ -1,0 +1,26 @@
+diff --git a/src/csv.mjs b/src/csv.mjs
+index 464627d..6769896 100644
+--- a/src/csv.mjs
++++ b/src/csv.mjs
+@@ -1,4 +1,20 @@
+ // Fictional fixture: single-line CSV parser.
+ export function parseCsvLine(line) {
+-  return line.split(',');
++  const fields = [];
++  let field = '';
++  let quoted = false;
++  for (let i = 0; i < line.length; i++) {
++    const ch = line[i];
++    if (quoted) {
++      if (ch === '"') {
++        if (line[i + 1] === '"') { field += '"'; i++; } else quoted = false;
++      } else field += ch;
++    } else if (ch === '"' && field === '') {
++      quoted = true;
++    } else if (ch === ',') {
++      fields.push(field); field = '';
++    } else field += ch;
++  }
++  fields.push(field);
++  return fields;
+ }

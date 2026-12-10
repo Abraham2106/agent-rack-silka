@@ -1,0 +1,8 @@
+{
+  "id": "ref-02",
+  "category": "tests-refactor",
+  "goal": "Refactor src/report.mjs so the entry formatting shared by formatUserEntry and formatGuestEntry lives in one internal helper used by both, instead of the duplicated template in each function. Output of both exported functions must be byte-identical to before.",
+  "acceptanceCriterion": "formatUserEntry({id:1,name:'Ada',status:'active'}) is '1: Ada (active)' and formatGuestEntry keeps its exact output, the shared entry template appears exactly once in src/report.mjs, and the change stays inside src/report.mjs; the frozen task verifier passes.",
+  "environment": "Disposable temporary workspace with fictional data only, no secrets, no network; the original checkout is not modified; Node.js is available.",
+  "closingFormat": "summarize the change, the files touched, and the verification evidence."
+}

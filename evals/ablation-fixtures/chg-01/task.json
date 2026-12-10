@@ -1,0 +1,8 @@
+{
+  "id": "chg-01",
+  "category": "small-change",
+  "goal": "Add an exported discountedTotal(items, percent) function to src/cart.mjs. It returns cartTotal(items) reduced by percent percent, with percent clamped to the range 0 to 100. Existing cartTotal behaviour must not change.",
+  "acceptanceCriterion": "discountedTotal([{price:100,quantity:1}], 25) is 75, percent 0 leaves the total unchanged, percent 100 or above returns 0, a negative percent is treated as 0, discountedTotal([], 50) is 0, and cartTotal keeps its current behaviour; the frozen task verifier passes and the change stays inside src/cart.mjs.",
+  "environment": "Disposable temporary workspace with fictional data only, no secrets, no network; the original checkout is not modified; Node.js is available.",
+  "closingFormat": "summarize the change, the files touched, and the verification evidence."
+}

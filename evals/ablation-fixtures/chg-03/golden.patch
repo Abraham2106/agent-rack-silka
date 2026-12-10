@@ -1,0 +1,12 @@
+diff --git a/src/lists.mjs b/src/lists.mjs
+index b4527af..6624bd9 100644
+--- a/src/lists.mjs
++++ b/src/lists.mjs
+@@ -4,3 +4,7 @@ export function sum(numbers) {
+   for (const n of numbers) total += n;
+   return total;
+ }
++
++export function uniqueSorted(numbers) {
++  return [...new Set(numbers)].sort((a, b) => a - b);
++}

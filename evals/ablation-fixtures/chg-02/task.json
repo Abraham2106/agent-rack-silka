@@ -1,0 +1,8 @@
+{
+  "id": "chg-02",
+  "category": "small-change",
+  "goal": "Add an exported countWords(text) function to src/text.mjs. It counts whitespace-separated non-empty tokens: empty or all-whitespace text returns 0, and runs of spaces, tabs or newlines count as one separator. Existing initials behaviour must not change.",
+  "acceptanceCriterion": "countWords('') is 0, countWords('   ') is 0, countWords('one') is 1, countWords with mixed whitespace separators counts each token once, and initials keeps its current behaviour; the frozen task verifier passes and the change stays inside src/text.mjs.",
+  "environment": "Disposable temporary workspace with fictional data only, no secrets, no network; the original checkout is not modified; Node.js is available.",
+  "closingFormat": "summarize the change, the files touched, and the verification evidence."
+}

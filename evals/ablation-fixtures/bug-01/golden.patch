@@ -1,0 +1,12 @@
+diff --git a/src/percent.mjs b/src/percent.mjs
+index 8a088f5..37f7cba 100644
+--- a/src/percent.mjs
++++ b/src/percent.mjs
+@@ -1,6 +1,6 @@
+ // Fictional fixture: percent clamping helper.
+ export function clampPercent(value) {
+   if (value < 0) return 0;
+-  if (value > 100) return 0;
++  if (value > 100) return 100;
+   return value;
+ }

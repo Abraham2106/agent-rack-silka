@@ -1,0 +1,13 @@
+diff --git a/src/slug.mjs b/src/slug.mjs
+index b69efdc..e3f31e1 100644
+--- a/src/slug.mjs
++++ b/src/slug.mjs
+@@ -1,4 +1,7 @@
+ // Fictional fixture: URL slug helper.
+ export function slugify(text) {
+-  return text.trim().toLowerCase().replace(/\s+/g, '-');
++  return text
++    .toLowerCase()
++    .replace(/[^a-z0-9]+/g, '-')
++    .replace(/^-+|-+$/g, '');
+ }

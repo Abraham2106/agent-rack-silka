@@ -1,0 +1,13 @@
+diff --git a/src/cart.mjs b/src/cart.mjs
+index 2e8ed72..f052519 100644
+--- a/src/cart.mjs
++++ b/src/cart.mjs
+@@ -4,3 +4,8 @@ export function cartTotal(items) {
+   for (const item of items) total += item.price * item.quantity;
+   return total;
+ }
++
++export function discountedTotal(items, percent) {
++  const clamped = Math.min(100, Math.max(0, percent));
++  return cartTotal(items) * (1 - clamped / 100);
++}

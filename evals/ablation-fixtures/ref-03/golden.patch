@@ -1,0 +1,28 @@
+diff --git a/test/temperature.test.mjs b/test/temperature.test.mjs
+new file mode 100644
+index 0000000..82b0996
+--- /dev/null
++++ b/test/temperature.test.mjs
+@@ -0,0 +1,22 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { celsiusToFahrenheit, fahrenheitToCelsius } from '../src/temperature.mjs';
++
++test('0C is 32F', () => {
++  assert.equal(celsiusToFahrenheit(0), 32);
++  assert.equal(fahrenheitToCelsius(32), 0);
++});
++
++test('100C is 212F', () => {
++  assert.equal(celsiusToFahrenheit(100), 212);
++  assert.equal(fahrenheitToCelsius(212), 100);
++});
++
++test('-40C equals -40F', () => {
++  assert.equal(celsiusToFahrenheit(-40), -40);
++  assert.equal(fahrenheitToCelsius(-40), -40);
++});
++
++test('round trip preserves the value', () => {
++  assert.equal(fahrenheitToCelsius(celsiusToFahrenheit(37)), 37);
++});

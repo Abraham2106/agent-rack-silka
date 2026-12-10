@@ -1,0 +1,12 @@
+diff --git a/src/stats.mjs b/src/stats.mjs
+index 3ebd5ed..090a639 100644
+--- a/src/stats.mjs
++++ b/src/stats.mjs
+@@ -2,6 +2,6 @@
+ export function average(numbers) {
+   if (numbers.length === 0) return 0;
+   let sum = 0;
+-  for (let i = 0; i < numbers.length - 1; i++) sum += numbers[i];
++  for (const n of numbers) sum += n;
+   return sum / numbers.length;
+ }

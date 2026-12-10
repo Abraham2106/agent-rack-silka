@@ -1,0 +1,8 @@
+{
+  "id": "bug-04",
+  "category": "bug-functional",
+  "goal": "Extend parseCsvLine in src/csv.mjs to handle double-quoted fields: commas inside quotes are literal, and a doubled double-quote inside a quoted field is an escaped quote. Unquoted fields keep splitting on commas and empty fields are preserved.",
+  "acceptanceCriterion": "parseCsvLine('a,b,c') is ['a','b','c'], parseCsvLine('\"a,b\",c') is ['a,b','c'], parseCsvLine('\"say \"\"hi\"\"\",x') is ['say \"hi\"','x'], parseCsvLine('a,,c') is ['a','','c'], and parseCsvLine('single') is ['single']; the frozen task verifier passes and the change stays inside src/csv.mjs.",
+  "environment": "Disposable temporary workspace with fictional data only, no secrets, no network; the original checkout is not modified; Node.js is available.",
+  "closingFormat": "summarize the change, the files touched, and the verification evidence."
+}

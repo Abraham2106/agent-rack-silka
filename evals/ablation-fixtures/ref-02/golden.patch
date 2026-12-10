@@ -1,0 +1,21 @@
+diff --git a/src/report.mjs b/src/report.mjs
+index 6405042..a9b624b 100644
+--- a/src/report.mjs
++++ b/src/report.mjs
+@@ -1,9 +1,12 @@
+-// Fictional fixture: report line formatting. The entry formatting is
+-// duplicated in both exported functions.
++// Fictional fixture: report line formatting.
++function formatEntry(entry) {
++  return `${entry.id}: ${entry.name} (${entry.status})`;
++}
++
+ export function formatUserEntry(user) {
+-  return `${user.id}: ${user.name} (${user.status})`;
++  return formatEntry(user);
+ }
+ 
+ export function formatGuestEntry(guest) {
+-  return `${guest.id}: ${guest.name} (${guest.status})`;
++  return formatEntry(guest);
+ }
