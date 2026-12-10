@@ -1678,6 +1678,143 @@
         },
         "required": ["stateHashA", "stateHashB", "commonPrefixLength", "addedEvents", "changedReceipts", "decisionChanges"]
       }
+    },
+    {
+      "name": "silka_run_self_edit_propose",
+      "description": "Propose a patch to this run's OWN prompt/tool/harness config (never Silka source, never evals/gates/grading code — those targets fail E_POLICY). Allowlisted targets: prompt.resultFormat (string), routing.<role>.<size>.models (array of model names) or .agent (string), automaticMemory (boolean). The value shape is validated server-side per target; the proposal records the live value hash (baseHash) so apply later refuses drifted values. Evaluation is library/supervisor-side (no MCP evaluate this slice: it needs an in-process eval runner). Editor role or above.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+          "kind": { "enum": ["prompt", "tool-config", "harness-config"] },
+          "target": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$" },
+          "value": {},
+          "rationale": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "participantId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+          "supersedes": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" }
+        },
+        "required": ["runId", "kind", "target", "value", "rationale"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "proposalId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "runId": { "type": "string" },
+          "projectSessionId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "kind": { "enum": ["prompt", "tool-config", "harness-config"] },
+          "target": { "type": "string" },
+          "state": { "const": "proposed" },
+          "createdAt": { "type": "string" },
+          "baseHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "authorId": { "type": "string" },
+          "supersedes": { "type": ["string", "null"] }
+        },
+        "required": ["proposalId", "runId", "projectSessionId", "kind", "target", "state", "createdAt", "baseHash", "authorId"]
+      }
+    },
+    {
+      "name": "silka_run_self_edits",
+      "description": "List self-edit proposals for one run or project (newest last), optionally filtered by state. Summaries only: ids/kind/target/state/score/applied flags — patch values and rationale text stay library-side.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+          "projectSessionId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "state": { "enum": ["proposed", "evaluating", "accepted", "rejected", "rolled-back"] }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "projectSessionId": { "type": "string" },
+          "runId": { "type": ["string", "null"] },
+          "proposals": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "proposalId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+                "runId": { "type": "string" },
+                "kind": { "enum": ["prompt", "tool-config", "harness-config"] },
+                "target": { "type": "string" },
+                "state": { "enum": ["proposed", "evaluating", "accepted", "rejected", "rolled-back"] },
+                "createdAt": { "type": "string" },
+                "authorId": { "type": ["string", "null"] },
+                "score": { "type": ["number", "null"] },
+                "applied": { "type": "boolean" },
+                "rolledBack": { "type": "boolean" }
+              },
+              "required": ["proposalId", "runId", "kind", "target", "state", "createdAt", "authorId", "score", "applied", "rolledBack"]
+            }
+          }
+        },
+        "required": ["projectSessionId", "runId", "proposals"]
+      }
+    },
+    {
+      "name": "silka_run_self_edit_apply",
+      "description": "Apply an accepted self-edit proposal to its real target surface (prompt override store, .silka/routing.json, or silka.json automaticMemory). Refuses with E_CONFLICT when the live value drifted since the proposal (baseHash mismatch) — never blind-applies. Coordinator role or above, holder-gated like accept_decision. Replay returns the same application.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "proposalId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "participantId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" }
+        },
+        "required": ["proposalId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "proposalId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "runId": { "type": "string" },
+          "projectSessionId": { "type": "string" },
+          "kind": { "enum": ["prompt", "tool-config", "harness-config"] },
+          "target": { "type": "string" },
+          "state": { "enum": ["accepted", "rolled-back"] },
+          "applied": { "type": "boolean" },
+          "alreadyApplied": { "type": "boolean" },
+          "appliedAt": { "type": "string" },
+          "previousHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        },
+        "required": ["proposalId", "runId", "projectSessionId", "kind", "target", "state", "applied", "alreadyApplied", "appliedAt", "previousHash"]
+      }
+    },
+    {
+      "name": "silka_run_self_edit_rollback",
+      "description": "Roll back an applied self-edit proposal, restoring the exact previous value captured at apply time (the previous winner in the version chain, or the default). Coordinator role or above, holder-gated like accept_decision. Replay returns the same rollback.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "proposalId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "participantId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+          "reason": { "type": "string", "maxLength": 256 }
+        },
+        "required": ["proposalId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "proposalId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "runId": { "type": "string" },
+          "projectSessionId": { "type": "string" },
+          "kind": { "enum": ["prompt", "tool-config", "harness-config"] },
+          "target": { "type": "string" },
+          "state": { "const": "rolled-back" },
+          "rolledBack": { "type": "boolean" },
+          "alreadyRolledBack": { "type": "boolean" },
+          "rolledBackAt": { "type": "string" }
+        },
+        "required": ["proposalId", "runId", "projectSessionId", "kind", "target", "state", "rolledBack", "alreadyRolledBack", "rolledBackAt"]
+      }
     }
   ]
 }

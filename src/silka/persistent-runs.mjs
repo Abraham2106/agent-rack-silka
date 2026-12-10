@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -10,6 +11,12 @@ import { redactSecrets } from './redact.mjs';
 import { resolveTelemetryEmitter } from './telemetry.mjs';
 import { stateHashForEvents } from './run-snapshots.mjs';
 import { MEMORY_TYPES, addMemory, readMemory, setMemoryStatus } from './memory.mjs';
+import { DEFAULT_RESULT_FORMAT } from './task-envelope.mjs';
+import {
+  SELF_EDIT_VALUE_MAX_BYTES, SELF_EDIT_DEFAULT_EPSILON, SELF_EDIT_DEFAULT_MIN_SCORE,
+  parseSelfEditTarget, selfEditDefForTarget, validateSelfEditValue, validateSelfEditRationale,
+  cloneSelfEditValue, readRoutingLeaf, writeRoutingLeaf, readAutomaticMemory, writeAutomaticMemory,
+} from './self-edit.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const token = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
@@ -22,6 +29,7 @@ const input = () => fail('E_INPUT', 'Invalid run arguments.');
 const integer = (n) => Number.isSafeInteger(n);
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const variantKeyPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
+const sleepMs = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 // Variant spawning (§7.6 smallest slice): N sibling follow-up rows for one
 // checkpoint, keyed deterministically as baseKey + ':v' + index so a
@@ -231,8 +239,10 @@ function position(after, id, count) {
   return n;
 }
 
-export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, telemetry, onChange, memoryWorkspaceFor, now = () => new Date().toISOString() }) {
+export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, telemetry, onChange, memoryWorkspaceFor, selfEditWorkspaceFor, runSelfEvals, now = () => new Date().toISOString() }) {
   if (memoryWorkspaceFor !== undefined && typeof memoryWorkspaceFor !== 'function') throw input();
+  if (selfEditWorkspaceFor !== undefined && typeof selfEditWorkspaceFor !== 'function') throw input();
+  if (runSelfEvals !== undefined && typeof runSelfEvals !== 'function') throw input();
   // Opt-in injected sink (default shared no-op emitter: one enabled check per
   // instrumented step, no now()/I/O when unset). See telemetry.mjs.
   const emit = resolveTelemetryEmitter(telemetry, { now });
@@ -278,6 +288,14 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (!Object.hasOwn(db, 'grants')) db.grants = {};
       if (!db.grants || typeof db.grants !== 'object' || Array.isArray(db.grants)) {
         throw fail('E_STATE', 'Invalid run grant state.');
+      }
+      if (!Object.hasOwn(db, 'selfEdits')) db.selfEdits = {};
+      if (!db.selfEdits || typeof db.selfEdits !== 'object' || Array.isArray(db.selfEdits)) {
+        throw fail('E_STATE', 'Invalid self-edit state.');
+      }
+      if (!Object.hasOwn(db, 'selfEditConfig')) db.selfEditConfig = {};
+      if (!db.selfEditConfig || typeof db.selfEditConfig !== 'object' || Array.isArray(db.selfEditConfig)) {
+        throw fail('E_STATE', 'Invalid self-edit config state.');
       }
       const { value, changed } = fn(db);
       if (changed) {
@@ -387,6 +405,207 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     if (caller.id && caller.id === run.holderId) return;
     if (!holderLive(db, run, atMs)) return;
     throw heldError(run);
+  }
+  // --- Self-improving slice (§7.5 smallest honest slice): proposals to patch
+  // OWN prompts/tools/harness CONFIG only (allowlist in self-edit.mjs), gated
+  // by the eval suite, applied versioned against the live value (baseHash)
+  // and reversible. No self-edit of evals/gates/grading/self-edit code ever:
+  // parseSelfEditTarget throws E_POLICY for those targets at proposal time.
+  // Store additions are additive tables like grants/variants:
+  //   selfEdits      proposalId -> proposal row (state machine below)
+  //   selfEditConfig projectSessionId -> { [prompt target]: {value,
+  //                    proposalId, appliedAt} } — the recorded prompt override
+  //                    the envelope builders read; file-backed targets
+  //                    (routing/recipe) keep their truth in the workspace file
+  //                    their existing consumers already read.
+  // States: proposed -> evaluating -> accepted|rejected; accepted + applied
+  // (appliedAt) -> rolled-back (terminal). Eval transitions happen exactly
+  // once: claim token + single final tx, long-running evals outside the tx.
+  // Roles: propose editor+, apply/rollback coordinator+ with the holder gate
+  // (mirror acceptDecision), evaluate coordinator+ OR system (an unbound
+  // in-process instance — actor unset — passing system:true with no
+  // participant claim; a bound connector actor can never self-assert it).
+  const inflightEvals = new Map();
+  const inflightReevals = new Map();
+  function resolveSelfEditWorkspace(projectSessionId, def) {
+    if (def.surface === 'prompt') return null;
+    const resolver = selfEditWorkspaceFor ?? memoryWorkspaceFor;
+    if (!resolver) throw fail('E_POLICY', 'Self-edit workspace resolution is not configured.');
+    const workspace = resolver(projectSessionId);
+    if (typeof workspace !== 'string' || !workspace) {
+      throw fail('E_POLICY', 'Self-edit workspace is not configured for this project.');
+    }
+    return workspace;
+  }
+  function effectiveAt(db, def, projectSessionId, workspace) {
+    if (def.surface === 'prompt') {
+      const entry = db.selfEditConfig[projectSessionId]?.[def.target];
+      return entry
+        ? { value: cloneSelfEditValue(entry.value), absent: false }
+        : { value: DEFAULT_RESULT_FORMAT, absent: true };
+    }
+    if (def.surface === 'routing') return readRoutingLeaf(workspace, def);
+    return readAutomaticMemory(workspace);
+  }
+  function writeSurfaceValue(db, def, projectSessionId, workspace, value, absent, proposalId, at) {
+    if (def.surface === 'prompt') {
+      const config = db.selfEditConfig[projectSessionId] ?? {};
+      if (absent) delete config[def.target];
+      else config[def.target] = { value: cloneSelfEditValue(value), proposalId, appliedAt: at };
+      if (Object.keys(config).length) db.selfEditConfig[projectSessionId] = config;
+      else delete db.selfEditConfig[projectSessionId];
+      return;
+    }
+    if (def.surface === 'routing') {
+      writeRoutingLeaf(workspace, def, absent ? null : value);
+      return;
+    }
+    writeAutomaticMemory(workspace, value, absent);
+  }
+  function previousAppliedProposalId(db, row) {
+    const candidates = Object.values(db.selfEdits)
+      .filter((other) => other.id !== row.id && other.projectSessionId === row.projectSessionId
+        && other.target === row.target && other.appliedAt && !other.rolledBackAt)
+      .sort((a, b) => String(b.appliedAt).localeCompare(String(a.appliedAt)));
+    return candidates[0]?.id ?? null;
+  }
+  function candidateFor(db, row) {
+    const def = parseSelfEditTarget(row.kind, row.target);
+    let config;
+    if (def.surface === 'prompt') {
+      config = Object.fromEntries(Object.entries(db.selfEditConfig[row.projectSessionId] ?? {})
+        .map(([key, entry]) => [key, cloneSelfEditValue(entry.value)]));
+      config[def.target] = cloneSelfEditValue(row.patch.value);
+    } else if (def.surface === 'routing') {
+      config = { role: def.role, size: def.size, field: def.field,
+        value: cloneSelfEditValue(row.patch.value), baseValue: cloneSelfEditValue(row.baseValue) };
+    } else {
+      config = { automaticMemory: cloneSelfEditValue(row.patch.value) };
+    }
+    return { proposalId: row.id, projectSessionId: row.projectSessionId, runId: row.runId,
+      kind: row.kind, target: row.target, value: cloneSelfEditValue(row.patch.value),
+      baseValue: cloneSelfEditValue(row.baseValue), config };
+  }
+  function assertCanEvaluate(db, run, evalArgs) {
+    if (evalArgs.system === true && evalArgs.participantId === undefined && actor == null) return 'system';
+    const caller = callerOf(evalArgs.participantId);
+    assertRole(db, run, caller, 'coordinator');
+    return effectiveOf(caller);
+  }
+  function restorePreviousInTx(db, row, workspace, { by, reason, at }) {
+    const def = parseSelfEditTarget(row.kind, row.target);
+    writeSurfaceValue(db, def, row.projectSessionId, workspace,
+      row.previousValue, row.previousAbsent, row.previousProposalId, at);
+    row.state = 'rolled-back';
+    row.rolledBackAt = at;
+    row.rolledBackBy = by;
+    row.rollbackReason = reason;
+    row.rollbackOf = row.previousProposalId ?? null;
+    const run = recordOf(db.runs, row.runId);
+    if (run) {
+      row.rollbackEventId = append(db, run, { source: 'participant', to: 'coordinator',
+        text: `self-edit:rolled-back:${row.id}:${row.target}` });
+    }
+  }
+  // Eval normalization reuses the evals grading path (composeCaseVerdict +
+  // exact from evals/, loaded lazily so importing this store has no harness
+  // side effects): any case shape carrying deterministic results is composed
+  // through composeCaseVerdict, so a judge pass can never override a failed
+  // exact check (deterministic-checks-first, §7.3). Suites-shaped results
+  // (runEvaluation) carry per-case `diferencias` for exact failures.
+  let harnessPromise = null;
+  function loadEvalsHarness() {
+    harnessPromise ??= Promise.all([
+      import('../../evals/lib/runner.mjs'),
+      import('../../evals/graders/exact.mjs'),
+      import('../../evals/models.mjs'),
+    ]).then(([runner, exactModule, models]) => ({ runner, exact: exactModule.exact, models }));
+    return harnessPromise;
+  }
+  async function normalizeEvalOutcome(raw, { suite, minScore }) {
+    const { runner, exact } = await loadEvalsHarness();
+    const finish = (score, casesPass, casesTotal, exactFailures, gatePass) => ({
+      suite, score, casesPass, casesTotal, exactFailures,
+      gate: gatePass && exactFailures === 0 && score >= minScore ? 'pass' : 'fail',
+    });
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw input();
+    if (Array.isArray(raw.cases)) {
+      let passed = 0;
+      let exactFailures = 0;
+      for (const testCase of raw.cases) {
+        if (!testCase || typeof testCase !== 'object') throw input();
+        let exactResult = testCase.exactResult ?? null;
+        if (!exactResult && testCase.esperado && Object.hasOwn(testCase, 'output')) {
+          exactResult = exact(testCase.output, testCase.esperado);
+        }
+        let judgePassed = testCase.judgePassed ?? null;
+        if (judgePassed === null && typeof testCase.judgeScore === 'number') {
+          judgePassed = testCase.judgeScore >= (testCase.judgeMin ?? 1);
+        }
+        if (judgePassed === null && testCase.judge && typeof testCase.judge === 'object') {
+          judgePassed = testCase.judge.passed === true;
+        }
+        const ok = (exactResult || judgePassed !== null)
+          ? runner.composeCaseVerdict({ exactResult, judgePassed })
+          : testCase.ok === true;
+        if (exactResult?.ok === false) exactFailures += 1;
+        if (ok) passed += 1;
+      }
+      const total = raw.cases.length;
+      return finish(total ? passed / total : 0, passed, total, exactFailures, true);
+    }
+    if (raw.suites && typeof raw.suites === 'object' && !Array.isArray(raw.suites)) {
+      let passed = 0;
+      let total = 0;
+      let exactFailures = 0;
+      for (const suiteResult of Object.values(raw.suites)) {
+        if (!suiteResult || typeof suiteResult !== 'object') throw input();
+        const okCount = suiteResult.ok;
+        const suiteTotal = suiteResult.total;
+        if (!integer(okCount) || !integer(suiteTotal) || suiteTotal < 0 || okCount < 0 || okCount > suiteTotal) throw input();
+        passed += okCount;
+        total += suiteTotal;
+        for (const testCase of suiteResult.casos ?? []) {
+          if (Array.isArray(testCase?.diferencias) && testCase.diferencias.length) exactFailures += 1;
+        }
+      }
+      if (!total) throw input();
+      const gatePass = raw.resultado === undefined || raw.resultado === 'ok';
+      return finish(passed / total, passed, total, exactFailures, gatePass);
+    }
+    const total = raw.casesTotal ?? raw.total;
+    const passed = raw.casesPass ?? raw.passed;
+    const exactFailures = raw.exactFailures ?? 0;
+    if (!integer(total) || total <= 0 || !integer(exactFailures) || exactFailures < 0) throw input();
+    if (passed !== undefined && (!integer(passed) || passed < 0 || passed > total)) throw input();
+    if (passed === undefined && (typeof raw.score !== 'number' || !Number.isFinite(raw.score) || raw.score < 0 || raw.score > 1)) throw input();
+    const score = passed !== undefined ? passed / total : raw.score;
+    return finish(score, passed ?? Math.round(score * total), total, exactFailures, true);
+  }
+  // Default runner: the existing evals harness with its fake model, exactly
+  // like `npm run evals`. Importable without side effects (lazy above). The
+  // fake model does not consume candidate config — production callers that
+  // need candidate-aware scoring inject runSelfEvals / per-call runEvals.
+  async function defaultSelfEvalRunner(candidate, { minScore }) {
+    const { runner, models } = await loadEvalsHarness();
+    const casesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'evals', 'cases');
+    return runner.runEvaluation({ casosDir: casesDir, piso: minScore, modelo: models.getModel('fake') });
+  }
+  async function runEvalOutcome({ candidate, runEvals, suite, minScore }) {
+    const runnerFn = runEvals ?? runSelfEvals;
+    const usingDefault = !runnerFn;
+    try {
+      const raw = usingDefault
+        ? await defaultSelfEvalRunner(candidate, { minScore })
+        : await runnerFn(candidate);
+      return await normalizeEvalOutcome(raw, {
+        suite: suite ?? raw?.suite ?? (usingDefault ? 'evals-harness' : 'custom'), minScore,
+      });
+    } catch (err) {
+      return { suite: suite ?? (usingDefault ? 'evals-harness' : 'custom'), score: 0,
+        casesPass: 0, casesTotal: 0, exactFailures: 0, gate: 'fail',
+        error: redactSecrets(String(err?.message ?? err)).slice(0, 200) };
+    }
   }
   function prunePresence(db, projectSessionId, atMs, expired) {
     if (!Number.isFinite(atMs)) return;
@@ -1879,6 +2098,408 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       return { state: 'found', runId, projectSessionId, factsCount,
         lastSummaryEventId: latestSummary?.eventId ?? null,
         summaryFactId: latestSummary?.factId ?? null, danglingCount };
+    },
+    // --- Self-improving (§7.5): propose/evaluate/apply/rollback/reevaluate.
+    // See the slice note by assertCanEvaluate for states, roles and the
+    // eval-composition rule. Proposals are editor+; evaluation is
+    // coordinator+ or system; apply/rollback are coordinator+ with the
+    // holder gate (mirror acceptDecision). MCP exposes propose/list/apply/
+    // rollback only: evaluate needs an in-process runner, which the bridge
+    // does not configure with a candidate-aware scorer this slice.
+    proposeSelfEdit(args, operation) {
+      fields(args, ['runId', 'projectSessionId', 'kind', 'target', 'value', 'rationale', 'participantId', 'supersedes'],
+        ['runId', 'kind', 'target', 'value', 'rationale']);
+      const { runId, kind, target } = args;
+      assertUuid(runId);
+      if (args.projectSessionId !== undefined) assertUuid(args.projectSessionId);
+      const def = parseSelfEditTarget(kind, target); // E_POLICY/E_INPUT before any write
+      const value = validateSelfEditValue(def, args.value);
+      if (Buffer.byteLength(JSON.stringify(value), 'utf8') > SELF_EDIT_VALUE_MAX_BYTES) throw input();
+      const rationale = validateSelfEditRationale(args.rationale);
+      if (args.supersedes !== undefined && (typeof args.supersedes !== 'string' || !uuid.test(args.supersedes))) throw input();
+      const caller = callerOf(args.participantId);
+      const effective = effectiveOf(caller);
+      if (!effective) throw input();
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let createdInfo;
+      const valueOut = tx((db) => {
+        const run = runOf(db, runId);
+        if (args.projectSessionId !== undefined && args.projectSessionId !== run.projectId) throw unavailable();
+        assertRole(db, run, caller, 'editor');
+        return once(db, runId, 'self-edit-propose', operation,
+          [kind, target, value, rationale, args.supersedes ?? null, effective], () => {
+            if (args.supersedes !== undefined) {
+              const prior = recordOf(db.selfEdits, args.supersedes);
+              if (!prior || prior.projectSessionId !== run.projectId) throw unavailable();
+              if (prior.target !== target) throw input();
+            }
+            const workspace = resolveSelfEditWorkspace(run.projectId, def);
+            const base = effectiveAt(db, def, run.projectId, workspace);
+            const at = now();
+            const id = randomUUID();
+            db.selfEdits[id] = {
+              id, projectSessionId: run.projectId, runId, kind, target,
+              patch: { key: target, value: cloneSelfEditValue(value) },
+              rationale,
+              author: { id: effective, actor: caller.actor, claimed: caller.claimed, selfAsserted: caller.selfAsserted },
+              baseHash: hash(base.value), baseValue: cloneSelfEditValue(base.value), baseAbsent: base.absent,
+              createdAt: at, state: 'proposed',
+              supersedes: args.supersedes ?? null,
+              evalResult: null, evalClaimId: null,
+              appliedAt: null, appliedBy: null, previousValue: null, previousAbsent: false,
+              previousHash: null, previousProposalId: null,
+              rolledBackAt: null, rolledBackBy: null, rollbackReason: null, rollbackOf: null,
+            };
+            createdInfo = { projectSessionId: run.projectId };
+            return { value: { proposalId: id, runId, projectSessionId: run.projectId, kind, target,
+              state: 'proposed', createdAt: at, baseHash: db.selfEdits[id].baseHash,
+              authorId: effective, supersedes: args.supersedes ?? null }, changed: true };
+          });
+      });
+      if (emit.enabled && createdInfo) {
+        emit('selfedit.proposed', { runId, projectSessionId: createdInfo.projectSessionId,
+          outcome: 'proposed',
+          attributes: { proposalId: valueOut.proposalId, kind, target } }, startedAt);
+      }
+      return valueOut;
+    },
+    listSelfEdits(args = {}) {
+      fields(args, ['runId', 'projectSessionId', 'state'], []);
+      if (args.runId === undefined && args.projectSessionId === undefined) throw input();
+      if (args.runId !== undefined) assertUuid(args.runId);
+      if (args.projectSessionId !== undefined) assertUuid(args.projectSessionId);
+      if (args.state !== undefined && !['proposed', 'evaluating', 'accepted', 'rejected', 'rolled-back'].includes(args.state)) throw input();
+      let resolvedProject = args.projectSessionId ?? null;
+      return tx((db) => {
+        if (args.runId !== undefined) {
+          const run = runOf(db, args.runId);
+          if (resolvedProject !== null && resolvedProject !== run.projectId) throw unavailable();
+          resolvedProject = run.projectId;
+        } else {
+          authorize(resolvedProject);
+        }
+        const proposals = Object.values(db.selfEdits)
+          .filter((row) => row.projectSessionId === resolvedProject
+            && (args.runId === undefined || row.runId === args.runId)
+            && (args.state === undefined || row.state === args.state))
+          .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || a.id.localeCompare(b.id))
+          .map((row) => JSON.parse(JSON.stringify(row)));
+        return { value: { projectSessionId: resolvedProject, runId: args.runId ?? null, proposals } };
+      });
+    },
+    effectiveSelfEditValue(projectSessionId, target) {
+      assertUuid(projectSessionId);
+      authorize(projectSessionId);
+      const def = selfEditDefForTarget(target);
+      const workspace = resolveSelfEditWorkspace(projectSessionId, def);
+      return tx((db) => ({ value: cloneSelfEditValue(effectiveAt(db, def, projectSessionId, workspace).value) }));
+    },
+    effectiveSelfEditConfig(projectSessionId) {
+      assertUuid(projectSessionId);
+      authorize(projectSessionId);
+      return tx((db) => ({ value: Object.fromEntries(
+        Object.entries(db.selfEditConfig[projectSessionId] ?? {})
+          .map(([key, entry]) => [key, cloneSelfEditValue(entry.value)])) }));
+    },
+    async evaluateSelfEdit(argsOrId, maybeOptions) {
+      const args = typeof argsOrId === 'string'
+        ? { proposalId: argsOrId, ...(maybeOptions ?? {}) } : (argsOrId ?? {});
+      fields(args, ['proposalId', 'participantId', 'system', 'runEvals', 'suite', 'minScore'], ['proposalId']);
+      const { proposalId } = args;
+      assertUuid(proposalId);
+      if (args.system !== undefined && typeof args.system !== 'boolean') throw input();
+      if (args.runEvals !== undefined && typeof args.runEvals !== 'function') throw input();
+      if (args.suite !== undefined && (typeof args.suite !== 'string' || !args.suite.trim() || args.suite.length > 64)) throw input();
+      const minScore = args.minScore ?? SELF_EDIT_DEFAULT_MIN_SCORE;
+      if (typeof minScore !== 'number' || !Number.isFinite(minScore) || minScore < 0 || minScore > 1) throw input();
+      const viewOf = (row, extra = {}) => ({
+        proposalId: row.id, runId: row.runId, projectSessionId: row.projectSessionId,
+        kind: row.kind, target: row.target, state: row.state,
+        evalResult: row.evalResult ? { ...row.evalResult } : null,
+        alreadyEvaluated: false, alreadyEvaluating: false, ...extra,
+      });
+      const inflight = inflightEvals.get(proposalId);
+      if (inflight) {
+        // Shared with the in-flight caller only after this caller's own
+        // role check (a claim without running the runner again).
+        tx((db) => {
+          const row = recordOf(db.selfEdits, proposalId);
+          if (!row) throw unavailable();
+          assertCanEvaluate(db, runOf(db, row.runId), args);
+          return { value: true };
+        });
+        return inflight;
+      }
+      const promise = (async () => {
+        const token = randomUUID();
+        const claim = tx((db) => {
+          const row = recordOf(db.selfEdits, proposalId);
+          if (!row) throw unavailable();
+          const run = runOf(db, row.runId);
+          const evaluator = assertCanEvaluate(db, run, args);
+          if (row.state === 'accepted' || row.state === 'rejected') {
+            return { value: { kind: 'done', view: viewOf(row, { alreadyEvaluated: true }) } };
+          }
+          if (row.state === 'rolled-back') {
+            throw fail('E_CONFLICT', 'A rolled-back proposal cannot be evaluated.');
+          }
+          if (row.state === 'evaluating') {
+            return { value: { kind: 'evaluating', view: viewOf(row, { alreadyEvaluating: true }) } };
+          }
+          row.state = 'evaluating';
+          row.evaluatingAt = now();
+          row.evalClaimId = token;
+          row.evaluator = evaluator;
+          return { value: { kind: 'claimed', candidate: candidateFor(db, row),
+            meta: { runId: row.runId, projectSessionId: row.projectSessionId, kind: row.kind, target: row.target } },
+          changed: true };
+        });
+        if (claim.kind === 'done') return claim.view;
+        if (claim.kind === 'evaluating') {
+          // Another instance/process claimed it: bounded poll for its result
+          // instead of running the evals a second time.
+          const deadline = Date.now() + 10_000;
+          for (;;) {
+            const current = tx((db) => {
+              const row = recordOf(db.selfEdits, proposalId);
+              if (!row) throw unavailable();
+              return { value: viewOf(row, {
+                alreadyEvaluated: row.state === 'accepted' || row.state === 'rejected',
+                alreadyEvaluating: row.state === 'evaluating',
+              }) };
+            });
+            if (current.state !== 'evaluating') return current;
+            if (Date.now() >= deadline) return current;
+            await sleepMs(10);
+          }
+        }
+        const startedAt = emit.enabled ? performance.now() : 0;
+        const outcome = await runEvalOutcome({ candidate: claim.candidate, runEvals: args.runEvals,
+          suite: args.suite, minScore });
+        let finalized;
+        const valueOut = tx((db) => {
+          const row = recordOf(db.selfEdits, proposalId);
+          if (!row) throw unavailable();
+          if (row.evalClaimId !== token || row.state !== 'evaluating') {
+            return { value: viewOf(row, { alreadyEvaluated: row.state === 'accepted' || row.state === 'rejected' }) };
+          }
+          row.evalResult = { ...outcome, at: now() };
+          row.state = outcome.gate === 'pass' ? 'accepted' : 'rejected';
+          row.evaluatedAt = row.evalResult.at;
+          row.evalClaimId = null;
+          finalized = { score: outcome.score, gate: outcome.gate, projectSessionId: row.projectSessionId,
+            kind: row.kind, target: row.target, runId: row.runId };
+          return { value: viewOf(row), changed: true };
+        });
+        if (emit.enabled && finalized) {
+          emit('selfedit.evaluated', { runId: finalized.runId, projectSessionId: finalized.projectSessionId,
+            outcome: 'evaluated',
+            attributes: { proposalId, kind: finalized.kind, score: finalized.score } }, startedAt);
+          emit(finalized.gate === 'pass' ? 'selfedit.accepted' : 'selfedit.rejected',
+            { runId: finalized.runId, projectSessionId: finalized.projectSessionId,
+              outcome: finalized.gate === 'pass' ? 'accepted' : 'rejected',
+              attributes: { proposalId, kind: finalized.kind, score: finalized.score } }, startedAt);
+        }
+        return valueOut;
+      })();
+      inflightEvals.set(proposalId, promise);
+      try { return await promise; } finally { inflightEvals.delete(proposalId); }
+    },
+    applySelfEdit(args) {
+      fields(args, ['proposalId', 'participantId'], ['proposalId']);
+      const { proposalId } = args;
+      assertUuid(proposalId);
+      const caller = callerOf(args.participantId);
+      const meta = tx((db) => {
+        const row = recordOf(db.selfEdits, proposalId);
+        if (!row) throw unavailable();
+        return { value: { projectSessionId: row.projectSessionId, runId: row.runId, kind: row.kind, target: row.target } };
+      });
+      const def = parseSelfEditTarget(meta.kind, meta.target);
+      const workspace = resolveSelfEditWorkspace(meta.projectSessionId, def);
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let appliedInfo;
+      const valueOut = tx((db) => {
+        const row = recordOf(db.selfEdits, proposalId);
+        if (!row) throw unavailable();
+        const run = runOf(db, row.runId);
+        assertRole(db, run, caller, 'coordinator');
+        assertHolder(db, run, caller, Date.parse(now()));
+        if (row.appliedAt) {
+          return { value: { proposalId: row.id, runId: row.runId, projectSessionId: row.projectSessionId,
+            kind: row.kind, target: row.target, state: row.state, applied: true, alreadyApplied: true,
+            appliedAt: row.appliedAt, previousHash: row.previousHash } };
+        }
+        if (row.state !== 'accepted') {
+          throw fail('E_CONFLICT', 'Only an accepted proposal can be applied.');
+        }
+        const current = effectiveAt(db, def, row.projectSessionId, workspace);
+        if (hash(current.value) !== row.baseHash) {
+          throw fail('E_CONFLICT', 'The live value drifted since the proposal was made; refusing to blind-apply.');
+        }
+        const at = now();
+        const previousProposalId = previousAppliedProposalId(db, row);
+        writeSurfaceValue(db, def, row.projectSessionId, workspace, row.patch.value, false, row.id, at);
+        row.previousValue = cloneSelfEditValue(current.value);
+        row.previousAbsent = current.absent;
+        row.previousHash = hash(current.value);
+        row.previousProposalId = previousProposalId;
+        row.appliedAt = at;
+        row.appliedBy = effectiveOf(caller);
+        row.appliedFromHash = hash(row.patch.value);
+        row.applyEventId = append(db, run, { source: 'participant', to: 'coordinator',
+          text: `self-edit:applied:${row.id}:${row.target}` });
+        appliedInfo = { projectSessionId: row.projectSessionId, runId: row.runId, kind: row.kind, target: row.target };
+        return { value: { proposalId: row.id, runId: row.runId, projectSessionId: row.projectSessionId,
+          kind: row.kind, target: row.target, state: row.state, applied: true, alreadyApplied: false,
+          appliedAt: at, previousHash: row.previousHash }, changed: true };
+      });
+      if (emit.enabled && appliedInfo) {
+        emit('selfedit.applied', { runId: appliedInfo.runId, projectSessionId: appliedInfo.projectSessionId,
+          outcome: 'applied',
+          attributes: { proposalId, kind: appliedInfo.kind, target: appliedInfo.target } }, startedAt);
+      }
+      return valueOut;
+    },
+    rollbackSelfEdit(args) {
+      fields(args, ['proposalId', 'participantId', 'reason'], ['proposalId']);
+      const { proposalId } = args;
+      assertUuid(proposalId);
+      if (args.reason !== undefined && (typeof args.reason !== 'string' || args.reason.length > 256)) throw input();
+      const caller = callerOf(args.participantId);
+      const meta = tx((db) => {
+        const row = recordOf(db.selfEdits, proposalId);
+        if (!row) throw unavailable();
+        return { value: { projectSessionId: row.projectSessionId, runId: row.runId, kind: row.kind, target: row.target } };
+      });
+      const def = parseSelfEditTarget(meta.kind, meta.target);
+      const workspace = resolveSelfEditWorkspace(meta.projectSessionId, def);
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let rolledInfo;
+      const valueOut = tx((db) => {
+        const row = recordOf(db.selfEdits, proposalId);
+        if (!row) throw unavailable();
+        const run = runOf(db, row.runId);
+        assertRole(db, run, caller, 'coordinator');
+        assertHolder(db, run, caller, Date.parse(now()));
+        if (row.state === 'rolled-back' && row.rolledBackAt) {
+          return { value: { proposalId: row.id, runId: row.runId, projectSessionId: row.projectSessionId,
+            kind: row.kind, target: row.target, state: 'rolled-back', rolledBack: true,
+            alreadyRolledBack: true, rolledBackAt: row.rolledBackAt } };
+        }
+        if (!row.appliedAt) throw fail('E_CONFLICT', 'Only an applied proposal can be rolled back.');
+        const current = effectiveAt(db, def, row.projectSessionId, workspace);
+        if (row.appliedFromHash && hash(current.value) !== row.appliedFromHash) {
+          throw fail('E_CONFLICT', 'The live value drifted since this proposal was applied; refusing to clobber it.');
+        }
+        const at = now();
+        restorePreviousInTx(db, row, workspace, {
+          by: effectiveOf(caller), reason: args.reason ? redactSecrets(args.reason.trim()) : 'manual', at,
+        });
+        rolledInfo = { projectSessionId: row.projectSessionId };
+        return { value: { proposalId: row.id, runId: row.runId, projectSessionId: row.projectSessionId,
+          kind: row.kind, target: row.target, state: row.state, rolledBack: true,
+          alreadyRolledBack: false, rolledBackAt: at }, changed: true };
+      });
+      if (emit.enabled && rolledInfo) {
+        emit('selfedit.rolled_back', { runId: meta.runId, projectSessionId: rolledInfo.projectSessionId,
+          outcome: 'rolled-back',
+          attributes: { proposalId, kind: meta.kind, target: meta.target } }, startedAt);
+      }
+      return valueOut;
+    },
+    async reevaluateSelfEdit(argsOrId, maybeOptions) {
+      const args = typeof argsOrId === 'string'
+        ? { proposalId: argsOrId, ...(maybeOptions ?? {}) } : (argsOrId ?? {});
+      fields(args, ['proposalId', 'participantId', 'system', 'runEvals', 'suite', 'epsilon'], ['proposalId']);
+      const { proposalId } = args;
+      assertUuid(proposalId);
+      if (args.system !== undefined && typeof args.system !== 'boolean') throw input();
+      if (args.runEvals !== undefined && typeof args.runEvals !== 'function') throw input();
+      if (args.suite !== undefined && (typeof args.suite !== 'string' || !args.suite.trim() || args.suite.length > 64)) throw input();
+      const epsilon = args.epsilon ?? SELF_EDIT_DEFAULT_EPSILON;
+      if (typeof epsilon !== 'number' || !Number.isFinite(epsilon) || epsilon < 0 || epsilon > 1) throw input();
+      const inflight = inflightReevals.get(proposalId);
+      if (inflight) return inflight;
+      const promise = (async () => {
+        const token = randomUUID();
+        const meta = tx((db) => ({ value: recordOf(db.selfEdits, proposalId) ?? null }));
+        if (!meta) throw unavailable();
+        const def = parseSelfEditTarget(meta.kind, meta.target);
+        const workspace = resolveSelfEditWorkspace(meta.projectSessionId, def);
+        const claim = tx((db) => {
+          const row = recordOf(db.selfEdits, proposalId);
+          if (!row) throw unavailable();
+          const run = runOf(db, row.runId);
+          const evaluator = assertCanEvaluate(db, run, args);
+          if (row.state === 'rolled-back') {
+            return { value: { kind: 'rolled-back', view: {
+              proposalId: row.id, runId: row.runId, projectSessionId: row.projectSessionId,
+              kind: row.kind, target: row.target, state: row.state, rolledBack: true,
+              alreadyRolledBack: true, acceptanceScore: row.evalResult?.score ?? null,
+              reevalResult: row.reevalResult ? { ...row.reevalResult } : null } } };
+          }
+          if (!row.appliedAt) throw fail('E_CONFLICT', 'Only an applied proposal can be reevaluated.');
+          if (!row.evalResult) throw fail('E_CONFLICT', 'The applied proposal has no acceptance score.');
+          row.reevalClaimId = token;
+          row.reevaluator = evaluator;
+          return { value: { kind: 'claimed', candidate: candidateFor(db, row), acceptanceScore: row.evalResult.score,
+            meta: { runId: row.runId, projectSessionId: row.projectSessionId, kind: row.kind, target: row.target } },
+          changed: true };
+        });
+        if (claim.kind === 'rolled-back') return claim.view;
+        const runnerFn = args.runEvals ?? runSelfEvals;
+        // Score-drop rollback needs a measured score: a runner failure aborts
+        // the re-evaluation (claim cleared) instead of rolling back blind.
+        let outcome;
+        try {
+          const raw = runnerFn ? await runnerFn(claim.candidate) : await defaultSelfEvalRunner(claim.candidate, { minScore: SELF_EDIT_DEFAULT_MIN_SCORE });
+          outcome = await normalizeEvalOutcome(raw, {
+            suite: args.suite ?? raw?.suite ?? (runnerFn ? 'custom' : 'evals-harness'),
+            minScore: SELF_EDIT_DEFAULT_MIN_SCORE,
+          });
+        } catch (err) {
+          tx((db) => {
+            const row = recordOf(db.selfEdits, proposalId);
+            if (row?.reevalClaimId === token) { row.reevalClaimId = null; return { value: true, changed: true }; }
+            return { value: true };
+          });
+          throw fail('E_STATE', `Re-evaluation runner failed: ${redactSecrets(String(err?.message ?? err)).slice(0, 200)}`);
+        }
+        const startedAt = emit.enabled ? performance.now() : 0;
+        let rolledInfo;
+        const valueOut = tx((db) => {
+          const row = recordOf(db.selfEdits, proposalId);
+          if (!row) throw unavailable();
+          const acceptanceScore = row.evalResult?.score ?? claim.acceptanceScore;
+          if (row.state === 'rolled-back' || row.reevalClaimId !== token) {
+            return { value: { proposalId: row.id, runId: row.runId, projectSessionId: row.projectSessionId,
+              kind: row.kind, target: row.target, state: row.state,
+              rolledBack: row.state === 'rolled-back', alreadyRolledBack: row.state === 'rolled-back',
+              acceptanceScore, reevalResult: row.reevalResult ? { ...row.reevalResult } : null } };
+          }
+          const at = now();
+          const reevalResult = { ...outcome, at, epsilon, acceptanceScore };
+          row.reevalResult = reevalResult;
+          const shouldRollback = outcome.score < acceptanceScore - epsilon;
+          if (shouldRollback) {
+            restorePreviousInTx(db, row, workspace, { by: row.reevaluator ?? 'system', reason: 'auto-eval-drop', at });
+            rolledInfo = { projectSessionId: row.projectSessionId };
+          }
+          row.reevalClaimId = null;
+          return { value: { proposalId: row.id, runId: row.runId, projectSessionId: row.projectSessionId,
+            kind: row.kind, target: row.target, state: row.state, rolledBack: shouldRollback,
+            alreadyRolledBack: false, acceptanceScore, reevalResult: { ...reevalResult } }, changed: true };
+        });
+        if (emit.enabled && rolledInfo) {
+          emit('selfedit.rolled_back', { runId: claim.meta.runId, projectSessionId: rolledInfo.projectSessionId,
+            outcome: 'rolled-back',
+            attributes: { proposalId, kind: claim.meta.kind, target: claim.meta.target } }, startedAt);
+        }
+        return valueOut;
+      })();
+      inflightReevals.set(proposalId, promise);
+      try { return await promise; } finally { inflightReevals.delete(proposalId); }
     },
     evidence(args) {
       fields(args, ['eventId', 'detail'], ['eventId']);

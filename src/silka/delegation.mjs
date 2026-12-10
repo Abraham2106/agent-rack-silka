@@ -87,7 +87,15 @@ function metadataOf(entry) {
 }
 
 export function createDelegation({ file, sharedFile = null, launchPollMs = 100, launchWaitMs = 10_000,
-  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume, ensureLaunchReady, durableLaunch, assertVariantSendable }) {
+  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume, ensureLaunchReady, durableLaunch, assertVariantSendable, resultFormatFor }) {
+  // Self-edit prompt surface (§7.5): an optional host resolver returning the
+  // effective result-format override for a workspace root (usually the
+  // persistent-runs applied value). Absent/empty keeps the default contract.
+  const envelopeOptionsFor = (root) => {
+    if (typeof resultFormatFor !== 'function') return {};
+    const value = resultFormatFor(root);
+    return typeof value === 'string' && value ? { resultFormat: value } : {};
+  };
   if (!Number.isFinite(launchPollMs) || launchPollMs <= 0) throw new RangeError('launchPollMs must be a finite positive number');
   if (!Number.isFinite(launchWaitMs) || launchWaitMs < 0) throw new RangeError('launchWaitMs must be a finite non-negative number');
   const inflight = new Map();
@@ -243,7 +251,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
 
     const dispatch = (entry, metadata) => {
       const payload = { agent: entry.agent, model: entry.model, mode: spec.access,
-        workspace: metadata.worktreePath ?? root, prompt: stamp(taskEnvelope(spec)) };
+        workspace: metadata.worktreePath ?? root, prompt: stamp(taskEnvelope(spec, envelopeOptionsFor(root))) };
       return entry.launchOperation
         ? durableLaunch(entry.launchOperation, payload)
         : callHub('agent_session_create', payload);
@@ -462,7 +470,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
           throw fail('E_POLICY', 'The follow-up reservation could not be established. No message was sent.');
         }
       }
-      await callHub('agent_session_send', { sessionId: id, message: stamp(followUpEnvelope(text)) });
+      await callHub('agent_session_send', { sessionId: id, message: stamp(followUpEnvelope(text, envelopeOptionsFor(resolveWorkspace(entry.workspace)))) });
       return { sessionId: id, accepted: true };
     },
   };

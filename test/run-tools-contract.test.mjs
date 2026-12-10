@@ -15,7 +15,8 @@ const EXPECTED_TOOL_NAMES = ['silka_run_accept_decision', 'silka_run_diff', 'sil
   'silka_run_heartbeat_presence', 'silka_run_inbox', 'silka_run_list_grants', 'silka_run_list_presence',
   'silka_run_list_scheduler_runs', 'silka_run_mark_variant_exhausted', 'silka_run_memory_search',
   'silka_run_memory_state', 'silka_run_memory_write', 'silka_run_replay', 'silka_run_revoke_grant',
-  'silka_run_select_variant',
+  'silka_run_select_variant', 'silka_run_self_edit_apply', 'silka_run_self_edit_propose',
+  'silka_run_self_edit_rollback', 'silka_run_self_edits',
   'silka_run_send', 'silka_run_set_scheduler_config', 'silka_run_snapshot', 'silka_run_spawn_variants',
   'silka_run_summarize_run',
   'silka_run_takeover', 'silka_run_update_scheduler_state', 'silka_run_variants']; // sorted
@@ -256,6 +257,29 @@ test('minimal synthetic fixtures satisfy each tool outputSchema subset', () => {
         nextAction: { action: 'noop', state: 'waiting-decision', checkpointIndex: 0, reason: 'decision-pending' },
         pendingParticipantEvents: [], stateHash: 'a'.repeat(64),
       },
+    },
+    silka_run_self_edit_propose: {
+      proposalId: eventId, runId: eventId, projectSessionId: eventId, kind: 'prompt',
+      target: 'prompt.resultFormat', state: 'proposed', createdAt: '2026-01-01T00:00:00.000Z',
+      baseHash: 'a'.repeat(64), authorId: 'alice', supersedes: null,
+    },
+    silka_run_self_edits: {
+      projectSessionId: eventId, runId: eventId,
+      proposals: [{
+        proposalId: eventId, runId: eventId, kind: 'prompt', target: 'prompt.resultFormat',
+        state: 'accepted', createdAt: '2026-01-01T00:00:00.000Z', authorId: 'alice',
+        score: 1, applied: true, rolledBack: false,
+      }],
+    },
+    silka_run_self_edit_apply: {
+      proposalId: eventId, runId: eventId, projectSessionId: eventId, kind: 'prompt',
+      target: 'prompt.resultFormat', state: 'accepted', applied: true, alreadyApplied: false,
+      appliedAt: '2026-01-01T00:00:00.000Z', previousHash: 'b'.repeat(64),
+    },
+    silka_run_self_edit_rollback: {
+      proposalId: eventId, runId: eventId, projectSessionId: eventId, kind: 'prompt',
+      target: 'prompt.resultFormat', state: 'rolled-back', rolledBack: true,
+      alreadyRolledBack: false, rolledBackAt: '2026-01-01T00:00:00.000Z',
     },
     silka_run_diff: {
       stateHashA: 'a'.repeat(64), stateHashB: 'b'.repeat(64), commonPrefixLength: 1,

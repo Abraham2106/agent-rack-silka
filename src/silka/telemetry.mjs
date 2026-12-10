@@ -56,6 +56,14 @@ import { redactSecrets } from './redact.mjs';
 //   run.takeover_denied      persistent-runs takeoverRun CAS denial (errorCode E_HELD)
 //   run.forked               persistent-runs forkRun (first creation only;
 //                            source/atEvent ids + prefix count, no texts)
+//   selfedit.proposed        persistent-runs proposeSelfEdit (proposal id,
+//                            kind, target — never patch value or rationale)
+//   selfedit.evaluated       persistent-runs evaluateSelfEdit (id/kind/score)
+//   selfedit.accepted        persistent-runs evaluateSelfEdit (gate pass)
+//   selfedit.rejected        persistent-runs evaluateSelfEdit (gate fail)
+//   selfedit.applied         persistent-runs applySelfEdit (first apply only)
+//   selfedit.rolled_back     persistent-runs rollbackSelfEdit / auto-rollback
+//                            in reevaluateSelfEdit (first rollback only)
 //
 // Hot-path budget: the default sink is a no-op. resolveTelemetryEmitter(undefined)
 // returns one shared disabled emitter; call sites guard on `emit.enabled`
@@ -79,6 +87,8 @@ export const TELEMETRY_EVENT_NAMES = Object.freeze([
   'scheduler.pass_selected', 'scheduler.backpressured', 'scheduler.trigger_fired',
   'presence.heartbeat', 'run.granted', 'run.revoked',
   'run.takeover_claimed', 'run.takeover_denied', 'run.forked',
+  'selfedit.proposed', 'selfedit.evaluated', 'selfedit.accepted',
+  'selfedit.rejected', 'selfedit.applied', 'selfedit.rolled_back',
 ]);
 
 const TOP_LEVEL_KEYS = ['runId', 'projectSessionId', 'sessionId', 'turn', 'eventId', 'followupId', 'outcome', 'errorCode'];
@@ -87,7 +97,8 @@ const ATTRIBUTE_KEYS = ['status', 'execution', 'exitCode', 'action', 'state', 'c
   'variantIndex', 'variantCount', 'winnerIndex', 'exhaustReason', 'turnCount', 'wallMs',
   'priority', 'effectivePriority', 'waitMs', 'trigger', 'kind', 'reason',
   'maxConcurrent', 'activeCount', 'blockedRunId', 'holderRunId', 'checked', 'statCalls',
-  'participantId', 'effectiveParticipantId', 'role', 'grantedBy', 'holderId', 'previousHolderId'];
+  'participantId', 'effectiveParticipantId', 'role', 'grantedBy', 'holderId', 'previousHolderId',
+  'proposalId', 'score', 'target'];
 const errorCodePattern = /^E_[A-Z_]+$/;
 
 function noopEmit() { return false; }

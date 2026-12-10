@@ -38,6 +38,11 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     // Run memory resolves the workspace from the authorized project root;
     // facts land in that project's existing memory store (.silka/).
     memoryWorkspaceFor: (id) => projects.requireProject(id).root,
+    // Self-edit file targets (routing/recipe) resolve the same project root;
+    // prompt overrides need no workspace. No runSelfEvals is injected here:
+    // evaluation stays library/supervisor-side (no candidate-aware runner
+    // exists in the bridge), so MCP exposes propose/list/apply/rollback.
+    selfEditWorkspaceFor: (id) => projects.requireProject(id).root,
   });
   const openCodeEnabled = Boolean(openCode);
   const runActions = new Map();
@@ -115,6 +120,23 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   // participantId arg is a claimed display identity recorded beside it.
   // The delegation bridge defaults heartbeat meta.clientName from the MCP
   // client name when omitted (see delegation-bridge.mjs).
+  // Self-improving (§7.5 contract tools): propose/list/apply/rollback bound
+  // like acceptDecision. Evaluate is intentionally library-only (injected
+  // runner); list maps to summaries so patch values stay out of the MCP
+  // surface. Every method re-authorizes and re-checks roles server-side.
+  runActions.set('silka_run_self_edit_propose', runs.proposeSelfEdit);
+  runActions.set('silka_run_self_edits', (args) => {
+    const listed = runs.listSelfEdits(args);
+    return { projectSessionId: listed.projectSessionId, runId: listed.runId,
+      proposals: listed.proposals.map((row) => ({
+        proposalId: row.id, runId: row.runId, kind: row.kind, target: row.target,
+        state: row.state, createdAt: row.createdAt, authorId: row.author?.id ?? null,
+        score: row.evalResult?.score ?? null, applied: Boolean(row.appliedAt),
+        rolledBack: Boolean(row.rolledBackAt),
+      })) };
+  });
+  runActions.set('silka_run_self_edit_apply', runs.applySelfEdit);
+  runActions.set('silka_run_self_edit_rollback', runs.rollbackSelfEdit);
   runActions.set('silka_run_heartbeat_presence', runs.heartbeatPresence);
   runActions.set('silka_run_list_presence', runs.listPresence);
   runActions.set('silka_run_grant', runs.grantRun);
