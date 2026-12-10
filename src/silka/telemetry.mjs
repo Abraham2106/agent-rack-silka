@@ -34,6 +34,11 @@ import { redactSecrets } from './redact.mjs';
 //   publish.reconcile_found  existing comment found by exact marker (attributes.via)
 //   publish.stale_fallback   claimant went stale; exact-marker reconcile found the comment
 //   publish.unresolved       run-followup row could not be delivered (errorCode)
+//   connector.deliver_attempted connectors.mjs adapter deliver() entry (attributes.connector)
+//   connector.posted         connector deliver returned a receipt via its post path
+//   connector.reconciled     connector deliver returned a receipt found by find/local record
+//                            (connector events carry connector id + signal eventId + outcome
+//                             only — never payload bodies, URLs, or credentials)
 //   supervisor.pass          mission-supervisor pass (attributes action/state/checkpointIndex,
 //                            outcome = derived state, or errorCode when the pass throws)
 //   watch.fallback_pickup    watcher loops (run-followup/mission-supervisor): a fallback
@@ -84,6 +89,7 @@ export const TELEMETRY_EVENT_NAMES = Object.freeze([
   'run.memory_written', 'run.memory_summarized', 'run.memory_superseded',
   'publish.claim_acquired', 'publish.posted', 'publish.reconcile_found',
   'publish.stale_fallback', 'publish.unresolved', 'supervisor.pass', 'watch.fallback_pickup',
+  'connector.deliver_attempted', 'connector.posted', 'connector.reconciled',
   'scheduler.pass_selected', 'scheduler.backpressured', 'scheduler.trigger_fired',
   'presence.heartbeat', 'run.granted', 'run.revoked',
   'run.takeover_claimed', 'run.takeover_denied', 'run.forked',
@@ -98,7 +104,7 @@ const ATTRIBUTE_KEYS = ['status', 'execution', 'exitCode', 'action', 'state', 'c
   'priority', 'effectivePriority', 'waitMs', 'trigger', 'kind', 'reason',
   'maxConcurrent', 'activeCount', 'blockedRunId', 'holderRunId', 'checked', 'statCalls',
   'participantId', 'effectiveParticipantId', 'role', 'grantedBy', 'holderId', 'previousHolderId',
-  'proposalId', 'score', 'target'];
+  'proposalId', 'score', 'target', 'connector'];
 const errorCodePattern = /^E_[A-Z_]+$/;
 
 function noopEmit() { return false; }

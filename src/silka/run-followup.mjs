@@ -8,28 +8,88 @@ import {
 import {
   FALLBACK_POLL_MS, RECONNECT_DELAY_MS, createStoreWatchWake,
 } from './watch-wake.mjs';
+import {
+  assertDeliverCapability, connectorRegistryForTarget, createConnectorRegistry,
+  normalizeConnectorOptions,
+} from './connectors.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const repository = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i;
 const error = (code, message) => Object.assign(new Error(code + ': ' + message), { code });
 
+// runCompletion gains optional `connector` (default 'github' — old profiles
+// parse with identical old-field semantics plus this default) and optional
+// `connectorOptions` (validated per connector in connectors.mjs: webhook
+// {url} https-or-loopback with no stored credentials; github stores no
+// options at all). Unknown connector ids fail here with E_INPUT; ids that
+// are only registered programmatically still resolve (or fail typed) at
+// pass time in runFollowupPass when a target object is supplied directly.
 export function completionTarget(value) {
-  const { projectSessionId, repo, pr, wakeOnMessages = false } = value ?? {};
-  if (!value || Object.keys(value).some((key) => !['projectSessionId', 'repo', 'pr', 'wakeOnMessages'].includes(key))
+  const { projectSessionId, repo, pr, wakeOnMessages = false, connector, connectorOptions } = value ?? {};
+  if (!value || Object.keys(value).some((key) => !['projectSessionId', 'repo', 'pr', 'wakeOnMessages', 'connector', 'connectorOptions'].includes(key))
     || typeof projectSessionId !== 'string' || !uuid.test(projectSessionId)
     || typeof repo !== 'string' || !repository.test(repo) || ['.', '..'].includes(repo.split('/')[1])
     || !Number.isSafeInteger(pr) || pr < 1 || typeof wakeOnMessages !== 'boolean') throw error('E_INPUT', 'runCompletion requires an explicit project, repository and PR.');
-  return { projectSessionId, repo: repo.toLowerCase(), pr, wakeOnMessages };
+  const connectorId = connector ?? 'github';
+  if (typeof connectorId !== 'string') throw error('E_INPUT', 'runCompletion.connector must be a connector id.');
+  let normalizedOptions;
+  try {
+    normalizedOptions = normalizeConnectorOptions(connectorId, connectorOptions);
+  } catch (err) {
+    if (err?.code === 'E_INPUT') throw err;
+    throw error('E_INPUT', 'runCompletion connector options are invalid.');
+  }
+  return { projectSessionId, repo: repo.toLowerCase(), pr, wakeOnMessages, connector: connectorId, connectorOptions: normalizedOptions };
 }
 
-export async function runFollowupPass({ target, directory, call, publisher, telemetry, now }) {
+// Resolve the delivery publisher for a pass at pass start, by
+// target.connector (default 'github'). Precedence: an explicitly supplied
+// connector registry / connector list / single resolved connector wins;
+// a legacy raw `publisher` keeps serving github targets exactly as before;
+// with neither, github targets keep the historical downstream default
+// publisher (undefined here) and non-github targets fail typed — an
+// unknown connector id is NEVER a silent fallback to github. Resolution
+// and the 'deliver' capability check happen once, before any row posts.
+function resolvePassPublisher({ target, publisher, connector, connectors, connectorRegistry }) {
+  const connectorId = target?.connector ?? 'github';
+  try {
+    if (connectorRegistry || connectors) {
+      const registry = connectorRegistry ?? createConnectorRegistry({ connectors });
+      const resolved = registry.get(connectorId, target);
+      assertDeliverCapability(resolved);
+      return { publisher: resolved, connectorId, mode: 'connector' };
+    }
+    if (connector) {
+      if (connector.id && connector.id !== connectorId) {
+        throw error('E_CONNECTOR_UNKNOWN', 'unknown connector id: ' + connectorId);
+      }
+      const resolved = typeof connector.forTarget === 'function' ? connector.forTarget(target) : connector;
+      assertDeliverCapability(resolved);
+      return { publisher: resolved, connectorId, mode: 'connector' };
+    }
+    if (publisher) {
+      if (connectorId !== 'github') throw error('E_CONNECTOR_UNKNOWN', 'unknown connector id: ' + connectorId);
+      return { publisher, connectorId, mode: 'legacy' };
+    }
+    if (connectorId !== 'github') throw error('E_CONNECTOR_UNKNOWN', 'unknown connector id: ' + connectorId);
+    return { publisher: undefined, connectorId, mode: 'default-github' };
+  } catch (err) {
+    return { publisher: undefined, connectorId, mode: 'connector', error: err };
+  }
+}
+
+export async function runFollowupPass({ target, directory, call, publisher, connector, connectors, connectorRegistry, telemetry, now }) {
   const emit = resolveTelemetryEmitter(telemetry, { now });
   const listing = await call('silka_run_followups', {});
   const { target: authorized, targets } = listing;
   if (authorized?.projectSessionId !== target.projectSessionId || authorized?.repo !== target.repo
-      || authorized?.pr !== target.pr || Boolean(authorized.wakeOnMessages) !== Boolean(target.wakeOnMessages) || !Array.isArray(targets)) {
+      || authorized?.pr !== target.pr || Boolean(authorized.wakeOnMessages) !== Boolean(target.wakeOnMessages)
+      || (authorized.connector ?? 'github') !== (target.connector ?? 'github') || !Array.isArray(targets)) {
     throw error('E_SCOPE', 'The profile target does not match.');
   }
+  const resolution = resolvePassPublisher({ target, publisher, connector, connectors, connectorRegistry });
+  const resolvedPublisher = resolution.publisher;
+  const connectorField = resolution.mode === 'connector' ? { connector: resolution.connectorId } : {};
   const results = [];
   for (const row of targets) {
     if (row.projectSessionId !== target.projectSessionId || !/^[a-f0-9]{64}$/.test(row.id)) {
@@ -37,23 +97,34 @@ export async function runFollowupPass({ target, directory, call, publisher, tele
     }
     const { id, runId, projectSessionId, sessionId, messageId, turn, eventId } = row;
     const rowStartedAt = emit.enabled ? performance.now() : 0;
+    if (resolution.error) {
+      const code = resolution.error.code ?? /^E_[A-Z_]+/.exec(resolution.error.message ?? '')?.[0] ?? 'E_RUNTIME';
+      results.push({ id, state: 'unresolved', code, ...connectorField });
+      if (emit.enabled) {
+        emit('publish.unresolved', { runId, projectSessionId, ...(eventId ? { eventId } : {}),
+          ...(sessionId ? { sessionId } : {}), ...(messageId ? {} : turn != null ? { turn } : {}),
+          followupId: id, outcome: 'unresolved', errorCode: code,
+          attributes: { code, connector: resolution.connectorId, ...(messageId ? { messageId } : {}) } }, rowStartedAt);
+      }
+      continue;
+    }
     if (eventId) {
       if (!target.wakeOnMessages || !uuid.test(eventId)) throw error('E_SCOPE', 'Message notification is not authorized.');
       try {
-        const result = await publishRunMessage({ ...target, runId, eventId, stateFile: path.join(directory, id + '.json'), telemetry, now }, publisher);
-        results.push({ id, state: 'sent', eventId, commentId: result.commentId });
+        const result = await publishRunMessage({ ...target, runId, eventId, stateFile: path.join(directory, id + '.json'), telemetry, now }, resolvedPublisher);
+        results.push({ id, state: 'sent', eventId, commentId: result.commentId, ...connectorField });
       } catch (err) {
         const code = err.code ?? /^E_[A-Z_]+/.exec(err.message ?? '')?.[0] ?? 'E_RUNTIME';
-        results.push({ id, state: 'unresolved', code });
+        results.push({ id, state: 'unresolved', code, ...connectorField });
         if (emit.enabled) {
           emit('publish.unresolved', { runId, projectSessionId, eventId, followupId: id,
-            outcome: 'unresolved', errorCode: code, attributes: { code } }, rowStartedAt);
+            outcome: 'unresolved', errorCode: code, attributes: { code, ...connectorField } }, rowStartedAt);
         }
       }
       continue;
     }
     if (!sessionId) {
-      results.push({ id, state: 'unresolved' });
+      results.push({ id, state: 'unresolved', ...connectorField });
       if (emit.enabled) {
         emit('publish.unresolved', { runId, projectSessionId, followupId: id, outcome: 'unresolved' }, rowStartedAt);
       }
@@ -67,21 +138,21 @@ export async function runFollowupPass({ target, directory, call, publisher, tele
       // reconciled even when the original runtime is no longer available.
       if (!fs.existsSync(stateFile)) {
         const observed = await call('silka_run_observe', args);
-        if (observed.state === 'pending') { results.push({ id, state: 'pending' }); continue; }
+        if (observed.state === 'pending') { results.push({ id, state: 'pending', ...connectorField }); continue; }
         if (observed.state !== 'terminal') throw error('E_STATUS', 'The turn status could not be verified.');
         status = async () => observed;
       }
       const receipt = await watchCompletion({ ...target, ...args, stateFile, timeoutMs: 1 }, {
-        publisher, telemetry, now, status: status ?? (() => call('silka_run_observe', args)),
+        publisher: resolvedPublisher, telemetry, now, status: status ?? (() => call('silka_run_observe', args)),
       });
-      results.push({ id, state: 'sent', eventId: receipt.eventId, commentId: receipt.commentId });
+      results.push({ id, state: 'sent', eventId: receipt.eventId, commentId: receipt.commentId, ...connectorField });
     } catch (err) {
       const code = err.code ?? /^E_[A-Z_]+/.exec(err.message ?? '')?.[0] ?? 'E_RUNTIME';
-      results.push({ id, state: 'unresolved', code });
+      results.push({ id, state: 'unresolved', code, ...connectorField });
       if (emit.enabled) {
         emit('publish.unresolved', { runId, projectSessionId, sessionId,
           ...(messageId ? {} : { turn }), followupId: id, outcome: 'unresolved', errorCode: code,
-          attributes: { code, ...(messageId ? { messageId } : {}) } }, rowStartedAt);
+          attributes: { code, ...connectorField, ...(messageId ? { messageId } : {}) } }, rowStartedAt);
       }
     }
   }
@@ -104,6 +175,7 @@ export async function runFollowupPass({ target, directory, call, publisher, tele
 export async function watchRunFollowups(profile, {
   once = false, telemetry: telemetryOpt, telemetryFile, now,
   connect, directory: deliveryDirectory, runsDirectory, wake, publisher,
+  connector, connectors, connectorRegistry, webhook, github,
   fallbackMs = FALLBACK_POLL_MS, reconnectDelayMs = RECONNECT_DELAY_MS,
   sleep, timers, signal, log = (line) => console.log(line), onRows, onFallbackPickup, quiet = false,
 } = {}) {
@@ -112,6 +184,16 @@ export async function watchRunFollowups(profile, {
   const resolvedFile = telemetryFile ?? telemetryFileFromConfig(config);
   const telemetry = telemetryOpt
     ?? (resolvedFile ? createJsonlTelemetrySink(resolveTelemetryFile(profile, resolvedFile)) : undefined);
+  // Connector composition root: an explicit registry/connector/connectors
+  // (or explicit webhook/github factory opts) is passed through to the
+  // pass; for a webhook profile target with none of those, the registry
+  // is built here with the real fetch transport injected explicitly at
+  // this root (auth from the process env at publish time). Github targets
+  // and legacy injected publishers keep the historical path untouched.
+  const effectiveConnectorRegistry = connectorRegistry
+    ?? (!connector && !connectors && (webhook || github || (target.connector ?? 'github') === 'webhook')
+      ? connectorRegistryForTarget(target, { telemetry, now, webhook, github })
+      : undefined);
   const directory = deliveryDirectory ?? path.join(silkaConfigDir(), 'persistent-runs', 'delivery');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   for (const value of [fallbackMs, reconnectDelayMs]) {
@@ -139,7 +221,7 @@ export async function watchRunFollowups(profile, {
   if (once) {
     try {
       connection = await connectFn();
-      const rows = await runFollowupPass({ target, directory, call: connection.call, publisher, telemetry, now });
+      const rows = await runFollowupPass({ target, directory, call: connection.call, publisher, connector, connectors, connectorRegistry: effectiveConnectorRegistry, telemetry, now });
       printRows(rows);
       onRows?.(rows);
     } finally { await connection?.close().catch(() => {}); }
@@ -174,7 +256,7 @@ export async function watchRunFollowups(profile, {
       let failed = false;
       try {
         connection ??= await connectFn();
-        const rows = await runFollowupPass({ target, directory, call: connection.call, publisher, telemetry, now });
+        const rows = await runFollowupPass({ target, directory, call: connection.call, publisher, connector, connectors, connectorRegistry: effectiveConnectorRegistry, telemetry, now });
         const changed = printRows(rows);
         onRows?.(rows);
         if (wakeKind === 'fallback' && changed.length) {

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createMissionSupervisor, callFromRuns } from './mission-supervisor.mjs';
 import { completionTarget } from './run-followup.mjs';
+import { connectorRegistryForTarget } from './connectors.mjs';
 import {
   FALLBACK_POLL_MS, RECONNECT_DELAY_MS, createCoalescingWake, createStoreWatchWake,
 } from './watch-wake.mjs';
@@ -614,6 +615,11 @@ export async function watchMissions(profile, opts = {}) {
   const emit = resolveTelemetryEmitter(telemetry, { now: opts.now });
   const directory = opts.directory ?? path.join(silkaConfigDir(), 'persistent-runs', 'delivery');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  // Connector composition root (same rule as watchRunFollowups/watchMission).
+  const effectiveConnectorRegistry = opts.connectorRegistry
+    ?? (!opts.connector && !opts.connectors && (opts.webhook || opts.github || (target.connector ?? 'github') === 'webhook')
+      ? connectorRegistryForTarget(target, { telemetry, now: opts.now, webhook: opts.webhook, github: opts.github })
+      : undefined);
   const fallbackMs = opts.fallbackMs ?? opts.intervalMs ?? FALLBACK_POLL_MS;
   const reconnectDelayMs = opts.reconnectDelayMs ?? opts.intervalMs ?? RECONNECT_DELAY_MS;
   for (const value of [fallbackMs, reconnectDelayMs]) {
@@ -645,6 +651,7 @@ export async function watchMissions(profile, opts = {}) {
       telemetry, now: opts.now,
       supervisorDeps: {
         target, directory, publisher: opts.publisher, verify: opts.verify,
+        connector: opts.connector, connectors: opts.connectors, connectorRegistry: effectiveConnectorRegistry,
         delegate: (args, _beforeLaunch, runId) => connection.call('silka_delegate',
           { projectSessionId: target.projectSessionId, runId, ...args }),
         readStatusEvidence: opts.readStatusEvidence ?? (async ({ sessionId }) => {

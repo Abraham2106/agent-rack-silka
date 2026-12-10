@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { completionTarget, runFollowupPass } from './run-followup.mjs';
+import { connectorRegistryForTarget } from './connectors.mjs';
 import {
   FALLBACK_POLL_MS, RECONNECT_DELAY_MS, createCoalescingWake, createStoreWatchWake,
 } from './watch-wake.mjs';
@@ -262,7 +263,11 @@ export function createMissionSupervisor(deps = {}) {
       return publishPass({ target: destination, directory, call, publisher, projectSessionId, runId,
         telemetry: deps.telemetry, now: deps.now });
     }
+    // Connector passthrough (connectors slice): an explicit resolved
+    // connector / registry in deps wins in runFollowupPass; a legacy
+    // publisher keeps serving github targets exactly as before.
     return runFollowupPass({ target: destination, directory, call, publisher,
+      connector: deps.connector, connectors: deps.connectors, connectorRegistry: deps.connectorRegistry,
       telemetry: deps.telemetry, now: deps.now });
   }
 
@@ -754,6 +759,13 @@ export async function watchMission(profile, opts = {}) {
   const emit = resolveTelemetryEmitter(telemetry, { now: opts.now });
   const directory = opts.directory ?? path.join(silkaConfigDir(), 'persistent-runs', 'delivery');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  // Connector composition root (same rule as watchRunFollowups): explicit
+  // opts pass through; a webhook profile target with none builds the
+  // registry here with the real fetch transport injected explicitly.
+  const effectiveConnectorRegistry = opts.connectorRegistry
+    ?? (!opts.connector && !opts.connectors && (opts.webhook || opts.github || (target.connector ?? 'github') === 'webhook')
+      ? connectorRegistryForTarget(target, { telemetry, now: opts.now, webhook: opts.webhook, github: opts.github })
+      : undefined);
   const fallbackMs = opts.fallbackMs ?? opts.intervalMs ?? FALLBACK_POLL_MS;
   const reconnectDelayMs = opts.reconnectDelayMs ?? opts.intervalMs ?? RECONNECT_DELAY_MS;
   for (const value of [fallbackMs, reconnectDelayMs]) {
@@ -781,6 +793,7 @@ export async function watchMission(profile, opts = {}) {
     const supervisor = createMissionSupervisor({
       projectSessionId: target.projectSessionId, runId, checkpoints, target, directory,
       call: connection.call, publisher: opts.publisher, verify: opts.verify,
+      connector: opts.connector, connectors: opts.connectors, connectorRegistry: effectiveConnectorRegistry,
       telemetry, now: opts.now,
       // Run memory over the bridge: older bridges without these tools make
       // the dep throw, which pass() degrades to memory unavailable.

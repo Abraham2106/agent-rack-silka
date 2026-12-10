@@ -14,11 +14,28 @@ const positive = (n) => Number.isSafeInteger(n) && n > 0;
 const fail = (message) => new Error(message);
 // A pending record with an mtime older than this has no live claimant: its
 // publisher stopped refreshing it (see the heartbeats in deliver/deliverSignal).
-const CLAIM_STALE_MS = 2000;
+// Exported for the connector adapters (connectors.mjs), which reuse this exact
+// stale-claimant rule instead of restating it.
+export const CLAIM_STALE_MS = 2000;
+
+// A delivery receipt id: GitHub comment ids are positive integers; generic
+// connectors (webhook receivers) may return bounded string ids. Anything else
+// (0, '', null, oversized) is not a receipt. Exported for connectors.mjs.
+export function validReceiptId(value) {
+  return positive(value) || (typeof value === 'string' && value.length >= 1 && value.length <= 256);
+}
 
 export { parseCompletionArgs } from './completion-args.mjs';
 
-function makeState(file, binding, statuses = terminal, expectedEventId) {
+// Shared delivery-state primitive (claim-before-post via a locked mutate,
+// sent records written by atomic rename). Exported so connector adapters in
+// connectors.mjs reuse the SAME locked-claim semantics instead of copying a
+// second state file; connectors.mjs imports this module and nothing here
+// imports connectors.mjs, so there is no import cycle. The optional
+// `isValidId` lets a connector accept its own receipt-id shape; the default
+// (validReceiptId: positive int or bounded string) preserves every existing
+// GitHub record check — github ids are positive ints and are unaffected.
+export function makeState(file, binding, statuses = terminal, expectedEventId, { isValidId = validReceiptId } = {}) {
   function read() {
     let current;
     try { current = JSON.parse(fs.readFileSync(file, 'utf8')); }
@@ -26,7 +43,7 @@ function makeState(file, binding, statuses = terminal, expectedEventId) {
     if (current && (current.version !== 1 || current.binding !== binding || typeof current.eventId !== 'string' || !uuid.test(current.eventId)
       || (expectedEventId !== undefined && current.eventId !== expectedEventId)
       || !['pending', 'sent'].includes(current.phase) || !statuses.has(current.status)
-      || (current.phase === 'sent' && !positive(current.commentId)))) {
+      || (current.phase === 'sent' && !isValidId(current.commentId)))) {
       throw fail('E_STATE: record is invalid or bound to a different turn, session or target.');
     }
     return current;
@@ -181,7 +198,34 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
   return publisher;
 }
 
-export async function watchCompletion(opts, { status, publisher, now = Date.now, sleep = delay, telemetry } = {}) {
+// Connector capability view for the deliverSignal gate below, duck-typed so
+// this module never imports connectors.mjs (which imports this module — no
+// cycle). An explicit `capabilities` array wins; otherwise capabilities are
+// inferred from the publisher shape, which keeps every pre-connector fake
+// publisher ({publish,find} etc.) working unchanged.
+function publisherCapabilities(publisher) {
+  if (Array.isArray(publisher?.capabilities)) return publisher.capabilities;
+  const caps = [];
+  if (typeof publisher?.deliver === 'function' || typeof publisher?.publish === 'function') caps.push('deliver');
+  if (typeof publisher?.find === 'function') caps.push('find');
+  if (typeof publisher?.checkTarget === 'function') caps.push('checkTarget');
+  return caps;
+}
+
+// A resolved connector (from connectors.mjs) binds itself to this call's
+// target (repo/pr for github, connectorOptions.url for webhook) via
+// forTarget when it provides one; a plain connector/publisher object is used
+// as-is. Connectors are operator-configured destinations resolved by the
+// watcher/operator — never agent tools (see connectors.mjs boundary note).
+// The 'deliver' capability requirement is enforced at pass resolution
+// (run-followup.mjs) for registry/connector mode; the raw publisher slot
+// here also accepts find-only recovery publishers, whose safety is the
+// deliverSignal gate below (reconciliation requires 'find').
+function bindConnector(connector, opts) {
+  return typeof connector?.forTarget === 'function' ? connector.forTarget(opts) : connector;
+}
+
+export async function watchCompletion(opts, { status, publisher, connector, now = Date.now, sleep = delay, telemetry } = {}) {
   const emit = resolveTelemetryEmitter(telemetry, { now });
   const { projectSessionId, sessionId, turn, messageId, repo, pr, stateFile, timeoutMs, runId } = opts;
   const context = { projectSessionId, sessionId, ...(runId ? { runId } : {}), ...(messageId ? {} : { turn }) };
@@ -190,6 +234,7 @@ export async function watchCompletion(opts, { status, publisher, now = Date.now,
   const state = makeState(stateFile, binding);
   const existing = state.readSent() ?? state.mutate((value) => ({ value }));
   if (existing?.phase === 'sent') return existing;
+  publisher ??= connector ? bindConnector(connector, opts) : undefined;
   publisher ??= githubCompletionPublisher(opts, { telemetry: bindTelemetryEmitter(emit, context) });
   if (!existing) await publisher.checkTarget?.();
   let connection;
@@ -236,7 +281,7 @@ export async function watchCompletion(opts, { status, publisher, now = Date.now,
   return deliverSignal(state, current, post, publisher, 'silka:completed ', emit, context);
 }
 
-export async function publishRunMessage(opts, publisher, telemetry) {
+export async function publishRunMessage(opts, publisher, telemetry, connector) {
   const emit = resolveTelemetryEmitter(telemetry ?? opts.telemetry, { now: opts.now });
   const { projectSessionId, runId, eventId, repo, pr, stateFile } = opts;
   if (![projectSessionId, runId, eventId].every((value) => typeof value === 'string' && uuid.test(value))) {
@@ -247,6 +292,7 @@ export async function publishRunMessage(opts, publisher, telemetry) {
   const state = makeState(stateFile, binding, new Set(['message']), eventId);
   const existing = state.readSent() ?? state.mutate((value) => ({ value }));
   if (existing?.phase === 'sent') return existing;
+  publisher ??= connector ? bindConnector(connector, opts) : undefined;
   publisher ??= githubCompletionPublisher(opts, { telemetry: bindTelemetryEmitter(emit, context) });
   if (!existing) await publisher.checkTarget?.();
   const { current, post } = state.mutate((value) => {
@@ -268,6 +314,20 @@ async function deliverSignal(state, current, post, publisher, prefix, emit, cont
     const next = { ...current, phase: 'sent', commentId };
     return { value: next, next: value.phase === 'sent' ? undefined : next };
   });
+  // Capability gate (connectors slice): reconciliation requires 'find'. When
+  // this caller did NOT win the claim (`post` false) a prior claim exists and
+  // its outcome is ambiguous — a connector without find capability must refuse
+  // here instead of letting its deliver() blind-post a second copy. This is
+  // the single choke point for watchCompletion and publishRunMessage alike.
+  // Scoped to connector-shaped publishers (explicit capabilities, or a
+  // deliver()-delegating publisher): a legacy publish-only publisher keeps
+  // its historical wait-for-sent loop below, and only refuses (typed, at the
+  // stale point) when reconciliation would actually need its missing find.
+  const caps = publisherCapabilities(publisher);
+  if (!post && !caps.includes('find')
+      && (Array.isArray(publisher?.capabilities) || typeof publisher?.deliver === 'function')) {
+    throw fail('E_CONNECTOR_CAPABILITY: the resolved connector cannot reconcile an ambiguous delivery (find capability required).');
+  }
   if (publisher.deliver) {
     // The publisher's shared claim (publisher.deliver) arbitrates and waits.
     // A github publisher with its own sink emits the precise events itself
@@ -279,7 +339,7 @@ async function deliverSignal(state, current, post, publisher, prefix, emit, cont
         attributes: { via: 'deliver' } }, startedAt);
     }
     const commentId = await publisher.deliver(signal, { mayPost: post });
-    if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
+    if (!validReceiptId(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
     if (!precise && emit?.enabled) {
       emit('publish.posted', { ...context, eventId: current.eventId, outcome: 'posted',
         attributes: { via: 'deliver', commentId } }, startedAt);
@@ -301,7 +361,7 @@ async function deliverSignal(state, current, post, publisher, prefix, emit, cont
     beat.unref?.();
     try {
       const commentId = await publisher.publish(signal);
-      if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
+      if (!validReceiptId(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
       if (emit?.enabled) {
         emit('publish.posted', { ...context, eventId: current.eventId, outcome: 'posted',
           attributes: { via: 'publish', commentId } }, startedAt);
@@ -315,8 +375,11 @@ async function deliverSignal(state, current, post, publisher, prefix, emit, cont
     let stale = true;
     try { stale = Date.now() - fs.statSync(state.file).mtimeMs > CLAIM_STALE_MS; } catch { /* no live claimant heartbeat */ }
     if (stale) {
+      if (typeof publisher.find !== 'function') {
+        throw fail('E_CONNECTOR_CAPABILITY: the resolved connector cannot reconcile an ambiguous delivery (find capability required).');
+      }
       const commentId = await publisher.find(signal);
-      if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
+      if (!validReceiptId(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
       if (emit?.enabled) {
         emit('publish.stale_fallback', { ...context, eventId: current.eventId, outcome: 'found',
           attributes: { via: 'stale-claimant', commentId } }, startedAt);

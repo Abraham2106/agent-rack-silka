@@ -992,13 +992,22 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const rows = tx((db) => ({ value: Object.values(db.followups).filter((row) =>
         row.projectSessionId === projectSessionId && row.repo === repo && row.pr === pr
         && (!row.eventId || completionTarget.wakeOnMessages === true)) }));
+      // Destination reporting (connectors slice, additive): the listing
+      // names the delivery connector id (default 'github' for pre-connector
+      // profiles) per row and on the target, so operators/agents can see
+      // WHERE a follow-up will be delivered. connectorOptions (e.g. a
+      // webhook URL) are deliberately stripped here: this listing is an
+      // agent-facing surface and destinations are operator plumbing —
+      // agents see the connector id, never URLs or credentials.
+      const connector = completionTarget.connector ?? 'github';
       const targets = rows.map(({ id, runId, idempotencyKey, sessionId, messageId, turn, eventId }) => {
-        if (eventId) return { id, runId, projectSessionId, eventId };
+        if (eventId) return { id, runId, projectSessionId, eventId, connector };
         const resolved = idempotencyKey ? findRackSession(projectSessionId, idempotencyKey, id) : sessionId;
-        return { id, runId, projectSessionId, sessionId: resolved ?? null,
+        return { id, runId, projectSessionId, connector, sessionId: resolved ?? null,
           ...(messageId ? { messageId } : { turn: turn ?? 1 }) };
       });
-      return { target: completionTarget, targets };
+      const { connectorOptions: _stripped, ...listingTarget } = completionTarget;
+      return { target: { ...listingTarget, connector }, targets };
     },
     open(args, operation) {
       fields(args, ['projectSessionId', 'priority', 'wake'], ['projectSessionId']);
