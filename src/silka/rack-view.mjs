@@ -953,7 +953,7 @@ export async function runRackCommand(argv, deps = {}) {
         },
       });
       wake = storeWatch.wake;
-      wakeLabel = storeWatch.error ? 'fallback poll (store watch unavailable)' : 'fs.watch on runs.json';
+      wakeLabel = storeWatch.error ? 'fallback poll (store watch unavailable)' : 'fs.watch on the run store (runs.json/runs.log/runs.snapshot.json)';
     }
     const fallbackMs = args.intervalMs ?? deps.fallbackMs ?? FALLBACK_POLL_MS;
     const watched = await watchRack({

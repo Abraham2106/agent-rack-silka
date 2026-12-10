@@ -1044,7 +1044,7 @@ export function missionFromProfile(config) {
 
 // Event-driven mission watcher, same topology as watchRunFollowups: the
 // watcher process spawns the bridge child that owns the store, so the wake
-// source is fs.watch on the local runs.json (plus the labeled 30s safety-net
+// source is fs.watch on the local run store files (plus the labeled 30s safety-net
 // fallback, printed at startup). opts.wake injects a gate for co-located
 // use/tests; opts.runsDirectory overrides the watched store directory;
 // opts.sleep/intervalMs keep legacy meaning as the fallback timer seam;
@@ -1143,7 +1143,7 @@ export async function watchMission(profile, opts = {}) {
     });
     wakeGate = storeWatch.wake;
     if (!opts.quiet && !storeWatch.error) {
-      console.error(`[silka watch-mission] event-driven wake via fs.watch on runs.json; safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
+      console.error(`[silka watch-mission] event-driven wake via fs.watch on the run store (runs.json/runs.log/runs.snapshot.json); safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
     }
   } else if (!opts.quiet) {
     console.error(`[silka watch-mission] event-driven wake via injected gate; safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { LOG_FILE_NAME, SNAPSHOT_FILE_NAME } from './runs/run-store.mjs';
 
 // Event-driven wake for the watcher loops (watchRunFollowups, watchMission,
 // mission supervisor watch). Topology this covers, honestly:
@@ -11,8 +12,10 @@ import path from 'node:path';
 //   writer therefore CANNOT reach a production watcher. But both processes
 //   resolve the same local store directory (silkaConfigDir()/persistent-runs)
 //   on the same host/filesystem, and every bridge mutation lands there as an
-//   atomic rename of runs.json (writeDurableJson). So the production wake
-//   source is fs.watch on that directory, filtered to runs.json.
+//   atomic rename of runs.json (writeDurableJson) — or, under the log
+//   backend, an append to runs.log / rename of runs.snapshot.json at
+//   compaction. So the production wake source is fs.watch on that
+//   directory, filtered to those store filenames (STORE_WATCH_FILE_NAMES).
 // - Co-located/library use (watcher and writer in one process, e.g. tests or
 //   an embedded supervisor with deps.runs) uses the process-local registry in
 //   persistent-runs.mjs: tx() notifies subscribers for its directory after a
@@ -31,6 +34,12 @@ import path from 'node:path';
 // mutation still retries promptly after a failure.
 export const FALLBACK_POLL_MS = 30000;
 export const RECONNECT_DELAY_MS = 1500;
+
+// Store filenames whose change can carry a committed transaction, across
+// both backends: the file backend rewrites runs.json; the log backend
+// appends to runs.log and renames runs.snapshot.json at compaction.
+// (Names imported from runs/run-store.mjs so the layout has one source.)
+export const STORE_WATCH_FILE_NAMES = ['runs.json', LOG_FILE_NAME, SNAPSHOT_FILE_NAME];
 
 const wakeInput = () => Object.assign(new Error('Invalid wake arguments.'), { code: 'E_INPUT' });
 
@@ -111,7 +120,8 @@ export function createCoalescingWake() {
  * labeled fallback poll, so coverage gaps stay visible instead of silent.
  * Returns { wake, error, close() }.
  */
-export function createStoreWatchWake({ directory, fileName = 'runs.json', watch = fs.watch, debounceMs = 25, timers, onError } = {}) {
+export function createStoreWatchWake({ directory, fileName, fileNames, watch = fs.watch, debounceMs = 25, timers, onError } = {}) {
+  const watchNames = new Set(fileNames ?? (fileName !== undefined ? [fileName] : STORE_WATCH_FILE_NAMES));
   const wake = createCoalescingWake();
   let watcher = null;
   let debounceId = null;
@@ -131,10 +141,11 @@ export function createStoreWatchWake({ directory, fileName = 'runs.json', watch 
   };
   try {
     if (typeof directory !== 'string' || !directory) throw wakeInput();
+    if (watchNames.size === 0) throw wakeInput();
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     watcher = watch(directory, (_eventType, filename) => {
       if (closed) return;
-      if (filename != null && path.basename(String(filename)) !== fileName) return;
+      if (filename != null && !watchNames.has(path.basename(String(filename)))) return;
       if (debounceMs > 0) {
         clearDebounce();
         debounceId = setTimer(() => { debounceId = null; if (!closed) wake.notify(); }, debounceMs);

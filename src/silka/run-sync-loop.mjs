@@ -25,7 +25,7 @@ import { assertRunFeatureEnabled } from './feature-flags.mjs';
 // the loop reuses the watch-wake coalescing gate. In co-located use the
 // local store's process-local subscribe() feeds the gate; where a store
 // directory is known (`storeDirectory`/`runsDirectory`) and no gate was
-// injected, createStoreWatchWake on that directory (fs.watch on runs.json)
+// injected, createStoreWatchWake on that directory (fs.watch on the run store files)
 // is the gate itself — the cross-process source, since a bridge-owned store
 // cannot reach a watcher process by callback. An injected `wake` gate
 // replaces the fs.watch source (its owner wires sources, as in watchMission)

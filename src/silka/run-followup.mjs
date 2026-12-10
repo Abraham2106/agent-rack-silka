@@ -255,7 +255,7 @@ export async function watchRunFollowups(profile, {
     });
     wakeGate = storeWatch.wake;
     if (!quiet && !storeWatch.error) {
-      console.error(`[silka watch-runs] event-driven wake via fs.watch on runs.json; safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
+      console.error(`[silka watch-runs] event-driven wake via fs.watch on the run store (runs.json/runs.log/runs.snapshot.json); safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
     }
   } else if (!quiet) {
     console.error(`[silka watch-runs] event-driven wake via injected gate; safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
