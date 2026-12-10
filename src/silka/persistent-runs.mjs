@@ -13,6 +13,11 @@ import { stateHashForEvents } from './run-snapshots.mjs';
 import { MEMORY_TYPES, addMemory, readMemory, setMemoryStatus } from './memory.mjs';
 import { DEFAULT_RESULT_FORMAT } from './task-envelope.mjs';
 import {
+  normalizeBudget, hasBudget, deriveSpend, evaluateBudget, semanticCacheKey,
+  tokensReportedOf,
+} from './budget.mjs';
+import { evaluateSafetyPolicy, auditSafetyDecision } from './safety-policy.mjs';
+import {
   SELF_EDIT_VALUE_MAX_BYTES, SELF_EDIT_DEFAULT_EPSILON, SELF_EDIT_DEFAULT_MIN_SCORE,
   parseSelfEditTarget, selfEditDefForTarget, validateSelfEditValue, validateSelfEditRationale,
   cloneSelfEditValue, readRoutingLeaf, writeRoutingLeaf, readAutomaticMemory, writeAutomaticMemory,
@@ -254,7 +259,11 @@ function position(after, id, count) {
   return n;
 }
 
-export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, telemetry, onChange, memoryWorkspaceFor, selfEditWorkspaceFor, runSelfEvals, now = () => new Date().toISOString() }) {
+export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, telemetry, onChange, memoryWorkspaceFor, selfEditWorkspaceFor, runSelfEvals, defaultBudget, now = () => new Date().toISOString() }) {
+  // Per-project default budget (connector settings.defaultBudget, injected by
+  // run-connector): validated once here with the same field-named rules as a
+  // per-run budget; a run opened without an explicit budget inherits it.
+  const defaultRunBudget = normalizeBudget(defaultBudget, 'defaultBudget');
   if (memoryWorkspaceFor !== undefined && typeof memoryWorkspaceFor !== 'function') throw input();
   if (selfEditWorkspaceFor !== undefined && typeof selfEditWorkspaceFor !== 'function') throw input();
   if (runSelfEvals !== undefined && typeof runSelfEvals !== 'function') throw input();
@@ -315,6 +324,10 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (!Object.hasOwn(db, 'approvals')) db.approvals = {};
       if (!db.approvals || typeof db.approvals !== 'object' || Array.isArray(db.approvals)) {
         throw fail('E_STATE', 'Invalid approval state.');
+      }
+      if (!Object.hasOwn(db, 'semanticCache')) db.semanticCache = {};
+      if (!db.semanticCache || typeof db.semanticCache !== 'object' || Array.isArray(db.semanticCache)) {
+        throw fail('E_STATE', 'Invalid semantic cache state.');
       }
       const { value, changed } = fn(db);
       if (changed) {
@@ -765,6 +778,61 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   function variantSelectionOf(db, runId, checkpointIndex) {
     return recordOf(db.operations, hash(['variant-select', runId, checkpointIndex]))?.value ?? null;
   }
+  // --- Per-run budgets + exact-hash cache (COST-BUDGETS). Spend is derived
+  // live from the journal receipts on every read (budget.mjs deriveSpend):
+  // there is no counter store to drift. The only durable budget state is the
+  // config on the run record (`budget`) and the first-marking pause record
+  // (`budgetPause` + one journal event). A pause never touches receipts;
+  // resume is a coordinator+ setBudget raise that no longer exhausts, which
+  // clears the pause and appends the resume event in the same tx.
+  function budgetRecordsOf(db, run) {
+    return run.events.map((id) => recordOf(db.events, id)).filter(Boolean);
+  }
+  function budgetStateOf(db, run) {
+    const records = budgetRecordsOf(db, run);
+    let startedAtMs = Date.parse(run.createdAt ?? '');
+    if (!Number.isFinite(startedAtMs)) startedAtMs = Date.parse(records[0]?.at ?? '');
+    if (!Number.isFinite(startedAtMs)) startedAtMs = NaN;
+    const spend = deriveSpend(records, { nowMs: Date.parse(now()), startedAtMs });
+    const evaluated = evaluateBudget(normalizeBudget(run.budget ?? {}), spend);
+    return {
+      ...evaluated, runId: run.id, projectSessionId: run.projectId,
+      paused: Boolean(run.budgetPause),
+      pause: run.budgetPause
+        ? { reason: run.budgetPause.reason, at: run.budgetPause.at,
+            spend: { ...run.budgetPause.spend } }
+        : null,
+    };
+  }
+  function markBudgetPausedInTx(db, run, view) {
+    if (run.budgetPause || !view.exhaustReason) return null;
+    const at = now();
+    const spend = { turns: view.spend.turns, wallMs: view.spend.wallMs,
+      tokensReported: view.spend.tokensReported };
+    run.budgetPause = { reason: view.exhaustReason, at, spend };
+    append(db, run, { source: 'participant', to: 'coordinator',
+      text: `budget:paused:${view.exhaustReason}` });
+    return { reason: view.exhaustReason, at, spend, projectSessionId: run.projectId, runId: run.id };
+  }
+  function emitBudgetMarking(marking, startedAt) {
+    if (!emit.enabled || !marking) return;
+    const attributes = {
+      dimension: marking.reason,
+      ...(marking.spend.turns != null ? { spentTurns: marking.spend.turns } : {}),
+      ...(marking.spend.wallMs != null ? { spentWallMs: marking.spend.wallMs } : {}),
+      ...(marking.spend.tokensReported != null ? { spentTokensReported: marking.spend.tokensReported } : {}),
+    };
+    emit('budget.exhausted', { runId: marking.runId ?? undefined, projectSessionId: marking.projectSessionId,
+      outcome: 'exhausted', attributes }, startedAt);
+    emit('budget.paused', { runId: marking.runId ?? undefined, projectSessionId: marking.projectSessionId,
+      outcome: 'paused', attributes }, startedAt);
+    // Spending past the run budget is the high-risk 'spend' kind: the pause
+    // IS the approve-required outcome, and resume needs the coordinator+
+    // budget raise (no approval row is minted or consumed by pausing).
+    const action = { kind: 'spend', runId: marking.runId ?? undefined,
+      projectSessionId: marking.projectSessionId };
+    auditSafetyDecision(evaluateSafetyPolicy(action), action, { emit, blocked: () => {} });
+  }
   return {
     // Process-local change subscription for this store directory (any
     // instance in this process writing commits notifies). Returns an
@@ -787,7 +855,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           return { value: old, changed: queued };
         }
         const runId = randomUUID();
-        const run = db.runs[runId] = { id: runId, projectId: projectSessionId, events: [] };
+        const run = db.runs[runId] = { id: runId, projectId: projectSessionId, events: [], createdAt: now() };
         const eventId = append(db, run, { source: 'system', kind: 'project-ready', to: 'dot',
           text: 'Persistent Runs is configured for this project.' });
         const setup = db.setups[projectSessionId] = { runId, eventId };
@@ -1069,7 +1137,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       return { target: { ...listingTarget, connector }, targets };
     },
     open(args, operation) {
-      fields(args, ['projectSessionId', 'priority', 'wake'], ['projectSessionId']);
+      fields(args, ['projectSessionId', 'priority', 'wake', 'budget'], ['projectSessionId']);
       const { projectSessionId } = args;
       assertUuid(projectSessionId);
       authorize(projectSessionId);
@@ -1079,10 +1147,15 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       // setSchedulerConfig to seed a run that already exists).
       const config = (args.priority !== undefined || args.wake !== undefined)
         ? normalizeSchedulerConfig({ priority: args.priority, wake: args.wake }) : null;
+      // Budget seed: explicit arg wins; otherwise the per-project default
+      // injected at construction (connector settings.defaultBudget).
+      const budget = args.budget !== undefined
+        ? normalizeBudget(args.budget) : { ...defaultRunBudget };
       return tx((db) => once(db, projectSessionId, 'open', operation, [], () => {
         const runId = randomUUID();
-        const run = { id: runId, projectId: projectSessionId, events: [] };
+        const run = { id: runId, projectId: projectSessionId, events: [], createdAt: now() };
         if (config) run.schedulerConfig = { priority: config.priority, wake: config.wake };
+        if (hasBudget(budget)) run.budget = { ...budget };
         db.runs[runId] = run;
         return { value: { runId }, changed: true };
       }));
@@ -1135,6 +1208,195 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const changed = JSON.stringify(run.schedulerConfig ?? null) !== JSON.stringify(stored);
         if (changed) run.schedulerConfig = stored;
         return { value: { runId: run.id, priority: stored.priority, wake: stored.wake }, changed };
+      });
+    },
+    // --- Per-run budgets (COST-BUDGETS). budgetState is a live derivation
+    // from journal receipts (see budgetStateOf); setBudget is coordinator+
+    // with the holder gate (mirror setSchedulerConfig) and is the resume op:
+    // a raise that no longer exhausts clears budgetPause + appends the
+    // resume event in the same tx. markBudgetPaused is the supervisor's
+    // first-marking claim (idempotent; no-op within budget).
+    budgetState(args) {
+      fields(args, ['runId'], ['runId']);
+      assertUuid(args.runId);
+      return tx((db) => ({ value: budgetStateOf(db, runOf(db, args.runId)) }));
+    },
+    setBudget(args) {
+      fields(args, ['runId', 'budget', 'participantId'], ['runId', 'budget']);
+      assertUuid(args.runId);
+      const budget = normalizeBudget(args.budget);
+      const caller = callerOf(args.participantId);
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let resumedInfo;
+      const value = tx((db) => {
+        const run = runOf(db, args.runId);
+        assertRole(db, run, caller, 'coordinator');
+        assertHolder(db, run, caller, Date.parse(now()));
+        const changedBudget = JSON.stringify(run.budget ?? {}) !== JSON.stringify(budget);
+        const previousReason = run.budgetPause?.reason ?? null;
+        let next = changedBudget ? budget : (run.budget ?? {});
+        if (hasBudget(next)) run.budget = { ...next }; else delete run.budget;
+        let view = budgetStateOf(db, run);
+        let resumed = false;
+        let changed = changedBudget;
+        if (run.budgetPause && !view.exhausted) {
+          delete run.budgetPause;
+          append(db, run, { source: 'participant', to: 'coordinator',
+            text: `budget:resumed:${previousReason ?? 'turns'}` });
+          resumed = true;
+          changed = true;
+          resumedInfo = { reason: previousReason, projectSessionId: run.projectId };
+          view = budgetStateOf(db, run);
+        }
+        return { value: { runId: run.id, projectSessionId: run.projectId,
+          budget: { ...(run.budget ?? {}) }, resumed, ...view }, changed };
+      });
+      if (emit.enabled && resumedInfo) {
+        emit('budget.resumed', { runId: args.runId, projectSessionId: resumedInfo.projectSessionId,
+          outcome: 'resumed',
+          attributes: { ...(resumedInfo.reason ? { dimension: resumedInfo.reason } : {}) } }, startedAt);
+      }
+      return value;
+    },
+    markBudgetPaused(args) {
+      fields(args, ['runId', 'projectSessionId'], ['runId']);
+      assertUuid(args.runId);
+      if (args.projectSessionId !== undefined) assertUuid(args.projectSessionId);
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let marking;
+      const value = tx((db) => {
+        const run = runOf(db, args.runId);
+        if (args.projectSessionId !== undefined && run.projectId !== args.projectSessionId) throw unavailable();
+        const view = budgetStateOf(db, run);
+        if (!view.exhausted) {
+          return { value: { ...view, paused: view.paused, alreadyPaused: view.paused } };
+        }
+        marking = markBudgetPausedInTx(db, run, view);
+        const after = budgetStateOf(db, run);
+        return { value: { ...after, alreadyPaused: !marking }, changed: Boolean(marking) };
+      });
+      emitBudgetMarking(marking, startedAt);
+      return value;
+    },
+    // Dispatch guard threaded into delegation delegate/send (the
+    // assertVariantSendable pattern): only followups bound to a budgeted run
+    // are checked. Within budget (or no budget) passes untouched — normal
+    // delegations are never double-gated by the spend policy. Exhausted
+    // runs pause durably (first marking) and refuse with E_BUDGET_EXHAUSTED
+    // before any hub call; the delegation reservation stays retryable.
+    assertBudgetSpendable(followupId) {
+      if (typeof followupId !== 'string') return true;
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let marking;
+      let result;
+      try {
+        result = tx((db) => {
+          const followup = recordOf(db.followups, followupId);
+          if (!followup?.runId) return { value: { allowed: true } };
+          const run = recordOf(db.runs, followup.runId);
+          if (!run || !hasBudget(run.budget)) return { value: { allowed: true } };
+          const view = budgetStateOf(db, run);
+          if (!view.exhausted) return { value: { allowed: true } };
+          marking = markBudgetPausedInTx(db, run, view);
+          return { value: { allowed: false, reason: view.exhaustReason, runId: run.id,
+            projectSessionId: run.projectId }, changed: Boolean(marking) };
+        });
+      } catch (err) {
+        if (err?.code === 'E_NOT_FOUND' || err?.code === 'E_SCOPE') return true;
+        throw err;
+      }
+      emitBudgetMarking(marking, startedAt);
+      if (result.allowed) return true;
+      const decision = evaluateSafetyPolicy({
+        kind: 'spend', runId: result.runId, projectSessionId: result.projectSessionId,
+      });
+      const err = fail('E_BUDGET_EXHAUSTED',
+        `Run budget exhausted (${result.reason}); raise the budget to resume.`);
+      err.safetyReasons = [...decision.reasons];
+      err.safetyDecision = decision;
+      throw err;
+    },
+    // --- Exact-hash semantic cache (see budget.mjs note). Rows live in the
+    // additive semanticCache table; a hit requires the original receipt to
+    // still be terminal completed/exit 0 and, when an artifact ref was
+    // recorded, the caller-verified artifactHash to match it. Failures are
+    // never stored (store returns cached:false, no write).
+    lookupSemanticCache(args) {
+      fields(args, ['projectSessionId', 'task', 'access', 'role', 'artifactHash'],
+        ['projectSessionId', 'task', 'access', 'role']);
+      const { projectSessionId, task, access, role } = args;
+      assertUuid(projectSessionId);
+      if (!['plan', 'implement', 'review'].includes(role)
+          || !['read-only', 'workspace-write'].includes(access)
+          || (role === 'review' && access !== 'read-only')
+          || typeof task !== 'string' || !task.trim() || task.length > 12000
+          || (args.artifactHash !== undefined
+            && (typeof args.artifactHash !== 'string' || !sha256Hex.test(args.artifactHash)))) throw input();
+      authorize(projectSessionId);
+      const key = semanticCacheKey({ projectSessionId, task, access, role });
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let emitInfo;
+      const value = tx((db) => {
+        const row = recordOf(db.semanticCache, key);
+        const miss = (reason) => {
+          emitInfo = { hit: false, reason };
+          return { value: { hit: false, key, reason } };
+        };
+        if (!row || row.projectSessionId !== projectSessionId) return miss('absent');
+        if (row.expiresAt && Date.parse(now()) > Date.parse(row.expiresAt)) return miss('expired');
+        const event = recordOf(db.events, row.eventId);
+        const receipt = event?.receipt;
+        if (!event || event.runId !== row.runId || event.view?.source !== 'runtime' || !receipt
+            || receipt.status !== 'completed' || receipt.exitCode !== 0) return miss('receipt-not-successful');
+        if (row.artifactRef && args.artifactHash !== row.artifactRef) return miss('artifact-mismatch');
+        emitInfo = { hit: true, runId: row.runId };
+        return { value: { hit: true, key, eventId: row.eventId, runId: row.runId,
+          receiptEventId: row.eventId, artifactRef: row.artifactRef ?? null,
+          expiresAt: row.expiresAt ?? null } };
+      });
+      if (emit.enabled && emitInfo) {
+        emit(emitInfo.hit ? 'cache.hit' : 'cache.miss', {
+          ...(emitInfo.runId ? { runId: emitInfo.runId } : {}), projectSessionId,
+          ...(emitInfo.hit ? { eventId: value.eventId } : {}),
+          outcome: emitInfo.hit ? 'hit' : 'miss',
+          attributes: { cacheKey: key } }, startedAt);
+      }
+      return value;
+    },
+    storeSemanticCache(args) {
+      fields(args, ['projectSessionId', 'task', 'access', 'role', 'eventId', 'artifactHash', 'ttlMs'],
+        ['projectSessionId', 'task', 'access', 'role', 'eventId']);
+      const { projectSessionId, task, access, role } = args;
+      assertUuid(projectSessionId);
+      assertUuid(args.eventId);
+      if (!['plan', 'implement', 'review'].includes(role)
+          || !['read-only', 'workspace-write'].includes(access)
+          || (role === 'review' && access !== 'read-only')
+          || typeof task !== 'string' || !task.trim() || task.length > 12000
+          || (args.artifactHash !== undefined
+            && (typeof args.artifactHash !== 'string' || !sha256Hex.test(args.artifactHash)))
+          || (args.ttlMs !== undefined && (!integer(args.ttlMs) || args.ttlMs < 1))) throw input();
+      const key = semanticCacheKey({ projectSessionId, task, access, role });
+      return tx((db) => {
+        const event = recordOf(db.events, args.eventId);
+        if (!event) throw unavailable();
+        const run = runOf(db, event.runId);
+        if (run.projectId !== projectSessionId) throw unavailable();
+        const receipt = event.receipt;
+        if (event.view?.source !== 'runtime' || !receipt
+            || receipt.status !== 'completed' || receipt.exitCode !== 0) {
+          return { value: { cached: false, key, reason: 'receipt-not-successful' } };
+        }
+        const atMs = Date.parse(now());
+        const row = {
+          key, projectSessionId, runId: run.id, eventId: args.eventId,
+          artifactRef: args.artifactHash ?? null,
+          cachedAt: now(),
+          expiresAt: args.ttlMs !== undefined ? new Date(atMs + args.ttlMs).toISOString() : null,
+        };
+        db.semanticCache[key] = row;
+        return { value: { cached: true, key, eventId: args.eventId, runId: run.id,
+          artifactRef: row.artifactRef, expiresAt: row.expiresAt }, changed: true };
       });
     },
     // Atomic scheduler-state patch inside the existing tx: merges the given
@@ -1604,11 +1866,14 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
             const forkedFrom = { runId: source.id, eventId: args.atEventId, stateHash,
               at: now(), eventCount: prefixKeys.length };
             const run = { id: newRunId, projectId: source.projectId,
-              events: [...included], forkedFrom };
+              events: [...included], forkedFrom, createdAt: now() };
             if (config) run.schedulerConfig = { priority: config.priority, wake: config.wake };
             else if (source.schedulerConfig) {
               run.schedulerConfig = JSON.parse(JSON.stringify(source.schedulerConfig));
             }
+            // Budget CONFIG carries to the fork (like grants); a pause record
+            // does not — the fork re-derives spend from its copied journal.
+            if (source.budget) run.budget = { ...source.budget };
             db.runs[newRunId] = run;
             for (const row of grantsOf(db, source.id)) {
               const key = hash(['grant', newRunId, row.participantId]);
@@ -2878,11 +3143,16 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           if (emit.enabled) observedOutcome = { kind: 'pending' };
           return { value: { state: 'pending' }, changed: !bound };
         }
+        // Tokens-as-reported: stored only when the observed info actually
+        // carried a complete usage report (see budget.mjs). Absent stays
+        // absent on the receipt — never 0, never estimated.
+        const tokensReported = tokensReportedOf(observed);
         const receipt = {
           receiptId: randomUUID(), projectId: run.projectId, runId,
           taskId: hash(external ? ['opencode', projectSessionId, sessionId] : [projectSessionId, sessionId]), attemptId: attempt.attemptId,
           binding: external ? { adapter: 'opencode', sessionId, messageId } : { adapter: 'agent-rack', sessionId, turn },
           observedAt: now(), status: effective, ...(external ? {} : { rackStatus: observed.status }), execution, exitCode,
+          ...(tokensReported !== null ? { tokensReported } : {}),
         };
         const text = (external ? 'Terminal status in OpenCode: ' : 'Terminal status in Rack: ') + effective
           + (effective !== observed.status ? ' (reported ' + observed.status + ')' : '')

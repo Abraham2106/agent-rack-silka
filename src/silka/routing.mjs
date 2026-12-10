@@ -78,7 +78,14 @@ export function loadRouting(repoRoot) {
  * for its role and size, and finally the default. A model of the table marked not available
  * (models.mjs) falls to the next of your list and is recorded in `fallback`.
  */
-export function resolveRouting(task, { routing, defaultAgent = 'codex', defaultModel = '' } = {}) {
+export function resolveRouting(task, { routing, defaultAgent = 'codex', defaultModel = '', attempt = 0 } = {}) {
+  // Escalation hint (cheap-first routing): attempt 0 is the historical pick
+  // (first available model in the rule, byte-identical to before this slice);
+  // attempt>=1 walks the rule's available models and clamps at the last one.
+  // An explicit task model still wins over escalation.
+  if (!Number.isSafeInteger(attempt) || attempt < 0) {
+    throw silkaError('E_TASK_INVALID', 'routing attempt must be a non-negative integer.');
+  }
   const role = task.role || DEFAULT_ROLE;
   const size = task.size || DEFAULT_SIZE;
   const rule = routing?.rules?.[role]?.[size] || null;
@@ -112,11 +119,17 @@ export function resolveRouting(task, { routing, defaultAgent = 'codex', defaultM
   if (rule && rule.models.length) {
     const bad = unavailable[agentForModel] || {};
     const first = rule.models[0];
-    const pick = rule.models.find((m) => !bad[m]);
+    const available = rule.models.filter((m) => !bad[m]);
+    const pick = available[Math.min(attempt, available.length - 1)];
     if (pick) {
       out.model = pick;
       out.rule = 'tabla';
-      if (pick !== first) out.fallback = { from: first, to: pick, reason: 'not available with your account' };
+      if (attempt > 0) out.attempt = attempt;
+      if (pick !== first) {
+        out.fallback = pick === available[0]
+          ? { from: first, to: pick, reason: 'not available with your account' }
+          : { from: first, to: pick, reason: `escalated after verification failure (attempt ${attempt})` };
+      }
       return out;
     }
     // No model in the rule works: the default is used and the card notes it.

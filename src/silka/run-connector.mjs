@@ -21,6 +21,10 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   const telemetryEmit = resolveTelemetryEmitter(telemetrySink);
   let runs;
   runs = createPersistentRuns({
+    // Per-project default budget from the existing connector settings file
+    // (settings.defaultBudget, same shape as a per-run budget; validated in
+    // the store constructor with field-named errors). Absent = no default.
+    ...(settings.defaultBudget !== undefined ? { defaultBudget: settings.defaultBudget } : {}),
     telemetry: telemetrySink,
     directory: path.join(silkaConfigDir(), 'persistent-runs'),
     authorize: projects.requireProject,
@@ -57,11 +61,17 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     onMessageToDot: { type: 'boolean' },
     onFileChange: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 512 }, maxItems: 32 },
   } };
+  const budgetProp = { type: 'object', additionalProperties: false, properties: {
+    maxTurns: { type: 'integer', minimum: 1 },
+    maxWallMs: { type: 'integer', minimum: 1 },
+    maxTokensReported: { type: 'integer', minimum: 1 },
+  } };
   const exposed = [...contract.tools,
     schema('silka_run_open', 'Open a run in an authorized project.', {
       projectSessionId: projectSessionIdProp,
       priority: { type: 'integer', minimum: -1000, maximum: 1000 },
       wake: wakeProp,
+      budget: budgetProp,
     }, ['projectSessionId']),
     schema('silka_run_setup', 'Verify the local hub and create or recover the project setup run. Queues an optional ready notice to the locally configured destination.', {
       projectSessionId: projectSessionIdProp,
@@ -116,6 +126,14 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   runActions.set('silka_run_list_scheduler_runs', runs.listSchedulerRuns);
   runActions.set('silka_run_update_scheduler_state', runs.updateSchedulerState);
   runActions.set('silka_run_set_scheduler_config', runs.setSchedulerConfig);
+  // Per-run budgets + exact-hash cache (contract tools in run-tools-v2.json):
+  // bound like scheduler config; every method re-authorizes and revalidates
+  // server-side (budget rules live in budget.mjs).
+  runActions.set('silka_run_budget_state', runs.budgetState);
+  runActions.set('silka_run_set_budget', runs.setBudget);
+  runActions.set('silka_run_mark_budget_paused', runs.markBudgetPaused);
+  runActions.set('silka_run_semantic_cache_lookup', runs.lookupSemanticCache);
+  runActions.set('silka_run_semantic_cache_store', runs.storeSemanticCache);
   // Multiplayer (contract tools in run-tools-v2.json): presence/grants/
   // takeover. Participant identity resolution lives in persistent-runs
   // (callerOf): the connector actor is the authorization identity, a
@@ -190,5 +208,8 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
       : undefined,
     // Threaded into delegation.send by the bridge (lazy, runs created here):
     // refuses sends to budget-exhausted tracked variants only.
-    assertVariantSendable: (followupId) => runs.assertVariantSendable(followupId) };
+    assertVariantSendable: (followupId) => runs.assertVariantSendable(followupId),
+    // Per-run budget guard for delegation dispatch/send (budget-exhausted
+    // run-scoped delegations are refused before the hub; in-budget passes).
+    assertBudgetSpendable: (followupId) => runs.assertBudgetSpendable(followupId) };
 }

@@ -6,6 +6,7 @@ import { withFileLock, writeAtomic } from './lock.mjs';
 import { redactSecrets } from './redact.mjs';
 import { pathKey, pathsEqual } from './paths.mjs';
 import { followUpEnvelope, taskEnvelope } from './task-envelope.mjs';
+import { tokensReportedOf } from './budget.mjs';
 
 const aliasPattern = /^[a-z][a-z0-9-]{0,63}$/;
 const idPattern = /^[A-Za-z0-9_-]{8,128}$/;
@@ -31,16 +32,20 @@ function promptText(text, max) {
 }
 
 function request(raw) {
-  assertFields(raw, ['workspace', 'role', 'task', 'access', 'acceptance', 'idempotencyKey', 'harness']);
+  assertFields(raw, ['workspace', 'role', 'task', 'access', 'acceptance', 'idempotencyKey', 'harness', 'attempt']);
   if (typeof raw.workspace !== 'string' || !aliasPattern.test(raw.workspace)
     || !Object.hasOwn(roles, raw.role) || !accessModes.includes(raw.access)
     || typeof raw.idempotencyKey !== 'string' || !keyPattern.test(raw.idempotencyKey)
     || (raw.harness !== undefined && raw.harness !== 'opencode')
+    || (raw.attempt !== undefined && (!Number.isSafeInteger(raw.attempt) || raw.attempt < 0))
     || (raw.role === 'review' && raw.access !== 'read-only')) {
     throw fail('E_INPUT', 'Specify a valid alias, role, compatible access level, and idempotency key.');
   }
+  // attempt rides the spec only when >0, so attempt-0 fingerprints (and the
+  // shared-ledger identity of first delegations) are unchanged.
   return { workspace: raw.workspace, role: raw.role, access: raw.access, task: promptText(raw.task, 12000),
-    acceptance: promptText(raw.acceptance, 3000), idempotencyKey: raw.idempotencyKey, ...(raw.harness ? { harness: raw.harness } : {}) };
+    acceptance: promptText(raw.acceptance, 3000), idempotencyKey: raw.idempotencyKey, ...(raw.harness ? { harness: raw.harness } : {}),
+    ...(raw.attempt ? { attempt: raw.attempt } : {}) };
 }
 
 function readLedger(file) {
@@ -87,7 +92,14 @@ function metadataOf(entry) {
 }
 
 export function createDelegation({ file, sharedFile = null, launchPollMs = 100, launchWaitMs = 10_000,
-  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume, ensureLaunchReady, durableLaunch, assertVariantSendable, resultFormatFor, assertSafetyAllowed }) {
+  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume, ensureLaunchReady, durableLaunch, assertVariantSendable, resultFormatFor, assertSafetyAllowed, assertBudgetSpendable }) {
+  // Per-run budget guard (COST-BUDGETS): optional host hook consulted like
+  // the variant guard — at dispatch (delegate) and before sends — keyed by
+  // the delegation's followupId. Absent (every existing host/test) or a
+  // followupId-less direct delegation changes nothing.
+  if (assertBudgetSpendable !== undefined && typeof assertBudgetSpendable !== 'function') {
+    throw new RangeError('assertBudgetSpendable must be a function');
+  }
   // Sandbox-safety guard (§7.10): optional host hook (safety-policy.mjs via
   // the bridge) consulted at the last responsible moment — inside dispatch,
   // immediately before agent_session_create/durableLaunch and, for sends,
@@ -182,7 +194,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
 
     const reserveOwn = () => ledger((entries) => {
       if (entries[key]) return { value: { entry: entries[key], created: false } };
-      const selected = selectAgent(root, roles[spec.role], spec.access, spec.harness);
+      const selected = selectAgent(root, roles[spec.role], spec.access, spec.harness, spec.attempt ?? 0);
       const entry = { fingerprint, workspace: spec.workspace, root, agent: selected.agent, model: selected.model,
         access: spec.access,
         status: 'launch-unknown', criterionDigest: criterionDigest(spec.acceptance),
@@ -217,7 +229,8 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       } else if (info.agentId !== undefined && info.agentId !== null && info.agentId !== entry.agent) {
         throw launchUnknown();
       }
-      return { sessionId: entry.sessionId, status: info.status, agent: entry.agent, reused: true };
+      return { sessionId: entry.sessionId, status: info.status, agent: entry.agent,
+        ...(entry.model ? { model: entry.model } : {}), reused: true };
     };
     const mirrorSharedEntry = (sharedEntry) => {
       const entry = { ...metadataOf(sharedEntry), fingerprint, workspace: spec.workspace,
@@ -260,6 +273,12 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
     };
 
     const dispatch = async (entry, metadata) => {
+      // Budget guard first: an exhausted run-scoped delegation never reaches
+      // the safety evaluation or the hub (in-budget runs pass untouched, so
+      // normal delegations are not double-gated by the spend policy).
+      if (typeof assertBudgetSpendable === 'function' && followupId) {
+        await assertBudgetSpendable(followupId);
+      }
       if (typeof assertSafetyAllowed === 'function') {
         await assertSafetyAllowed({
           kind: 'delegate', agent: entry.agent, access: spec.access, workspace: spec.workspace,
@@ -300,9 +319,10 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       try {
         info = await dispatch(ownEntry, metadata);
       } catch (err) {
-        if (Array.isArray(err?.safetyReasons)) {
-          // Denied/approval-blocked before dispatch: clear the reservation
-          // and surface the typed safety error untouched (never launch-unknown).
+        if (Array.isArray(err?.safetyReasons) || err?.code === 'E_BUDGET_EXHAUSTED') {
+          // Denied/approval-blocked/budget-blocked before dispatch: clear the
+          // reservation (the key stays retryable after a raise/approval) and
+          // surface the typed error untouched (never launch-unknown).
           clearReservations();
           throw err;
         }
@@ -322,7 +342,8 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         throw launchUnknown();
       }
       persistBoth({ sessionId: info.sessionId, status: info.status }, metadata);
-      return { sessionId: info.sessionId, status: info.status || 'queued', agent: ownEntry.agent, reused: info.reused === true };
+      return { sessionId: info.sessionId, status: info.status || 'queued', agent: ownEntry.agent,
+        ...(ownEntry.model ? { model: ownEntry.model } : {}), reused: info.reused === true };
     };
 
     for (let cycle = 0; cycle < 3; cycle += 1) {
@@ -367,7 +388,8 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
             entries[key] = { ...current, sessionId: info.sessionId, status: info.status };
             return { write: true };
           });
-          return { sessionId: info.sessionId, agent: info.agentId, status: info.status, reused: info.reused === true };
+          return { sessionId: info.sessionId, agent: info.agentId, status: info.status,
+            ...(ownEntry.model ? { model: ownEntry.model } : {}), reused: info.reused === true };
         }
         const waited = await waitForLaunch(file, key, fingerprint);
         if (waited.kind === 'session') return adoptEntry(waited.entry);
@@ -399,7 +421,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
     },
     async delegate(raw, beforeLaunch, signal) {
       const spec = request(raw);
-      if (spec.harness) selectAgent(resolveWorkspace(spec.workspace), roles[spec.role], spec.access, spec.harness);
+      if (spec.harness) selectAgent(resolveWorkspace(spec.workspace), roles[spec.role], spec.access, spec.harness, spec.attempt ?? 0);
       // A cold hub is preparation, not a launch. Do not claim the key before it is ready.
       if (signal?.aborted) throw fail('E_NOT_SENT', 'Delegation was cancelled before launch.');
       if (ensureLaunchReady) {
@@ -428,8 +450,13 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       const info = await lookup(id);
       if (entry.launchOperation && info.status === 'unavailable') return { sessionId: id, status: 'interrupted' };
       const { status, turnCount, exitCode } = info;
+      // Tokens-as-reported only: forwarded when the hub info actually carries
+      // a complete usage report; absent usage stays absent (null upstream),
+      // never estimated or zero-filled here.
+      const tokensReported = terminal.has(status) ? tokensReportedOf(info) : null;
       return { sessionId: id, status, turn: turnCount || undefined,
-        ...(terminal.has(status) ? { evidence: { observed: { exitCode } } } : {}) };
+        ...(terminal.has(status) ? { evidence: { observed: { exitCode,
+          ...(tokensReported !== null ? { tokensReported } : {}) } } } : {}) };
     },
     async status(args) {
       const entry = sessionId(args, ['sessionId']);
@@ -459,6 +486,11 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       // delegation carries a followupId; plain sends never reach a variant
       // row and stay untouched. Throws E_BUDGET_EXHAUSTED before dispatch.
       if (typeof assertVariantSendable === 'function') assertVariantSendable(entry.followupId);
+      // Same budget guard for run-scoped continuations: an exhausted run
+      // receives no further turns (the supervisor pause is the durable form).
+      if (typeof assertBudgetSpendable === 'function' && entry.followupId) {
+        await assertBudgetSpendable(entry.followupId);
+      }
       validateResume?.(entry);
       if (validateTask && !validateTask(entry)) throw fail('E_WORKTREE', 'Can\'t continue: worktree is no longer available.');
       const text = promptText(args.text, 12000);

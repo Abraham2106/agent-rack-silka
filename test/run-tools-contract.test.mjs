@@ -10,14 +10,14 @@ import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const contract = JSON.parse(fs.readFileSync(path.join(root, 'src/silka/run-tools-v2.json'), 'utf8'));
 
-const EXPECTED_TOOL_NAMES = ['silka_run_accept_decision', 'silka_run_decide_approval', 'silka_run_diff', 'silka_run_evidence',
+const EXPECTED_TOOL_NAMES = ['silka_run_accept_decision', 'silka_run_budget_state', 'silka_run_decide_approval', 'silka_run_diff', 'silka_run_evidence',
   'silka_run_fork', 'silka_run_grant',
   'silka_run_heartbeat_presence', 'silka_run_inbox', 'silka_run_list_approvals', 'silka_run_list_grants', 'silka_run_list_presence',
-  'silka_run_list_scheduler_runs', 'silka_run_mark_variant_exhausted', 'silka_run_memory_search',
+  'silka_run_list_scheduler_runs', 'silka_run_mark_budget_paused', 'silka_run_mark_variant_exhausted', 'silka_run_memory_search',
   'silka_run_memory_state', 'silka_run_memory_write', 'silka_run_replay', 'silka_run_request_approval', 'silka_run_revoke_grant',
   'silka_run_select_variant', 'silka_run_self_edit_apply', 'silka_run_self_edit_propose',
-  'silka_run_self_edit_rollback', 'silka_run_self_edits',
-  'silka_run_send', 'silka_run_set_scheduler_config', 'silka_run_snapshot', 'silka_run_spawn_variants',
+  'silka_run_self_edit_rollback', 'silka_run_self_edits', 'silka_run_semantic_cache_lookup', 'silka_run_semantic_cache_store',
+  'silka_run_send', 'silka_run_set_budget', 'silka_run_set_scheduler_config', 'silka_run_snapshot', 'silka_run_spawn_variants',
   'silka_run_summarize_run',
   'silka_run_takeover', 'silka_run_update_scheduler_state', 'silka_run_variants']; // sorted
 
@@ -301,6 +301,46 @@ test('minimal synthetic fixtures satisfy each tool outputSchema subset', () => {
         state: 'approved', decidedBy: 'dave', decidedAt: '2026-01-01T00:01:00.000Z', ttlMs: 60000,
         expiresAt: '2026-01-01T00:01:00.000Z', consumedAt: '2026-01-01T00:02:00.000Z',
       }],
+    },
+    silka_run_budget_state: {
+      runId: eventId, projectSessionId: eventId, budget: { maxTurns: 3 }, hasBudget: true,
+      spend: { turns: 1, wallMs: 1200, tokensReported: null, tokensState: 'unmeasurable', receipts: 1, reportedReceipts: 0 },
+      dimensions: {
+        turns: { limit: 3, spent: 1, state: 'within' },
+        wall: { limit: null, spent: 1200, state: 'unconfigured' },
+        tokens: { limit: 50, spent: null, state: 'unmeasurable' },
+      },
+      exhausted: false, exhaustReason: null, paused: false, pause: null,
+    },
+    silka_run_set_budget: {
+      runId: eventId, projectSessionId: eventId, budget: { maxTurns: 5 }, hasBudget: true,
+      spend: { turns: 2, wallMs: null, tokensReported: null, tokensState: 'unmeasurable', receipts: 1, reportedReceipts: 0 },
+      dimensions: {
+        turns: { limit: 5, spent: 2, state: 'within' },
+        wall: { limit: null, spent: null, state: 'unconfigured' },
+        tokens: { limit: null, spent: null, state: 'unconfigured' },
+      },
+      exhausted: false, exhaustReason: null, paused: false, pause: null, resumed: true,
+    },
+    silka_run_mark_budget_paused: {
+      runId: eventId, projectSessionId: eventId, budget: { maxTurns: 2 }, hasBudget: true,
+      spend: { turns: 2, wallMs: 900, tokensReported: null, tokensState: 'unmeasurable', receipts: 1, reportedReceipts: 0 },
+      dimensions: {
+        turns: { limit: 2, spent: 2, state: 'exhausted' },
+        wall: { limit: null, spent: 900, state: 'unconfigured' },
+        tokens: { limit: null, spent: null, state: 'unconfigured' },
+      },
+      exhausted: true, exhaustReason: 'turns', paused: true,
+      pause: { reason: 'turns', at: '2026-01-01T00:00:00.000Z', spend: { turns: 2, wallMs: 900, tokensReported: null } },
+      alreadyPaused: false,
+    },
+    silka_run_semantic_cache_lookup: {
+      hit: true, key: 'a'.repeat(64), eventId, runId: eventId, receiptEventId: eventId,
+      artifactRef: null, expiresAt: null,
+    },
+    silka_run_semantic_cache_store: {
+      cached: true, key: 'b'.repeat(64), eventId, runId: eventId,
+      artifactRef: null, expiresAt: null,
     },
     silka_run_diff: {
       stateHashA: 'a'.repeat(64), stateHashB: 'b'.repeat(64), commonPrefixLength: 1,

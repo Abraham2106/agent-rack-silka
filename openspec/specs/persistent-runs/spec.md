@@ -100,3 +100,9 @@ The system SHALL diff two snapshots or derived states by canonical projection: c
 #### Scenario: Divergent forks diff exactly (run-snapshots.test.mjs, T4)
 - **WHEN** two forks of one source each receipt and decide the next checkpoint differently (exit 0 vs exit 1, different criteria)
 - **THEN** the diff reports the shared prefix length, exactly the two divergent event ids per side, the one changed receipt and the one decision change by hash, and no criterion or receipt text appears in the serialized diff
+
+### Requirement: FR-PR-11 Per-run budgets, cheap-first escalation, exact-hash cache (budget slice)
+The system SHALL derive per-run spend live from journal receipts (turns/wall hard, tokens reported-only and null when unreported), pause durably before new delegations when exhausted (resume on coordinator raise), escalate opt-in verify-failure retries through clamped routing attempts, and cache-hit only prior completed/exit-0 receipts by exact normalized hash (TTL/artifact guarded; failures never cached).
+#### Scenario: Pause, honesty, escalation, cache (budget.test.mjs, T1–T5)
+- **WHEN** turns/wall exhaust, usage is all-null vs reported, verification fails with/without retries and budget, and a normalized task repeats or expires
+- **THEN** delegation stops durably with zero new creates and resumes on raise, null tokens never pause or fabricate totals, retries route cheap→next→top then terminate, and cache hits return the prior receipt while failures/expired/mismatched artifacts miss

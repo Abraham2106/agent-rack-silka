@@ -391,7 +391,10 @@ export function createMissionScheduler(deps = {}) {
       const dotEventId = dotByRun[mission.runId] ?? null;
       if (mission.wake.onMessageToDot !== false && dotEventId !== null
           && dotEventId !== mission.state.lastMessageEventId) fired.push('message');
-      const isCandidate = Boolean(peek.ready) || fired.length > 0;
+      // Budget-paused missions (peek state paused-budget) are skipped
+      // backpressured-style: never candidates, never discovery/holder passes.
+      const budgetPaused = peek.state === 'paused-budget';
+      const isCandidate = !budgetPaused && (Boolean(peek.ready) || fired.length > 0);
       let waitMs = 0;
       let seedReadySince = false;
       if (isCandidate) {
@@ -399,7 +402,7 @@ export function createMissionScheduler(deps = {}) {
         else seedReadySince = true; // first observation ready this stretch: wait starts now
       }
       evals.push({
-        mission, sup, peek, fired, cronDue, currentSnap, baseline, dotEventId, isCandidate,
+        mission, sup, peek, fired, cronDue, currentSnap, baseline, dotEventId, isCandidate, budgetPaused,
         waitMs, seedReadySince,
         effectivePriority: computeEffectivePriority(mission.priority, waitMs, { stepMs: agingStepMs, cap: agingCap }),
         lastAdvancedMs: mission.state.lastAdvancedAt ? Date.parse(mission.state.lastAdvancedAt) : null,
@@ -468,9 +471,17 @@ export function createMissionScheduler(deps = {}) {
     const candidates = evals.filter((ev) => ev.isCandidate).sort(byRank);
     if (!candidates.length) {
       const started = evals
-        .filter((ev) => ev.peek.active && !ev.peek.terminal)
+        .filter((ev) => ev.peek.active && !ev.peek.terminal && !ev.budgetPaused)
         .sort(byPriorityThenProgress);
-      if (!started.length) return { state: 'idle', ...base };
+      if (!started.length) {
+        const paused = evals.find((ev) => ev.budgetPaused);
+        if (paused) {
+          emitBackpressured('budget-exhausted', { ...base, blockedRunId: paused.mission.runId });
+          return { state: 'backpressured', reason: 'budget-exhausted',
+            blockedRunId: paused.mission.runId, ...base };
+        }
+        return { state: 'idle', ...base };
+      }
       const ev = started[0];
       const ran = await runPass(ev, 'discovery');
       if (ran.backpressured) {
@@ -485,7 +496,7 @@ export function createMissionScheduler(deps = {}) {
     if (!selected.peek.active && activeCount >= maxConcurrent) {
       emitBackpressured('max-concurrent', { ...base, blockedRunId: selected.mission.runId });
       const holders = evals
-        .filter((ev) => ev.peek.active && !ev.peek.terminal)
+        .filter((ev) => ev.peek.active && !ev.peek.terminal && !ev.budgetPaused)
         .sort(byPriorityThenProgress);
       if (!holders.length) {
         return { state: 'backpressured', reason: 'max-concurrent', blockedRunId: selected.mission.runId, ...base };

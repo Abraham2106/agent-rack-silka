@@ -1934,6 +1934,161 @@
         },
         "required": ["projectSessionId", "runId", "approvals"]
       }
+    },
+    {
+      "name": "silka_run_budget_state",
+      "description": "Live per-run budget state derived from the run journal receipts: configured limits (turns/wall/tokens-as-reported), derived spend (tokens-reported stays null/unmeasurable when upstream reported no usage), per-dimension state, exhaustion reason and the durable pause record, if any. Read-only.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" }
+        },
+        "required": ["runId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string" },
+          "projectSessionId": { "type": "string" },
+          "budget": { "type": "object", "additionalProperties": false, "properties": { "maxTurns": { "type": "integer", "minimum": 1 }, "maxWallMs": { "type": "integer", "minimum": 1 }, "maxTokensReported": { "type": "integer", "minimum": 1 } } },
+          "hasBudget": { "type": "boolean" },
+          "spend": { "type": "object", "additionalProperties": false, "properties": { "turns": { "type": "integer" }, "wallMs": { "type": ["integer", "null"] }, "tokensReported": { "type": ["integer", "null"] }, "tokensState": { "enum": ["unmeasurable", "partial", "reported"] }, "receipts": { "type": "integer" }, "reportedReceipts": { "type": "integer" } }, "required": ["turns", "wallMs", "tokensReported", "tokensState", "receipts", "reportedReceipts"] },
+          "dimensions": { "type": "object", "additionalProperties": false, "properties": { "turns": { "type": "object", "additionalProperties": false, "properties": { "limit": { "type": ["integer", "null"] }, "spent": { "type": ["integer", "null"] }, "state": { "type": "string" } }, "required": ["limit", "spent", "state"] }, "wall": { "type": "object", "additionalProperties": false, "properties": { "limit": { "type": ["integer", "null"] }, "spent": { "type": ["integer", "null"] }, "state": { "type": "string" } }, "required": ["limit", "spent", "state"] }, "tokens": { "type": "object", "additionalProperties": false, "properties": { "limit": { "type": ["integer", "null"] }, "spent": { "type": ["integer", "null"] }, "state": { "type": "string" } }, "required": ["limit", "spent", "state"] } }, "required": ["turns", "wall", "tokens"] },
+          "exhausted": { "type": "boolean" },
+          "exhaustReason": { "enum": ["turns", "wall-clock", "tokens-reported", null] },
+          "paused": { "type": "boolean" },
+          "pause": { "type": ["object", "null"], "additionalProperties": false, "properties": { "reason": { "type": "string" }, "at": { "type": "string" }, "spend": { "type": "object" } }, "required": ["reason", "at", "spend"] }
+        },
+        "required": ["runId", "projectSessionId", "budget", "hasBudget", "spend", "dimensions", "exhausted", "exhaustReason", "paused", "pause"]
+      }
+    },
+    {
+      "name": "silka_run_set_budget",
+      "description": "Replace one run budget durably (coordinator+, holder-gated). A raise that no longer exhausts clears a budget pause and appends the resume event; an empty budget clears the limits. Limits are positive safe integers only; unknown keys are rejected by field name.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "budget": { "type": "object", "additionalProperties": false, "properties": { "maxTurns": { "type": "integer", "minimum": 1 }, "maxWallMs": { "type": "integer", "minimum": 1 }, "maxTokensReported": { "type": "integer", "minimum": 1 } } },
+          "participantId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" }
+        },
+        "required": ["runId", "budget"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string" },
+          "projectSessionId": { "type": "string" },
+          "budget": { "type": "object", "additionalProperties": false, "properties": { "maxTurns": { "type": "integer", "minimum": 1 }, "maxWallMs": { "type": "integer", "minimum": 1 }, "maxTokensReported": { "type": "integer", "minimum": 1 } } },
+          "hasBudget": { "type": "boolean" },
+          "spend": { "type": "object", "additionalProperties": false, "properties": { "turns": { "type": "integer" }, "wallMs": { "type": ["integer", "null"] }, "tokensReported": { "type": ["integer", "null"] }, "tokensState": { "enum": ["unmeasurable", "partial", "reported"] }, "receipts": { "type": "integer" }, "reportedReceipts": { "type": "integer" } }, "required": ["turns", "wallMs", "tokensReported", "tokensState", "receipts", "reportedReceipts"] },
+          "dimensions": { "type": "object", "additionalProperties": false, "properties": { "turns": { "type": "object", "additionalProperties": false, "properties": { "limit": { "type": ["integer", "null"] }, "spent": { "type": ["integer", "null"] }, "state": { "type": "string" } }, "required": ["limit", "spent", "state"] }, "wall": { "type": "object", "additionalProperties": false, "properties": { "limit": { "type": ["integer", "null"] }, "spent": { "type": ["integer", "null"] }, "state": { "type": "string" } }, "required": ["limit", "spent", "state"] }, "tokens": { "type": "object", "additionalProperties": false, "properties": { "limit": { "type": ["integer", "null"] }, "spent": { "type": ["integer", "null"] }, "state": { "type": "string" } }, "required": ["limit", "spent", "state"] } }, "required": ["turns", "wall", "tokens"] },
+          "exhausted": { "type": "boolean" },
+          "exhaustReason": { "enum": ["turns", "wall-clock", "tokens-reported", null] },
+          "paused": { "type": "boolean" },
+          "pause": { "type": ["object", "null"], "additionalProperties": false, "properties": { "reason": { "type": "string" }, "at": { "type": "string" }, "spend": { "type": "object" } }, "required": ["reason", "at", "spend"] },
+          "resumed": { "type": "boolean" }
+        },
+        "required": ["runId", "projectSessionId", "budget", "hasBudget", "spend", "dimensions", "exhausted", "exhaustReason", "paused", "pause", "resumed"]
+      }
+    },
+    {
+      "name": "silka_run_mark_budget_paused",
+      "description": "Record the durable budget pause for a run whose derived spend exhausts its budget (first marking only; within budget records nothing). The mission supervisor calls this before refusing a new delegation; existing receipts stay untouched.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "projectSessionId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" }
+        },
+        "required": ["runId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string" },
+          "projectSessionId": { "type": "string" },
+          "budget": { "type": "object", "additionalProperties": false, "properties": { "maxTurns": { "type": "integer", "minimum": 1 }, "maxWallMs": { "type": "integer", "minimum": 1 }, "maxTokensReported": { "type": "integer", "minimum": 1 } } },
+          "hasBudget": { "type": "boolean" },
+          "spend": { "type": "object", "additionalProperties": false, "properties": { "turns": { "type": "integer" }, "wallMs": { "type": ["integer", "null"] }, "tokensReported": { "type": ["integer", "null"] }, "tokensState": { "enum": ["unmeasurable", "partial", "reported"] }, "receipts": { "type": "integer" }, "reportedReceipts": { "type": "integer" } }, "required": ["turns", "wallMs", "tokensReported", "tokensState", "receipts", "reportedReceipts"] },
+          "dimensions": { "type": "object", "additionalProperties": false, "properties": { "turns": { "type": "object", "additionalProperties": false, "properties": { "limit": { "type": ["integer", "null"] }, "spent": { "type": ["integer", "null"] }, "state": { "type": "string" } }, "required": ["limit", "spent", "state"] }, "wall": { "type": "object", "additionalProperties": false, "properties": { "limit": { "type": ["integer", "null"] }, "spent": { "type": ["integer", "null"] }, "state": { "type": "string" } }, "required": ["limit", "spent", "state"] }, "tokens": { "type": "object", "additionalProperties": false, "properties": { "limit": { "type": ["integer", "null"] }, "spent": { "type": ["integer", "null"] }, "state": { "type": "string" } }, "required": ["limit", "spent", "state"] } }, "required": ["turns", "wall", "tokens"] },
+          "exhausted": { "type": "boolean" },
+          "exhaustReason": { "enum": ["turns", "wall-clock", "tokens-reported", null] },
+          "paused": { "type": "boolean" },
+          "pause": { "type": ["object", "null"], "additionalProperties": false, "properties": { "reason": { "type": "string" }, "at": { "type": "string" }, "spend": { "type": "object" } }, "required": ["reason", "at", "spend"] },
+          "alreadyPaused": { "type": "boolean" }
+        },
+        "required": ["runId", "projectSessionId", "budget", "hasBudget", "spend", "dimensions", "exhausted", "exhaustReason", "paused", "pause", "alreadyPaused"]
+      }
+    },
+    {
+      "name": "silka_run_semantic_cache_lookup",
+      "description": "Exact-hash cache lookup for an identical sub-task: key = sha256([project, whitespace-normalized task, access, role]). A hit requires the original receipt to be terminal completed with exit 0; when an artifact hash was recorded the caller-verified artifactHash must match. This is normalized-text equality only, no embeddings.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "projectSessionId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "task": { "type": "string", "minLength": 1, "maxLength": 12000 },
+          "access": { "enum": ["read-only", "workspace-write"] },
+          "role": { "enum": ["plan", "implement", "review"] },
+          "artifactHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        },
+        "required": ["projectSessionId", "task", "access", "role"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "hit": { "type": "boolean" },
+          "key": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "eventId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "runId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "receiptEventId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "artifactRef": { "type": ["string", "null"] },
+          "expiresAt": { "type": ["string", "null"] },
+          "reason": { "enum": ["absent", "expired", "receipt-not-successful", "artifact-mismatch"] }
+        },
+        "required": ["hit", "key"]
+      }
+    },
+    {
+      "name": "silka_run_semantic_cache_store",
+      "description": "Store a successful terminal receipt in the exact-hash semantic cache (completed with exit 0 only; failures are never cached and report cached false). Optional artifactHash (sha256) and ttlMs bound how later lookups may hit.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "projectSessionId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "task": { "type": "string", "minLength": 1, "maxLength": 12000 },
+          "access": { "enum": ["read-only", "workspace-write"] },
+          "role": { "enum": ["plan", "implement", "review"] },
+          "eventId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "artifactHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "ttlMs": { "type": "integer", "minimum": 1 }
+        },
+        "required": ["projectSessionId", "task", "access", "role", "eventId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "cached": { "type": "boolean" },
+          "key": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "reason": { "enum": ["receipt-not-successful"] },
+          "eventId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "runId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "artifactRef": { "type": ["string", "null"] },
+          "expiresAt": { "type": ["string", "null"] }
+        },
+        "required": ["cached", "key"]
+      }
     }
   ]
 }

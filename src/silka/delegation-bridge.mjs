@@ -35,6 +35,7 @@ const tools = [
   schema('silka_delegate', 'Start a role-based task in a registered workspace and return a durable session ID.', {
     workspace: workspaceProp, role: { enum: ['plan', 'implement', 'review'] }, task: bounded(1, 12_000),
     access: { enum: ['read-only', 'workspace-write'] }, acceptance: bounded(1, 3_000), idempotencyKey: idempotencyKeyProp,
+    attempt: { type: 'integer', minimum: 0 },
   }),
   schema('silka_delegation_status', 'Get the status and brief outcome of a session you own, without its transcript.', { sessionId: sessionIdProp }),
   schema('silka_delegation_send', 'Send a follow-up to a session you own after its current turn.', { sessionId: sessionIdProp, text: bounded(1, 12_000) }),
@@ -247,7 +248,7 @@ export async function startDelegationBridge(configFile) {
       return relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative);
     });
   };
-  const selectAgent = (workspace, role, access, harness) => {
+  const selectAgent = (workspace, role, access, harness, attempt = 0) => {
     if (![...sources].some((source) => pathsEqual(source, workspace)) || (access === 'workspace-write' && policy === 'read-only')) {
       throw error('E_POLICY', 'The connector does not authorize that access.');
     }
@@ -257,7 +258,7 @@ export async function startDelegationBridge(configFile) {
       }
       return { agent: 'opencode' };
     }
-    const routed = resolveRouting({ role }, { routing: loadRouting(workspace) });
+    const routed = resolveRouting({ role }, { routing: loadRouting(workspace), attempt });
     const agents = hubConfig.config.agents ?? {};
     const installed = (process.env.CODEX_BIN && fs.existsSync(process.env.CODEX_BIN))
       || ['codex', 'codex.exe', 'codex.cmd'].some((name) => findInPath(name));
@@ -283,6 +284,9 @@ export async function startDelegationBridge(configFile) {
   // Variant budget guard, bound after run tools are created below (the runs
   // store exists only with persistentRuns); until then every send passes.
   let variantSendGuard = () => true;
+  // Per-run budget guard, same late-bound pattern: bound to the run store's
+  // assertBudgetSpendable once run tools exist; until then every spend passes.
+  let budgetSpendGuard = () => true;
   // Sandbox-safety guard (§7.10): same late-bound pattern. The profile is
   // built from the reviewed hub config (per-agent template + shipped shim),
   // the SEC-17 denylist, the verified-plan-launcher check, and the local
@@ -312,6 +316,7 @@ export async function startDelegationBridge(configFile) {
   });
   const dependencies = {
     assertVariantSendable: (followupId) => variantSendGuard(followupId),
+    assertBudgetSpendable: (followupId) => budgetSpendGuard(followupId),
     assertSafetyAllowed: (descriptor) => safetyAssertionForProject(null)(descriptor),
     file: path.join(silkaConfigDir(), 'delegation', connectorId + '.json'),
     // Cross-client launch registry for the direct path only: two connectors
@@ -408,6 +413,9 @@ export async function startDelegationBridge(configFile) {
     runTools.openCodeWorker = openCodeWorker();
     if (typeof runTools.assertVariantSendable === 'function') {
       variantSendGuard = runTools.assertVariantSendable;
+    }
+    if (typeof runTools.assertBudgetSpendable === 'function') {
+      budgetSpendGuard = runTools.assertBudgetSpendable;
     }
     approvalsAdapter = runTools.approvals ?? null;
     safetyEmit = runTools.telemetryEmit;

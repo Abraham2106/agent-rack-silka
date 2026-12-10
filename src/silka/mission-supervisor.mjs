@@ -39,6 +39,22 @@ import { diffRunStates, replayRun, replaySummary } from './run-snapshots.mjs';
 //              every pass exposes derived state as result.memory; without
 //              the dep (or when it throws) the pass shape/state is exactly
 //              as before — a mission never dies because memory did
+//   budgets    optional per-run budget on the run record (persistent-runs
+//              budgetState, fetched per pass; unsupported adapters degrade
+//              to no-budget): before any NEW delegation (incl. variant and
+//              retry delegates) an exhausted budget marks the durable pause
+//              and returns state paused-budget with zero dispatch. Publish/
+//              decision/verify of already-launched work are never gated —
+//              pausing them would strand receipts. Checkpoint retries
+//              (opt-in, last checkpoint): a verification failure delegates
+//              base+':retry'+attempt with routing attempt escalated
+//              cheap-first, bounded by retries and budget; without retries
+//              the historical terminal needs-correction is unchanged.
+//   cache      optional per-checkpoint semanticCache (opt-in): before
+//              delegating, an exact normalized-text cache hit returns the
+//              prior receipt reference (state cache-hit) instead of
+//              launching; a successful settle stores the receipt. Cache
+//              hits never fabricate a receipt/decision for this run.
 //
 // Pass -> resulting state (one action per pass; noop is first-class):
 //   cp0 not launched / decision accepted -> delegate -> waiting-worker|advanced
@@ -62,6 +78,10 @@ const input = () => fail('E_INPUT', 'Invalid mission supervisor arguments.');
 const hashOf = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 export const missionIdempotencyKey = (runId, index) => `mission:${runId}:cp:${index}`;
+// Verify-failure retry of the last checkpoint (attempt>=1, retries-bounded):
+// a fresh deterministic key so the delegation ledger treats it as a new
+// launch while a restarted supervisor re-derives the same attempt sequence.
+export const missionRetryKey = (baseKey, attempt) => `${baseKey}:retry${attempt}`;
 // Mirrors persistent-runs registerFollowup: id = hash([projectSessionId, target]).
 export const expectedFollowupId = (projectSessionId, idempotencyKey) =>
   hashOf([projectSessionId, { idempotencyKey }]);
@@ -84,7 +104,16 @@ function normalizeCheckpoints(runId, checkpoints) {
   if (!Array.isArray(checkpoints) || checkpoints.length < 1 || checkpoints.length > 32) throw input();
   return checkpoints.map((cp, index) => {
     if (!cp || typeof cp !== 'object' || Array.isArray(cp)
-        || Object.keys(cp).some((k) => !['workspace', 'role', 'access', 'task', 'acceptance', 'idempotencyKey', 'variants'].includes(k))) throw input();
+        || Object.keys(cp).some((k) => !['workspace', 'role', 'access', 'task', 'acceptance', 'idempotencyKey', 'variants', 'retries', 'semanticCache'].includes(k))) throw input();
+    // retries (COST-BUDGETS): bounded verify-failure re-delegations of the
+    // LAST checkpoint, each escalating the routing attempt (cheap-first).
+    // Default 0 keeps the historical terminal needs-correction exactly.
+    if (cp.retries !== undefined && (!Number.isSafeInteger(cp.retries) || cp.retries < 0 || cp.retries > 8)) throw input();
+    const retries = cp.retries ?? 0;
+    // semanticCache: opt-in exact-hash lookup before delegating this
+    // checkpoint (and store on successful settle). Boolean true only.
+    if (cp.semanticCache !== undefined && cp.semanticCache !== true) throw input();
+    if (cp.semanticCache === true && cp.variants !== undefined) throw input();
     const role = cp.role ?? 'implement';
     const access = cp.access ?? (role === 'review' ? 'read-only' : 'workspace-write');
     if (!['plan', 'implement', 'review'].includes(role)
@@ -95,6 +124,7 @@ function normalizeCheckpoints(runId, checkpoints) {
         || typeof cp.acceptance !== 'string' || !cp.acceptance.trim() || cp.acceptance.length > 3000) throw input();
     const idempotencyKey = cp.idempotencyKey ?? missionIdempotencyKey(runId, index);
     if (!keyPattern.test(idempotencyKey)) throw input();
+    if (retries > 0 && !keyPattern.test(`${idempotencyKey}:retry${retries}`)) throw input();
     // Best-of-N variants (§7.6 slice): the checkpoint delegate fields stay
     // single-task; variants only multiply the idempotency key (base + ':v'+i)
     // through the existing delegate/reserve path. Depth is unchanged:
@@ -110,7 +140,10 @@ function normalizeCheckpoints(runId, checkpoints) {
     }
     const fields = { role, access, task: cp.task, acceptance: cp.acceptance, idempotencyKey,
       ...(cp.workspace ? { workspace: cp.workspace } : {}) };
-    return { ...fields, ...(variants ? { variants } : {}), delegateFields: fields };
+    return { ...fields, ...(variants ? { variants } : {}),
+      ...(retries ? { retries } : {}),
+      ...(cp.semanticCache === true ? { semanticCache: true } : {}),
+      delegateFields: fields };
   });
 }
 
@@ -146,6 +179,13 @@ export function callFromRuns(runs) {
     silka_run_list_scheduler_runs: (args) => runs.listSchedulerRuns(args),
     silka_run_update_scheduler_state: (args) => runs.updateSchedulerState(args),
     silka_run_set_scheduler_config: (args) => runs.setSchedulerConfig(args),
+    // Per-run budgets + exact-hash cache (COST-BUDGETS): store methods over
+    // the same adapter; older bridges without them degrade to no-budget.
+    silka_run_budget_state: (args) => runs.budgetState(args),
+    silka_run_set_budget: (args) => runs.setBudget(args),
+    silka_run_mark_budget_paused: (args) => runs.markBudgetPaused(args),
+    silka_run_semantic_cache_lookup: (args) => runs.lookupSemanticCache(args),
+    silka_run_semantic_cache_store: (args) => runs.storeSemanticCache(args),
     // Multiplayer (persistent-runs): presence/grants/takeover ride the same
     // adapter; a held run surfaces E_HELD from the coordinator claims below.
     silka_run_heartbeat_presence: (args) => runs.heartbeatPresence(args),
@@ -222,9 +262,6 @@ export function createMissionSupervisor(deps = {}) {
 
   function derive(snap, index) {
     const cp = plan[index];
-    const followupId = expectedFollowupId(projectSessionId, cp.idempotencyKey);
-    const row = snap.byId.get(followupId);
-    const sessionId = row?.sessionId ?? null;
     // Ordinal fallback (session still unresolved): variant receipts belong
     // to their own checkpoint flow, so exclude them from the pool and shift
     // the position by the number of variant checkpoints before this one.
@@ -242,20 +279,42 @@ export function createMissionSupervisor(deps = {}) {
     }
     const pool = variantSessions
       ? snap.receipts.filter((r) => !variantSessions.has(r.sessionId)) : snap.receipts;
-    const receipt = (sessionId && snap.receipts.find((r) => r.sessionId === sessionId))
-      ?? (!sessionId ? pool[poolIndex] : undefined);
-    let published = false;
-    if (receipt && row) {
-      if (snap.sentIds.has(row.id)) published = true;
-      else if (directory) {
-        try {
-          const record = JSON.parse(fs.readFileSync(path.join(directory, row.id + '.json'), 'utf8'));
-          published = record?.phase === 'sent' && record?.eventId === receipt.eventId;
-        } catch { published = false; }
+    // Retry attempts (last checkpoint only, bounded by cp.retries): attempt 0
+    // is the original key; attempt n>=1 is base+':retry'+n. The CURRENT
+    // attempt is the last one with a launched row — earlier attempts'
+    // receipts stay in the journal as history and are never re-verified.
+    const attempts = [];
+    const assigned = new Set();
+    for (let attempt = 0; attempt <= (cp.retries ?? 0); attempt += 1) {
+      const key = attempt === 0 ? cp.idempotencyKey : missionRetryKey(cp.idempotencyKey, attempt);
+      const attFollowupId = expectedFollowupId(projectSessionId, key);
+      const attRow = snap.byId.get(attFollowupId) ?? null;
+      const attSessionId = attRow?.sessionId ?? null;
+      let attReceipt = attSessionId ? snap.receipts.find((r) => r.sessionId === attSessionId) : undefined;
+      if (!attReceipt && !attSessionId) {
+        const ordinal = pool[poolIndex + attempt];
+        if (ordinal && !assigned.has(ordinal)) attReceipt = ordinal;
       }
+      if (attReceipt) assigned.add(attReceipt);
+      let attPublished = false;
+      if (attReceipt && attRow) {
+        if (snap.sentIds.has(attRow.id)) attPublished = true;
+        else if (directory) {
+          try {
+            const record = JSON.parse(fs.readFileSync(path.join(directory, attRow.id + '.json'), 'utf8'));
+            attPublished = record?.phase === 'sent' && record?.eventId === attReceipt.eventId;
+          } catch { attPublished = false; }
+        }
+      }
+      attempts.push({ attempt, key, followupId: attFollowupId, row: attRow,
+        sessionId: attSessionId, receipt: attReceipt ?? null, published: attPublished });
     }
-    return { index, cp, followupId, row: row ?? null, sessionId, receipt: receipt ?? null,
-      published, decision: receipt ? snap.decisions.get(receipt.eventId) ?? null : null };
+    const current = [...attempts].reverse().find((a) => a.row) ?? attempts[0];
+    const receipt = current.receipt;
+    return { index, cp, followupId: current.followupId, row: current.row, sessionId: current.sessionId,
+      receipt, published: current.published, attempt: current.attempt, attempts,
+      attemptsUsed: attempts.filter((a) => a.row).length,
+      decision: receipt ? snap.decisions.get(receipt.eventId) ?? null : null };
   }
 
   async function publish() {
@@ -306,6 +365,64 @@ export function createMissionSupervisor(deps = {}) {
     return Number.isFinite(parsed) ? parsed : Date.now();
   }
 
+  // Budget + cache reads (COST-BUDGETS). Budget state is fetched through the
+  // same call adapter; an adapter without the route (older bridge or a
+  // pre-budget harness) degrades to no-budget for this supervisor instance,
+  // exactly like the memory dep — a no-budget run is byte-identical to
+  // before. deps.budget===false disables the fetch explicitly.
+  let budgetUnsupported = false;
+  async function fetchBudget() {
+    if (deps.budget === false || budgetUnsupported) return null;
+    try {
+      const state = await call('silka_run_budget_state', { runId });
+      if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('budget unavailable');
+      return state;
+    } catch (err) {
+      // Only a missing-route adapter degrades to no-budget; a real store
+      // failure fails the pass closed instead of silently overspending.
+      const missingRoute = err?.code === 'E_INPUT' || err?.code === 'E_POLICY'
+        || /silka_run_budget_state|unexpected call|not enabled|Unsupported run call/i.test(String(err?.message ?? ''));
+      if (!missingRoute) throw err;
+      budgetUnsupported = true;
+      return null;
+    }
+  }
+  const budgetExhausted = (budget) => Boolean(budget?.exhausted);
+  const budgetSummary = (budget) => (budget ? {
+    budget: { ...budget.budget },
+    spentTurns: budget.spend?.turns ?? null,
+    spentWallMs: budget.spend?.wallMs ?? null,
+    spentTokensReported: budget.spend?.tokensReported ?? null,
+    tokensState: budget.spend?.tokensState ?? null,
+  } : {});
+  async function markPaused(budget) {
+    try {
+      await call('silka_run_mark_budget_paused', { runId, projectSessionId });
+    } catch { /* derived pause still reported; next pass retries the marking */ }
+    return budget;
+  }
+  // Cache lookup/store are only ever called for checkpoints that opted in
+  // (cp.semanticCache), so pre-cache harnesses never see the routes.
+  async function cacheLookup(cp) {
+    try {
+      const hit = await call('silka_run_semantic_cache_lookup', {
+        projectSessionId, task: cp.task, access: cp.access, role: cp.role,
+      });
+      return hit?.hit ? hit : null;
+    } catch { return null; }
+  }
+  async function cacheStore(cp, receiptEventId, evidence) {
+    const artifact = [evidence?.verification?.artifact, evidence?.execution?.artifactHash,
+      evidence?.execution?.artifact, evidence?.artifactHash]
+      .find((value) => typeof value === 'string' && sha256Hex.test(value));
+    try {
+      await call('silka_run_semantic_cache_store', {
+        projectSessionId, task: cp.task, access: cp.access, role: cp.role, eventId: receiptEventId,
+        ...(artifact ? { artifactHash: artifact } : {}),
+      });
+    } catch { /* a cache store failure never breaks the pass that earned it */ }
+  }
+
   // Variant checkpoint pass (one action per pass, publish is the usual
   // reconciliation sync): ensure the deterministic reservations exist,
   // delegate the lowest missing variant through the existing delegate path,
@@ -314,7 +431,7 @@ export function createMissionSupervisor(deps = {}) {
   // variant is terminal — verify in index order and claim the FIRST passing
   // variant exactly once. After selection the winner receipt plays the
   // checkpoint receipt role (decision for non-last, complete for last).
-  async function variantPass(index) {
+  async function variantPass(index, budget) {
     const cp = plan[index];
     const vbase = (state, action, extra = {}) => ({
       state, action, runId, projectSessionId, checkpointIndex: index, ...extra,
@@ -337,6 +454,12 @@ export function createMissionSupervisor(deps = {}) {
 
     const missing = variants.find((v) => !v.sessionId && !v.exhausted);
     if (missing) {
+      if (budgetExhausted(budget)) {
+        await markPaused(budget);
+        return { result: vbase('paused-budget', 'noop', {
+          reason: 'budget-exhausted', variantIndex: missing.index,
+          followupId: missing.followupId, ...budgetSummary(budget), ...summary() }) };
+      }
       const beforeLaunch = reserveDelegation
         ? () => reserveDelegation(runId, projectSessionId, missing.idempotencyKey) : undefined;
       const launched = await delegate(
@@ -467,14 +590,34 @@ export function createMissionSupervisor(deps = {}) {
 
   async function passInner() {
     const snap = await snapshot();
+    const budget = await fetchBudget();
     for (let index = 0; index < plan.length; index += 1) {
       if (plan[index].variants) {
-        const outcome = await variantPass(index);
+        const outcome = await variantPass(index, budget);
         if (outcome.settled) continue;
         return outcome.result;
       }
       const d = derive(snap, index);
       if (!d.row) {
+        // Cache first (spends nothing): an exact-normalized-task hit returns
+        // the prior receipt reference instead of launching. The checkpoint
+        // does not auto-settle on a foreign receipt (no fabricated receipt
+        // or decision) — the coordinator consumes the hit explicitly.
+        if (d.cp.semanticCache) {
+          const hit = await cacheLookup(d.cp);
+          if (hit) {
+            return base(d, 'cache-hit', 'noop', {
+              reason: 'semantic-cache-hit', receiptEventId: hit.eventId,
+              ...(hit.runId ? { cachedRunId: hit.runId } : {}),
+              ...(hit.key ? { cacheKey: hit.key } : {}),
+            });
+          }
+        }
+        if (budgetExhausted(budget)) {
+          await markPaused(budget);
+          return base(d, 'paused-budget', 'noop', {
+            reason: 'budget-exhausted', ...budgetSummary(budget) });
+        }
         const beforeLaunch = reserveDelegation
           ? () => reserveDelegation(runId, projectSessionId, d.cp.idempotencyKey) : undefined;
         const launched = await delegate({ ...d.cp.delegateFields }, beforeLaunch);
@@ -505,11 +648,53 @@ export function createMissionSupervisor(deps = {}) {
       }
       if (index < plan.length - 1) {
         if (!d.decision) return base(d, 'waiting-decision', 'noop', { reason: 'decision-pending' });
+        if (d.cp.semanticCache && d.receipt) {
+          await cacheStore(d.cp, d.receipt.eventId, d.receipt.evidence);
+        }
         continue; // settled: the next checkpoint is this pass's business
       }
       const verdict = await verifyLast(d);
-      return base(d, verdict.passed ? 'complete' : 'needs-correction', 'noop', {
-        verified: verdict.passed, ...(verdict.reason ? { reason: verdict.reason } : {}),
+      if (verdict.passed) {
+        if (d.cp.semanticCache && d.receipt) {
+          await cacheStore(d.cp, d.receipt.eventId, d.receipt.evidence);
+        }
+        return base(d, 'complete', 'noop', { verified: true });
+      }
+      // Verify failure: with cp.retries left, delegate the next attempt
+      // (escalated routing attempt) instead of stopping. Budget exhaustion
+      // blocks the escalation delegate and pauses durably. With no retries
+      // left this is the historical terminal needs-correction, unchanged.
+      const retries = d.cp.retries ?? 0;
+      const nextAttempt = d.attemptsUsed;
+      if (retries > 0 && nextAttempt <= retries) {
+        if (budgetExhausted(budget)) {
+          await markPaused(budget);
+          return base(d, 'paused-budget', 'noop', {
+            reason: 'budget-exhausted', attempt: nextAttempt, ...budgetSummary(budget) });
+        }
+        const retryKey = missionRetryKey(d.cp.idempotencyKey, nextAttempt);
+        const beforeLaunch = reserveDelegation
+          ? () => reserveDelegation(runId, projectSessionId, retryKey) : undefined;
+        const launched = await delegate({ ...d.cp.delegateFields, idempotencyKey: retryKey,
+          attempt: nextAttempt }, beforeLaunch);
+        if (emit.enabled) {
+          emit('route.escalated', { runId, projectSessionId,
+            ...(launched?.sessionId ? { sessionId: launched.sessionId } : {}),
+            followupId: expectedFollowupId(projectSessionId, retryKey), outcome: 'escalated',
+            attributes: { checkpointIndex: index, attempt: nextAttempt,
+              ...(launched?.agent ? { agent: launched.agent } : {}),
+              ...(launched?.model ? { model: launched.model } : {}) } });
+        }
+        return base(d, index === 0 ? 'waiting-worker' : 'advanced', 'delegate', {
+          attempt: nextAttempt,
+          ...(launched?.sessionId ? { sessionId: launched.sessionId } : {}),
+          ...(launched?.agent ? { agent: launched.agent } : {}),
+          ...(launched?.model ? { model: launched.model } : {}),
+          ...(launched?.reused ? { reused: true } : {}),
+        });
+      }
+      return base(d, 'needs-correction', 'noop', {
+        verified: false, ...(verdict.reason ? { reason: verdict.reason } : {}),
       });
     }
     // Unreachable: the loop always returns at the first unsettled checkpoint
@@ -532,6 +717,7 @@ export function createMissionSupervisor(deps = {}) {
   // (and the labeled 30s fallback) provides.
   async function peekInner() {
     const snap = await snapshot();
+    const budget = await fetchBudget();
     let started = false;
     const out = (index, state, action, extra = {}) => ({
       state, action, runId, projectSessionId, checkpointIndex: index,
@@ -546,6 +732,14 @@ export function createMissionSupervisor(deps = {}) {
         const listing = await call('silka_run_variants', { runId, checkpointIndex: index });
         const variants = [...(listing?.variants ?? [])].sort((a, b) => a.index - b.index);
         if (variants.length) started = true;
+        if (budgetExhausted(budget)) {
+          const miss = variants.find((v) => !v.sessionId && !v.exhausted);
+          if (variants.length < cp.variants.count || miss) {
+            return out(index, 'paused-budget', 'noop', {
+              reason: 'budget-exhausted', active: false, ...budgetSummary(budget),
+              ...(miss ? { variantIndex: miss.index } : {}) });
+          }
+        }
         if (variants.length < cp.variants.count) {
           return out(index, 'waiting-worker', 'delegate', { active: started });
         }
@@ -592,6 +786,11 @@ export function createMissionSupervisor(deps = {}) {
       }
       const d = derive(snap, index);
       if (!d.row) {
+        if (budgetExhausted(budget)) {
+          return out(index, 'paused-budget', 'noop', {
+            reason: 'budget-exhausted', active: false, followupId: d.followupId,
+            ...budgetSummary(budget) });
+        }
         return out(index, index === 0 ? 'waiting-worker' : 'advanced', 'delegate', {
           active: started, followupId: d.followupId,
         });
@@ -606,6 +805,19 @@ export function createMissionSupervisor(deps = {}) {
         continue; // settled: next checkpoint decides
       }
       const verdict = await verifyLast(d);
+      if (!verdict.passed && (d.cp.retries ?? 0) > 0 && d.attemptsUsed <= (d.cp.retries ?? 0)) {
+        const nextAttempt = d.attemptsUsed;
+        if (budgetExhausted(budget)) {
+          return out(index, 'paused-budget', 'noop', {
+            reason: 'budget-exhausted', attempt: nextAttempt, active: false,
+            followupId: d.followupId, ...budgetSummary(budget) });
+        }
+        return out(index, index === 0 ? 'waiting-worker' : 'advanced', 'delegate', {
+          attempt: nextAttempt,
+          followupId: expectedFollowupId(projectSessionId,
+            missionRetryKey(d.cp.idempotencyKey, nextAttempt)),
+        });
+      }
       return out(index, verdict.passed ? 'complete' : 'needs-correction', 'noop', {
         verified: verdict.passed, followupId: d.followupId,
         active: false,

@@ -75,6 +75,14 @@ import { redactSecrets } from './redact.mjs';
 //   safety.approval_requested persistent-runs requestApproval (created|replayed)
 //   safety.approval_decided  persistent-runs decideApproval (approved|denied)
 //   safety.approval_consumed persistent-runs consumeApproval (one-time use)
+//   budget.exhausted         persistent-runs markBudgetPaused (first marking;
+//                            spend is turns/wall, tokens-reported-or-null only)
+//   budget.paused            persistent-runs markBudgetPaused (first marking)
+//   budget.resumed           persistent-runs setBudget (pause cleared by a raise)
+//   route.escalated          mission-supervisor retry delegate (attempt>0;
+//                            agent/model ids only, never prompt text)
+//   cache.hit / cache.miss   persistent-runs semantic cache lookup (key hash
+//                            only; exact normalized-text equality, §budget.mjs)
 //
 // Hot-path budget: the default sink is a no-op. resolveTelemetryEmitter(undefined)
 // returns one shared disabled emitter; call sites guard on `emit.enabled`
@@ -103,6 +111,8 @@ export const TELEMETRY_EVENT_NAMES = Object.freeze([
   'selfedit.rejected', 'selfedit.applied', 'selfedit.rolled_back',
   'safety.policy_decision', 'safety.approval_requested', 'safety.approval_decided',
   'safety.approval_consumed',
+  'budget.exhausted', 'budget.paused', 'budget.resumed',
+  'route.escalated', 'cache.hit', 'cache.miss',
 ]);
 
 const TOP_LEVEL_KEYS = ['runId', 'projectSessionId', 'sessionId', 'turn', 'eventId', 'followupId', 'outcome', 'errorCode'];
@@ -113,7 +123,10 @@ const ATTRIBUTE_KEYS = ['status', 'execution', 'exitCode', 'action', 'state', 'c
   'maxConcurrent', 'activeCount', 'blockedRunId', 'holderRunId', 'checked', 'statCalls',
   'participantId', 'effectiveParticipantId', 'role', 'grantedBy', 'holderId', 'previousHolderId',
   'proposalId', 'score', 'target', 'connector',
-  'actionKind', 'decision', 'backend', 'enforcement', 'approvalId'];
+  'actionKind', 'decision', 'backend', 'enforcement', 'approvalId',
+  'attempt', 'agent', 'model', 'dimension', 'cacheKey',
+  'spentTurns', 'spentWallMs', 'spentTokensReported', 'tokensState',
+  'maxTurns', 'maxWallMs', 'maxTokensReported'];
 const errorCodePattern = /^E_[A-Z_]+$/;
 
 function noopEmit() { return false; }
