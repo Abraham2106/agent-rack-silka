@@ -22,7 +22,8 @@
 //   (recovery, log backend only).
 // Backend selection: explicit factory option `runStore` wins; otherwise
 // env SILKA_RUN_STORE ('log' -> log, unset/'file' -> file). runStore may be
-// 'file'|'log' or { backend, compactionThresholdBytes, onCompactionStep }.
+// 'file'|'log' or { backend, compactionThresholdBytes, onCompactionStep,
+// cache } (`cache:false` forces full log replay on every load).
 //
 // Log layout (same directory as runs.json):
 //   runs.json           genesis evidence / file-backend primary. The log
@@ -74,6 +75,19 @@
 // fsync is best-effort (EPERM on Windows, where rename is atomic anyway).
 // onCompactionStep(step) is a test failpoint hook: throwing from it
 // simulates a crash at that named step (the instance must be discarded).
+// Validated cache (TRIAGE-A4B, log backend only, per store instance): the
+// last state validated under the lock is cached with its snapshot stat
+// identity and log tail position (validated logBytes + seq + last-frame
+// hash). Every load revalidates both under the same lock before serving
+// it; a transaction mutator always receives a fresh clone, never the
+// cached object. On a snapshot match with a longer log, only frames
+// after the cached seq are replayed (incremental); on any other mismatch
+// (snapshot changed, log shrank, tail mismatch, incremental failure) the
+// cache is discarded and a full replay runs. A commit failure of any
+// kind invalidates the cache. Two instances (same or different
+// processes) therefore converge through the lock + validation, never
+// through shared memory. Lock-free readers of runs.json keep the A4a
+// semantics: in log mode runs.json is genesis evidence and reads stale.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -154,27 +168,50 @@ function atomicReplaceWithFsyncDir(file, body, tmpSuffix = '.tmp') {
 // --- delta diff / apply -----------------------------------------------------
 // Ops: {op:'set', path:[...], value} | {op:'delete', path:[...]}. Path
 // segments are object keys (strings) or array indices (numbers). Traversal
-// is deterministic: object keys in sorted order, array indices ascending,
+// is deterministic: object keys in document order (a's keys, then
+// b-only keys), array indices ascending,
 // array tail deletions descending (so splices do not shift pending ops).
+// Values JSON.stringify would drop (object properties) or turn into null
+// (array elements): undefined / function / symbol. The pre-flip commit
+// path JSON-round-tripped the post state before diffing, which normalized
+// these away; diffing the raw mutator output must do the same so a delta
+// reproduces exactly what a file-backend reload would serve.
+const isJsonDropped = (v) => v === undefined || typeof v === 'function' || typeof v === 'symbol';
+const jsonLeafValue = (v) => (isJsonDropped(v) ? null : cloneJson(v));
+
 function diffInto(a, b, at, ops) {
   if (a === b) return;
   if (isPlainObject(a) && isPlainObject(b)) {
-    const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
-    for (const key of keys) {
-      if (!Object.hasOwn(b, key)) ops.push({ op: 'delete', path: [...at, key] });
-      else if (!Object.hasOwn(a, key)) ops.push({ op: 'set', path: [...at, key], value: cloneJson(b[key]) });
-      else diffInto(a[key], b[key], [...at, key], ops);
+    // Traversal order: a's keys in document order, then b-only keys in
+    // b's document order. (A4a sorted keys; sorting ~500 record objects
+    // per commit cost more than it bought — object ops are independent,
+    // replay applies the stored order deterministically, and twin
+    // stores built from the same disk state generate the same order.)
+    for (const key of Object.keys(a)) {
+      at.push(key);
+      if (!Object.hasOwn(b, key) || isJsonDropped(b[key])) {
+        ops.push({ op: 'delete', path: [...at] });
+      } else diffInto(a[key], b[key], at, ops);
+      at.pop();
+    }
+    for (const key of Object.keys(b)) {
+      if (Object.hasOwn(a, key) || isJsonDropped(b[key])) continue;
+      ops.push({ op: 'set', path: [...at, key], value: cloneJson(b[key]) });
     }
     return;
   }
   if (Array.isArray(a) && Array.isArray(b)) {
     const shared = Math.min(a.length, b.length);
-    for (let i = 0; i < shared; i += 1) diffInto(a[i], b[i], [...at, i], ops);
-    for (let i = shared; i < b.length; i += 1) ops.push({ op: 'set', path: [...at, i], value: cloneJson(b[i]) });
+    for (let i = 0; i < shared; i += 1) {
+      at.push(i);
+      diffInto(a[i], b[i], at, ops);
+      at.pop();
+    }
+    for (let i = shared; i < b.length; i += 1) ops.push({ op: 'set', path: [...at, i], value: jsonLeafValue(b[i]) });
     for (let i = a.length - 1; i >= shared; i -= 1) ops.push({ op: 'delete', path: [...at, i] });
     return;
   }
-  ops.push({ op: 'set', path: at, value: cloneJson(b) });
+  ops.push({ op: 'set', path: [...at], value: jsonLeafValue(b) });
 }
 
 export function diffState(pre, post) {
@@ -278,10 +315,17 @@ export function resolveRunStoreSpec(runStore, env = process.env) {
   if (spec.onCompactionStep !== undefined && typeof spec.onCompactionStep !== 'function') {
     throw fail('E_INPUT', 'Invalid run store compaction hook.');
   }
+  if (spec.cache !== undefined && typeof spec.cache !== 'boolean') {
+    throw fail('E_INPUT', 'Invalid run store cache option.');
+  }
   return {
     backend,
     compactionThresholdBytes: threshold,
     onCompactionStep: spec.onCompactionStep ?? null,
+    // Validated log cache (default on; `cache:false` forces a full replay
+    // on every load — used by twin tests and available as an operational
+    // escape hatch. Ignored by the file backend, which never caches.)
+    cache: spec.cache ?? true,
   };
 }
 
@@ -323,16 +367,73 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     fsyncDir(directory);
   }
 
+  // --- validated cache (TRIAGE-A4B) ---------------------------------------
+  // Per-instance cache of the last state validated under the store lock.
+  // Every loadLocked() call revalidates under the same lock before serving
+  // it: the snapshot identity (dev/ino/size/mtime/ctime of
+  // runs.snapshot.json; the snapshot seq is bound to that stat because a
+  // compaction rename that changes seq also changes the stat, and the
+  // cached seq is the seq that stat was validated against) and the log
+  // tail position (byte size == cached validated logBytes with tail-hash
+  // match over the last frame when it is <= 64 KiB, seq == cached seq).
+  // A size match with a tail mismatch, a snapshot change, or a log shrink
+  // (compaction replacement / torn-tail truncation by another writer)
+  // never serves the cache: incremental replay from the cached seq is
+  // attempted only when the snapshot identity still matches and the log
+  // grew; anything else falls back to a full replay in loadLogLockedFull.
+  // The cached state object is never handed to a mutator: a transaction
+  // receives a fresh JSON.parse(stateJson) clone, so a throwing or
+  // unchanged mutator cannot pollute the cache. The pristine cached
+  // object is handed to the commit path only as the diff base.
+  let logCache = null;
+  const TAIL_HASH_MAX_BYTES = 64 * 1024;
+
+  function statIdentity(file) {
+    try {
+      const s = fs.statSync(file);
+      return { key: `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`, size: s.size };
+    } catch (err) {
+      if (err.code === 'ENOENT') return null;
+      // Unstatable file: force a cache miss so the full path surfaces the
+      // same typed error it would have surfaced without a cache.
+      return { key: 'unstatable', size: -1 };
+    }
+  }
+  const statKeyOf = (identity) => (identity ? identity.key : null);
+
+  function readRangeAt(file, start, length) {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(length);
+      let off = 0;
+      while (off < length) {
+        const n = fs.readSync(fd, buf, off, length - off, start + off);
+        if (n <= 0) break;
+        off += n;
+      }
+      return off === length ? buf : buf.subarray(0, off);
+    } finally { fs.closeSync(fd); }
+  }
+
+  function tailHashMatches(ent) {
+    if (!ent.tailHash || ent.lastFrameOffset === null || ent.lastFrameOffset === undefined) return true;
+    const len = ent.logBytes - ent.lastFrameOffset;
+    if (len < 0) return false;
+    const slice = readRangeAt(logFile, ent.lastFrameOffset, len);
+    return slice.length === len && sha256(slice) === ent.tailHash;
+  }
+
   // Log load. Caller holds the lock. Returns {state, seq, genesisState,
   // genesisPending, logBytes}.
-  function loadLogLocked() {
+  function loadLogLockedFull() {
     const snapshot = readSnapshot();
     let buf = null;
     try { buf = fs.readFileSync(logFile); } catch (err) { if (err.code !== 'ENOENT') throw err; }
     if (!snapshot && (!buf || buf.length === 0)) {
       const imported = readJsonStateFile();
       const state = imported === null ? emptyState() : normalizeRunsState(imported);
-      return { state, seq: 0, genesisState: cloneJson(state), genesisPending: true, logBytes: 0 };
+      return { state, seq: 0, genesisState: cloneJson(state), genesisPending: true, logBytes: 0,
+        lastFrameOffset: null, tailHash: null };
     }
     let state = snapshot ? cloneJson(snapshot.state) : null;
     const snapshotSeq = snapshot ? snapshot.seq : null;
@@ -340,6 +441,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     let prevSeq = null;
     let offset = 0;
     let goodOffset = 0;
+    let lastFrameOffset = null;
     const len = buf ? buf.length : 0;
     while (offset < len) {
       const frame = parseFrameAt(buf, offset);
@@ -383,6 +485,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
         lastSeq = p.seq;
       }
       prevSeq = p.seq;
+      lastFrameOffset = offset;
       offset += frame.total;
       goodOffset = offset;
     }
@@ -392,15 +495,133 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
       const imported = readJsonStateFile();
       const base = imported === null ? emptyState() : normalizeRunsState(imported);
       return { state: base, seq: 0, genesisState: cloneJson(base), genesisPending: true,
-        logBytes: goodOffset };
+        logBytes: goodOffset, lastFrameOffset: null, tailHash: null };
     }
-    return { state, seq: lastSeq, genesisState: null, genesisPending: false, logBytes: goodOffset };
+    const tailHash = lastFrameOffset !== null && buf && goodOffset - lastFrameOffset <= TAIL_HASH_MAX_BYTES
+      ? sha256(buf.subarray(lastFrameOffset, goodOffset)) : null;
+    return { state, seq: lastSeq, genesisState: null, genesisPending: false, logBytes: goodOffset,
+      lastFrameOffset, tailHash };
+  }
+
+  // Incremental tail replay from a validated cache entry (see the cache
+  // contract above). Mutates ent.state in place; on any failure the caller
+  // discards ent (logCache = null) and falls back to a full replay, which
+  // re-derives the same corrupt/torn verdict from disk. A torn last frame
+  // truncates exactly as a full load would.
+  function loadLogIncremental(ent, logSize) {
+    const start = ent.logBytes;
+    const buf = readRangeAt(logFile, start, logSize - start);
+    if (buf.length !== logSize - start) return null;
+    let state = ent.state;
+    let expected = ent.genesisPending ? 0 : ent.seq + 1;
+    let goodOffset = start;
+    let lastSeq = ent.seq;
+    let lastOff = ent.lastFrameOffset;
+    let applied = false;
+    let rel = 0;
+    while (rel < buf.length) {
+      const frameStart = start + rel;
+      const frame = parseFrameAt(buf, rel);
+      if (!frame.ok) {
+        const extendsToEof = !frame.total || rel + frame.total >= buf.length;
+        if (extendsToEof) { truncateLogTo(frameStart); break; }
+        return null;
+      }
+      const p = frame.payload;
+      if (!isPlainObject(p) || !Number.isSafeInteger(p.seq) || p.seq !== expected
+          || !['genesis', 'delta', 'snapshot'].includes(p.kind)) return null;
+      if (p.kind === 'genesis' && p.seq !== 0) return null;
+      if (ent.genesisPending && !applied && p.kind !== 'genesis') return null;
+      try {
+        if (p.kind === 'genesis') {
+          state = normalizeRunsState(cloneJson(p.state));
+        } else if (p.kind === 'delta') {
+          applyOps(state, p.ops);
+          state = normalizeRunsState(state);
+        } else {
+          state = normalizeRunsState(cloneJson(p.state));
+        }
+      } catch { return null; }
+      ent.state = state;
+      applied = true;
+      lastSeq = p.seq;
+      expected = p.seq + 1;
+      lastOff = frameStart;
+      rel += frame.total;
+      goodOffset = start + rel;
+    }
+    ent.seq = lastSeq;
+    ent.logBytes = goodOffset;
+    ent.genesisPending = false;
+    ent.genesisState = null;
+    ent.stateJson = JSON.stringify(state);
+    if (applied) {
+      ent.lastFrameOffset = lastOff;
+      ent.tailHash = goodOffset - lastOff <= TAIL_HASH_MAX_BYTES
+        ? sha256(buf.subarray(lastOff - start, goodOffset - start)) : null;
+    }
+    return { state: JSON.parse(ent.stateJson), seq: ent.seq, genesisState: null,
+      genesisPending: false, logBytes: ent.logBytes, _pre: ent.state,
+      _stateJson: ent.stateJson, _exclusive: true };
+  }
+
+  // Cache-aware log load (under the lock). Serves the validated cache only
+  // on an exact snapshot-identity + log-size + tail-hash match; otherwise
+  // incremental replay when the log grew under the same snapshot, else a
+  // full replay that (re)populates the cache.
+  function loadLogLocked() {
+    if (!spec.cache) {
+      const loaded = loadLogLockedFull();
+      return { state: loaded.state, seq: loaded.seq,
+        genesisState: loaded.genesisState, genesisPending: loaded.genesisPending,
+        logBytes: loaded.logBytes, _pre: loaded.state,
+        _stateJson: null, _exclusive: false };
+    }
+    const snapId = statIdentity(snapshotFile);
+    const snapKey = statKeyOf(snapId);
+    const logId = statIdentity(logFile);
+    const logSize = logId ? logId.size : 0;
+    if (logCache && snapKey === logCache.snapshotKey) {
+      if (logSize === logCache.logBytes && tailHashMatches(logCache)) {
+        // stateJson is built lazily: a fresh-instance full load hands its
+        // replayed state straight to the caller (see the alias handling
+        // in transact), so serializing here would tax every read-only
+        // fresh load for a cache that is usually discarded with the
+        // instance. The first hit-clone (or the first commit) builds it.
+        if (!logCache.stateJson) logCache.stateJson = JSON.stringify(logCache.state);
+        return { state: JSON.parse(logCache.stateJson), seq: logCache.seq,
+          genesisState: logCache.genesisPending ? logCache.genesisState : null,
+          genesisPending: logCache.genesisPending, logBytes: logCache.logBytes,
+          _pre: logCache.state, _stateJson: logCache.stateJson, _exclusive: true };
+      }
+      if (logSize > logCache.logBytes) {
+        const inc = loadLogIncremental(logCache, logSize);
+        if (inc) return inc;
+        logCache = null;
+      }
+    }
+    const loaded = loadLogLockedFull();
+    // stateJson stays null (lazy, see the hit path): the caller receives
+    // the replayed state object itself, which is also the cached object
+    // (_pre === state, NOT exclusive). transact() handles that alias by
+    // cloning a pre-image before the mutator runs and restoring the
+    // cache object if the mutator throws or reports no change; load()
+    // clones because _exclusive is false here.
+    logCache = { seq: loaded.seq, logBytes: loaded.logBytes,
+      genesisPending: loaded.genesisPending, genesisState: loaded.genesisState,
+      state: loaded.state, stateJson: null,
+      snapshotKey: snapKey, lastFrameOffset: loaded.lastFrameOffset ?? null,
+      tailHash: loaded.tailHash ?? null };
+    return { state: loaded.state, seq: loaded.seq,
+      genesisState: loaded.genesisState, genesisPending: loaded.genesisPending,
+      logBytes: loaded.logBytes, _pre: logCache.state,
+      _stateJson: null, _exclusive: false };
   }
 
   function loadFileLocked() {
     const raw = readJsonStateFile();
     return { state: raw === null ? emptyState() : normalizeRunsState(raw), seq: null,
-      genesisState: null, genesisPending: false, logBytes: 0 };
+      genesisState: null, genesisPending: false, logBytes: 0, _exclusive: true };
   }
 
   const loadLocked = () => (spec.backend === 'log' ? loadLogLocked() : loadFileLocked());
@@ -422,25 +643,50 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     return 0;
   }
 
-  function commitLogLocked(loaded, preImage, postState) {
-    const frames = [];
+  // Commit path (TRIAGE-A4B): preBase is the pristine validated cached
+  // state (never handed to the mutator); postDb is the mutator's raw
+  // output. Diff/verify run against json-normalized semantics: postJson
+  // is the exact serialization a file-backend commit would write, delta
+  // ops carry JSON-normalized values, and a delta is shipped only when
+  // applying it to preBase reproduces postDb (jsonEqual, or exact
+  // serialization equality which additionally proves normalization).
+  // Verification applies ops to preBase in place under the lock: on
+  // success preBase IS the new cached state (no extra whole-state clone);
+  // on failure or snapshot fallback it is discarded for a fresh parse of
+  // postJson. Any throw invalidates the cache in transact(), so a failed
+  // append or a compaction failpoint can never leave a mutated cache
+  // serving state the disk does not have.
+  function commitLogLocked(loaded, preBase, postDb) {
+    const frameBuffers = [];
     let seq = loaded.seq;
     if (loaded.genesisPending) {
-      frames.push({ seq: 0, kind: 'genesis', state: loaded.genesisState });
+      // Encode before verification mutates preBase in place.
+      frameBuffers.push(encodeFrame({ seq: 0, kind: 'genesis', state: loaded.genesisState }));
     }
     seq += 1;
-    const ops = diffState(preImage, postState);
+    const postJson = JSON.stringify(postDb);
+    const ops = diffState(preBase, postDb);
     let record = { seq, kind: 'delta', ops };
     const deltaBytes = Buffer.byteLength(JSON.stringify(record), 'utf8');
-    const fullBytes = Buffer.byteLength(JSON.stringify(postState), 'utf8');
+    const fullBytes = Buffer.byteLength(postJson, 'utf8');
     let verified = false;
     if (deltaBytes <= DELTA_SNAPSHOT_FRACTION * fullBytes) {
-      try { verified = jsonEqual(applyOps(cloneJson(preImage), ops), postState); }
-      catch { verified = false; }
+      try {
+        applyOps(preBase, ops);
+        verified = jsonEqual(preBase, postDb) || JSON.stringify(preBase) === postJson;
+      } catch { verified = false; }
     }
-    if (!verified) record = { seq, kind: 'snapshot', state: postState };
-    frames.push(record);
-    const buffer = Buffer.concat(frames.map(encodeFrame));
+    let newState;
+    if (verified) {
+      newState = preBase;
+    } else {
+      record = { seq, kind: 'snapshot', state: postDb };
+      newState = JSON.parse(postJson);
+    }
+    const recordBuffer = encodeFrame(record);
+    frameBuffers.push(recordBuffer);
+    const genesisBytes = frameBuffers.length > 1 ? frameBuffers[0].length : 0;
+    const buffer = frameBuffers.length > 1 ? Buffer.concat(frameBuffers) : frameBuffers[0];
     const existed = fs.existsSync(logFile);
     const fd = fs.openSync(logFile, 'a', 0o600);
     let written;
@@ -453,8 +699,28 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     }
     if (!existed) fsyncDir(directory);
     let logBytes = loaded.logBytes + buffer.length;
+    let compacted = false;
     if (logBytes > spec.compactionThresholdBytes) {
-      logBytes = compactLogLocked(postState, seq);
+      logBytes = compactLogLocked(newState, seq);
+      compacted = true;
+    }
+    if (logCache) {
+      logCache.state = newState;
+      logCache.stateJson = postJson;
+      logCache.seq = seq;
+      logCache.genesisPending = false;
+      logCache.genesisState = null;
+      if (compacted) {
+        logCache.snapshotKey = statKeyOf(statIdentity(snapshotFile));
+        logCache.logBytes = 0;
+        logCache.lastFrameOffset = null;
+        logCache.tailHash = null;
+      } else {
+        logCache.logBytes = loaded.logBytes + buffer.length;
+        logCache.lastFrameOffset = loaded.logBytes + genesisBytes;
+        logCache.tailHash = recordBuffer.length <= TAIL_HASH_MAX_BYTES
+          ? sha256(recordBuffer) : null;
+      }
     }
     return { seq, logBytes };
   }
@@ -466,15 +732,39 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     const value = withFileLock(lockPath, () => {
       const loaded = loadLocked();
       const db = loaded.state;
-      const preImage = spec.backend === 'log' ? cloneJson(db) : null;
-      const { value: result, changed } = fn(db);
+      // Log diff base: the pristine validated cache object when db is an
+      // exclusive clone (cache hit / incremental). On a fresh full load
+      // db IS the cached object (alias): clone a pre-image before the
+      // mutator runs and restore the cache object from it if the mutator
+      // throws or reports no change, so neither outcome can pollute the
+      // cache with uncommitted mutations.
+      let preBase = null;
+      let aliased = false;
+      if (spec.backend === 'log') {
+        if (loaded._pre && loaded._pre !== db) preBase = loaded._pre;
+        else { preBase = cloneJson(db); aliased = true; }
+      }
+      const restoreAliasedCache = () => {
+        if (aliased && logCache && logCache.state === db) logCache.state = preBase;
+      };
+      let result;
+      let changed;
+      try {
+        ({ value: result, changed } = fn(db));
+      } catch (err) {
+        restoreAliasedCache();
+        throw err;
+      }
       if (changed) {
         if (spec.backend === 'log') {
-          commitLogLocked(loaded, preImage, cloneJson(db));
+          try { commitLogLocked(loaded, preBase, db); }
+          catch (err) { logCache = null; throw err; }
         } else {
           writeDurableJson(file, db);
         }
         committed = true;
+      } else {
+        restoreAliasedCache();
       }
       return result;
     });
@@ -488,7 +778,8 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     return withFileLock(lockPath, () => {
       const loaded = loadLocked();
-      return { state: cloneJson(loaded.state), seq: loaded.seq, backend: spec.backend };
+      return { state: loaded._exclusive ? loaded.state : cloneJson(loaded.state),
+        seq: loaded.seq, backend: spec.backend };
     });
   }
 

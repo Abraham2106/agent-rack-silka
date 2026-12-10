@@ -843,3 +843,238 @@ Files changed (uncommitted, this worktree only): `src/silka/persistent-runs.mjs`
 - Directory fsync is best-effort (EPERM on Windows); rename atomicity carries the
   snapshot/log replacement there.
 
+---
+
+## (h) TRIAGE-A4B-LOG-CACHE-FLIP — validated cache, incremental replay, wake fix, measured flip decision (2026-12-10, branch triage/a-evidence @220494c base, uncommitted)
+
+Goal: earn the log default only with measured latency parity and a working wake path.
+Pre-registered rule (locked before measuring, unchanged after): flip the default to log
+**only if** (1) after the cache work the log median commit latency is at most 1.25× the
+file median in **both** of two full reruns of `evals/perf/run-store-log.mjs`, **and**
+(2) the full suite passes at the flipped default, **and** (3) the event-driven wake path
+works under log default proven by the wake suites at default env. Otherwise keep
+`file`, ship the cache as a log-mode improvement, record NOT-FLIPPED with numbers.
+**Verdict: NOT-FLIPPED** (step 1 fails; arithmetic in (h.4)). Default remains `file`
+(unset `SILKA_RUN_STORE` → file); `SILKA_RUN_STORE=log` still opts in.
+
+### (h.1) Diagnosis: where log commit time went at the ~505-event shape (before the cache)
+
+Scratch instrumentation (temp script, not committed) at a 500-event corpus through the
+public API (state JSON 373,650 B; `runs.log` 486,890 B; seq 516), medians of 15–25 runs,
+Windows/Node v24.22.3, measured **before** any cache change. Cross-checks against the
+A4a artifact medians (file 13.63/15.14 ms, log 40.52/40.36 ms at the same shape):
+
+| Component (per transaction unless noted) | Measured median | Note |
+|---|---|---|
+| Lock acquisition only (`withFileLock` noop) | ~1.9–2.0 ms | Identical both backends; not the gap. |
+| File load-under-lock (fresh `load()`: lock+read+parse+clone-on-return) | 11.1–12.6 ms | `readFileSync runs.json` 0.7 ms; `JSON.parse` 373 KB 2.7–3.0 ms; remainder is the clone `load()` returns. |
+| Log load-under-lock (fresh `load()`) | 22.8–27.8 ms | **Replay proper ≈15–20 ms** (subtract lock ~2 ms and return-clone ~5 ms); consistent with A4a's ~18 ms probe. Reading the 487 KB log itself is 0.5 ms — the cost is per-frame sha256 + JSON.parse + `applyOps` + normalize over ~516 frames. |
+| Whole-state clone (`JSON.stringify`+`parse`, 373 KB) | 4.8–5.5 ms each | `stringify` 1.6–1.9 ms + `parse` 2.7–3.4 ms. Log commit paid **three** (pre-image, post-state, verify clone) ≈15–16 ms. |
+| `diffState` for a send-shaped mutation (2 ops) | 4.6–6.0 ms | Whole-state traversal to find two ops; dominant remaining cost after the cache (see (h.4)). |
+| Delta self-verification | apply-to-clone 5.6 ms (clone-dominated) + `jsonEqual` 1.75 ms | Stringify-equality alternative measured 3.5 ms; `jsonEqual` kept. |
+| Append 492 B + fsync (open/write/fsync/close) | 2.1–2.6 ms | vs append 376 KB 2.6–3.3 ms: fsync fixed cost dominates, size saving is small in latency. |
+| File rewrite `writeDurableJson` (stringify 376 KB + write + fsync + rename) | 7.9–8.3 ms | The file backend's whole commit payload cost; log saves only ~5 ms here. |
+
+**Dominant cost, stated plainly:** at ~505 events the A4a log commit (~40 ms) was
+~15–20 ms full replay per transaction plus ~15–16 ms of three whole-state JSON clones,
+plus ~5 ms diff and ~2 ms verify-equal — roughly 35 ms of CPU traversal before the
+~2 ms append+fsync and ~2 ms lock that both backends share. The file commit pays one
+parse (~3 ms) + one stringify/write (~8 ms) instead. A cache that only removes replay
+still leaves log ≈ file + diff + verify − IO-saving ≈ 1.4× (confirmed in (h.4)).
+
+### (h.2) Validated cache with incremental replay (`src/silka/runs/run-store.mjs`)
+
+Per-instance cache (one per `createRunStore` closure; **not** module-shared, so two
+instances in one process converge through validation, never through shared memory, and a
+second fresh instance always full-replays). Contract, also in the module header:
+
+- **Validation per load, under the existing lock.** Cache key = snapshot identity
+  (`dev:ino:size:mtimeMs:ctimeMs` of `runs.snapshot.json`; the snapshot seq is bound to
+  that stat — a compaction rename changing seq changes the stat, and the cached seq is
+  the seq validated against that stat) **and** log tail position (byte size ==
+  validated `logBytes`, seq == cached seq, plus sha256 of the last frame's bytes when
+  that frame is ≤64 KiB — `tailHashMatches`, `loadLogLocked` at `run-store.mjs:571,584`).
+  Exact match → serve. Snapshot match with a **longer** log → incremental replay
+  (`loadLogIncremental:510`): read only bytes after the cached offset, expect
+  seq = cached+1..., apply, handle a torn tail exactly as a full load (truncate+fsync).
+  **Any other mismatch** (snapshot changed, log shrank — compaction replacement or
+  another writer's torn-tail truncation — tail-hash mismatch, incremental failure)
+  discards the cache and falls back to full replay (`loadLogLockedFull`). A same-size
+  rewrite of a non-last frame is outside this key's strength by design (see residuals).
+- **Mutators never see the cached object.** A cache hit hands the transaction
+  `JSON.parse(stateJson)`; `stateJson` is built lazily (first hit-clone or first commit),
+  so fresh-instance read-only loads pay no extra serialize — measured: a 20-seed T3-shape
+  slice ran 253 ms/seed with the final cache vs 295 ms/seed on the A4a code. On a fresh
+  full load the mutator **does** receive the cached object itself (alias, `_pre === db`);
+  the transaction then clones a pre-image first and restores the cache object from it if
+  the mutator throws or reports `changed:false` (`transact`, alias restore), so neither
+  outcome can pollute the cache with uncommitted mutations.
+- **Commit path reductions** (same safety properties as A4a): the pristine cached object
+  is the diff base (no pre-image clone on hits); verification applies ops to that
+  disposable base in place and requires `jsonEqual` against the mutator output (or exact
+  serialization equality) — on success the applied base **is** the new cached state (no
+  verify clone, no post-state clone; `postJson` stringify is computed once and reused
+  for the snapshot-fraction check and the cache's next `stateJson`). On verify failure
+  the base is discarded for `JSON.parse(postJson)` and a snapshot record ships, exactly
+  as A4a. Diffing the raw mutator output is JSON-normalized (undefined/function/symbol
+  object properties drop, array elements become null — what a file reload would serve).
+  **Any** commit throw (short append, compaction failpoint) invalidates the cache.
+- **`cache:false` factory knob** (`resolveRunStoreSpec:327`, boolean-validated): forces
+  full replay on every load with the cache never populated — the off-twin for T11 and an
+  operational escape hatch. File backend ignores it. Default remains cache-on.
+- Diff traversal micro-opt with identical semantics: mutable path push/pop instead of
+  per-node array copies, and object keys in document order (a's keys, then b-only keys)
+  instead of A4a's sorted order — object ops are independent, replay applies the stored
+  order deterministically, twin stores from the same disk state generate the same order
+  (T2/T11 green). Header comments updated accordingly.
+
+**Lock-free readers in log mode (unchanged semantics, now audited by file:line).**
+`runs.json` in log mode is genesis evidence only: a migrated store keeps its genesis
+bytes forever; a fresh log store never writes `runs.json` at all. Any lock-free reader
+therefore sees genesis-stale bytes or ENOENT — never current state. In-repo audit:
+the **only** `src/` reader of `runs.json` content is the store's own genesis import
+under the lock (`run-store.mjs:335,340`, used at `:432,494,621`); a grep for direct
+`readFileSync(...runs.json...)` in `src/` finds no other reader. Watch/supervisor paths
+never read the file: they wake via `createStoreWatchWake` (fixed in (h.3):
+`run-followup.mjs:250`, `mission-supervisor.mjs:1138`, `mission-scheduler.mjs:705`,
+`rack-view.mjs:944`, `run-sync-loop.mjs:701` — all pass only `{directory}` and now get
+the multi-file default) and read state through the bridge store API
+(`silka_run_*` calls under the store lock). **No in-repo production reader is worsened
+by log mode.** Test-only direct `runs.json` readers exist (e.g.
+`test/decision-gate.test.mjs:46`, `test/run-invariants.test.mjs:142,451`,
+`test/run-snapshots.test.mjs:128-129`, `test/self-edit.test.mjs:45`,
+`test/run-sync.test.mjs:117-118` and siblings) — they assert the file layout and would
+need per-file updates **if** a future flip earns it; under this NOT-FLIPPED verdict no
+expectation changes and none were touched.
+
+### (h.3) Wake path (`src/silka/watch-wake.mjs`)
+
+`createStoreWatchWake` (`watch-wake.mjs:123`) now defaults to filtering on
+`STORE_WATCH_FILE_NAMES` (`:42` = `runs.json`, `runs.log`, `runs.snapshot.json`, names
+imported from `run-store.mjs` so the layout has one source). Legacy single-name
+`fileName` still works; new `fileNames` array overrides. Log appends and compaction
+renames (snapshot rename + log replacement) therefore wake cross-process watchers;
+the lock file remains filtered out, and the 25 ms debounce coalesces append+compaction
+churn in one transaction into one notify. Startup/label text updated in
+`run-followup.mjs:258`, `mission-supervisor.mjs:1146`, `mission-scheduler.mjs:713`,
+`rack-view.mjs:951` (plus three file comments). Proof: T12 (child process append wakes
+the gate with kind `event`, parent's cached instance converges) and the full
+event-driven-wake suite run at `SILKA_RUN_STORE=log` env: **10/10 pass** (its T6 child
+writer then runs at log default and wakes via `runs.log`).
+
+### (h.4) Measurement and flip decision (rule applied mechanically)
+
+Before column is A4a §(g.5) (`evals/perf/run-store-log.mjs`, two runs, ~505 events):
+
+| Source | Run | File median ms | Log median ms | Log/file ratio | Threshold log max (1.25×file) | Bytes/commit file/log |
+|---|---|---|---|---|---|---|
+| A4a (before) | 1 | 13.63 | 40.52 | 2.973 | — | 376185 / 492 |
+| A4a (before) | 2 | 15.14 | 40.36 | 2.666 | — | 376185 / 492 |
+| A4b intermediate* | 1 | 16.55 | 23.77 | 1.436 | 20.69 | 376185 / 492 |
+| A4b intermediate* | 2 | 16.53 | 24.87 | 1.505 | 20.66 | 376185 / 492 |
+| A4b rerun 1 | 1 | 40.49 | 43.56 | 1.076 | 50.61 | 376185 / 492 |
+| A4b rerun 1 | 2 | 110.06 | 80.41 | 0.731 | 137.57 | 376185 / 492 |
+| A4b rerun 2 | 1 | 25.31 | 32.75 | **1.294** | **31.64 (log 32.75 over)** | 376185 / 492 |
+| A4b rerun 2 | 2 | 74.06 | 88.51 | 1.195 | 92.58 | 376185 / 492 |
+
+*First post-cache invocation (before the no-sort diff tweak), at host load close to the
+A4a baseline (generation 10.8–11.2 s file / 12.6–13.5 s log vs A4a 9.3–9.7 / 16.6–18.3 s):
+the least-distorted paired evidence. The two formal reruns above ran under heavy host
+contention from other sessions (generation 21–105 s in both arms, spreads 166–1526 ms —
+6–10× the A4a spreads), which distorts both arms, the file arm more (fresh temp-file
+creation per rewrite). One further exploratory invocation under the same contention also
+exceeded 1.25 in one run (31.08/24.46 = 1.271). Artifacts `evals/perf/run-store-log.{md,json}`
+in this worktree hold rerun 2; rerun 1 numbers are quoted from its stdout copy above.
+Bytes are unchanged from A4a (492 B appends vs 376185 B rewrites): the cache changed
+latency, not the wire shape. Log generation at the intermediate measurement: 13.5/12.6 s
+vs file 11.2/10.8 s (A4a: 16.6–18.3 s vs 9.3–9.7 s) — the cache also improved generation,
+without reaching parity.
+
+Rule applied step by step:
+
+1. **Latency ≤1.25× in BOTH reruns — FAIL.** Rerun 1 passes both runs (1.076, 0.731);
+   rerun 2 run 1 fails (32.75 > 31.64 = 1.25×25.31, ratio 1.294). The least-distorted
+   intermediate measurement also fails both runs (1.436, 1.505). The threshold was not
+   moved. (Rerun 1's pass rests on contention-inflated file medians of 40–110 ms against
+   a 13–16 ms uncontended baseline, so it is not credible parity evidence either way.)
+2. Full suite at flipped default — **not applicable / not run as a flip gate** (step 1
+   already fails; no default was flipped, so no layout expectations changed). The full
+   suite at the resulting (file) default is green — see (h.6).
+3. Wake at log default — **proven anyway** (T12 + wake suite 10/10 at
+   `SILKA_RUN_STORE=log`, (h.3)), so wake is not the blocker; latency is.
+
+**Decision: NOT-FLIPPED.** `resolveRunStoreSpec` default unchanged (unset/`file` →
+file). The validated cache + incremental replay + wake filter ship as log-mode
+improvements only (`SILKA_RUN_STORE=log` or `{backend:'log'}` opt-in).
+
+### (h.5) New tests (`test/run-store-log.test.mjs`, T9–T12; suite now 12 tests)
+
+| Test | Verdict | Evidence |
+|---|---|---|
+| T9 cache validation, second instance | **PASS** | Cached instance A warm; B appends `b-one`; A reads `[a-one, b-one]` (incremental, never stale); A appends `a-two` on top; B and a fresh full-replay instance converge to identical public state. |
+| T10 alternating two-process commits | **PASS** | Cooperative child (turn files): 6 rounds parent/child sends against one shared log store; after every child append the parent's long-lived cached instance reads the exact alternating prefix; child acks durable seq each round; fresh replay equals parent view. |
+| T11 cache on vs off twins, 24 seeds | **PASS** | T3 mulberry32 approach at 24 seeds (vs T3's 200): same seeded sequence on cache-on (one long-lived instance) and cache-off (`cache:false` + fresh instance per op, full replay) twins; normalized captures at every reopen point and final per-run `stateHash` identical. |
+| T12 wake under log backend | **PASS** | `createStoreWatchWake` on a log store; child process appends via the log backend; gate wakes with kind `event` (25 ms debounce, not the 15 s fallback); parent cached instance then reads the child's message. |
+
+Added runtime (final full-file run this session): T9 0.19 s, T10 1.31 s, T12 0.92 s,
+T11 12.6 s — **≈15 s added** (T11 dominates; it is the bounded-seed twin required by the
+brief). Pre-existing T3 70.8 s, T4 13.6 s in the same run.
+
+### (h.6) Verification counts (this session, this worktree, uncommitted)
+
+- `node --check` clean on all touched files: `run-store.mjs`, `watch-wake.mjs`,
+  `run-followup.mjs`, `mission-supervisor.mjs`, `mission-scheduler.mjs`, `rack-view.mjs`,
+  `run-sync-loop.mjs`, `test/run-store-log.test.mjs`.
+- Targeted at default env (unset `SILKA_RUN_STORE`): `run-store-log` **12/12**;
+  feature-flags + event-driven-wake + run-invariants **31/31**; sync family
+  (run-sync, run-sync-network, run-sync-tls, run-sync-autosync, run-sync-autosync-net)
+  **41/41**.
+- Extra evidence at log env: event-driven-wake at `SILKA_RUN_STORE=log` **10/10** (the
+  suite itself carries both backends through factory/default env without leakage; T12
+  covers the log wake explicitly regardless of default).
+- Full `npm test` at the resulting default (file, env unset): **771 tests · 770 pass ·
+  1 skipped · 0 fail** — exactly the 767 A4a base + the 4 new tests; same single
+  POSIX-symlink skip as base. No full suite at log default was required: the flip rule
+  failed at step 1, so no defaults or layout expectations changed (and therefore no
+  `SILKA_RUN_STORE=file` rollback run either — file **is** the resulting default).
+- Scratch diagnosis/T3-slice scripts lived under the OS temp dir; nothing from them is
+  committed. No new npm dependencies. No commits; `main` untouched; live services and
+  real `~/.config/silka` untouched (all stores temp dirs; perf script isolates its env).
+
+Files changed (uncommitted, this worktree only): `src/silka/runs/run-store.mjs`
+(validated cache, incremental replay, commit-path clone/verify reductions, `cache`
+option), `src/silka/watch-wake.mjs` (multi-file watch default), startup-label/comment
+updates in `run-followup.mjs`, `mission-supervisor.mjs`, `mission-scheduler.mjs`,
+`rack-view.mjs`, `run-sync-loop.mjs`; `test/run-store-log.test.mjs` (T9–T12);
+`evals/perf/run-store-log.{md,json}` artifacts (rerun 2); this report append.
+
+### (h.7) Residuals
+
+- **Default stays file.** The flip was not earned on latency (rule step 1): after the
+  cache, a same-instance log commit still pays whole-state diff + verify-equal
+  traversals (~6–7 ms at 505 events) that the file backend never pays, only partly
+  offset by writing 492 B instead of 376185 B (fsync fixed cost dominates the append).
+  Re-measuring on a quiet host is required before any future flip attempt — the two
+  formal reruns here ran under 6–10× contention vs the A4a baseline and the threshold
+  must not be re-litigated against distorted medians. A 5k-event bench (carried from
+  A4a) remains unmeasured.
+- **Cache locality:** the cache pays off for long-lived store instances (the bridge /
+  supervisor topology and the perf arm). Fresh-instance-per-transaction callers (the
+  T3 test pattern) still full-replay — by design, since a shared module cache would
+  have to trust stat keys computed by other instances in-process; measured no worse
+  than A4a on that pattern (253 vs 295 ms/seed on a 20-seed slice).
+- **Lock-free readers** see genesis-stale or absent `runs.json` in log mode (see the
+  audit in (h.2)); semantics unchanged from A4a and no production reader is worsened.
+  The test-only direct readers listed there are the exact files a future earned flip
+  must update — enumerated here so that package need not rediscover them.
+- **Validation strength:** the cache key is the prescribed snapshot-identity +
+  size/seq (+ last-frame hash ≤64 KiB). A same-size corruption of a non-last frame by
+  a writer bypassing the lock protocol is not detected on a cache hit (a fresh
+  instance still fails closed with `E_STATE` + offset, T8). Whole-log hashing per load
+  would defeat the cache and was deliberately not done.
+- **Reverse migration still absent:** flipping a log directory back to the file
+  backend serves only the stale genesis `runs.json`; no reverse import exists or is
+  implied. Rollback remains `SILKA_RUN_STORE=file` on directories that were never
+  log-opened, or staying on log explicitly.
+- Directory fsync remains best-effort (EPERM on Windows), as in A4a.
+

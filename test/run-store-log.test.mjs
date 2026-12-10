@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
 import { recoverLogState } from '../src/silka/runs/run-store.mjs';
+import { createStoreWatchWake } from '../src/silka/watch-wake.mjs';
 
 // TRIAGE-A4A-RUN-STORE: file backend (default, byte-identical behavior) vs
 // log backend (append-only framed log, SILKA_RUN_STORE=log or the explicit
@@ -589,4 +590,261 @@ test('T8 mid-log corruption: flipped byte in a non-last record fails closed type
   assert.ok(fs.readFileSync(logFile).equals(corruptedBytes),
     'failed recovery leaves the log untouched (no silent truncation of acknowledged history)');
   assert.throws(() => recoverLogState(directory), { code: 'E_STATE' });
+});
+
+// --- TRIAGE-A4B: validated cache, incremental replay, log-backend wake ---
+// T9-T12 exercise the per-instance validated cache (run-store.mjs):
+// cache hits must never serve stale state after another instance or
+// process appends, and cache-on must be indistinguishable from
+// cache-off (forced full replay) on the same seeded sequences.
+
+const participantTexts = (runs, runId) => runs.inbox({ runId, limit: 1000 }).items
+  .filter((item) => item.source === 'participant').map((item) => item.text);
+
+test('T9 cache validation: a second instance append is picked up by the cached instance, never stale', async (t) => {
+  const directory = tempDir(t, 'silka-runstore-t9-');
+  const h = harness(directory, { runStore: 'log' });
+  const a = h.makeRuns();
+  const b = h.makeRuns();
+  const { runId } = a.open({ projectSessionId: PROJECT });
+  a.send({ runId, text: 'a-one' });
+  assert.ok(participantTexts(a, runId).includes('a-one'), 'A cache warmed by its own commit and read');
+
+  b.send({ runId, text: 'b-one' });
+  assert.deepEqual(participantTexts(a, runId), ['a-one', 'b-one'],
+    'A incremental-replays B append instead of serving its cache stale');
+
+  a.send({ runId, text: 'a-two' });
+  assert.deepEqual(participantTexts(b, runId), ['a-one', 'b-one', 'a-two'],
+    'B incremental-replays A append built on top of B single commit');
+
+  b.send({ runId, text: 'b-two' });
+  assert.deepEqual(participantTexts(a, runId), ['a-one', 'b-one', 'a-two', 'b-two']);
+  assert.deepEqual(capturePublic(a, [runId]), capturePublic(b, [runId]),
+    'both instances converge to identical public state');
+  assert.deepEqual(capturePublic(h.makeRuns(), [runId]), capturePublic(a, [runId]),
+    'a fresh full-replay instance equals the cached-instance view');
+});
+
+test('T10 alternating two-process commits converge (cooperative child, validated cache both sides)', async (t) => {
+  const root = tempDir(t, 'silka-runstore-t10-');
+  const storeDir = path.join(root, 'store');
+  const h = harness(storeDir, { runStore: 'log' });
+  const parent = h.makeRuns();
+  const { runId } = parent.open({ projectSessionId: PROJECT });
+  parent.send({ runId, text: 'parent-0' });
+
+  const childScript = path.join(root, 'child.mjs');
+  fs.writeFileSync(childScript, [
+    `import fs from 'node:fs';`,
+    `import path from 'node:path';`,
+    `const [storeDir, turnDir, runId, moduleUrl, project, countRaw] = process.argv.slice(2);`,
+    `const count = Number(countRaw);`,
+    `const { createPersistentRuns } = await import(moduleUrl);`,
+    `const runs = createPersistentRuns({`,
+    `  directory: storeDir, actor: 't10-child', runStore: 'log',`,
+    `  authorize(id) { if (id !== project) throw Object.assign(new Error('x'), { code: 'E_NOT_FOUND' }); },`,
+    `  async observe() { return { sessionId: 't10-child-session', turn: 1, status: 'running' }; },`,
+    `});`,
+    `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));`,
+    `for (let n = 1; n <= count; n += 1) {`,
+    `  while (!fs.existsSync(path.join(turnDir, 'turn-' + n + '.txt'))) await sleep(20);`,
+    `  runs.send({ runId, text: 'child-' + n });`,
+    `  fs.writeFileSync(path.join(turnDir, 'done-' + n + '.txt'), String(runs.runStoreSeq()));`,
+    `}`,
+  ].join('\n'));
+
+  const ROUNDS = 6;
+  const child = spawn(process.execPath,
+    [childScript, storeDir, root, runId, new URL('../src/silka/persistent-runs.mjs', import.meta.url).href, PROJECT, String(ROUNDS)],
+    { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+  const waitForFile = async (file, label) => {
+    const startedAt = Date.now();
+    while (!fs.existsSync(file)) {
+      if (Date.now() - startedAt > 20000) assert.fail(`timeout waiting for ${label}: ${stderr}`);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  };
+
+  const expected = ['parent-0'];
+  for (let n = 1; n <= ROUNDS; n += 1) {
+    parent.send({ runId, text: `parent-${n}` });
+    expected.push(`parent-${n}`);
+    fs.writeFileSync(path.join(root, `turn-${n}.txt`), 'go');
+    await waitForFile(path.join(root, `done-${n}.txt`), `child turn ${n}`);
+    const childSeq = Number(fs.readFileSync(path.join(root, `done-${n}.txt`), 'utf8'));
+    assert.ok(Number.isSafeInteger(childSeq) && childSeq > 0, `child acked a durable seq at round ${n}`);
+    expected.push(`child-${n}`);
+    assert.deepEqual(participantTexts(parent, runId), [...expected],
+      `round ${n}: parent cached instance converges with the child process append`);
+  }
+  const exit = await Promise.race([
+    exited,
+    new Promise((resolve) => setTimeout(() => resolve('timeout'), 20000)),
+  ]);
+  assert.equal(exit.code, 0, `child writer failed: ${stderr} (${JSON.stringify(exit)})`);
+  assert.deepEqual(participantTexts(parent, runId), expected);
+  assert.deepEqual(capturePublic(h.makeRuns(), [runId]), capturePublic(parent, [runId]),
+    'fresh full replay equals the alternating-process state');
+});
+
+test('T11 cache on vs cache off twins: seeded sequences converge to identical state (24 seeds)', async (t) => {
+  const expected = new Set(['E_NOT_FOUND', 'E_CONFLICT', 'E_INPUT', 'E_POLICY', 'E_STATE', 'E_SCOPE', 'E_HELD', 'E_STATUS', 'E_BUDGET_EXHAUSTED']);
+  async function runSeeded(seed, { cacheEnabled, directory }) {
+    const sessions = new Map();
+    const make = () => createPersistentRuns({
+      directory, actor: 'fixture-actor', now: () => FIXED_NOW,
+      runStore: { backend: 'log', cache: cacheEnabled }, nodeId: 'node-a',
+      authorize(id) { if (id !== PROJECT) throw Object.assign(new Error('unavailable'), { code: 'E_NOT_FOUND' }); },
+      async observe(_projectId, sessionId) {
+        const found = sessions.get(sessionId);
+        if (!found) return { sessionId, turn: 1, status: 'running' };
+        return { sessionId, ...found };
+      },
+    });
+    // Cache-on twin: one long-lived instance (hits + incremental across
+    // its own commits). Cache-off twin: fresh instance AND cache:false
+    // (full replay on every transaction).
+    const shared = cacheEnabled ? make() : null;
+    const get = () => shared ?? make();
+    const rng = mulberry32(seed);
+    const runsOf = [{ runId: null, nextTurn: 1, halted: false, epoch: 0, retired: false, receipts: [] }];
+    let opened = 0;
+    const pick = (arr) => arr[Math.floor(rng() * arr.length)];
+    const active = () => runsOf.filter((r) => r.runId && !r.retired);
+    const captures = [];
+    const capture = () => {
+      const snap = runsOf.filter((r) => r.runId).map((r) => {
+        const snapshot = get().runSnapshot({ runId: r.runId });
+        return { runId: r.runId, stateHash: snapshot.stateHash,
+          includedEventIds: snapshot.includedEventIds, events: snapshot.events };
+      });
+      captures.push(snap);
+      return snap;
+    };
+    const steps = 12 + Math.floor(rng() * 4);
+    for (let step = 0; step < steps; step += 1) {
+      const roll = rng();
+      try {
+        if (roll < 0.18 || active().length === 0) {
+          if (opened < 4) {
+            const { runId } = get().open({ projectSessionId: PROJECT });
+            runsOf.push({ runId, nextTurn: 1, halted: false, epoch: 0, retired: false, receipts: [] });
+            opened += 1;
+          }
+        } else if (roll < 0.45) {
+          const run = pick(active());
+          get().send({ runId: run.runId, text: `seed-${seed}-msg-${step}` });
+        } else if (roll < 0.65) {
+          const run = pick(active());
+          const sessionId = `session-${seed}-${runsOf.indexOf(run)}-${run.nextTurn}`;
+          const terminal = rng() < 0.75;
+          sessions.set(sessionId, terminal
+            ? { turn: run.nextTurn, status: rng() < 0.7 ? 'completed' : 'failed',
+              evidence: { observed: { exitCode: rng() < 0.7 ? 0 : 3 } } }
+            : { turn: run.nextTurn, status: 'running' });
+          const result = await get().observe(
+            { runId: run.runId, projectSessionId: PROJECT, sessionId, turn: run.nextTurn });
+          if (result.state === 'terminal') {
+            run.receipts.push(result.eventId);
+            run.nextTurn += 1;
+          }
+        } else if (roll < 0.78) {
+          const withReceipts = active().filter((r) => r.receipts.length);
+          if (withReceipts.length) {
+            const run = pick(withReceipts);
+            const eventId = pick(run.receipts);
+            get().acceptDecision({
+              runId: run.runId, eventId, commentId: 100 + step,
+              // Draft/criterion must not embed the per-twin random eventId,
+              // or the twins legitimately hold different decision records.
+              draftSha256: createHash('sha256').update(`draft-${seed}-${runsOf.indexOf(run)}-${step}`).digest('hex'),
+              criterion: `Accept seed ${seed} step ${step}`,
+            });
+          }
+        } else if (roll < 0.86) {
+          const run = pick(active());
+          get().heartbeatPresence({ projectSessionId: PROJECT, runId: run.runId,
+            participantId: `worker-${Math.floor(rng() * 3)}`, role: 'editor' });
+        } else if (roll < 0.93) {
+          const run = pick(active());
+          if (rng() < 0.5) {
+            get().setHalted({ runId: run.runId, halted: !run.halted });
+            run.halted = !run.halted;
+          } else {
+            get().setBudget({ runId: run.runId, budget: { maxTurns: 2 + Math.floor(rng() * 8) } });
+            get().markBudgetPaused({ runId: run.runId });
+          }
+        } else {
+          const run = pick(active());
+          get().failoverSync({ runId: run.runId, toNodeId: 'node-b', expectedEpoch: run.epoch });
+          run.epoch += 1;
+          run.retired = true;
+        }
+      } catch (err) {
+        if (!expected.has(err?.code)) throw err;
+      }
+      if ((step + 1) % 6 === 0) capture();
+    }
+    capture();
+    return captures;
+  }
+
+  const SEEDS = 24;
+  for (let iter = 0; iter < SEEDS; iter += 1) {
+    const seed = 0xB1100 + iter * 131;
+    const onDir = tempDir(t, 'silka-runstore-t11-on-');
+    const offDir = tempDir(t, 'silka-runstore-t11-off-');
+    const on = await runSeeded(seed, { cacheEnabled: true, directory: onDir });
+    const off = await runSeeded(seed, { cacheEnabled: false, directory: offDir });
+    assert.deepEqual(normalizeIds(on), normalizeIds(off),
+      `seed ${seed}: cache-on captures diverge from cache-off (full replay) captures`);
+    const onHashes = on[on.length - 1].map((r) => r.stateHash);
+    const offHashes = off[off.length - 1].map((r) => r.stateHash);
+    assert.deepEqual(onHashes, offHashes, `seed ${seed}: final stateHash per run`);
+    fs.rmSync(onDir, { recursive: true, force: true });
+    fs.rmSync(offDir, { recursive: true, force: true });
+  }
+});
+
+test('T12 wake under log backend: store watch fires on a cross-process log append', async (t) => {
+  const directory = tempDir(t, 'silka-runstore-t12-');
+  const h = harness(directory, { runStore: 'log' });
+  const parent = h.makeRuns();
+  const { runId } = parent.open({ projectSessionId: PROJECT });
+  parent.send({ runId, text: 'before-wake' });
+  assert.ok(fs.existsSync(path.join(directory, 'runs.log')), 'log backend layout in place');
+
+  const watch = createStoreWatchWake({ directory });
+  t.after(() => watch.close());
+  assert.equal(watch.error, null, 'store watch established');
+
+  const childScript = path.join(directory, 'child-writer.mjs');
+  fs.writeFileSync(childScript, [
+    `import { createPersistentRuns } from ${JSON.stringify(new URL('../src/silka/persistent-runs.mjs', import.meta.url).href)};`,
+    `const [dir, rid] = process.argv.slice(2);`,
+    `const runs = createPersistentRuns({ directory: dir, actor: 't12-child', runStore: 'log',`,
+    `  authorize: () => {},`,
+    `  async observe() { return { sessionId: 't12-session', turn: 1, status: 'running' }; } });`,
+    `runs.send({ runId: rid, text: 'wake-child-msg' });`,
+  ].join('\n'));
+
+  await new Promise((resolve) => setTimeout(resolve, 100)); // let fs.watch settle
+  const wakePromise = watch.wake.wait({ timeoutMs: 15000 });
+  const child = spawn(process.execPath, [childScript, directory, runId], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  const exit = await Promise.race([
+    new Promise((resolve) => child.once('exit', (code) => resolve(code))),
+    new Promise((resolve) => setTimeout(() => resolve('timeout'), 20000)),
+  ]);
+  assert.equal(exit, 0, `child writer failed: ${stderr}`);
+  const kind = await wakePromise;
+  assert.equal(kind, 'event', 'fs.watch on runs.log woke the gate (not the fallback)');
+  assert.ok(participantTexts(parent, runId).includes('wake-child-msg'),
+    'parent cached instance incremental-replays the child append after wake');
+  watch.close();
 });

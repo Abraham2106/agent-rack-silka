@@ -9,17 +9,17 @@
       "eventsAtTimingStart": 505,
       "eventsAtEnd": 530,
       "generationMs": {
-        "file": 9336.86,
-        "log": 16617.8
+        "file": 29218.82,
+        "log": 22579.87
       },
       "file": {
         "latencyMs": {
           "n": 25,
-          "median": 13.63,
-          "spread": 11.94,
-          "p95": 21.01,
-          "min": 9.7,
-          "max": 21.64
+          "median": 25.31,
+          "spread": 166.48,
+          "p95": 113.92,
+          "min": 15.07,
+          "max": 181.55
         },
         "bytesPerCommit": {
           "n": 25,
@@ -34,11 +34,11 @@
       "log": {
         "latencyMs": {
           "n": 25,
-          "median": 40.52,
-          "spread": 22.75,
-          "p95": 49.01,
-          "min": 26.32,
-          "max": 49.06
+          "median": 32.75,
+          "spread": 169.31,
+          "p95": 162.16,
+          "min": 19.35,
+          "max": 188.66
         },
         "bytesPerCommit": {
           "n": 25,
@@ -57,17 +57,17 @@
       "eventsAtTimingStart": 505,
       "eventsAtEnd": 530,
       "generationMs": {
-        "file": 9731.78,
-        "log": 18322.38
+        "file": 21330.36,
+        "log": 22159.25
       },
       "file": {
         "latencyMs": {
           "n": 25,
-          "median": 15.14,
-          "spread": 15.11,
-          "p95": 22.13,
-          "min": 9.37,
-          "max": 24.47
+          "median": 74.06,
+          "spread": 245.69,
+          "p95": 226.65,
+          "min": 24.63,
+          "max": 270.33
         },
         "bytesPerCommit": {
           "n": 25,
@@ -82,11 +82,11 @@
       "log": {
         "latencyMs": {
           "n": 25,
-          "median": 40.36,
-          "spread": 18.04,
-          "p95": 49.46,
-          "min": 31.51,
-          "max": 49.55
+          "median": 88.51,
+          "spread": 250.22,
+          "p95": 273.61,
+          "min": 29.11,
+          "max": 279.33
         },
         "bytesPerCommit": {
           "n": 25,
