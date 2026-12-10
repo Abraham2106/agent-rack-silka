@@ -1,27 +1,12 @@
-# Silka (agent-rack-silka)
+# Silka
 
-Silka orchestrates Agent Rack. Claude or another manager delegates coding work to Codex, Cursor, and OpenCode in isolated Git worktrees. Silka runs its own verification commands, presents review cards, and merges through a single-writer queue. Windows is a first-class platform. Use English for repository changes and respond in the user's language.
-
-## Repository map
-
-- `src/silka/`: CLI (`cli.mjs`), hub and supervisors (`hub.mjs`, `tasks/supervisor.mjs`, `merge/`), tasks and worktrees (`tasks/`), Code Mode (`codemode/`, contract in `codemode/silka.d.ts`), and terminal UI (`ui.mjs`, `ui/`).
-- Specs: `openspec/specs/` is the source of truth; proposals live in `openspec/changes/`. See `docs/adr/` for decisions, `docs/bugs/` for bugs and lessons, and `docs/plan/` for plans.
-- Task worktrees are outside the repository, in `%LOCALAPPDATA%\silka\wt\<repo>-<hash>\<id>`.
-- Silka configuration and logs live in `~/.config/silka/` (`hub.log`, `task-repos.json`). Task state: `.silka/tasks-v1/tasks.json`.
-
-## Commands
-
-- Tests: `npm test` runs `test/*.test.mjs`, isolated from user configuration by `test/setup-env.mjs`.
-- Live task-cycle test (real Agent Rack and agent session): `npm run e2e:worktree`.
-- Strict OpenSpec validation: `npm run spec:validate`.
-- Hub: `node src/silka/cli.mjs hub`. TUI: `node src/silka/cli.mjs ui`. Sessions: `node src/silka/cli.mjs ls`.
-
-## Working on Silka
-
-- For changes to task worktrees, setup, supervisors, the hub, or Agent Rack configuration, distinguish synthetic coverage from the live `npm run e2e:worktree` test. Fixtures do not cover all real restarts, timing, `allowedWorkspaces`, or the five-session cap. Say what was actually run.
-- Until a stable version is tagged, make Silka platform fixes directly rather than delegating development of Silka to Silka itself.
-- On Windows, detach the `node_modules` junction before removing a worktree. Verify the main checkout's dependencies remain intact; never use a recursive removal on the junction. Preserve literal backslashes when writing JavaScript.
-- Before launching tasks, check that exactly one hub is active and that it and the MCP bridge are running the intended revision.
-- Summarize long logs, lists, and notes. Read or quote the full content only when needed.
-- Use one focused commit per change, explain why in English, and do not bypass hooks. Push only when requested. Keep personal paths and data out of this public repository.
-- Do not edit the user's Agent Rack configuration. The hub generates a separate effective configuration.
+- `openspec/specs/` is the source of truth; proposals live in `openspec/changes/`.
+- Pointers, not lists: `package.json` scripts; `node src/silka/cli.mjs --help`; `silka doctor --json`.
+- Distinguish synthetic fixtures from the live `npm run e2e:worktree` run, and say what you actually ran (fixtures miss restarts, timing, `allowedWorkspaces`, caps).
+- Before launching tasks, confirm exactly one hub/bridge runs the intended revision; `silka doctor --json` reports hub/bridge/CLI health.
+- Until a stable `v*.*.*` tag exists (none yet — check `git tag`), fix Silka directly; do not delegate Silka to itself.
+- Summarize long logs in one line; quote fully only if needed.
+- Windows: detach a worktree's `node_modules` junction non-recursively before a hand-run `git worktree remove` — Silka-mediated removal already does this safely. Preserve literal backslashes in JS strings.
+- Don't edit the user's Agent Rack config: the hub generates its own effective config.
+- Keep personal paths and credentials out of tracked files; `test/repo-hygiene.test.mjs` guards this mechanically.
+- One focused commit per change, explain why in English, don't bypass hooks, push only when requested.

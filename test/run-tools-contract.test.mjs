@@ -1,0 +1,129 @@
+// Persistent-runs tool contract guard (run-tools-v2.json): pin the tool set,
+// require closed object schemas, compile every pattern, and validate minimal
+// synthetic fixture outputs with a dependency-free subset validator.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const contract = JSON.parse(fs.readFileSync(path.join(root, 'src/silka/run-tools-v2.json'), 'utf8'));
+
+const EXPECTED_TOOL_NAMES = ['silka_run_evidence', 'silka_run_inbox', 'silka_run_send']; // sorted
+
+function* walk(node) {
+  if (Array.isArray(node)) {
+    for (const item of node) yield* walk(item);
+    return;
+  }
+  if (!node || typeof node !== 'object') return;
+  yield node;
+  for (const value of Object.values(node)) yield* walk(value);
+}
+
+// Subset validator: type/enum/const, string pattern + minLength, required
+// keys, closed objects, array items. Conditional (allOf/if/then) clauses are
+// intentionally out of scope.
+function validateSubset(value, schema, at = '$', errors = []) {
+  if (Array.isArray(schema.enum)) {
+    if (!schema.enum.includes(value)) errors.push(`${at}: ${JSON.stringify(value)} not in enum`);
+    return errors;
+  }
+  if ('const' in schema) {
+    if (value !== schema.const) errors.push(`${at}: expected const ${JSON.stringify(schema.const)}`);
+    return errors;
+  }
+  const types = Array.isArray(schema.type) ? schema.type : (schema.type ? [schema.type] : []);
+  if (types.length) {
+    const ok = types.some((t) => (t === 'string' ? typeof value === 'string'
+      : t === 'integer' ? Number.isInteger(value)
+        : t === 'number' ? typeof value === 'number'
+          : t === 'boolean' ? typeof value === 'boolean'
+            : t === 'array' ? Array.isArray(value)
+              : t === 'object' ? Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+                : t === 'null' ? value === null
+                  : false));
+    if (!ok) {
+      errors.push(`${at}: expected ${types.join('|')}, got ${Array.isArray(value) ? 'array' : typeof value}`);
+      return errors;
+    }
+  }
+  if (typeof value === 'string') {
+    if (schema.pattern && !new RegExp(schema.pattern).test(value)) errors.push(`${at}: pattern mismatch`);
+    if (schema.minLength != null && value.length < schema.minLength) errors.push(`${at}: shorter than minLength`);
+  }
+  if (Array.isArray(value) && schema.items) {
+    value.forEach((item, i) => validateSubset(item, schema.items, `${at}[${i}]`, errors));
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    for (const key of schema.required || []) {
+      if (!(key in value)) errors.push(`${at}: missing required '${key}'`);
+    }
+    if (schema.additionalProperties === false && schema.properties) {
+      for (const key of Object.keys(value)) {
+        if (!(key in schema.properties)) errors.push(`${at}: unexpected property '${key}'`);
+      }
+    }
+    for (const [key, sub] of Object.entries(schema.properties || {})) {
+      if (key in value) validateSubset(value[key], sub, `${at}.${key}`, errors);
+    }
+  }
+  return errors;
+}
+
+test('run-tools contract is version 2 with exactly the pinned tool set', () => {
+  assert.equal(contract.contractVersion, 2);
+  assert.ok(Array.isArray(contract.tools));
+  assert.deepEqual(contract.tools.map((t) => t.name).sort(), EXPECTED_TOOL_NAMES);
+});
+
+test('every tool input/output schema is a closed object with required within properties', () => {
+  for (const tool of contract.tools) {
+    for (const side of ['inputSchema', 'outputSchema']) {
+      const schema = tool[side];
+      assert.equal(schema.type, 'object', `${tool.name}.${side} type`);
+      assert.equal(schema.additionalProperties, false, `${tool.name}.${side} additionalProperties`);
+      for (const key of schema.required || []) {
+        assert.ok(key in (schema.properties || {}), `${tool.name}.${side} required '${key}' not in properties`);
+      }
+    }
+  }
+  // Nested object schemas that declare properties must be closed too, and any
+  // declared required list must stay within its properties.
+  for (const node of walk(contract)) {
+    if (node.type === 'object' && node.properties) {
+      assert.equal(node.additionalProperties, false, `nested object schema not closed: ${JSON.stringify(node.properties).slice(0, 80)}`);
+    }
+    if (Array.isArray(node.required) && node.properties) {
+      for (const key of node.required) assert.ok(key in node.properties, `nested required '${key}' not in properties`);
+    }
+  }
+});
+
+test('every pattern in every schema compiles as a RegExp', () => {
+  const patterns = [...walk(contract)].filter((n) => typeof n.pattern === 'string').map((n) => n.pattern);
+  assert.ok(patterns.length >= 5, `parser sanity: expected 5+ patterns, got ${patterns.length}`);
+  for (const pattern of patterns) assert.doesNotThrow(() => new RegExp(pattern), pattern);
+});
+
+test('minimal synthetic fixtures satisfy each tool outputSchema subset', () => {
+  const eventId = '01234567-89ab-cdef-0123-456789abcdef';
+  const fixtures = {
+    silka_run_send: { eventId },
+    silka_run_evidence: { state: 'pending', eventId },
+    silka_run_inbox: {
+      items: [{ eventId, source: 'participant', text: 'synthetic event text' }],
+      nextCursor: null,
+      hasMore: false,
+    },
+  };
+  const byName = Object.fromEntries(contract.tools.map((t) => [t.name, t]));
+  for (const [name, fixture] of Object.entries(fixtures)) {
+    assert.deepEqual(validateSubset(fixture, byName[name].outputSchema), [], `${name} fixture should be valid`);
+  }
+  // Negative controls: the subset validator must actually reject bad values.
+  assert.ok(validateSubset({ eventId: 'not-a-uuid' }, byName.silka_run_send.outputSchema).length > 0);
+  assert.ok(validateSubset({ state: 'bogus', eventId }, byName.silka_run_evidence.outputSchema).length > 0);
+  assert.ok(validateSubset({ items: [], nextCursor: null }, byName.silka_run_inbox.outputSchema).length > 0);
+});
