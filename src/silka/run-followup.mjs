@@ -3,6 +3,9 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { publishRunMessage, watchCompletion } from './project-completion.mjs';
 import { silkaConfigDir } from './paths.mjs';
+import {
+  createJsonlTelemetrySink, resolveTelemetryEmitter, resolveTelemetryFile, telemetryFileFromConfig,
+} from './telemetry.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const repository = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i;
@@ -17,7 +20,8 @@ export function completionTarget(value) {
   return { projectSessionId, repo: repo.toLowerCase(), pr, wakeOnMessages };
 }
 
-export async function runFollowupPass({ target, directory, call, publisher }) {
+export async function runFollowupPass({ target, directory, call, publisher, telemetry, now }) {
+  const emit = resolveTelemetryEmitter(telemetry, { now });
   const listing = await call('silka_run_followups', {});
   const { target: authorized, targets } = listing;
   if (authorized?.projectSessionId !== target.projectSessionId || authorized?.repo !== target.repo
@@ -30,17 +34,29 @@ export async function runFollowupPass({ target, directory, call, publisher }) {
       throw error('E_SCOPE', 'Follow-up record is out of scope.');
     }
     const { id, runId, projectSessionId, sessionId, messageId, turn, eventId } = row;
+    const rowStartedAt = emit.enabled ? performance.now() : 0;
     if (eventId) {
       if (!target.wakeOnMessages || !uuid.test(eventId)) throw error('E_SCOPE', 'Message notification is not authorized.');
       try {
-        const result = await publishRunMessage({ ...target, runId, eventId, stateFile: path.join(directory, id + '.json') }, publisher);
+        const result = await publishRunMessage({ ...target, runId, eventId, stateFile: path.join(directory, id + '.json'), telemetry, now }, publisher);
         results.push({ id, state: 'sent', eventId, commentId: result.commentId });
       } catch (err) {
-        results.push({ id, state: 'unresolved', code: err.code ?? /^E_[A-Z_]+/.exec(err.message ?? '')?.[0] ?? 'E_RUNTIME' });
+        const code = err.code ?? /^E_[A-Z_]+/.exec(err.message ?? '')?.[0] ?? 'E_RUNTIME';
+        results.push({ id, state: 'unresolved', code });
+        if (emit.enabled) {
+          emit('publish.unresolved', { runId, projectSessionId, eventId, followupId: id,
+            outcome: 'unresolved', errorCode: code, attributes: { code } }, rowStartedAt);
+        }
       }
       continue;
     }
-    if (!sessionId) { results.push({ id, state: 'unresolved' }); continue; }
+    if (!sessionId) {
+      results.push({ id, state: 'unresolved' });
+      if (emit.enabled) {
+        emit('publish.unresolved', { runId, projectSessionId, followupId: id, outcome: 'unresolved' }, rowStartedAt);
+      }
+      continue;
+    }
     const args = { runId, projectSessionId, sessionId, ...(messageId ? { messageId } : { turn }) };
     const stateFile = path.join(directory, id + '.json');
     try {
@@ -54,20 +70,28 @@ export async function runFollowupPass({ target, directory, call, publisher }) {
         status = async () => observed;
       }
       const receipt = await watchCompletion({ ...target, ...args, stateFile, timeoutMs: 1 }, {
-        publisher, status: status ?? (() => call('silka_run_observe', args)),
+        publisher, telemetry, now, status: status ?? (() => call('silka_run_observe', args)),
       });
       results.push({ id, state: 'sent', eventId: receipt.eventId, commentId: receipt.commentId });
     } catch (err) {
       const code = err.code ?? /^E_[A-Z_]+/.exec(err.message ?? '')?.[0] ?? 'E_RUNTIME';
       results.push({ id, state: 'unresolved', code });
+      if (emit.enabled) {
+        emit('publish.unresolved', { runId, projectSessionId, sessionId,
+          ...(messageId ? {} : { turn }), followupId: id, outcome: 'unresolved', errorCode: code,
+          attributes: { code, ...(messageId ? { messageId } : {}) } }, rowStartedAt);
+      }
     }
   }
   return results;
 }
 
-export async function watchRunFollowups(profile, { once = false } = {}) {
+export async function watchRunFollowups(profile, { once = false, telemetry: telemetryOpt, telemetryFile, now } = {}) {
   const config = JSON.parse(fs.readFileSync(profile, 'utf8'));
   const target = completionTarget(config.runCompletion);
+  const resolvedFile = telemetryFile ?? telemetryFileFromConfig(config);
+  const telemetry = telemetryOpt
+    ?? (resolvedFile ? createJsonlTelemetrySink(resolveTelemetryFile(profile, resolvedFile)) : undefined);
   const directory = path.join(silkaConfigDir(), 'persistent-runs', 'delivery');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const { connectProjectClient } = await import('./project-reconnect.mjs');
@@ -79,7 +103,7 @@ export async function watchRunFollowups(profile, { once = false } = {}) {
     do {
       try {
         connection ??= await connectProjectClient(profile, { env });
-        const rows = await runFollowupPass({ target, directory, call: connection.call });
+        const rows = await runFollowupPass({ target, directory, call: connection.call, telemetry, now });
         for (const row of rows) {
           const line = JSON.stringify(row);
           if (shown.get(row.id) !== line) { shown.set(row.id, line); console.log(line); }

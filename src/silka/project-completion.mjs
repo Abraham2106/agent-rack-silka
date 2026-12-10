@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { withFileLock, writeDurableJson } from './lock.mjs';
+import { bindTelemetryEmitter, resolveTelemetryEmitter } from './telemetry.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const terminal = new Set(['completed', 'failed', 'cancelled']);
@@ -51,7 +52,8 @@ function makeState(file, binding, statuses = terminal, expectedEventId) {
 }
 
 export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execFile), env = process.env,
-  deliveryDirectory = path.join(silkaConfigDir(), 'persistent-runs', 'github-delivery') } = {}) {
+  deliveryDirectory = path.join(silkaConfigDir(), 'persistent-runs', 'github-delivery'), telemetry, now } = {}) {
+  const emit = resolveTelemetryEmitter(telemetry, { now });
   const endpoint = `repos/${repo}/issues/${pr}/comments`;
   async function api(...args) {
     try {
@@ -63,6 +65,7 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
   }
   const publisher = {
     async deliver(signal, { mayPost }) {
+      const startedAt = emit.enabled ? performance.now() : 0;
       // Both watch-completion and watch-runs may observe the same event.
       // Reserve by destination and the opaque marker, never by caller state path.
       const key = createHash('sha256').update(JSON.stringify([repo.toLowerCase(), pr, signal])).digest('hex');
@@ -84,6 +87,9 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
         return { value: id, next: existing?.phase === 'sent' ? undefined : { ...pending, phase: 'sent', commentId: id } };
       });
       if (decision.post) {
+        if (emit.enabled) {
+          emit('publish.claim_acquired', { eventId, outcome: 'claimed', attributes: { via: 'publisher' } }, startedAt);
+        }
         // The pending record is the claim. Refresh its mtime while find/POST are
         // in flight so a concurrent reconciler can tell a live claimant (wait
         // for its sent record) from a crashed one (exact-marker reconcile).
@@ -94,8 +100,19 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
         try {
           // Reconcile historical deliveries before POST; a lost response is never retried blindly.
           const found = await publisher.find(signal);
-          const id = positive(found) ? found : await publisher.publish(signal);
+          if (positive(found)) {
+            if (emit.enabled) {
+              emit('publish.reconcile_found', { eventId, outcome: 'found',
+                attributes: { via: 'pre-post', commentId: found } }, startedAt);
+            }
+            return markSent(found);
+          }
+          const id = await publisher.publish(signal);
           if (!positive(id)) return state.readSent()?.commentId;
+          if (emit.enabled) {
+            emit('publish.posted', { eventId, outcome: 'posted',
+              attributes: { via: 'publish', commentId: id } }, startedAt);
+          }
           return markSent(id);
         } finally { clearInterval(beat); }
       }
@@ -103,13 +120,23 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
         // No claimant: reconcile once, promptly; never take the publisher's claim.
         const found = await publisher.find(signal);
         if (!positive(found)) return state.readSent()?.commentId;
+        if (emit.enabled) {
+          emit('publish.reconcile_found', { eventId, outcome: 'found',
+            attributes: { via: 'reconcile-only', commentId: found } }, startedAt);
+        }
         return markSent(found);
       }
       // A claimant owns the pending record. Its POST may have landed without a
       // sent record yet; otherwise wait while it heartbeats, and only a stale
       // claimant falls back to exact-marker reconciliation. Never publish again.
       const found = await publisher.find(signal);
-      if (positive(found)) return markSent(found);
+      if (positive(found)) {
+        if (emit.enabled) {
+          emit('publish.reconcile_found', { eventId, outcome: 'found',
+            attributes: { via: 'waiting-claimant', commentId: found } }, startedAt);
+        }
+        return markSent(found);
+      }
       for (;;) {
         const sent = state.readSent();
         if (sent) return sent.commentId;
@@ -118,6 +145,10 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
         if (stale) {
           const id = await publisher.find(signal);
           if (!positive(id)) return state.readSent()?.commentId;
+          if (emit.enabled) {
+            emit('publish.stale_fallback', { eventId, outcome: 'found',
+              attributes: { via: 'stale-claimant', commentId: id } }, startedAt);
+          }
           return markSent(id);
         }
         await delay(25);
@@ -144,17 +175,22 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
       return matches[0]?.id;
     },
   };
+  // Lets deliverSignal skip its generic fallback events when this publisher
+  // already emits the precise claim/posted/reconcile events itself.
+  Object.defineProperty(publisher, 'telemetryEnabled', { value: emit.enabled });
   return publisher;
 }
 
-export async function watchCompletion(opts, { status, publisher, now = Date.now, sleep = delay } = {}) {
+export async function watchCompletion(opts, { status, publisher, now = Date.now, sleep = delay, telemetry } = {}) {
+  const emit = resolveTelemetryEmitter(telemetry, { now });
   const { projectSessionId, sessionId, turn, messageId, repo, pr, stateFile, timeoutMs, runId } = opts;
+  const context = { projectSessionId, sessionId, ...(runId ? { runId } : {}), ...(messageId ? {} : { turn }) };
   const target = messageId ? { messageId } : { turn };
   const binding = JSON.stringify([projectSessionId, sessionId, messageId ?? turn, repo, pr, ...(runId ? [runId] : [])]);
   const state = makeState(stateFile, binding);
   const existing = state.readSent() ?? state.mutate((value) => ({ value }));
   if (existing?.phase === 'sent') return existing;
-  publisher ??= githubCompletionPublisher(opts);
+  publisher ??= githubCompletionPublisher(opts, { telemetry: bindTelemetryEmitter(emit, context) });
   if (!existing) await publisher.checkTarget?.();
   let connection;
   if (!existing && !status) {
@@ -197,18 +233,21 @@ export async function watchCompletion(opts, { status, publisher, now = Date.now,
   } finally { await connection?.close().catch(() => {}); }
   if (current.phase === 'sent') return current;
 
-  return deliverSignal(state, current, post, publisher, 'silka:completed ');
+  return deliverSignal(state, current, post, publisher, 'silka:completed ', emit, context);
 }
 
-export async function publishRunMessage(opts, publisher = githubCompletionPublisher(opts)) {
+export async function publishRunMessage(opts, publisher, telemetry) {
+  const emit = resolveTelemetryEmitter(telemetry ?? opts.telemetry, { now: opts.now });
   const { projectSessionId, runId, eventId, repo, pr, stateFile } = opts;
   if (![projectSessionId, runId, eventId].every((value) => typeof value === 'string' && uuid.test(value))) {
     throw fail('E_INPUT: invalid run message.');
   }
+  const context = { runId, projectSessionId };
   const binding = JSON.stringify([projectSessionId, runId, eventId, repo, pr, 'message']);
   const state = makeState(stateFile, binding, new Set(['message']), eventId);
   const existing = state.readSent() ?? state.mutate((value) => ({ value }));
   if (existing?.phase === 'sent') return existing;
+  publisher ??= githubCompletionPublisher(opts, { telemetry: bindTelemetryEmitter(emit, context) });
   if (!existing) await publisher.checkTarget?.();
   const { current, post } = state.mutate((value) => {
     if (value) return { value: { current: value, post: false } };
@@ -216,10 +255,11 @@ export async function publishRunMessage(opts, publisher = githubCompletionPublis
     return { value: { current: next, post: true }, next };
   });
   if (current.phase === 'sent') return current;
-  return deliverSignal(state, current, post, publisher, 'silka:message ');
+  return deliverSignal(state, current, post, publisher, 'silka:message ', emit, context);
 }
 
-async function deliverSignal(state, current, post, publisher, prefix) {
+async function deliverSignal(state, current, post, publisher, prefix, emit, context = {}) {
+  const startedAt = emit?.enabled ? performance.now() : 0;
   const signal = prefix + current.eventId;
   const markSent = (commentId) => state.mutate((value) => {
     if (value?.eventId !== current.eventId || (value.phase === 'sent' && value.commentId !== commentId)) {
@@ -230,11 +270,27 @@ async function deliverSignal(state, current, post, publisher, prefix) {
   });
   if (publisher.deliver) {
     // The publisher's shared claim (publisher.deliver) arbitrates and waits.
+    // A github publisher with its own sink emits the precise events itself
+    // (telemetryEnabled); otherwise emit generic claim/posted here so an
+    // externally supplied publisher still leaves a trace.
+    const precise = publisher.telemetryEnabled === true;
+    if (!precise && emit?.enabled && post) {
+      emit('publish.claim_acquired', { ...context, eventId: current.eventId, outcome: 'claimed',
+        attributes: { via: 'deliver' } }, startedAt);
+    }
     const commentId = await publisher.deliver(signal, { mayPost: post });
     if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
+    if (!precise && emit?.enabled) {
+      emit('publish.posted', { ...context, eventId: current.eventId, outcome: 'posted',
+        attributes: { via: 'deliver', commentId } }, startedAt);
+    }
     return markSent(commentId);
   }
   if (post) {
+    if (emit?.enabled) {
+      emit('publish.claim_acquired', { ...context, eventId: current.eventId, outcome: 'claimed',
+        attributes: { via: 'caller' } }, startedAt);
+    }
     // The pending record is the claim, made atomic by the locked mutate in the
     // caller. Refresh its mtime while the POST is in flight so a concurrent
     // reconciler can tell a live claimant (wait for its sent record) from a
@@ -246,6 +302,10 @@ async function deliverSignal(state, current, post, publisher, prefix) {
     try {
       const commentId = await publisher.publish(signal);
       if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
+      if (emit?.enabled) {
+        emit('publish.posted', { ...context, eventId: current.eventId, outcome: 'posted',
+          attributes: { via: 'publish', commentId } }, startedAt);
+      }
       return markSent(commentId);
     } finally { clearInterval(beat); }
   }
@@ -257,6 +317,10 @@ async function deliverSignal(state, current, post, publisher, prefix) {
     if (stale) {
       const commentId = await publisher.find(signal);
       if (!positive(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
+      if (emit?.enabled) {
+        emit('publish.stale_fallback', { ...context, eventId: current.eventId, outcome: 'found',
+          attributes: { via: 'stale-claimant', commentId } }, startedAt);
+      }
       return markSent(commentId);
     }
     // Pace with a real timer, not the caller's polling sleep: an instant

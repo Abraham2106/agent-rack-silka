@@ -4,6 +4,7 @@ import { createOpenCodeObserver, openCodeMessageId } from './opencode-observer.m
 import { completionTarget } from './run-followup.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 import { silkaConfigDir } from './paths.mjs';
+import { createJsonlTelemetrySink, telemetryFileFromConfig } from './telemetry.mjs';
 
 export function createRunTools({ settings, projects, ensureReady, connectorId, schema, projectSessionIdProp, sessionIdProp }) {
   const openCode = settings.openCodeUrl !== undefined
@@ -11,8 +12,13 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   const destination = settings.runCompletion !== undefined
     ? completionTarget(settings.runCompletion) : undefined;
   const followEnabled = Boolean(destination);
+  // Same opt-in pattern as persistentRuns/runCompletion/openCodeUrl: only an
+  // explicit settings.telemetryFile (or telemetry:{file}) enables the JSONL
+  // sink in this bridge process; unset keeps the default no-op sink.
+  const telemetryFile = telemetryFileFromConfig(settings);
   let runs;
   runs = createPersistentRuns({
+    telemetry: telemetryFile ? createJsonlTelemetrySink(telemetryFile) : undefined,
     directory: path.join(silkaConfigDir(), 'persistent-runs'),
     authorize: projects.requireProject,
     observe: (projectId, sessionId) => projects.delegation(projectId).observeRuntime({ sessionId }),

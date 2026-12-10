@@ -4,6 +4,9 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { completionTarget, runFollowupPass } from './run-followup.mjs';
 import { silkaConfigDir } from './paths.mjs';
+import {
+  createJsonlTelemetrySink, resolveTelemetryEmitter, resolveTelemetryFile, telemetryFileFromConfig,
+} from './telemetry.mjs';
 
 // Mission supervisor: ONE loop per run advancing a checkpoint sequence from
 // durable state alone. No in-memory mission state is carried between passes:
@@ -109,6 +112,9 @@ export function createMissionSupervisor(deps = {}) {
   if (typeof call !== 'function') throw input();
   const destination = target === undefined ? undefined : completionTarget(target);
   if (!publishPass && (!destination || typeof directory !== 'string' || !directory)) throw input();
+  // Opt-in injected sink (default shared no-op when unset): supervisor.pass
+  // events are emitted here, where action/state/duration are already known.
+  const emit = resolveTelemetryEmitter(deps.telemetry, { now: deps.now });
 
   async function snapshot(sentIds = new Set()) {
     const items = [];
@@ -159,8 +165,12 @@ export function createMissionSupervisor(deps = {}) {
   }
 
   async function publish() {
-    if (publishPass) return publishPass({ target: destination, directory, call, publisher, projectSessionId, runId });
-    return runFollowupPass({ target: destination, directory, call, publisher });
+    if (publishPass) {
+      return publishPass({ target: destination, directory, call, publisher, projectSessionId, runId,
+        telemetry: deps.telemetry, now: deps.now });
+    }
+    return runFollowupPass({ target: destination, directory, call, publisher,
+      telemetry: deps.telemetry, now: deps.now });
   }
 
   async function verifyLast(d) {
@@ -185,7 +195,7 @@ export function createMissionSupervisor(deps = {}) {
     ...extra,
   });
 
-  async function pass() {
+  async function passInner() {
     const snap = await snapshot();
     for (let index = 0; index < plan.length; index += 1) {
       const d = derive(snap, index);
@@ -232,6 +242,33 @@ export function createMissionSupervisor(deps = {}) {
     return { state: 'waiting-decision', action: 'noop', runId, projectSessionId, reason: 'decision-pending' };
   }
 
+  // One supervisor.pass event per pass: action + derived state + duration
+  // from the already-computed pass result; a throwing pass emits errorCode
+  // and rethrows unchanged. Disabled sink: one enabled check, no fields built.
+  async function pass() {
+    const startedAt = emit.enabled ? performance.now() : 0;
+    try {
+      const result = await passInner();
+      if (emit.enabled) {
+        emit('supervisor.pass', { runId, projectSessionId,
+          ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+          ...(result.receiptEventId ? { eventId: result.receiptEventId } : {}),
+          ...(result.followupId ? { followupId: result.followupId } : {}),
+          outcome: result.state,
+          attributes: { action: result.action, state: result.state,
+            ...(result.checkpointIndex != null ? { checkpointIndex: result.checkpointIndex } : {}),
+            ...(result.commentId ? { commentId: result.commentId } : {}) } }, startedAt);
+      }
+      return result;
+    } catch (err) {
+      if (emit.enabled) {
+        emit('supervisor.pass', { runId, projectSessionId, outcome: 'error',
+          errorCode: typeof err?.code === 'string' ? err.code : 'E_RUNTIME' }, startedAt);
+      }
+      throw err;
+    }
+  }
+
   async function watch({ once = false, sleep = delay, intervalMs = 1500, onPass, maxPasses = Infinity } = {}) {
     let result;
     let passes = 0;
@@ -267,6 +304,12 @@ export async function watchMission(profile, opts = {}) {
   const config = JSON.parse(fs.readFileSync(profile, 'utf8'));
   const target = completionTarget(config.runCompletion);
   const { runId, checkpoints } = missionFromProfile(config);
+  // Telemetry opt-in (unchanged behavior otherwise): an injected sink via
+  // opts.telemetry, else a JSONL file from opts.telemetryFile or the profile
+  // (telemetryFile / telemetry:{file}, resolved relative to the profile).
+  const telemetryFile = opts.telemetryFile ?? telemetryFileFromConfig(config);
+  const telemetry = opts.telemetry
+    ?? (telemetryFile ? createJsonlTelemetrySink(resolveTelemetryFile(profile, telemetryFile)) : undefined);
   const directory = opts.directory ?? path.join(silkaConfigDir(), 'persistent-runs', 'delivery');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const env = Object.fromEntries(Object.entries(process.env)
@@ -291,6 +334,7 @@ export async function watchMission(profile, opts = {}) {
         const supervisor = createMissionSupervisor({
           projectSessionId: target.projectSessionId, runId, checkpoints, target, directory,
           call: connection.call, publisher: opts.publisher, verify: opts.verify,
+          telemetry, now: opts.now,
           delegate: (args) => connection.call('silka_delegate',
             { projectSessionId: target.projectSessionId, runId, ...args }),
           readStatusEvidence: opts.readStatusEvidence ?? (async ({ sessionId }) => {

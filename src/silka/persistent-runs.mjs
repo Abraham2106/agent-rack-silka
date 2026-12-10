@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { withFileLock, writeDurableJson } from './lock.mjs';
 import { openCodeSessionId, openCodeMessageId } from './opencode-observer.mjs';
 import { redactSecrets } from './redact.mjs';
+import { resolveTelemetryEmitter } from './telemetry.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const token = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
@@ -38,7 +39,10 @@ function position(after, id, count) {
   return n;
 }
 
-export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, now = () => new Date().toISOString() }) {
+export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, telemetry, now = () => new Date().toISOString() }) {
+  // Opt-in injected sink (default shared no-op emitter: one enabled check per
+  // instrumented step, no now()/I/O when unset). See telemetry.mjs.
+  const emit = resolveTelemetryEmitter(telemetry, { now });
   const file = path.join(directory, 'runs.json');
   function tx(fn) {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -111,10 +115,12 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     db.followups[id] = { id, runId: run.id, projectSessionId, repo, pr, eventId };
     return true;
   }
-  function registerFollowup(runId, target) {
+  function registerFollowup(runId, target, event) {
     if (!completionTarget) throw fail('E_POLICY', 'The local profile has no follow-up target.');
     const { projectSessionId, repo, pr } = completionTarget;
-    return tx((db) => {
+    const startedAt = emit.enabled ? performance.now() : 0;
+    let createdRow = false;
+    const value = tx((db) => {
       const run = runOf(db, runId);
       if (run.projectId !== projectSessionId) throw unavailable();
       const id = hash([projectSessionId, target]);
@@ -124,8 +130,16 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       }
       if (row) return { value: { followupId: id } };
       db.followups[id] = { id, runId, projectSessionId, repo, pr, ...target };
+      createdRow = true;
       return { value: { followupId: id }, changed: true };
     });
+    if (event && emit.enabled) {
+      emit(event.name, { runId, projectSessionId, ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+        ...(event.turn != null ? { turn: event.turn } : {}), followupId: value.followupId,
+        outcome: createdRow ? 'created' : 'reused',
+        attributes: { created: createdRow, ...(event.messageId ? { messageId: event.messageId } : {}) } }, startedAt);
+    }
+    return value;
   }
   return {
     setup(args) {
@@ -158,7 +172,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     reserveDelegation(runId, projectSessionId, idempotencyKey) {
       if (projectSessionId !== completionTarget?.projectSessionId) throw unavailable();
       if (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(idempotencyKey)) throw input();
-      return registerFollowup(runId, { idempotencyKey });
+      return registerFollowup(runId, { idempotencyKey }, { name: 'run.delegation_reserved' });
     },
     // A send-turn reservation binds the exact turn the send will create.
     // The target shape carries sessionId+turn (plus the kind marker), so its
@@ -169,7 +183,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (projectSessionId !== completionTarget?.projectSessionId) throw unavailable();
       if (typeof sessionId !== 'string' || !session.test(sessionId)
           || !integer(turn) || turn < 1) throw input();
-      return registerFollowup(runId, { kind: 'send-turn', sessionId, turn });
+      return registerFollowup(runId, { kind: 'send-turn', sessionId, turn },
+        { name: 'run.send_turn_reserved', sessionId, turn });
     },
     follow(args) {
       fields(args, ['runId', 'sessionId', 'messageId']);
@@ -177,7 +192,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const { runId, sessionId, messageId } = args;
       if (typeof sessionId !== 'string' || !openCodeSessionId.test(sessionId)
         || typeof messageId !== 'string' || !openCodeMessageId.test(messageId)) throw input();
-      return registerFollowup(runId, { sessionId, messageId });
+      return registerFollowup(runId, { sessionId, messageId },
+        { name: 'run.followup_registered', sessionId, messageId });
     },
     followups(args = {}) {
       fields(args, []);
@@ -227,16 +243,27 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (typeof text !== 'string' || !text.trim() || text.length > 12000
           || (to !== undefined && (typeof to !== 'string' || !token.test(to)))) throw input();
       if (replyTo !== undefined) assertUuid(replyTo);
-      return tx((db) => {
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let sentEventId;
+      let sentProjectId;
+      const value = tx((db) => {
         const run = runOf(db, runId);
+        sentProjectId = run.projectId;
         if (replyTo !== undefined && recordOf(db.events, replyTo)?.runId !== runId) throw unavailable();
         return once(db, runId, 'send', operation, [text, to ?? null, replyTo ?? null], () => {
           const eventId = append(db, run, { source: 'participant', text: redactSecrets(text),
             ...(to ? { to } : {}), ...(replyTo ? { replyTo } : {}) });
+          sentEventId = eventId;
           if (to === 'dot') queueDotMessage(db, run, eventId);
           return { value: { eventId }, changed: true };
         });
       });
+      if (emit.enabled) {
+        emit('run.sent', { runId, projectSessionId: sentProjectId,
+          eventId: sentEventId ?? value.eventId, outcome: sentEventId ? 'created' : 'replayed',
+          attributes: { created: Boolean(sentEventId) } }, startedAt);
+      }
+      return value;
     },
     // One-time decision gate: a coordinator decision binds to one exact
     // runtime receipt. The intrinsic key hash([runId, eventId]) in the
@@ -262,7 +289,9 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         ...(reference !== undefined ? { reference: redactSecrets(reference) } : {}),
         ...(verification !== undefined ? { verification: redactSecrets(verification) } : {}),
       };
-      return tx((db) => {
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let acceptance;
+      const value = tx((db) => {
         const run = runOf(db, runId);
         const target = recordOf(db.events, eventId);
         if (!target || target.runId !== runId || target.view?.source !== 'runtime' || !target.receipt) throw unavailable();
@@ -274,15 +303,24 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           if (old.fingerprint !== fingerprint) {
             throw fail('E_CONFLICT', 'This receipt already has a different accepted decision.');
           }
+          acceptance = { eventId: old.value.eventId, projectSessionId: run.projectId, created: false };
           return { value: { ...old.value, alreadyAccepted: true } };
         }
         const decision = { commentId, draftSha256, ...stored, acceptedAt: now() };
         const acceptanceEventId = append(db, run, { source: 'participant', to: 'coordinator',
           replyTo: eventId, text: stored.criterion, decision });
-        const value = { eventId: acceptanceEventId, accepted: true, alreadyAccepted: false, queued: false };
-        db.operations[key] = { fingerprint, value };
-        return { value, changed: true };
+        const accepted = { eventId: acceptanceEventId, accepted: true, alreadyAccepted: false, queued: false };
+        db.operations[key] = { fingerprint, value: accepted };
+        acceptance = { eventId: acceptanceEventId, projectSessionId: run.projectId, created: true };
+        return { value: accepted, changed: true };
       });
+      if (emit.enabled && acceptance) {
+        emit(acceptance.created ? 'run.decision_accepted' : 'run.decision_replayed',
+          { runId, projectSessionId: acceptance.projectSessionId, eventId: acceptance.eventId,
+            outcome: acceptance.created ? 'accepted' : 'replayed',
+            attributes: { receiptEventId: eventId, commentId, created: acceptance.created } }, startedAt);
+      }
+      return value;
     },
     async replyWorker(args) {
       fields(args, ['eventId', 'text']);
@@ -290,6 +328,16 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       assertUuid(eventId);
       if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 12000) throw input();
       const text = redactSecrets(args.text);
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let replyInfo;
+      const finish = (value, outcome) => {
+        if (emit.enabled && replyInfo) {
+          emit('run.reply_dispatched', { runId: replyInfo.runId, projectSessionId: replyInfo.projectSessionId,
+            sessionId: replyInfo.sessionId, turn: replyInfo.turn, eventId: value.eventId, outcome,
+            attributes: { state: value.state } }, startedAt);
+        }
+        return value;
+      };
       const claim = tx((db) => {
         const question = recordOf(db.events, eventId);
         if (question?.view.source !== 'participant' || question.view.to !== 'dot') throw unavailable();
@@ -299,6 +347,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         if (origin?.runId !== run.id || receipt?.binding?.adapter !== 'agent-rack'
             || receipt.rackStatus !== 'completed' || receipt.exitCode !== 0 || !resumeWorker) throw unavailable();
         const { sessionId, turn } = receipt.binding;
+        if (emit.enabled) replyInfo = { runId: run.id, projectSessionId: run.projectId, sessionId, turn };
         const key = hash(['worker-reply', origin.view.eventId]);
         const fingerprint = hash([eventId, text]);
         const old = recordOf(db.operations, key);
@@ -311,25 +360,27 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         db.operations[key] = { fingerprint, value: result };
         return { value: { key, projectId: run.projectId, runId: run.id, sessionId, turn, result }, changed: true };
       });
-      if (!claim.key) return claim.result;
+      if (!claim.key) return finish(claim.result, 'replayed');
       // Never resend an ambiguous request: the hub may already have accepted it.
       try {
         const result = await resumeWorker(claim.projectId, claim.sessionId, claim.turn, text, claim.runId);
-        if (result?.accepted !== true || result.sessionId !== claim.sessionId) return claim.result;
+        if (result?.accepted !== true || result.sessionId !== claim.sessionId) {
+          return finish(claim.result, claim.result.state);
+        }
       } catch (err) {
         // This specific error is raised before dispatch by the existing send path.
-        if (err?.code !== 'E_STALE_TURN') return claim.result;
-        return tx((db) => {
+        if (err?.code !== 'E_STALE_TURN') return finish(claim.result, claim.result.state);
+        return finish(tx((db) => {
           const value = { ...claim.result, state: 'stale' };
           db.operations[claim.key].value = value;
           return { value, changed: true };
-        });
+        }), 'stale');
       }
-      return tx((db) => {
+      return finish(tx((db) => {
         const value = { ...claim.result, state: 'sent' };
         db.operations[claim.key].value = value;
         return { value, changed: true };
-      });
+      }), 'sent');
     },
     evidence(args) {
       fields(args, ['eventId', 'detail'], ['eventId']);
@@ -379,8 +430,17 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         if (attempt?.eventId && !old) throw fail('E_STATE', 'The receipt for that attempt could not be read.');
         return { run, attempt, old };
       }
+      const startedAt = emit.enabled ? performance.now() : 0;
       const existing = tx((db) => ({ value: binding(db).old }));
-      if (existing) return resultOf(existing);
+      if (existing) {
+        if (emit.enabled) {
+          emit('run.observe_terminal', { runId, projectSessionId, sessionId, ...(external ? {} : { turn }),
+            eventId: existing.view.eventId, outcome: 'replayed',
+            attributes: { ...(external ? { messageId } : {}), status: statusOf(existing.receipt),
+              execution: existing.receipt.execution, exitCode: existing.receipt.exitCode } }, startedAt);
+        }
+        return resultOf(existing);
+      }
       let observed, atTarget, exitCode = null;
       if (external) {
         if (!observeOpenCode) throw fail('E_POLICY', 'OpenCode observation is not configured.');
@@ -405,13 +465,24 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const finished = atTarget && terminal.has(observed.status);
       const effective = observed.status === 'completed' && exitCode !== null && exitCode !== 0 ? 'failed' : observed.status;
       const execution = exitCode === null ? 'terminal_unknown' : 'exited';
-      return tx((db) => {
+      let observedOutcome;
+      const value = tx((db) => {
         const { run, attempt: bound, old } = binding(db);
-        if (old) return { value: resultOf(old) };
-        if (!atTarget) return { value: { state: 'pending' } };
+        if (old) {
+          if (emit.enabled) {
+            observedOutcome = { kind: 'replayed', eventId: old.view.eventId, status: statusOf(old.receipt),
+              execution: old.receipt.execution, exitCode: old.receipt.exitCode };
+          }
+          return { value: resultOf(old) };
+        }
+        if (!atTarget) {
+          if (emit.enabled) observedOutcome = { kind: 'pending' };
+          return { value: { state: 'pending' } };
+        }
         const attempt = bound ?? { runId, attemptId: randomUUID() };
         if (!finished) {
           if (!bound) db.attempts[key] = attempt;
+          if (emit.enabled) observedOutcome = { kind: 'pending' };
           return { value: { state: 'pending' }, changed: !bound };
         }
         const receipt = {
@@ -426,8 +497,21 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const eventId = append(db, run, { source: 'runtime', text,
           receipt: { execution, exitCode, verification: 'not_verified' } }, receipt);
         db.attempts[key] = { ...attempt, eventId };
+        if (emit.enabled) observedOutcome = { kind: 'terminal', eventId, status: effective, execution, exitCode };
         return { value: { state: 'terminal', eventId, status: effective }, changed: true };
       });
+      if (emit.enabled && observedOutcome) {
+        if (observedOutcome.kind === 'pending') {
+          emit('run.observe_pending', { runId, projectSessionId, sessionId, ...(external ? {} : { turn }),
+            outcome: 'pending', attributes: { ...(external ? { messageId } : {}) } }, startedAt);
+        } else {
+          emit('run.observe_terminal', { runId, projectSessionId, sessionId, ...(external ? {} : { turn }),
+            eventId: observedOutcome.eventId, outcome: observedOutcome.kind,
+            attributes: { ...(external ? { messageId } : {}), status: observedOutcome.status,
+              execution: observedOutcome.execution, exitCode: observedOutcome.exitCode } }, startedAt);
+        }
+      }
+      return value;
     },
   };
 }
