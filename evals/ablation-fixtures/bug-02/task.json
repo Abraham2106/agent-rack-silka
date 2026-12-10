@@ -1,0 +1,8 @@
+{
+  "id": "bug-02",
+  "category": "bug-functional",
+  "goal": "Fix average in src/stats.mjs so it includes every element of the input array. Currently the last element is excluded from the sum while the divisor still counts it. An empty array must keep returning 0.",
+  "acceptanceCriterion": "average([]) is 0, average([5]) is 5, average([1,2,3,4]) is 2.5, average([-2,2]) is 0, and average([10,20,30]) is 20; the frozen task verifier passes and the change stays inside src/stats.mjs.",
+  "environment": "Disposable temporary workspace with fictional data only, no secrets, no network; the original checkout is not modified; Node.js is available.",
+  "closingFormat": "summarize the change, the files touched, and the verification evidence."
+}

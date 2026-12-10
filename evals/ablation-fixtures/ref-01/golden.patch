@@ -1,0 +1,22 @@
+diff --git a/test/greeter.test.mjs b/test/greeter.test.mjs
+new file mode 100644
+index 0000000..0275559
+--- /dev/null
++++ b/test/greeter.test.mjs
+@@ -0,0 +1,16 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { greet } from '../src/greeter.mjs';
++
++test('greets a normal name', () => {
++  assert.equal(greet('Ada'), 'Hello, Ada!');
++});
++
++test('trims surrounding whitespace', () => {
++  assert.equal(greet('  Ada  '), 'Hello, Ada!');
++});
++
++test('blank name gets a plain greeting', () => {
++  assert.equal(greet(''), 'Hello!');
++  assert.equal(greet('   '), 'Hello!');
++});

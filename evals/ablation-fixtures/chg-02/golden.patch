@@ -1,0 +1,12 @@
+diff --git a/src/text.mjs b/src/text.mjs
+index 37c4f01..3be567f 100644
+--- a/src/text.mjs
++++ b/src/text.mjs
+@@ -7,3 +7,7 @@ export function initials(name) {
+     .map((part) => part[0].toUpperCase())
+     .join('');
+ }
++
++export function countWords(text) {
++  return text.split(/\s+/).filter(Boolean).length;
++}

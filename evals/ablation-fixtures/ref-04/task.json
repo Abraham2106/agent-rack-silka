@@ -1,0 +1,8 @@
+{
+  "id": "ref-04",
+  "category": "tests-refactor",
+  "goal": "Refactor src/shout.mjs so trimming and empty-input handling live in one internal helper shared by shout and whisper, instead of being duplicated in both functions. Output of both exported functions must be identical to before, including empty-string results for blank input.",
+  "acceptanceCriterion": "shout(' hello ') is 'HELLO!', whisper(' HeLLo ') is 'hello.', blank input returns '' from both, .trim() appears exactly once in src/shout.mjs, and the change stays inside src/shout.mjs; the frozen task verifier passes.",
+  "environment": "Disposable temporary workspace with fictional data only, no secrets, no network; the original checkout is not modified; Node.js is available.",
+  "closingFormat": "summarize the change, the files touched, and the verification evidence."
+}

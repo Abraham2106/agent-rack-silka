@@ -1,0 +1,8 @@
+{
+  "id": "ref-03",
+  "category": "tests-refactor",
+  "goal": "Add tests for the conversions in src/temperature.mjs by creating test/temperature.test.mjs using the built-in node:test runner. Cover at least the known pairs 0C/32F, 100C/212F and -40C/-40F in both directions, with at least four test() cases. Do not change src/temperature.mjs.",
+  "acceptanceCriterion": "test/temperature.test.mjs exists, contains at least four test() cases and at least five assertions, passes under `node --test test/temperature.test.mjs`, both conversions keep their current behaviour, and src/temperature.mjs is unchanged; the frozen task verifier passes.",
+  "environment": "Disposable temporary workspace with fictional data only, no secrets, no network; the original checkout is not modified; Node.js is available.",
+  "closingFormat": "summarize the change, the files touched, and the verification evidence."
+}

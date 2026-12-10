@@ -1,0 +1,23 @@
+diff --git a/src/shout.mjs b/src/shout.mjs
+index a9225f1..95f7a34 100644
+--- a/src/shout.mjs
++++ b/src/shout.mjs
+@@ -1,11 +1,14 @@
+-// Fictional fixture: text casing helpers. Trimming and empty handling
+-// are duplicated in both exported functions.
++// Fictional fixture: text casing helpers.
++function normalized(text) {
++  return text.trim();
++}
++
+ export function shout(text) {
+-  const trimmed = text.trim();
++  const trimmed = normalized(text);
+   return trimmed ? `${trimmed.toUpperCase()}!` : '';
+ }
+ 
+ export function whisper(text) {
+-  const trimmed = text.trim();
++  const trimmed = normalized(text);
+   return trimmed ? `${trimmed.toLowerCase()}.` : '';
+ }

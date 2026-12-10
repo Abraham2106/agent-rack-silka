@@ -1,0 +1,8 @@
+{
+  "id": "chg-04",
+  "category": "small-change",
+  "goal": "Add an exported normalizeTags(tags) function to src/tags.mjs. It trims each tag, lowercases it, drops empty results, and removes duplicates while preserving first-occurrence order. Existing joinTags behaviour must not change.",
+  "acceptanceCriterion": "normalizeTags(['  Foo ','bar','FOO','','  ','Bar']) is ['foo','bar'], normalizeTags([]) is [], normalizeTags(['One','one','ONE']) is ['one'], and joinTags keeps its current behaviour; the frozen task verifier passes and the change stays inside src/tags.mjs.",
+  "environment": "Disposable temporary workspace with fictional data only, no secrets, no network; the original checkout is not modified; Node.js is available.",
+  "closingFormat": "summarize the change, the files touched, and the verification evidence."
+}

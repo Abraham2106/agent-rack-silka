@@ -1,0 +1,8 @@
+{
+  "id": "chg-03",
+  "category": "small-change",
+  "goal": "Add an exported uniqueSorted(numbers) function to src/lists.mjs. It returns a new array with duplicate values removed, sorted in ascending numeric order, and must not mutate the input array. Existing sum behaviour must not change.",
+  "acceptanceCriterion": "uniqueSorted([3,1,3,-2,1,10]) is [-2,1,3,10] and leaves the input array untouched, uniqueSorted([]) is [], uniqueSorted([7,7,7]) is [7], and sum keeps its current behaviour; the frozen task verifier passes and the change stays inside src/lists.mjs.",
+  "environment": "Disposable temporary workspace with fictional data only, no secrets, no network; the original checkout is not modified; Node.js is available.",
+  "closingFormat": "summarize the change, the files touched, and the verification evidence."
+}

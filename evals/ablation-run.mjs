@@ -26,6 +26,14 @@ import { fileURLToPath } from 'node:url';
 import { managerUsageFromClaudeJson, opencodeUsageFromJsonl } from '../scripts/benchmark/usage.mjs';
 import { isolatedOpencodeConfig, opencodeInvocation, runProcess } from '../scripts/benchmark/run.mjs';
 import { redactSecrets } from '../src/silka/redact.mjs';
+import {
+  DEFAULT_MANIFEST_PATH,
+  checkManifest,
+  loadFrozenTasks,
+  materializeTask,
+} from './ablation-fixtures/manifest.mjs';
+
+export { DEFAULT_MANIFEST_PATH, loadFrozenTasks };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const round2 = (v) => Math.round(v * 100) / 100;
@@ -40,12 +48,14 @@ export const GUIDED_APPENDIX = [
 ].join('\n');
 
 /**
- * Protocol task set (PROTOCOL GAP: the protocol requires 12 frozen tasks —
- * 4 functional bug, 4 small change, 4 tests/refactor — but names no ids or
- * fixtures). The ids and categories below are the pre-registered proposal:
- * task fixtures, base commits and verify commands must be frozen in the
- * run manifest before any real run. Real mode refuses tasks without a
- * verify command.
+ * Protocol task ids/categories (PROTOCOL GAP: the protocol requires 12
+ * frozen tasks — 4 functional bug, 4 small change, 4 tests/refactor — but
+ * names no ids or fixtures). The ids and categories below are the
+ * pre-registered proposal. TRIAGE-D2-FIXTURE-FREEZE froze the fixtures,
+ * verifiers and golden patches under evals/ablation-fixtures/ with a
+ * digest manifest: real and CLI runs load tasks from that manifest (see
+ * loadFrozenTasks), never from this bare list. This export stays as the
+ * id/category catalogue for callers that only need the task set shape.
  */
 export const DEFAULT_TASKS = [
   ...['bug-01', 'bug-02', 'bug-03', 'bug-04'].map((id) => ({ id, category: 'bug-functional', title: `Functional bug fix ${id} (fixture frozen pre-run)` })),
@@ -92,11 +102,14 @@ export function buildArmPrompt(armInput, task) {
     );
   }
   if (!task?.id) throw new TypeError('task id is required');
+  // Frozen fixtures (TRIAGE-D2) supply goal / acceptanceCriterion /
+  // environment / closingFormat via task.json; absence keeps the exact
+  // pre-freeze defaults so injected test tasks render unchanged.
   const base = [
-    `Encargo: ${task.title ?? task.id}`,
-    'Criterio de aceptación: el verificador de la tarea pasa y el cambio queda dentro del alcance indicado.',
-    'Entorno: workspace temporal desechable con datos ficticios, sin secretos; el checkout original no se modifica.',
-    'Formato de cierre: resumí el cambio, los archivos tocados y la evidencia de verificación.',
+    `Encargo: ${task.goal ?? task.title ?? task.id}`,
+    `Criterio de aceptación: ${task.acceptanceCriterion ?? 'el verificador de la tarea pasa y el cambio queda dentro del alcance indicado.'}`,
+    `Entorno: ${task.environment ?? 'workspace temporal desechable con datos ficticios, sin secretos; el checkout original no se modifica.'}`,
+    `Formato de cierre: ${task.closingFormat ?? 'resumí el cambio, los archivos tocados y la evidencia de verificación.'}`,
   ].join('\n');
   return arm === 'G' ? `${base}\n\n${GUIDED_APPENDIX}` : base;
 }
@@ -298,7 +311,17 @@ async function defaultClaudeRun({ prompt, model, cwd, timeoutMs }) {
   return { stdout: r.stdout || '', code: r.status, timedOut: r.error?.code === 'ETIMEDOUT' };
 }
 
-async function executeOne({ arm, task, runIndex, orderIndex, pairOrder, fake, model, timeoutMs, runModel }) {
+function materializeInto(task, dir) {
+  // Frozen tasks materialize seed + assignment.json only; golden patches
+  // and verifier scripts are evaluator material and never enter a run
+  // worktree. Tasks without fixture metadata (injected test tasks) keep
+  // the historical empty-workspace behaviour.
+  if (task?.fixtureId || task?.seedDir) {
+    materializeTask(task.fixtureId ?? task, dir);
+  }
+}
+
+async function executeOne({ arm, task, runIndex, orderIndex, pairOrder, fake, model, timeoutMs, runModel, inspectWorktree }) {
   const started = performance.now();
   const base = { arm, taskId: task.id, category: task.category ?? null, runIndex, orderIndex, pairOrder, excluded: false };
   const done = (extra) => ({ ...base, wallMs: round2(performance.now() - started), ...extra });
@@ -311,6 +334,15 @@ async function executeOne({ arm, task, runIndex, orderIndex, pairOrder, fake, mo
       promptError = error;
     }
     if (promptError) return done({ success: false, tokensReported: null, costUsd: null, failureReason: failureReason('prompt-undefined', promptError) });
+    // Materialize like a real run so tests can inspect the run worktree
+    // (e.g. prove golden/verifier files never enter it), then clean up.
+    const dir = mkdtempSync(join(tmpdir(), 'silka-ablation-'));
+    try {
+      materializeInto(task, dir);
+      if (inspectWorktree) await inspectWorktree({ dir, task, arm, runIndex });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
     // Scripted fake: always "passes" its (absent) verifier. Plumbing only.
     return done({ success: true, tokensReported: null, costUsd: null, failureReason: null });
   }
@@ -323,6 +355,8 @@ async function executeOne({ arm, task, runIndex, orderIndex, pairOrder, fake, mo
   }
   const dir = mkdtempSync(join(tmpdir(), 'silka-ablation-'));
   try {
+    materializeInto(task, dir);
+    if (inspectWorktree) await inspectWorktree({ dir, task, arm, runIndex });
     const exec = runModel ?? (String(model).startsWith('opencode/') ? defaultOpencodeRun : defaultClaudeRun);
     let result;
     try {
@@ -352,27 +386,47 @@ async function executeOne({ arm, task, runIndex, orderIndex, pairOrder, fake, mo
 export async function runAblation({
   arms = ['M', 'G'],
   runsPerArm = 2,
-  tasks = DEFAULT_TASKS,
+  tasks = undefined,
   fake = false,
   model = DEFAULT_MODEL,
   confirmSpend = false,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   seed = 42,
+  manifestPath = undefined,
   runModel,
   cliCheck,
+  inspectWorktree,
   now,
 } = {}) {
   const canonicalArms = [...new Set((arms ?? []).map(canonicalArm))];
   if (!canonicalArms.length) throw new Error('--arms must name at least one arm');
   if (!Number.isInteger(runsPerArm) || runsPerArm < 1) throw new Error('--runs-per-arm must be a positive integer');
-  if (!Array.isArray(tasks) || !tasks.length) throw new Error('--tasks must name at least one task');
-  for (const t of tasks) if (!t?.id) throw new Error('every task needs an id');
-  if (!fake) assertRealPreconditions({ arms: canonicalArms, model, confirmSpend, tasks, timeoutMs, cliCheck });
+  // Default task set comes from the frozen manifest, not the bare
+  // DEFAULT_TASKS catalogue: frozen tasks carry seed, assignment text and
+  // the verifier command. Injected tasks (tests) pass through untouched.
+  const effectiveTasks = tasks ?? loadFrozenTasks(manifestPath ? { manifestPath } : {});
+  if (!Array.isArray(effectiveTasks) || !effectiveTasks.length) throw new Error('--tasks must name at least one task');
+  for (const t of effectiveTasks) if (!t?.id) throw new Error('every task needs an id');
+  if (!fake) assertRealPreconditions({ arms: canonicalArms, model, confirmSpend, tasks: effectiveTasks, timeoutMs, cliCheck });
+  if (!fake && (manifestPath !== undefined || effectiveTasks.some((t) => t?.frozen))) {
+    // Real run path refuses to start on any freeze drift (seed, verifier,
+    // golden, prompt, runner or top-level field mismatch). Custom
+    // injected tasks without frozen metadata skip this check, as before.
+    const { ok, drifts } = checkManifest({
+      manifestPath: manifestPath ?? DEFAULT_MANIFEST_PATH,
+      promptBuilder: buildArmPrompt,
+    });
+    if (!ok) {
+      throw new AblationPreconditionError(
+        `ablation manifest drift detected; refusing to start. Recompute with: node evals/ablation-fixtures/generate.mjs --check. Drift: ${drifts.join('; ')}`,
+      );
+    }
+  }
 
   const rng = mulberry32(seed);
   const rows = [];
   let orderIndex = 0;
-  for (const task of tasks) {
+  for (const task of effectiveTasks) {
     for (let runIndex = 1; runIndex <= runsPerArm; runIndex++) {
       const order = [...canonicalArms];
       for (let i = order.length - 1; i > 0; i--) {
@@ -381,7 +435,7 @@ export async function runAblation({
       }
       const pairOrder = order.join('>');
       for (const arm of order) {
-        rows.push(await executeOne({ arm, task, runIndex, orderIndex: ++orderIndex, pairOrder, fake, model, timeoutMs, runModel }));
+        rows.push(await executeOne({ arm, task, runIndex, orderIndex: ++orderIndex, pairOrder, fake, model, timeoutMs, runModel, inspectWorktree }));
       }
     }
   }
@@ -394,7 +448,7 @@ export async function runAblation({
     timeoutMs,
     runsPerArm,
     arms: canonicalArms,
-    tasks: tasks.map((t) => ({ id: t.id, category: t.category ?? null })),
+    tasks: effectiveTasks.map((t) => ({ id: t.id, category: t.category ?? null })),
     rows,
     aggregates: aggregateRuns(rows, canonicalArms),
     paired: pairedSummary(rows, { seed }),
@@ -445,12 +499,14 @@ export const HELP = `Usage: node evals/ablation-run.mjs [options]
   --timeout-ms <n>          per-run wall timeout (default: ${DEFAULT_TIMEOUT_MS})
   --seed <n>                pair-order / bootstrap seed (default: 42)
   --output-dir <dir>        report directory (default: evals/reports)
-  --output-name <name>      output base name (default: ablation; fake smoke: fake-smoke)`;
+  --output-name <name>      output base name (default: ablation; fake smoke: fake-smoke)
+  --manifest <path>         frozen fixture manifest (default: evals/ablation-fixtures/manifest.json)`;
 
 export function parseCliArgs(argv) {
   const o = {
-    fake: false, arms: ['M', 'G'], runsPerArm: 2, taskIds: DEFAULT_TASKS.map((t) => t.id),
+    fake: false, arms: ['M', 'G'], runsPerArm: 2, taskIds: undefined,
     model: DEFAULT_MODEL, confirmSpend: false, timeoutMs: DEFAULT_TIMEOUT_MS, seed: 42,
+    manifestPath: DEFAULT_MANIFEST_PATH,
     outputDir: resolve(join(HERE, 'reports')), outputName: undefined,
   };
   const value = (i, name) => {
@@ -470,6 +526,7 @@ export function parseCliArgs(argv) {
       case '--seed': o.seed = Number(value(i++, a)); break;
       case '--output-dir': o.outputDir = resolve(value(i++, a)); break;
       case '--output-name': o.outputName = value(i++, a); break;
+      case '--manifest': o.manifestPath = resolve(value(i++, a)); break;
       case '--help': case '-h': o.help = true; break;
       default: throw new Error(`unknown option: ${a}`);
     }
@@ -479,7 +536,16 @@ export function parseCliArgs(argv) {
   if (!Number.isInteger(o.runsPerArm) || o.runsPerArm < 1) throw new Error('--runs-per-arm must be a positive integer');
   if (!Number.isFinite(o.timeoutMs) || o.timeoutMs <= 0) throw new Error('--timeout-ms must be a positive number');
   if (!Number.isFinite(o.seed)) throw new Error('--seed must be a number');
-  const byId = new Map(DEFAULT_TASKS.map((t) => [t.id, t]));
+  // Tasks come from the frozen manifest (seed, assignment variables and
+  // verifier command included), not the bare DEFAULT_TASKS catalogue.
+  let frozenTasks;
+  try {
+    frozenTasks = loadFrozenTasks({ manifestPath: o.manifestPath });
+  } catch (error) {
+    throw new Error(`cannot load frozen ablation tasks from manifest ${o.manifestPath}: ${error.message}. Run: node evals/ablation-fixtures/generate.mjs --check`);
+  }
+  o.taskIds = o.taskIds ?? frozenTasks.map((t) => t.id);
+  const byId = new Map(frozenTasks.map((t) => [t.id, t]));
   o.tasks = o.taskIds.map((id) => {
     const task = byId.get(id);
     if (!task) throw new Error(`unknown task id: ${id}. Known: ${[...byId.keys()].join(', ')}`);
@@ -507,6 +573,7 @@ async function main(argv) {
     result = await runAblation({
       arms: o.arms, runsPerArm: o.runsPerArm, tasks: o.tasks, fake: o.fake,
       model: o.model, confirmSpend: o.confirmSpend, timeoutMs: o.timeoutMs, seed: o.seed,
+      manifestPath: o.manifestPath,
     });
   } catch (error) {
     if (error instanceof AblationPreconditionError) {

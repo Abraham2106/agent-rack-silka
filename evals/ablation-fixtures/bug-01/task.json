@@ -1,0 +1,8 @@
+{
+  "id": "bug-01",
+  "category": "bug-functional",
+  "goal": "Fix clampPercent in src/percent.mjs: values below 0 must return 0, values above 100 must return 100, and values inside the range must be returned unchanged. Currently values above 100 incorrectly return 0.",
+  "acceptanceCriterion": "clampPercent(-5) is 0, clampPercent(0) is 0, clampPercent(42.5) is 42.5, clampPercent(100) is 100, and clampPercent values above 100 are 100; the frozen task verifier passes and the change stays inside src/percent.mjs.",
+  "environment": "Disposable temporary workspace with fictional data only, no secrets, no network; the original checkout is not modified; Node.js is available.",
+  "closingFormat": "summarize the change, the files touched, and the verification evidence."
+}
