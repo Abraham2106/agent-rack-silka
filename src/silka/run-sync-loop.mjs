@@ -6,7 +6,7 @@ import {
   SYNC_TOKEN_ENV,
 } from './run-sync-server.mjs';
 import {
-  FALLBACK_POLL_MS, createCoalescingWake, createStoreWatchWake, subscribeRunsToWake,
+  FALLBACK_POLL_MS, RECONNECT_DELAY_MS, createCoalescingWake, createStoreWatchWake, subscribeRunsToWake,
 } from './watch-wake.mjs';
 import { resolveTelemetryEmitter } from './telemetry.mjs';
 import { redactSecrets } from './redact.mjs';
@@ -37,23 +37,47 @@ import { redactSecrets } from './redact.mjs';
 // itself, so there is no tight retry loop and no polling faster than one
 // coalesced pass per wake burst.
 //
-// Converge order per run: PUSH-then-FETCH. The local packet is pushed first
-// (remote import is append-only on a clean canonical prefix, idempotent
-// no-op when the local packet is a prefix, and refuses E_CONFLICT on
-// divergence/stale epoch — it can never truncate, downgrade the epoch, or
-// lose events), then the remote packet is fetched and imported locally for
-// the same reasons. Fetch-last also captures remote advances made during
-// the push window, which fetch-first would miss until the fallback tick;
-// if a writer-epoch bump lands mid-pass, the exported snapshot is immutable
-// (at worst a prefix no-op on the peer) and the mutation that bumped it
-// fires the local wake during the pass, coalescing into exactly one
-// follow-up pass that pushes the newest state. Either hop failing aborts
-// the pass immediately: exactly one network attempt per pass on
-// conflict/auth failure (no retry storm, no half-merged state — the store
-// tx is atomic, so a refused hop leaves both stores byte-identical).
+// Converge order per pass: PUSH-then-FETCH, in deterministic (sorted)
+// runId order regardless of discovery/input order. Phase 1 pushes every
+// tracked run's local packet (remote import is append-only on a clean
+// canonical prefix, idempotent no-op when the local packet is a prefix,
+// and refuses E_CONFLICT on divergence/stale epoch — it can never
+// truncate, downgrade the epoch, or lose events); phase 2 then fetches
+// and imports every run whose push did not refuse. Fetch-last also
+// captures remote advances made during the push window, which
+// fetch-first would miss until the fallback tick; if a writer-epoch bump
+// lands mid-pass, the exported snapshot is immutable (at worst a prefix
+// no-op on the peer) and the mutation that bumped it fires the local
+// wake during the pass, coalescing into exactly one follow-up pass that
+// pushes the newest state.
+//
+// Per-run isolation (ordering guarantee): a failure for one run —
+// divergent push, divergent import, auth/network error — is recorded as
+// that run's outcome and NEVER aborts the pass for the remaining runs:
+// every tracked run gets its push attempt (phase 1, sorted) and, unless
+// its own push refused, its fetch/import attempt (phase 2, sorted) in
+// the same pass. A refused push skips only that run's fetch (fetching
+// would import the very journal the peer just refused to converge
+// with). The store tx is atomic per hop, so a refused hop leaves that
+// run's journals byte-identical on both sides while other runs converge
+// normally. The pass outcome aggregates per-run outcomes with priority
+// conflict > held > error > synced > nochange; the primary failure
+// (first, in sorted runId order, at the winning priority) supplies
+// lastErrorCode/conflict/lastMessage and the autosync_failed telemetry.
 // A run known only remotely (local export E_NOT_FOUND) bootstraps
 // fetch-then-import in the same pass; a run known nowhere surfaces the
-// typed fetch error as the pass outcome.
+// typed fetch error as its per-run outcome.
+//
+// Backoff: a failed pass (any per-run failure, or a pass-level
+// token/discovery failure) increments a consecutive-failure counter and
+// the next gate wait uses a capped exponential delay instead of the
+// fallback interval: AUTOSYNC_BACKOFF_BASE_MS (the watcher reconnect
+// delay, 1500ms) doubling per consecutive failure, capped at
+// AUTOSYNC_BACKOFF_CAP_MS (the 30s fallback; never longer than a
+// configured smaller fallback). Event wakes still interrupt the wait
+// immediately; a fully successful pass resets the counter to 0. So
+// there is no tight retry loop and no polling faster than one coalesced
+// pass per wake burst or backoff/fallback expiry, whichever fires.
 //
 // Auth/TLS: the bearer token resolves per pass by the exact rule of
 // run-sync-server's client helpers — explicit `remote.token`, else the
@@ -63,6 +87,9 @@ import { redactSecrets } from './redact.mjs';
 // (`remote.tls`: ca/cert/key PEM strings/Buffers in library use; the CLI
 // reads files) pass through to the client helpers unchanged, so the loop
 // works over loopback HTTPS and the shipped non-loopback TLS path alike.
+// `remote.fetchImpl` (alias `remote.fetch`) is the injectable low-level
+// fetch forwarded to the client helpers for tests (ignored when `tls`
+// selects the node:https transport, exactly as in run-sync-server).
 // `remote.remoteFailover` is accepted (and shape-validated) for symmetry
 // with the client helpers but is never invoked automatically (see above).
 //
@@ -80,6 +107,25 @@ import { redactSecrets } from './redact.mjs';
 // the library surface the CLI `runs sync watch` verb drives.
 
 export const AUTOSYNC_FALLBACK_POLL_MS = FALLBACK_POLL_MS;
+// Capped exponential backoff between automatically repeated failed
+// passes (see header): base is the shared watcher reconnect delay and
+// the cap is the labeled fallback interval, so a failing peer is
+// retried at 1.5s, 3s, 6s, ... 30s, 30s... (event wakes interrupt).
+export const AUTOSYNC_BACKOFF_BASE_MS = RECONNECT_DELAY_MS;
+export const AUTOSYNC_BACKOFF_CAP_MS = FALLBACK_POLL_MS;
+
+// Delay before the next automatic (non-event) pass after
+// `consecutiveFailures` failed passes: base * 2^(n-1), capped at capMs
+// and never longer than a configured positive fallback interval.
+export function autosyncBackoffDelayMs(consecutiveFailures, {
+  baseMs = AUTOSYNC_BACKOFF_BASE_MS,
+  capMs = AUTOSYNC_BACKOFF_CAP_MS,
+  fallbackMs = AUTOSYNC_FALLBACK_POLL_MS,
+} = {}) {
+  if (!Number.isSafeInteger(consecutiveFailures) || consecutiveFailures <= 0) return fallbackMs;
+  const capped = Math.min(capMs, baseMs * 2 ** (consecutiveFailures - 1));
+  return fallbackMs === 0 ? capped : Math.min(capped, fallbackMs);
+}
 
 const fail = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra);
 const input = (message = 'Invalid run sync loop arguments.') => fail('E_INPUT', message);
@@ -103,7 +149,7 @@ function redactForLog(text, token) {
 
 // Safe scalar extras carried from a typed domain/network error (ids/epochs
 // only — same allowlist spirit as run-sync-server errorExtras).
-const ERROR_EXTRA_FIELDS = ['divergenceIndex', 'actualEpoch', 'writerNodeId', 'actualWriterNodeId', 'writeEpoch'];
+const ERROR_EXTRA_FIELDS = ['divergenceIndex', 'actualEpoch', 'writerNodeId', 'actualWriterNodeId', 'writeEpoch', 'holderId'];
 function errorExtras(err) {
   const extras = {};
   for (const field of ERROR_EXTRA_FIELDS) {
@@ -289,10 +335,17 @@ export function createRunSyncLoop(opts = {}) {
   }
   const timeoutMs = remote.timeoutMs ?? opts.timeoutMs;
   if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) throw input('Invalid run sync loop timeout.');
-  const fetchImpl = remote.fetch ?? opts.fetch;
+  const fetchImpl = remote.fetchImpl ?? remote.fetch ?? opts.fetchImpl ?? opts.fetch;
+  if (fetchImpl !== undefined && typeof fetchImpl !== 'function') {
+    throw input('Run sync loop remote fetchImpl must be a function when supplied.');
+  }
 
   const fallbackMs = opts.fallbackMs ?? AUTOSYNC_FALLBACK_POLL_MS;
   if (typeof fallbackMs !== 'number' || !Number.isFinite(fallbackMs) || fallbackMs < 0) throw input('Invalid run sync loop fallback interval.');
+  const backoffBaseMs = remote.backoffBaseMs ?? opts.backoffBaseMs ?? AUTOSYNC_BACKOFF_BASE_MS;
+  const backoffCapMs = remote.backoffCapMs ?? opts.backoffCapMs ?? AUTOSYNC_BACKOFF_CAP_MS;
+  if (!Number.isFinite(backoffBaseMs) || backoffBaseMs <= 0) throw input('Invalid run sync loop backoff base interval.');
+  if (!Number.isFinite(backoffCapMs) || backoffCapMs <= 0) throw input('Invalid run sync loop backoff cap interval.');
   const timers = opts.timers;
   const injectedWake = opts.wake;
   if (injectedWake !== undefined
@@ -319,6 +372,11 @@ export function createRunSyncLoop(opts = {}) {
   let lastMessage = null;
   let lastConflict = null;
   let lastResult = null;
+  let consecutiveFailures = 0;
+
+  const nextRetryDelayMs = () => (consecutiveFailures > 0
+    ? autosyncBackoffDelayMs(consecutiveFailures, { baseMs: backoffBaseMs, capMs: backoffCapMs, fallbackMs })
+    : fallbackMs);
 
   const safeCount = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
 
@@ -341,14 +399,17 @@ export function createRunSyncLoop(opts = {}) {
   }
 
   async function resolveTrackedRunIds() {
-    if (explicitRunIds.length) return [...explicitRunIds];
+    // Deterministic order: every pass processes runs in sorted runId
+    // order (code-unit), whatever the input/discovery order was.
+    if (explicitRunIds.length) return [...explicitRunIds].sort();
     const discovered = await adapter.listRunIds();
     if (!Array.isArray(discovered)) throw input('Run sync loop discovery did not return run ids.');
-    return [...new Set(discovered.filter((id) => typeof id === 'string' && id))];
+    return [...new Set(discovered.filter((id) => typeof id === 'string' && id))].sort();
   }
 
-  async function syncRun(runId, token, signal) {
-    const entryBase = { runId };
+  // Phase 1 for one run: export locally and push (skipped when the run is
+  // known only remotely). Returns the carried push facts for phase 2.
+  async function pushRun(runId, token, signal) {
     let localPacket = null;
     let bootstrapping = false;
     try {
@@ -362,7 +423,6 @@ export function createRunSyncLoop(opts = {}) {
         throw Object.assign(input('Run sync loop local export returned a packet for a different run.'), { runId });
       }
     }
-    attempts += 1;
     let pushedAppended = 0;
     let pushResult = null;
     if (!bootstrapping) {
@@ -376,6 +436,11 @@ export function createRunSyncLoop(opts = {}) {
       });
       pushedAppended = safeCount(pushResult?.appendedCount);
     }
+    return { pushedAppended, pushResult };
+  }
+
+  // Phase 2 for one run: fetch the remote packet and import it locally.
+  async function fetchRun(runId, token, signal, pushed) {
     if (signal?.aborted) throw Object.assign(abortedError(), { runId });
     const remotePacket = await fetchFn({
       baseUrl, token, runId,
@@ -390,19 +455,16 @@ export function createRunSyncLoop(opts = {}) {
     if (signal?.aborted) throw Object.assign(abortedError(), { runId });
     const importResult = await adapter.importPacket(remotePacket);
     const importedAppended = safeCount(importResult?.appendedCount);
-    const changed = pushedAppended > 0 || importedAppended > 0
-      || importResult?.fresh === true || pushResult?.fresh === true;
+    const changed = pushed.pushedAppended > 0 || importedAppended > 0
+      || importResult?.fresh === true || pushed.pushResult?.fresh === true;
     return {
-      changed,
-      entry: {
-        ...entryBase,
-        outcome: changed ? 'synced' : 'nochange',
-        pushedAppended,
-        importedAppended,
-        stateHash: importResult?.stateHash ?? remotePacket.stateHash ?? null,
-        writeEpoch: importResult?.writeEpoch ?? remotePacket.sync?.writeEpoch ?? null,
-        writerNodeId: importResult?.writerNodeId ?? remotePacket.sync?.writerNodeId ?? null,
-      },
+      runId,
+      outcome: changed ? 'synced' : 'nochange',
+      pushedAppended: pushed.pushedAppended,
+      importedAppended,
+      stateHash: importResult?.stateHash ?? remotePacket.stateHash ?? null,
+      writeEpoch: importResult?.writeEpoch ?? remotePacket.sync?.writeEpoch ?? null,
+      writerNodeId: importResult?.writerNodeId ?? remotePacket.sync?.writerNodeId ?? null,
     };
   }
 
@@ -415,74 +477,172 @@ export function createRunSyncLoop(opts = {}) {
   async function doSyncOnce(externalSignal) {
     const startedAt = performance.now();
     const { signal, cleanup } = linkedSignal(externalSignal);
-    const results = [];
+    // Per-run outcomes keyed by runId, in sorted runId order (runIds is
+    // sorted before either phase). A failure entry replaces only that
+    // run's entry; it never aborts the remaining runs (see header).
+    const entryByRun = new Map();
+    const errorByRun = new Map();
     let trackedCount = explicitRunIds.length || 0;
     let tokenForRedact = null;
+    const durationNow = () => Math.max(0, Math.round((performance.now() - startedAt) * 100) / 100);
+    const orderedResults = (runIds) => runIds
+      .map((runId) => entryByRun.get(runId))
+      .filter(Boolean);
+    const isAbort = (err) => signal.aborted || codeOf(err) === 'E_ABORTED';
+    function recordFailure(runId, err) {
+      const code = codeOf(err);
+      const outcome = outcomeFor(code);
+      const extras = errorExtras(err);
+      entryByRun.set(runId, { runId, outcome, code, ...extras });
+      errorByRun.set(runId, err);
+    }
+    // Outcome counts for telemetry/state: ids/codes/counts only, never
+    // bodies, URLs, or tokens. Runs counts classify every entry.
+    function summarize(entries) {
+      const counts = {
+        syncedRuns: 0, nochangeRuns: 0, conflictRuns: 0, heldRuns: 0, errorRuns: 0,
+        pushedAppended: 0, importedAppended: 0,
+      };
+      for (const entry of entries) {
+        if (entry.outcome === 'synced') counts.syncedRuns += 1;
+        else if (entry.outcome === 'nochange') counts.nochangeRuns += 1;
+        else if (entry.outcome === 'conflict') counts.conflictRuns += 1;
+        else if (entry.outcome === 'held') counts.heldRuns += 1;
+        else if (entry.outcome === 'error') counts.errorRuns += 1;
+        counts.pushedAppended += safeCount(entry.pushedAppended);
+        counts.importedAppended += safeCount(entry.importedAppended);
+      }
+      return counts;
+    }
+    const passAttributes = (counts, extra = {}) => ({
+      runs: trackedCount,
+      syncedRuns: counts.syncedRuns,
+      nochangeRuns: counts.nochangeRuns,
+      conflictRuns: counts.conflictRuns,
+      heldRuns: counts.heldRuns,
+      errorRuns: counts.errorRuns,
+      pushedAppended: counts.pushedAppended,
+      importedAppended: counts.importedAppended,
+      consecutiveFailures,
+      backoffMs: nextRetryDelayMs(),
+      ...extra,
+    });
     try {
       const token = resolveLoopToken(remoteToken);
       tokenForRedact = token;
       const runIds = await resolveTrackedRunIds();
       trackedCount = runIds.length;
-      let anyChanged = false;
+
+      // Phase 1 — PUSH every tracked run, in sorted runId order. A
+      // refused push records only that run's failure and skips its fetch
+      // in phase 2; later runs still push.
+      const pushedByRun = new Map();
       for (const runId of runIds) {
         if (signal.aborted) throw abortedError();
-        let synced;
+        attempts += 1;
         try {
-          synced = await syncRun(runId, token, signal);
+          pushedByRun.set(runId, await pushRun(runId, token, signal));
         } catch (err) {
-          if (err && typeof err === 'object' && !err.runId) err.runId = runId;
-          throw err;
+          if (isAbort(err)) throw err;
+          recordFailure(runId, err);
         }
-        results.push(synced.entry);
-        if (synced.changed) anyChanged = true;
       }
-      const durationMs = Math.max(0, Math.round((performance.now() - startedAt) * 100) / 100);
-      const outcome = anyChanged ? 'synced' : 'nochange';
+
+      // Phase 2 — FETCH+IMPORT every run phase 1 did not refuse, in the
+      // same sorted order. One run's divergent/auth failure is recorded
+      // per-run and the rest still converge in this pass.
+      for (const runId of runIds) {
+        if (!pushedByRun.has(runId)) continue;
+        if (signal.aborted) throw abortedError();
+        try {
+          entryByRun.set(runId, await fetchRun(runId, token, signal, pushedByRun.get(runId)));
+        } catch (err) {
+          if (isAbort(err)) throw err;
+          recordFailure(runId, err);
+        }
+      }
+
+      const results = orderedResults(runIds);
+      const counts = summarize(results);
+      // Aggregation priority: conflict > held > error > synced > nochange.
+      // Primary failure = first entry (sorted runId order) at the winning
+      // priority; it supplies code/conflict/message below.
+      const primary = results.find((e) => e.outcome === 'conflict')
+        ?? results.find((e) => e.outcome === 'held')
+        ?? results.find((e) => e.outcome === 'error')
+        ?? null;
+      const durationMs = durationNow();
+      const outcome = primary?.outcome ?? (counts.syncedRuns > 0 ? 'synced' : 'nochange');
+      consecutiveFailures = primary ? consecutiveFailures + 1 : 0;
+      const delayMs = nextRetryDelayMs();
+      const conflict = primary && (primary.outcome === 'conflict' || primary.outcome === 'held')
+        ? { runId: primary.runId, code: primary.code, ...errorExtras(errorByRun.get(primary.runId) ?? primary) }
+        : null;
       lastOutcome = outcome;
-      lastErrorCode = null;
-      lastMessage = null;
-      lastConflict = null;
+      lastErrorCode = primary?.code ?? null;
+      lastMessage = primary
+        ? redactForLog(errorByRun.get(primary.runId)?.message ?? 'Run sync loop pass failed.', tokenForRedact)
+        : null;
+      lastConflict = conflict;
       passes += 1;
-      const result = { outcome, runs: trackedCount, durationMs, code: null, conflict: null, results };
+      const result = {
+        outcome, runs: trackedCount, durationMs,
+        code: primary?.code ?? null, conflict, results,
+        counts, consecutiveFailures, backoffMs: delayMs, nextRetryDelayMs: delayMs,
+      };
       lastResult = result;
       if (emit.enabled) {
-        emit('sync.autosync_pass', { outcome, durationMs, attributes: { runs: trackedCount } });
+        emit('sync.autosync_pass', { outcome, durationMs, attributes: passAttributes(counts) });
+        if (primary) {
+          emit('sync.autosync_failed', {
+            outcome, errorCode: primary.code,
+            attributes: passAttributes(counts, {
+              code: primary.code, ...errorExtras(errorByRun.get(primary.runId) ?? primary),
+            }),
+          });
+        }
       }
       return result;
     } catch (err) {
-      const durationMs = Math.max(0, Math.round((performance.now() - startedAt) * 100) / 100);
+      const durationMs = durationNow();
       if (signal.aborted || codeOf(err) === 'E_ABORTED') {
+        // Aborted passes are not counted as completed passes and record
+        // no new outcomes (entries finished before the abort are
+        // returned for the caller, never persisted into lastResult).
+        const doneIds = [...entryByRun.keys()].sort();
         return {
           outcome: 'aborted', runs: trackedCount, durationMs,
-          code: 'E_ABORTED', conflict: null, results,
+          code: 'E_ABORTED', conflict: null, results: orderedResults(doneIds),
         };
       }
+      // Pass-level failure only (token resolution / discovery): no
+      // per-run attempts were made, so the synthetic entry has no runId.
       const code = codeOf(err);
       const outcome = outcomeFor(code);
       const extras = errorExtras(err);
-      const failedRunId = typeof err?.runId === 'string' ? err.runId : null;
-      results.push({
-        ...(failedRunId ? { runId: failedRunId } : {}),
-        outcome, code, ...extras,
-      });
+      const results = [...entryByRun.values()];
+      results.push({ outcome, code, ...extras });
       const conflict = (outcome === 'conflict' || outcome === 'held')
-        ? {
-            ...(failedRunId ? { runId: failedRunId } : {}),
-            code, ...extras,
-          }
+        ? { code, ...extras }
         : null;
+      consecutiveFailures += 1;
+      const delayMs = nextRetryDelayMs();
+      const counts = summarize(entryByRun.values());
       lastOutcome = outcome;
       lastErrorCode = code;
       lastMessage = redactForLog(err?.message ?? 'Run sync loop pass failed.', tokenForRedact);
       lastConflict = conflict;
       passes += 1;
-      const result = { outcome, runs: trackedCount, durationMs, code, conflict, results };
+      const result = {
+        outcome, runs: trackedCount, durationMs, code, conflict, results,
+        counts, consecutiveFailures, backoffMs: delayMs, nextRetryDelayMs: delayMs,
+      };
       lastResult = result;
       if (emit.enabled) {
-        emit('sync.autosync_pass', { outcome, durationMs, attributes: { runs: trackedCount } });
+        emit('sync.autosync_pass', { outcome, durationMs, attributes: passAttributes(counts) });
         emit('sync.autosync_failed', {
           outcome, errorCode: code,
-          attributes: { code, runs: trackedCount, ...extras },
+          attributes: passAttributes(counts, { code, ...extras }),
         });
       }
       return result;
@@ -514,8 +674,11 @@ export function createRunSyncLoop(opts = {}) {
           resolveFirstPass = null;
         }
         if (ctrl.signal.aborted) break;
+        // Failed passes wait out the capped exponential backoff instead
+        // of the fallback interval; an event wake still interrupts
+        // immediately (the gate races notify against this timeout).
         const wakeKind = await loopGate.wait({
-          timeoutMs: fallbackMs, timers, signal: ctrl.signal,
+          timeoutMs: nextRetryDelayMs(), timers, signal: ctrl.signal,
           ...(typeof opts.sleep === 'function' ? { sleep: opts.sleep } : {}),
         });
         if (wakeKind === 'aborted') break;
@@ -620,6 +783,14 @@ export function createRunSyncLoop(opts = {}) {
       conflict: lastConflict,
       runs: lastResult?.runs ?? explicitRunIds.length,
       fallbackMs,
+      // Per-run outcomes of the last completed (non-aborted) pass, in
+      // sorted runId order — ids/codes/counts/hashes only, no bodies.
+      lastOutcomes: lastResult?.results ?? [],
+      counts: lastResult?.counts ?? null,
+      consecutiveFailures,
+      nextRetryDelayMs: nextRetryDelayMs(),
+      backoffBaseMs,
+      backoffCapMs,
       lastResult,
     };
   }

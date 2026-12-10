@@ -658,6 +658,7 @@ export async function runSyncCommand(argv, deps = {}) {
         ...(deps.pushSyncPacket !== undefined ? { pushSyncPacket: deps.pushSyncPacket } : {}),
         ...(deps.remoteFailover !== undefined ? { remoteFailover: deps.remoteFailover } : {}),
         ...(deps.fetch !== undefined ? { fetch: deps.fetch } : {}),
+        ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
         ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
       },
     };

@@ -96,9 +96,13 @@ import { redactSecrets } from './redact.mjs';
 //   sync.failover            run-sync failoverRun writer transfer (from/to
 //                            node ids + epochs; ids only)
 //   sync.autosync_pass       run-sync-loop pass (outcome synced|nochange|
-//                            conflict|held|error, runs count, durationMs)
+//                            conflict|held|error, runs count, durationMs,
+//                            per-outcome run counts + pushed/imported counts
+//                            + consecutiveFailures/backoffMs; counts only)
 //   sync.autosync_failed     run-sync-loop refused pass (errorCode + safe
-//                            extras divergenceIndex/actualEpoch; ids only)
+//                            extras divergenceIndex/actualEpoch + the same
+//                            outcome counts; ids/codes only, never URLs
+//                            with credentials or packet bodies)
 //
 // Hot-path budget: the default sink is a no-op. resolveTelemetryEmitter(undefined)
 // returns one shared disabled emitter; call sites guard on `emit.enabled`
@@ -148,7 +152,9 @@ const ATTRIBUTE_KEYS = ['status', 'execution', 'exitCode', 'action', 'state', 'c
   'maxTurns', 'maxWallMs', 'maxTokensReported',
   'halted', 'missions', 'activeWorkers', 'errors',
   'writerNodeId', 'writeEpoch', 'eventCount', 'appendedCount', 'divergenceIndex',
-  'stateHash', 'fromNodeId', 'toNodeId', 'alreadyImported', 'fresh', 'runs', 'actualEpoch'];
+  'stateHash', 'fromNodeId', 'toNodeId', 'alreadyImported', 'fresh', 'runs', 'actualEpoch',
+  'syncedRuns', 'nochangeRuns', 'conflictRuns', 'heldRuns', 'errorRuns',
+  'pushedAppended', 'importedAppended', 'consecutiveFailures', 'backoffMs'];
 const errorCodePattern = /^E_[A-Z_]+$/;
 
 function noopEmit() { return false; }
