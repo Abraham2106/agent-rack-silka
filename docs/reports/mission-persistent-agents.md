@@ -1,13 +1,14 @@
 # Mission persistent agents — closing stage report
 
-- Work package: FINAL-DEMO-REPORT. Branch `feat/mission-core` @ `03022b1` (full `03022b1d6c585ae15d74c3ce9b1c683ba9e9fa86`), base baseline `8ce52a4`.
+- Work package: FINAL-DEMO-REPORT, originally written at `03022b1`; this update verified at
+  `feat/run-sync-autosync-net` @ `ab9b7f0` (full `ab9b7f06b88a4a551a3a8a7f96888443e739fc29`), base baseline `8ce52a4`.
 - Date: 2026-12-10. Machine: win32, AMD Ryzen 5 7535HS (12 logical), Node v24.22.3 (`evals/perf/baseline-8ce52a4.md`, `node --version`).
 - Governing brief: `MISSION-PERSISTENT-AGENTS.md` (§1, §6–§11). §8 demo harness (outside repo, per brief):
   `%TEMP%\opencode\mission-demo\demo.mjs`; raw evidence `%TEMP%\opencode\mission-demo\results.json`
   (plus `artifacts/draft.md`, `artifacts/guide.md`); fake-mode smoke evidence `results-fake-smoke.json`.
-- Verification at HEAD (this run): `npm test` — 668 tests, 667 pass, 1 skipped, 0 fail, 154894 ms;
-  targeted invariants+faults+supervisor suites — 22/22 pass; `npm run evals:smoke` — exact 6/6, rubric 2/2, tokens unavailable;
-  `npm run spec:validate` — 19/19; `npm run pack:check` — OK, 194 files. No commits/pushes were made by this stage.
+- Verification at `ab9b7f0` (fresh run for this update): `npm test` — 744 tests, 743 pass, 1 skipped, 0 fail,
+  179422 ms. (At the original `03022b1` stage: 668 tests, 667 pass, 1 skipped; `evals:smoke` exact 6/6,
+  rubric 2/2; `spec:validate` 19/19; `pack:check` OK — not re-run in this update.) No commits/pushes by this stage.
 
 ## 1. Achieved
 
@@ -19,7 +20,7 @@ already on the base and are retained. Added and shipped:
 | §6.1 mission supervisor (stateless, journal-derived) | FULL | `src/silka/mission-supervisor.mjs`, `test/mission-supervisor.test.mjs`, live demo §4 |
 | §6.2 one-time decision gate | FULL | `persistent-runs.mjs acceptDecision`, `test/decision-gate.test.mjs` |
 | §6.3 send-turn reservation | FULL | `test/send-reservation.test.mjs`, `run-connector.mjs reserveSendTurn` |
-| §6.4 hub-revision on receipts | PARTIAL | No `hubRevision`-style serving-hub field exists on receipts (repo grep: 0 hits in `src/`); receipts do bind project/run/session/turn and record status/exitCode. `silka doctor` reports live hub health, but post-hoc diagnosis from state alone is incomplete. |
+| §6.4 hub-revision on receipts | PARTIAL | No `hubRevision`/`silkaSha` field on receipts (grep `src/`: 0 hits). Receipt shape (`persistent-runs.mjs` minting + closed-key binding) binds project/run/session/turn/messageId, status/execution/exitCode, `observedAt` — no serving-hub identity/revision. Writer identity IS persisted on the run record (`writerNodeId`/`writeEpoch`) and in packet `sync.writerNodeId/writeEpoch` (`run-sync.mjs`), but not copied onto receipts; post-hoc diagnosis from a receipt alone is incomplete. `silka doctor` reports live hub health. |
 | §6.5 event-driven wake | FULL | `src/silka/watch-wake.mjs` (fs.watch on runs store, labeled 30 s safety-net fallback), `test/event-driven-wake.test.mjs` |
 
 Features (§7, dependency order):
@@ -27,46 +28,47 @@ Features (§7, dependency order):
 | § | Status | Shipped piece / gap |
 |---|---|---|
 | 7.1 multiplayer | PARTIAL | Presence, roles/grants, holder claim + takeover (`persistent-runs.mjs`, `test/multiplayer.test.mjs`). CRDT sync NOT-DONE: single-writer claims, no conflict-free merge. |
-| 7.2 telemetry/traces | PARTIAL | Structured telemetry per run step + static flame-style HTML trace viewer (`telemetry.mjs`, `trace.mjs`, `evals/perf/trace-view.mjs`). Not a live-streaming viewer. |
-| 7.3 evals | PARTIAL | Eval gate vs baseline + committed leaderboard (`evals/perf/compare.mjs`, `88dc476`). LLM judge runs fake-only in CI; tokens stay N/D with the fake model. |
+| 7.2 telemetry/traces | PARTIAL | Shipped scope FULL: structured telemetry per run step (`telemetry.mjs`, `test/telemetry.test.mjs`) + static self-contained HTML trace viewer (`trace.mjs`, `evals/perf/trace-view.mjs`, `test/trace-view.test.mjs`). Gap: not a live-streaming viewer (NOT-DONE). |
+| 7.3 evals | PARTIAL | Eval gate vs baseline + committed leaderboard (`evals/perf/compare.mjs`, `88dc476`). Real judge wired (`evals/lib/judge-real.mjs`, deterministic-first composition in `test/evals-judge.test.mjs`, fake exec only): real judge wired, manual/credentialed runs only; CI smoke stays simulated; unexercised with real credentials by design. Tokens stay N/D with the fake model. |
 | 7.4 time-travel | PARTIAL | Snapshot/fork/replay/diff over the journal (`run-snapshots.mjs`). No in-place edit of state/prompt before re-run. |
 | 7.5 self-improving | FULL | Propose → eval-gated apply → rollback; edits touching evals/gates/promotion refused (`self-edit.mjs`; evaluate runner is injected library-side, bridge exposes propose/apply/rollback). |
 | 7.6 spawning/swarms | FULL | Budgeted best-of-N variants with deterministic first-passing selection (`mission-supervisor.mjs` variantPass, `test/swarm-variants.test.mjs`); `SILKA_MAX_DEPTH` ceiling unchanged. |
 | 7.7 shared memory | FULL | Run/project/shared facts with provenance (source run/event/hash), supersession, <1 KB run summary handoff (`memory.mjs`, `test/run-memory.test.mjs`). |
-| 7.8 scheduler/triggers | PARTIAL | Fair multi-mission scheduler with cron/file-change/message triggers and backpressure (`mission-scheduler.mjs`). Inbound webhook HTTP listener NOT-DONE. |
-| 7.9 connectors | PARTIAL | Registry with capability gates; built-ins are exactly `github` + `webhook` delivery (`connectors.mjs`). Chat (Slack/Discord/Telegram/WhatsApp), email, calendar, voice transports NOT-DONE beyond webhook+github. |
+| 7.8 scheduler/triggers | PARTIAL | Fair multi-mission scheduler with cron/file-change/message triggers and backpressure (`mission-scheduler.mjs`, `test/mission-scheduler.test.mjs`). Inbound webhook HTTP listener NOT-DONE: `run-sync-server.mjs` routes are sync-only (`/runs/:id/packet`, `/runs/import`, `/runs/:id/failover`, `/healthz`) — no generic webhook route. |
+| 7.9 connectors | PARTIAL | Registry with capability gates; built-ins are `github`, `webhook`, `chat`, `voice` (`connectors.mjs` `BUILTIN_CONNECTOR_IDS`). Chat+voice shipped behind injected `send`/`transcribe` interfaces (chat token from env `SILKA_CHAT_TOKEN`); real provider HTTP clients/speech engines remain operator-injected NOT-DONE. Email/calendar NOT-DONE. |
 | 7.10 safety | PARTIAL | Policy gate + one-time approvals + audit telemetry (`safety-policy.mjs`). Isolation floor remains worktree + verified plan launcher; no microVM/container/WASM sandbox is claimed. |
 | 7.11 budgets/routing/cache | FULL | Per-run budgets with durable pause, cheap-first routing escalation on verify failure, exact-hash semantic cache (`budget.mjs`, `routing.mjs`). |
-| 7.12 dashboard/CLI | PARTIAL | CLI rack snapshot/halt/resume/talk (`rack-view.mjs`, `silka rack …`) over the pre-existing TUI base. Web dashboard NOT-DONE; voice interface NOT-DONE. |
-| 7.13 distributed rack | PARTIAL | Packet sync: export/import/failover with single-writer epoch CAS (`run-sync.mjs`, CLI `silka runs sync …`). No network transport, no automatic placement or multi-host sync loop. |
+| 7.12 dashboard/CLI | PARTIAL | CLI rack snapshot/halt/resume/talk (`rack-view.mjs`, `silka rack …`) + static read-only web dashboard with loopback-only `silka rack serve` regenerating per request (`rack-dashboard.mjs`, `test/rack-dashboard.test.mjs`) — read-only dashboard scope FULL. Hands-free voice UI NOT-DONE (voice connector is transport plumbing only, §7.9). |
+| 7.13 distributed rack | PARTIAL | Packet sync export/import/failover, single-writer epoch CAS (`run-sync.mjs`), over authenticated HTTP: loopback plaintext, non-loopback TLS (`run-sync-server.mjs`, `test/run-sync-network.test.mjs`, `test/run-sync-tls.test.mjs`); continuous autosync loop (`run-sync-loop.mjs`, `test/run-sync-autosync.test.mjs`, `test/run-sync-autosync-net.test.mjs`). Remaining: CRDT/multi-writer merge NOT-DONE, automatic placement NOT-DONE, no remote wake channel — remote-only changes surface at next local wake/fallback tick (`run-sync-loop.mjs` topology note). |
 | 7.14 A2A protocol | FULL | Versioned `silka-a2a` v1 envelope over the run journal with at-least-once delivery + idempotency (`a2a-protocol.mjs`); negotiation execution is library-only. |
-| 7.15 packaging | PARTIAL | Declarative templates + local hash-verified registry publish/install/list (`templates.mjs`, `silka template …`, commits `03022b1`, `pack:check` OK). Signing is a hook only — no default verifier, no hosted registry. |
+| 7.15 packaging | PARTIAL | Declarative templates + local hash-verified registry publish/install/list with Ed25519 signing (`templates.mjs`, `release-signing.mjs` wired into publish/install/sign, `silka template …`, `test/release-signing.test.mjs`) — local scope FULL. Hosted registry NOT-DONE; signed tarballs NOT-DONE. |
 
 ## 2. Numbers vs baseline `8ce52a4`
 
-Source: committed `evals/perf/compare-102cf07.md` (baseline `8ce52a4` → current `102cf07`; no full compare was
-re-run at `03022b1` in this stage, so HEAD-vs-baseline perf deltas beyond that compare are N/D). Gate threshold:
-latency fails only on >25% median regression beyond an absolute floor; RAM/CPU fail on >25% relative (no absolute floor).
+Source: committed `evals/perf/compare-3dd64b4.md` (baseline `8ce52a4` → current `3dd64b4`, gate PASS 12 /
+FAIL 0 / SKIP 1 / REPORT 2; no full compare at `ab9b7f0` in this update, so HEAD-vs-baseline perf deltas
+beyond that compare are N/D). Gate threshold: latency fails only on >25% median regression beyond an absolute
+floor; RAM/CPU fail on >25% relative (no absolute floor).
 
-| Metric | Baseline 8ce52a4 | Current (102cf07 compare) | Verdict |
+| Metric | Baseline 8ce52a4 | Current (3dd64b4 compare) | Verdict |
 |---|---|---|---|
-| Hub startup to ready | 2424.83 ms | 2421.04 ms (−0.16%) | PASS |
-| Bridge startup | 729.87 ms | 697.26 ms (−4.47%) | PASS |
-| Supervisor tick idle / busy | 3.77 / 6.29 ms | 3.78 / 6.34 ms (+0.27% / +0.79%) | PASS |
-| Terminal observation `observeRuntime` / full status | 2.62 / 421.23 ms | 2.52 / 414.76 ms | PASS |
-| Confirmed replay fast / locked | 0.26 / 2.45 ms | 0.25 / 2.31 ms | PASS |
-| Hub working set idle / load | 144.24 / 207.33 MiB | 144.81 / 209.57 MiB | PASS |
-| Hub CPU load | 62.32% | 69.49% (+11.51%) | PASS |
-| Hub CPU idle | 8.80% | 13.25% (+50.57%) | FAIL in that compare run |
-| Install size / tracked repo | 98.74 MiB / 3.46 MiB | 98.74 MiB / 3.87 MiB | REPORT (not gated) |
+| Hub startup to ready | 2424.83 ms | 2326.03 ms (−4.07%) | PASS |
+| Bridge startup | 729.87 ms | 707.05 ms (−3.13%) | PASS |
+| Supervisor tick idle / busy | 3.77 / 6.29 ms | 3.81 / 6.37 ms (+1.06% / +1.27%) | PASS |
+| Terminal observation `observeRuntime` / full status | 2.62 / 421.23 ms | 2.53 / 422.35 ms | PASS |
+| Confirmed replay fast / locked | 0.26 / 2.45 ms | 0.27 / 2.59 ms | PASS |
+| Hub working set idle / load | 144.24 / 207.33 MiB | 156.12 / 210.67 MiB | PASS |
+| Hub CPU load | 62.32% | 66.29% (+6.37%) | PASS |
+| Hub CPU idle | 8.80% | 9.54% (+8.41%) | PASS |
+| Install size / tracked repo | 98.74 MiB / 3.46 MiB | 98.74 MiB / 5.21 MiB | REPORT (not gated) |
 | Tokens per eval smoke case | N/D | N/D | SKIP (fake model reports no usage; never estimated) |
 
-CPU-idle story: the 13.25% FAIL above is the compare-run outlier. A resources-only re-run at `102cf07`
-(`evals/perf/baseline-102cf07.md`) measured 10.28% idle, and the three stage re-runs supplied in this work
-package measured 6.54% / 7.19% / 8.36% against the 8.80% baseline — the regression was **not reproduced**.
-Because the gate threshold is relative-only, a single noisy idle window can fail the gate; recommend an
-absolute floor for CPU-idle as a follow-up. Targets honestly missed in §2.2: no 100× claim is made for hub
-startup, ticks, or observation at HEAD (medians above are within noise of baseline); idle CPU is not near zero.
+CPU-idle story: `compare-3dd64b4` measured 9.54% idle vs the 8.80% baseline (+8.41%, PASS). Earlier stage
+re-runs at `102cf07` measured 6.54% / 7.19% / 8.36% (plus a resources-only 10.28%) against the same baseline,
+and the original 13.25% FAIL was not reproduced — idle CPU is noisy across windows. Labeled follow-up
+(recommendation, not a measured fact): add an absolute floor for CPU-idle so one noisy window cannot fail
+the relative-only gate. No 100× claim is made for hub startup, ticks, or observation (medians within noise
+of baseline); idle CPU is not near zero.
 
 Live-demo timings (this stage, `results.json`): preflight direct probe 10190 ms (exit 0, text `ok`);
 hub ready 2451 ms (ephemeral port 54354, pid 29384); CP1 worker 20652 ms and CP2 worker 21303 ms
@@ -77,7 +79,8 @@ hub ready 2451 ms (ephemeral port 54354, pid 29384); CP1 worker 20652 ms and CP2
 Property/fault suites: `test/run-invariants.test.mjs` (P1: 200 seeded interleavings; Inv3: 32 seeds;
 Inv4: 150 seeds; Inv5: 64 seeds; Inv6/P6: 32 duplicate-call sequences) and
 `test/run-fault-injection.test.mjs` (kill/reorder/duplicate/slow/corrupt-state faults), plus
-`test/mission-supervisor.test.mjs`. Targeted re-run this stage: 22/22 pass (66227 ms), full suite 667 pass / 1 skip.
+`test/mission-supervisor.test.mjs`. At the original `03022b1` stage: targeted 22/22 pass, full suite 667 pass / 1 skip;
+this update re-ran the full suite at `ab9b7f0`: 743 pass / 1 skip (header).
 
 - P1 at-most-one effect per checkpoint — holds (property + fault suites, live demo faults §4).
 - P2 at-least-one durable receipt per terminal turn — holds (receipt bound to project/run/session/turn in demo).
@@ -124,23 +127,27 @@ on every invocation. The launcher is plan-mode enforcement authored for this dem
   (fresh supervisor pass + direct `runFollowupPass`): CP1 fake publish calls stayed 1 total.
 - Counts: delegate calls CP1 = 1, CP2 = 1; launcher invocations = 2 (one per checkpoint, `modelArg` pinned
   both times); fake publishes = 1 per checkpoint; all worker worktrees and the disposable repo clean (`git status` empty).
-- Honest caveat: delegation status reported `structured:false`, files/tests `[]` for both checkpoints because
-  each worker prefaced its JSON with a prose sentence, which `parseResult` does not extract. The JSON bodies
-  themselves were accurate (file roles and parcel names/statuses match `data/items.json`); the harness saved
-  the returned text verbatim as the artifacts above. Cleanup: only demo pids killed, port 54354 verified closed,
+- Honest caveat (fixed since the demo): at demo time delegation reported `structured:false`, files/tests `[]`
+  for both checkpoints because each worker prefaced its JSON with a prose sentence that `parseResult` did not
+  extract (the JSON bodies themselves were accurate; the harness saved the returned text verbatim as the
+  artifacts above). Fixed by `4af8dd8`: `parseResult` now scans balanced-brace groups (string-aware, last
+  qualifying group) in `delegation.mjs`, with regression tests in `test/delegation.test.mjs`; documented
+  residual: a stray unmatched brace in the preamble is discarded. Cleanup: only demo pids killed, port 54354 verified closed,
   runtime token file removed, work dir removed (`workRemoved:true`); both checkouts untouched.
 
 ## 5. Left / blockers
 
 - Upstream exitCode/token visibility: agent-rack `getInfo` still often reports `null` exitCode (brief §9);
   this demo's receipts did record exitCode 0, but CP token usage was not captured (N/D, never estimated).
-- Structured-result extraction: a prose preamble makes `parseResult` miss the worker's JSON (§4 caveat).
-  Smallest next step: extract the first balanced JSON object in `delegation.mjs parseResult`, with a regression test.
-- No real network transport for distributed sync (packet files only), no multi-host placement, no inbound
-  webhook HTTP listener, no web dashboard, no CRDT merge, no default template signature verifier.
-- LLM judge in CI is fake-only; eval tokens remain N/D (`sin dato`). Second-task ablation replication (A2) still open.
-- Perf gate: add an absolute floor for hub CPU-idle so one noisy window cannot fail the gate (§2).
-- §6.4: persist serving hub identity/revision on receipts for post-hoc diagnosis from state alone.
+- Structured-result extraction — FIXED after the demo by `4af8dd8` (balanced-brace extraction in
+  `delegation.mjs parseResult`, `test/delegation.test.mjs`); residual there: stray unmatched preamble brace discarded.
+- Network transport shipped (authenticated loopback HTTP + non-loopback TLS + autosync loop, §7.13), but
+  autosync has no remote wake channel. Remaining gaps: CRDT/multi-writer merge beyond single-writer CAS,
+  multi-host automatic placement, inbound webhook HTTP listener, signed tarballs, hosted template registry.
+- LLM judge: real judge wired (`judge-real.mjs`) but manual/credentialed runs only; CI smoke stays simulated
+  by design, no real-credential exercise claimed; eval tokens remain N/D (`sin dato`). Second-task ablation (A2) still open.
+- Follow-up (recommendation, not a measured blocker at `3dd64b4`): add an absolute floor for hub CPU-idle (§2).
+- §6.4: persist serving hub identity/revision on receipts (`writerNodeId`/`writeEpoch` exist on run/packet, not receipts) for post-hoc diagnosis from state alone.
 
 ## 6. Assumptions exercised
 
@@ -150,8 +157,8 @@ on every invocation. The launcher is plan-mode enforcement authored for this dem
   the 8/8 evals-smoke ceiling in §2 remains weak evidence and no prune policy is taken from it.
 - A3 (one writer per mission) — held: exactly one supervisor instance advanced the run at a time; fault (a)
   recreated rather than raced a second writer. Held-by-hub/writer gates exist for the concurrent case.
-- A4 (stored values are contracts) — held: this stage changed no stored shapes; full suite incl. contract
-  tests stayed green (667 pass / 1 skip).
+- A4 (stored values are contracts) — held at the original stage (no stored shapes changed then); this update
+  changed only this report. Full suite at `ab9b7f0`: 743 pass / 1 skip (header).
 - A5 (no silent model substitution) — held, and stressed: only `opencode/hy4-flash-free` was used live; the
   one fake fallback in attempt 1 was a harness bug (not model unavailability), was root-caused and re-run live,
   and attempt 1 evidence is preserved and labeled instead of being silently replaced.
