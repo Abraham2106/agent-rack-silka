@@ -25,7 +25,7 @@ to undo. Read the ADR file only when changing that area.
 0020: Runs loads only when `persistentRuns: true` — absent/false/wrong-typed grants nothing; legacy `watch-completion` stays.
 0021: Separate optional learning from explicit project memory data — decisions and notes survive opt-out; one ledger, one lock.
 0022: `automaticMemory: false` in `silka.json` opts out of learning — default preserves shipped behavior; a preference, not access control.
-0023: Declare Zod directly and delete unused barrels — keep context assembly despite no task-manager caller.
+0023: Declare Zod directly and delete unused barrels — context assembly later deleted as caller-free in triage C; `ref-store`/`paths` remain for `silka.get` in Code Mode.
 0024: Session-capacity policy extracted to one internal module — process-wide state, same deadline/warn-once; manager keeps start timing.
 0025: One durable receipt writer (0600, fsync, rename) — never share the older non-atomic fallback writer.
 0026: Setup and verification share one command-evidence loop — wrappers, logs, and receipt fields stay unchanged.
