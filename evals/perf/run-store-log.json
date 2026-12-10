@@ -1,0 +1,104 @@
+{
+  "script": "evals/perf/run-store-log.mjs",
+  "method": "fresh 500-event corpus per arm/run via public API (250 send + 250 observe-terminal), 5 warmup sends discarded, 25 timed sends per backend per run, order rotated per pair; bytes from file sizes (file=runs.json size per commit, log=runs.log growth per commit)",
+  "platform": "win32",
+  "node": "v24.22.3",
+  "runs": [
+    {
+      "run": 1,
+      "eventsAtTimingStart": 505,
+      "eventsAtEnd": 530,
+      "generationMs": {
+        "file": 9336.86,
+        "log": 16617.8
+      },
+      "file": {
+        "latencyMs": {
+          "n": 25,
+          "median": 13.63,
+          "spread": 11.94,
+          "p95": 21.01,
+          "min": 9.7,
+          "max": 21.64
+        },
+        "bytesPerCommit": {
+          "n": 25,
+          "median": 376185,
+          "spread": 7071,
+          "p95": 379430,
+          "min": 372654,
+          "max": 379725
+        },
+        "finalFileBytes": 379725
+      },
+      "log": {
+        "latencyMs": {
+          "n": 25,
+          "median": 40.52,
+          "spread": 22.75,
+          "p95": 49.01,
+          "min": 26.32,
+          "max": 49.06
+        },
+        "bytesPerCommit": {
+          "n": 25,
+          "median": 492,
+          "spread": 1,
+          "p95": 492,
+          "min": 491,
+          "max": 492
+        },
+        "finalFileBytes": 495911,
+        "snapshotBytes": 0
+      }
+    },
+    {
+      "run": 2,
+      "eventsAtTimingStart": 505,
+      "eventsAtEnd": 530,
+      "generationMs": {
+        "file": 9731.78,
+        "log": 18322.38
+      },
+      "file": {
+        "latencyMs": {
+          "n": 25,
+          "median": 15.14,
+          "spread": 15.11,
+          "p95": 22.13,
+          "min": 9.37,
+          "max": 24.47
+        },
+        "bytesPerCommit": {
+          "n": 25,
+          "median": 376185,
+          "spread": 7071,
+          "p95": 379430,
+          "min": 372654,
+          "max": 379725
+        },
+        "finalFileBytes": 379725
+      },
+      "log": {
+        "latencyMs": {
+          "n": 25,
+          "median": 40.36,
+          "spread": 18.04,
+          "p95": 49.46,
+          "min": 31.51,
+          "max": 49.55
+        },
+        "bytesPerCommit": {
+          "n": 25,
+          "median": 492,
+          "spread": 1,
+          "p95": 492,
+          "min": 491,
+          "max": 492
+        },
+        "finalFileBytes": 495911,
+        "snapshotBytes": 0
+      }
+    }
+  ]
+}

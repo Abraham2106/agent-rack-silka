@@ -652,3 +652,194 @@ new `src/silka/runs/run-primitives.mjs`, `src/silka/runs/writer-lineage.mjs`,
 `src/silka/runs/sync-validation.mjs`; this report append. No new npm dependencies;
 no commits; `main` untouched.
 
+---
+
+## (g) TRIAGE-A4A-RUN-STORE — append-only log backend behind the run store (2026-12-10, branch triage/a-evidence @56a981b, uncommitted)
+
+Goal: replace whole-file rewriting with an append-only log; proof = replay reproduces
+state (T1–T3) and random kills lose nothing acknowledged (T4). The file backend stays
+the **default** in this wave; the log backend is opt-in (`SILKA_RUN_STORE=log` or the
+explicit factory option). Line numbers in the audit are at base `56a981b`; implementation
+line numbers are working-tree post-change.
+
+### (g.1) Audit of the store path at 56a981b
+
+| Element | file:line at base |
+|---|---|
+| Factory `createPersistentRuns` | `src/silka/persistent-runs.mjs:238` |
+| Store file path `path.join(directory,'runs.json')` | `persistent-runs.mjs:254` |
+| Transaction helper `tx(fn)` (load→mutate→commit→notify) | `persistent-runs.mjs:259-325` |
+| Load: `JSON.parse(fs.readFileSync(file))`, ENOENT→empty defaults, other read/parse errors → `E_STATE 'could not be read'` | `persistent-runs.mjs:263-268` |
+| Shape validation + lazy additive tables (followups/setups/variants/memory/presence/grants/selfEdits/selfEditConfig/approvals/semanticCache), invalid → `E_STATE` | `persistent-runs.mjs:269-312` |
+| Commit: iff mutator returns `changed:true`, `writeDurableJson(file, db)` and `committed=true` | `persistent-runs.mjs:313-317` (rewrite site **315**, the only `runs.json` rewrite in the store) |
+| Atomic write + fsync: tmp `wx 0o600`, write, `fsyncSync`, `renameSync`, tmp cleanup; **no directory fsync** | `src/silka/lock.mjs:232-240` |
+| Lock: `withFileLock(file+'.lock')` — `wx` create, `{pid,startedAt}` JSON, 1 s mtime renewal, 20 s timeout, stale after 8 s mtime with pid-liveness/start-time check, single-breaker stale claim | `persistent-runs.mjs:262`; `lock.mjs:145-185` (dead-owner at `lock.mjs:89-100`, break lock `110-134`) |
+| Change listeners: process-local registry per resolved directory (`changeListenersByDirectory`), registration via `onChange` option and `subscribe()` | `persistent-runs.mjs:203-225`, `:255-258`, `:851-856` |
+| Listener firing point: after lock release, iff `committed`, `notifyRunsChanged(directory)`; throwing listeners swallowed per listener | `persistent-runs.mjs:319-324` (call at `:323`, swallow at `:223`) |
+| Directory creation `mkdirSync(directory,{recursive:true,mode:0o700})` per tx | `persistent-runs.mjs:260` |
+| `changed:true` sites recount | **33 code sites** (34 grep hits incl. the comment at `:449`) |
+| `tx(` call sites recount | **73 call sites** (74 hits incl. the definition at `:259`): lines 351, 747, 862, 883, 921, 986, 1024, 1061, 1083, 1133, 1168, 1187, 1217, 1238, 1247, 1284, 1313, 1328, 1369, 1415, 1456, 1524, 1574, 1621, 1630, 1665, 1714, 1745, 1780, 1825, 1855, 1908, 1995, 2015, 2102, 2427, 2466, 2513, 2565, 2606, 2612, 2640, 2701, 2715, 2799, 2833, 2843, 2886, 2963, 3007, 3055, 3077, 3082, 3107, 3117, 3145, 3162, 3195, 3204, 3252, 3261, 3308, 3312, 3344, 3353, 3406, 3455, 3503, 3510, 3544, 3597, 3641, 3676 |
+
+Observable semantics the new backend must (and does) preserve:
+
+- **All-or-nothing transactions:** if the mutator throws, nothing is written and the
+  mutator's error propagates. (Pre-existing caveat unchanged: side effects the mutator
+  itself performs inside the tx, e.g. the memory-store append at
+  `persistent-runs.mjs:277-285` post-change, are not rolled back — the documented
+  cross-store crash window.)
+- **Changed-gating:** only `changed:true` writes and notifies; unchanged (incl.
+  read-only/idempotent-replay) transactions write nothing, notify nobody, and return
+  the mutator's `value` by reference as before.
+- **Listener notification after commit:** exactly once per committed tx, synchronously
+  after lock release and after the durable commit; never on failed writes; listeners
+  may re-read the store re-entrantly; a throwing listener never breaks the mutation.
+- **Lock behavior across processes:** same lock file (`runs.json.lock`), same
+  create/timeout/stale-break semantics in both backends (one shared `withFileLock`).
+- **Load tolerance:** absent file mid-anything is safe because every load happens under
+  the lock and the file backend replaces by rename (no absent window except a
+  never-created store → empty defaults); corrupt/unreadable → `E_STATE`, file untouched;
+  lazy tables are added in memory and only persist on the next changed write.
+
+### (g.2) Storage interface (`src/silka/runs/run-store.mjs`, new)
+
+`createRunStore({directory, runStore, env, onCommit})` (`run-store.mjs:288`) returns
+`{backend, directory, transact, load}`; the factory in `persistent-runs.mjs` now builds
+one store (`persistent-runs.mjs:262-270`) and its `tx(fn)` delegates mechanically
+(`persistent-runs.mjs:267-269`); the file backend's load/normalize/write moved verbatim
+(codes/messages) into `normalizeRunsState` (`run-store.mjs:96`), `loadFileLocked`
+(`:400`) and the unchanged `writeDurableJson`. Contract (also stated in the module
+header): mkdir 0o700 → same lock → load+normalize → `fn(db)={value,changed}` → if
+changed, durable commit before return → after lock release, `onCommit` exactly once
+(errors swallowed) → return `value`. `load()` (`:487`) is a read-only recovery load
+returning `{state, seq}` (`seq:null` for file). Selection: explicit factory option
+`runStore` (`'file'|'log'` or `{backend, compactionThresholdBytes, onCompactionStep}`,
+`resolveRunStoreSpec` `:259`) wins over env `SILKA_RUN_STORE` (`'log'`→log;
+unset/`'file'`→file; anything else → `E_INPUT`). A diagnostics accessor
+`runStoreSeq()` was added to the store's public object (`persistent-runs.mjs:803`,
+additive only). A2 feature flags are connector-level and untouched; they behave
+identically under both backends (feature-flags suite green, below).
+
+### (g.3) Log backend layout, framing, commit and recovery protocols
+
+Layout beside `runs.json` in the store directory (`run-store.mjs:40-80` header):
+`runs.log` (append-only frames), `runs.snapshot.json` (compaction snapshot
+`{version,seq,sha256,state}`), `runs.json.lock` (shared lock), `runs.json` (genesis
+evidence; the log backend never writes it after import).
+
+- **Frame format** (`encodeFrame:232`, `parseFrameAt:243`): `uint32BE payloadLength ||
+  sha256(payload) [32 bytes, full] || payload` (UTF-8 JSON `{seq,kind,...}`).
+  Kinds: `genesis` (seq 0, full imported state), `delta` (seq prev+1, path-based
+  set/delete `ops`, objects by sorted keys, arrays index-wise with descending tail
+  deletes — `diffInto:159`, `applyOps:211`), `snapshot` (seq prev+1, full state).
+  The delta-vs-snapshot choice is per record: snapshot when the delta payload exceeds
+  `0.5 ×` full-state JSON size (`DELTA_SNAPSHOT_FRACTION:85`), **or** when delta
+  self-verification (apply to a pre-image clone, order-insensitive deep-equal against
+  the JSON-round-tripped post state) fails — a delta that cannot reproduce the post
+  state is never shipped. Deltas shipped; no property failure forced the fallback.
+- **Genesis:** first log open with no snapshot and no non-empty log imports `runs.json`
+  (or empty defaults) as the base at seq 0; the genesis frame is appended in the same
+  single write as the first *changing* commit (read-only txs write nothing, as today).
+- **Commit** (`commitLogLocked:425`): serialize all frames of the transaction into ONE
+  buffer, ONE `writeSync` append, `fsyncSync`, close — only then acknowledge (return +
+  `onCommit`). A short write throws `E_STATE` unacknowledged (partial bytes are a torn
+  tail for the next recovery). Post state is JSON-round-tripped before diffing so the
+  log reproduces exactly what the file backend would reload (undefined/NaN/-0 parity).
+- **Recovery** (`loadLogLocked:328`): snapshot (checksum-verified; mismatch → `E_STATE`)
+  is the base at its seq; frames `seq ≤ snapshotSeq` are validated then skipped; frames
+  from `snapshotSeq+1` apply in order with strict seq continuity. No snapshot → first
+  frame must be genesis seq 0 (`loadLogLocked` rejects otherwise). Torn tail (incomplete
+  frame, or bad checksum/JSON on a frame ending at EOF) truncates to the last good
+  offset + fsync and proceeds. Corruption on a non-last frame, seq gaps, invalid
+  delta/genesis payloads → typed `E_STATE` naming the byte offset (`err.offset`),
+  file untouched, no partial state served.
+- **Compaction** (`compactLogLocked:410`, after a committed append pushes `runs.log`
+  past `compactionThresholdBytes`, default **4 MiB** `:84`): write snapshot temp +
+  fsync → rename + directory fsync → write empty temp log + fsync → rename over
+  `runs.log` + directory fsync. Directory fsync is best-effort (EPERM on win32).
+
+Compaction crash invariants (snapshot rename is the atomic commit point; hooks fired
+at each named step):
+
+| Crash point | On-disk state | Recovery invariant |
+|---|---|---|
+| Before snapshot rename [`beforeSnapshotRename`, after temp fsync] | Old snapshot (or none) + full log; temp orphan ignored | Old precedence replays the full log; state = pre-compaction state |
+| After snapshot rename, before log replacement [`afterSnapshotRename`] | New snapshot seq S + old log (frames ≤S, none >S yet) | Snapshot state at S; frames ≤S skipped after validation; converges to the same state (T6) |
+| After log replacement [`afterLogReplace`] | Snapshot S + empty log | Snapshot state; next record continues at S+1, no genesis needed |
+
+### (g.4) Per-test results (`test/run-store-log.test.mjs`, new, 8 tests)
+
+| Test | Verdict | Evidence |
+|---|---|---|
+| T1 file backend round-trip | **PASS** | scripted public sequence (open/send/observe-terminal/accept/heartbeat/budget/halt/scheduler/inbox/snapshot/evidence), reopen deep-equal public state + per-run `stateHash`, raw file byte-identical across read-only reopens, listener fires once per commit / never on read or failed tx, no `runs.log` written |
+| T2 log vs file twin | **PASS** (6/6 repeat runs) | same sequence on both backends: normalized-id traces deep-equal, per-run `stateHash` equal, reopen captures deep-equal; env `SILKA_RUN_STORE=log` selects log, explicit `'file'` option overrides env |
+| T3 property, 200 seeds | **PASS** (46.5 s segment) | seeded mulberry32 sequences (open/send/observe pending+terminal/accept/heartbeat/halt+budget markings/node failover with retire), snapshot captures equal at every reopen point (every op already uses a fresh instance), final `recoverLogState` raw state deep-equals live public snapshots per run/event |
+| T4 kill fault injection | **PASS, 12/12 trials** (12.6 s segment) | child commits sequentially, ack line `(seq,runId,n)` append-aligned after each durable commit; parent SIGKILLs at seeded delays after first ack; every trial: reopened `seq ≥` last acked, journal texts exactly the durable prefix `kill-msg-1..seq-1`, at most one durable-but-unacked commit past the ack file |
+| T5 torn tail | **PASS** | log truncated mid-last-record → recovery drops only it, state deep-equals previous commit, log size = last good offset |
+| T6 compaction | **PASS** | threshold 1024 B: snapshot appears, log shrinks vs pre-compaction size, compacted == uncompacted twin (normalized + `stateHash`) and reopen-equal; failpoint `afterSnapshotRename` throw → discard instance → recovery converges to twin and keeps committing identically |
+| T7 genesis migration | **PASS** | file-built store reopened under log: public state preserved exactly, `runs.json` bytes untouched, first frame is genesis seq 0 whose state deep-equals the original file JSON, first log commit is seq 1 |
+| T8 mid-log corruption | **PASS** | byte flipped in a non-last record payload → open fails `E_STATE` with `err.offset` + message naming the offset, log bytes unchanged after the failed open (no silent truncation) |
+
+### (g.5) Measurement (`node evals/perf/run-store-log.mjs`, artifacts `evals/perf/run-store-log.{md,json}`)
+
+Method: fresh 500-event corpus per arm/run via public API (250 sends + 250 terminal
+observes, sync-transport 500-event shape), 5 warmup sends discarded, 25 timed sends per
+backend per run, order rotated per pair; **two full runs** in the artifact. Counters
+and medians (this Windows host, Node v24.22.3):
+
+| Run | File latency median (spread/p95) | Log latency median (spread/p95) | File B/commit | Log B/commit |
+|---|---|---|---|---|
+| 1 | 13.63 ms (11.94 / 21.01) | 40.52 ms (22.75 / 49.01) | 376185 | 492 |
+| 2 | 15.14 ms (15.11 / 22.13) | 40.36 ms (18.04 / 49.46) | 376185 | 492 |
+
+Plainly: **improves** — rewrite churn (492 B appended vs 376185 B rewritten per
+commit at ~505 events, ratio 0.001, i.e. 99.9% less written per commit) and torn-tail
+tolerance (a partial last record is truncatable without touching acknowledged history;
+the file backend's window is a whole-file rename). **Does not improve** — commit latency
+at this corpus: the log arm is ~2.7–3.0× *slower* (40 ms vs 14–15 ms median) because
+every transaction still pays a full load-under-lock (replay of all frames since the
+snapshot, plus pre-image clone, diff and self-verification) — profiling this session
+puts log replay at ~18 ms vs ~6 ms for the file parse at 500 events, and generation
+cost 16.6–18.3 s (log) vs 9.3–9.7 s (file) for the same 500 untimed ops. Honest bytes
+note: at 505 events the adaptive choice ships deltas (492 B median appends); the small
+initial commits against a tiny state ship snapshot records under the 0.5 rule, which is
+why early frames are full-state sized — if every record were a snapshot, bytes/commit
+would be the whole state again and only the torn-tail property would improve.
+
+### (g.6) Verification counts (this session, this worktree)
+
+- `node --check` clean on `run-store.mjs`, `persistent-runs.mjs`, the new test and the bench script.
+- Targeted: feature-flags + run-invariants + persistent-runs + run-fault-injection **36/36**;
+  run-sync family (5 suites) **41/41**; adjacent persistent set (decision-gate,
+  send-reservation, event-driven-wake, run-snapshots, run-memory, mission-supervisor,
+  multiplayer, budget, swarm-variants, self-edit, a2a) **87/87** — all at default env
+  (feature flags keep their semantics; file backend byte-behavior unchanged).
+- New suite alone: **8/8** (segment timings: T3 46.5 s, T4 12.6 s, others <1 s each).
+- Full `npm test`: **767 tests · 766 pass · 1 skipped · 0 fail** (176.5 s) — exactly the
+  759 base + the 8 new tests; same single POSIX-symlink skip as base.
+
+Files changed (uncommitted, this worktree only): `src/silka/persistent-runs.mjs`
+(rewired to the store interface), new `src/silka/runs/run-store.mjs`,
+`test/run-store-log.test.mjs`, `evals/perf/run-store-log.mjs` + its
+`run-store-log.{md,json}` artifacts, this report append. No new npm dependencies
+(`node:crypto`/`node:fs` only in the new module); no commits; `main` untouched.
+
+### (g.7) Residuals
+
+- **Default flip stays file** — switching the production default to log is a later wave
+  decision, deliberately out of this package.
+- **Latency:** no instance cache or incremental tail replay yet; replay cost grows with
+  log-since-snapshot (bounded by the 4 MiB compaction threshold + snapshot load). A
+  validated cache (stat-keyed under the lock) or O(tail) replay is required before any
+  default flip, plus a 5k-event bench.
+- **Cross-process wake:** `watch-wake.mjs` filters `fs.watch` to `runs.json`; in log mode
+  watcher processes get no event-driven wake from log appends (labeled fallback poll
+  only) until the filter learns `runs.log`/`runs.snapshot.json`. Process-local listeners
+  are preserved in both backends.
+- **Backend is a per-directory decision:** flipping a log directory back to the file
+  backend without importing the log would serve only the stale genesis `runs.json`;
+  no reverse import is included (or silently implied).
+- Lock-free external readers of `runs.json` see genesis-stale content in log mode (all
+  in-tree consumers use the store API; verified by grep of `runs.json` readers).
+- Directory fsync is best-effort (EPERM on Windows); rename atomicity carries the
+  snapshot/log replacement there.
+

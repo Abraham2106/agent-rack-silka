@@ -1,11 +1,10 @@
-import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   normalizeSchedulerConfig, normalizeWakeConfig, schedulerFieldError, assertRelativeSchedulerPath,
 } from './mission-scheduler-config.mjs';
-import { withFileLock, writeDurableJson } from './lock.mjs';
+import { createRunStore } from './runs/run-store.mjs';
 import { openCodeSessionId, openCodeMessageId } from './opencode-observer.mjs';
 import { redactSecrets } from './redact.mjs';
 import { resolveTelemetryEmitter } from './telemetry.mjs';
@@ -204,8 +203,8 @@ function recordOf(table, key) {
 // instance in this process notifies every subscriber for the same directory.
 // This is NOT a cross-process signal (see watch-wake.mjs for the fs.watch
 // topology that covers the separate watcher/bridge processes). Listeners run
-// synchronously after the file lock is released and after writeDurableJson
-// has committed; a throwing listener never breaks the mutation.
+// synchronously after the file lock is released and after the durable
+// commit (either backend); a throwing listener never breaks the mutation.
 const changeListenersByDirectory = new Map();
 function changeListenersFor(directory) {
   const key = path.resolve(directory);
@@ -235,7 +234,7 @@ function position(after, id, count) {
   return n;
 }
 
-export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, telemetry, onChange, memoryWorkspaceFor, selfEditWorkspaceFor, runSelfEvals, defaultBudget, nodeId, now = () => new Date().toISOString() }) {
+export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, telemetry, onChange, memoryWorkspaceFor, selfEditWorkspaceFor, runSelfEvals, defaultBudget, nodeId, runStore, now = () => new Date().toISOString() }) {
   // Optional node identity for cross-node sync (run-sync.mjs): when unset the
   // instance is a legacy local-first store — no writer gate ever fires and
   // runs carry no writer fields, exactly as before this slice.
@@ -251,77 +250,22 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   // Opt-in injected sink (default shared no-op emitter: one enabled check per
   // instrumented step, no now()/I/O when unset). See telemetry.mjs.
   const emit = resolveTelemetryEmitter(telemetry, { now });
-  const file = path.join(directory, 'runs.json');
   if (onChange !== undefined) {
     if (typeof onChange !== 'function') throw input();
     changeListenersFor(directory).add(onChange);
   }
+  // Persistence backend (see runs/run-store.mjs for the contract): the file
+  // backend is the default and byte-identical to the pre-log store; the log
+  // backend is opt-in via the `runStore` factory option or SILKA_RUN_STORE=log.
+  // Listeners fire from onCommit: after the lock is released and the durable
+  // commit done, never on failed writes, never before commit.
+  const store = createRunStore({
+    directory,
+    ...(runStore !== undefined ? { runStore } : {}),
+    onCommit: () => notifyRunsChanged(directory),
+  });
   function tx(fn) {
-    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-    let committed = false;
-    const value = withFileLock(file + '.lock', () => {
-      let db;
-      try { db = JSON.parse(fs.readFileSync(file, 'utf8')); }
-      catch (err) {
-        if (err.code !== 'ENOENT') throw fail('E_STATE', 'The run store could not be read.');
-        db = { version: 1, runs: {}, events: {}, attempts: {}, operations: {} };
-      }
-      if (db?.version !== 1 || ['runs', 'events', 'attempts', 'operations'].some((key) =>
-        !db[key] || typeof db[key] !== 'object' || Array.isArray(db[key]))) {
-        throw fail('E_STATE', 'The run store is invalid.');
-      }
-      if (!Object.hasOwn(db, 'followups')) db.followups = {};
-      if (!db.followups || typeof db.followups !== 'object' || Array.isArray(db.followups)) {
-        throw fail('E_STATE', 'Invalid run follow-up state.');
-      }
-      if (!Object.hasOwn(db, 'setups')) db.setups = {};
-      if (!db.setups || typeof db.setups !== 'object' || Array.isArray(db.setups)) {
-        throw fail('E_STATE', 'Invalid project setup state.');
-      }
-      if (!Object.hasOwn(db, 'variants')) db.variants = {};
-      if (!db.variants || typeof db.variants !== 'object' || Array.isArray(db.variants)) {
-        throw fail('E_STATE', 'Invalid run variant state.');
-      }
-      if (!Object.hasOwn(db, 'memory')) db.memory = {};
-      if (!db.memory || typeof db.memory !== 'object' || Array.isArray(db.memory)) {
-        throw fail('E_STATE', 'Invalid run memory index state.');
-      }
-      if (!Object.hasOwn(db, 'presence')) db.presence = {};
-      if (!db.presence || typeof db.presence !== 'object' || Array.isArray(db.presence)) {
-        throw fail('E_STATE', 'Invalid run presence state.');
-      }
-      if (!Object.hasOwn(db, 'grants')) db.grants = {};
-      if (!db.grants || typeof db.grants !== 'object' || Array.isArray(db.grants)) {
-        throw fail('E_STATE', 'Invalid run grant state.');
-      }
-      if (!Object.hasOwn(db, 'selfEdits')) db.selfEdits = {};
-      if (!db.selfEdits || typeof db.selfEdits !== 'object' || Array.isArray(db.selfEdits)) {
-        throw fail('E_STATE', 'Invalid self-edit state.');
-      }
-      if (!Object.hasOwn(db, 'selfEditConfig')) db.selfEditConfig = {};
-      if (!db.selfEditConfig || typeof db.selfEditConfig !== 'object' || Array.isArray(db.selfEditConfig)) {
-        throw fail('E_STATE', 'Invalid self-edit config state.');
-      }
-      if (!Object.hasOwn(db, 'approvals')) db.approvals = {};
-      if (!db.approvals || typeof db.approvals !== 'object' || Array.isArray(db.approvals)) {
-        throw fail('E_STATE', 'Invalid approval state.');
-      }
-      if (!Object.hasOwn(db, 'semanticCache')) db.semanticCache = {};
-      if (!db.semanticCache || typeof db.semanticCache !== 'object' || Array.isArray(db.semanticCache)) {
-        throw fail('E_STATE', 'Invalid semantic cache state.');
-      }
-      const { value, changed } = fn(db);
-      if (changed) {
-        writeDurableJson(file, db);
-        committed = true;
-      }
-      return value;
-    });
-    // AFTER the lock is released and the durable write committed: never on
-    // failed writes, never before commit. A listener may safely read the
-    // store re-entrantly from here.
-    if (committed) notifyRunsChanged(directory);
-    return value;
+    return store.transact(fn);
   }
   function runOf(db, id) {
     assertUuid(id);
@@ -336,8 +280,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   // itself runs INSIDE the runs tx: if it throws (broken ledger), the tx
   // aborts and no index row is committed — writes fail closed, never a
   // reported success. Cross-store atomicity is still impossible: a crash
-  // after the memory append but before writeDurableJson commits runs.json
-  // leaves an unindexed fact. Search reports both directions as dangling
+  // after the memory append but before the runs commit lands leaves an
+  // unindexed fact. Search reports both directions as dangling
   // (index-without-fact / fact-without-index) instead of dropping either.
   function resolveMemoryWorkspace(projectSessionId) {
     if (!memoryWorkspaceFor) throw fail('E_POLICY', 'Run memory is not configured for this store.');
@@ -853,6 +797,11 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const listeners = changeListenersFor(directory);
       listeners.add(listener);
       return () => { listeners.delete(listener); };
+    },
+    // Durable log sequence of this store (log backend only; null for the
+    // file backend, which has no sequence). Read-only recovery load.
+    runStoreSeq() {
+      return store.load().seq;
     },
     setup(args) {
       fields(args, ['projectSessionId']);
