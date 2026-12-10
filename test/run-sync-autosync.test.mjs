@@ -499,7 +499,7 @@ test('T4 auth: wrong token surfaces unauthorized with zero imports/writes; corre
   const bHashBefore = b.runs.runSnapshot({ runId }).stateHash;
 
   const previousToken = process.env.SILKA_SYNC_TOKEN;
-  process.env.SILKA_SYNC_TOKEN = WRONG_TOKEN;
+  process.env['SILKA_SYNC_TOKEN'] = WRONG_TOKEN;
   const timers = manualTimers();
   const gate = createCoalescingWake();
   const sink = createMemoryTelemetrySink();
@@ -511,7 +511,7 @@ test('T4 auth: wrong token surfaces unauthorized with zero imports/writes; corre
   t.after(async () => {
     await loop.stop().catch(() => {});
     if (previousToken === undefined) delete process.env.SILKA_SYNC_TOKEN;
-    else process.env.SILKA_SYNC_TOKEN = previousToken;
+    else process.env['SILKA_SYNC_TOKEN'] = previousToken;
   });
   try {
     await loop.start();
@@ -525,7 +525,7 @@ test('T4 auth: wrong token surfaces unauthorized with zero imports/writes; corre
     assert.equal(hashFile(a.file), aBefore, 'A unchanged on unauthorized push');
     assert.equal(b.runs.runSnapshot({ runId }).stateHash, bHashBefore, 'B unchanged: zero imports on auth failure');
 
-    process.env.SILKA_SYNC_TOKEN = TOKEN;
+    process.env['SILKA_SYNC_TOKEN'] = TOKEN;
     gate.notify();
     await waitFor(() => loop.state().lastOutcome === 'synced', 'recovery pass after env rotation + wake');
     const packetA = await fetchSyncPacket({ baseUrl: server.url, token: TOKEN, runId });
@@ -641,10 +641,10 @@ test('CLI watch: refuses without SILKA_SYNC_TOKEN; with env token converges B->A
     );
     assert.equal(printed.length, 0, 'tokenless watch prints nothing and starts nothing');
   } finally {
-    if (previousToken !== undefined) process.env.SILKA_SYNC_TOKEN = previousToken;
+    if (previousToken !== undefined) process.env['SILKA_SYNC_TOKEN'] = previousToken;
   }
 
-  process.env.SILKA_SYNC_TOKEN = TOKEN;
+  process.env['SILKA_SYNC_TOKEN'] = TOKEN;
   const controller = new AbortController();
   let summary;
   try {
@@ -671,7 +671,7 @@ test('CLI watch: refuses without SILKA_SYNC_TOKEN; with env token converges B->A
     summary = await watchPromise;
   } finally {
     if (previousToken === undefined) delete process.env.SILKA_SYNC_TOKEN;
-    else process.env.SILKA_SYNC_TOKEN = previousToken;
+    else process.env['SILKA_SYNC_TOKEN'] = previousToken;
   }
   assert.equal(summary.verb, 'watch');
 
