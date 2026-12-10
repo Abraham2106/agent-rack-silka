@@ -10,6 +10,7 @@ import {
   createJsonlTelemetrySink, resolveTelemetryEmitter, resolveTelemetryFile, telemetryFileFromConfig,
 } from './telemetry.mjs';
 import { variantIdempotencyKey } from './persistent-runs.mjs';
+import { diffRunStates, replayRun, replaySummary } from './run-snapshots.mjs';
 
 // Mission supervisor: ONE loop per run advancing a checkpoint sequence from
 // durable state alone. No in-memory mission state is carried between passes:
@@ -152,6 +153,18 @@ export function callFromRuns(runs) {
     silka_run_revoke_grant: (args) => runs.revokeGrant(args),
     silka_run_list_grants: (args) => runs.listGrants(args),
     silka_run_takeover: (args) => runs.takeoverRun(args),
+    // Time travel (§7.4): snapshot/fork are store methods; replay/diff are
+    // pure derivations over snapshots taken server-side here, so the bridge
+    // never ships event texts back for recomputation. Replay/diff results
+    // carry ids/hashes only (replaySummary strips the event records).
+    silka_run_snapshot: (args) => runs.runSnapshot(args),
+    silka_run_fork: (args) => runs.forkRun(args),
+    silka_run_replay: async (args) => replaySummary(await replayRun(
+      { runs, runId: args.runId },
+      { uptoEventId: args.atEventId, checkpointCount: args.checkpointCount })),
+    silka_run_diff: (args) => diffRunStates(
+      runs.runSnapshot({ runId: args.runIdA, ...(args.atEventIdA ? { eventId: args.atEventIdA } : {}) }),
+      runs.runSnapshot({ runId: args.runIdB, ...(args.atEventIdB ? { eventId: args.atEventIdB } : {}) })),
   };
   return async (name, args) => {
     const route = routes[name];

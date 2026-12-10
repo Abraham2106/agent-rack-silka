@@ -10,11 +10,14 @@ import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const contract = JSON.parse(fs.readFileSync(path.join(root, 'src/silka/run-tools-v2.json'), 'utf8'));
 
-const EXPECTED_TOOL_NAMES = ['silka_run_accept_decision', 'silka_run_evidence', 'silka_run_grant',
+const EXPECTED_TOOL_NAMES = ['silka_run_accept_decision', 'silka_run_diff', 'silka_run_evidence',
+  'silka_run_fork', 'silka_run_grant',
   'silka_run_heartbeat_presence', 'silka_run_inbox', 'silka_run_list_grants', 'silka_run_list_presence',
   'silka_run_list_scheduler_runs', 'silka_run_mark_variant_exhausted', 'silka_run_memory_search',
-  'silka_run_memory_state', 'silka_run_memory_write', 'silka_run_revoke_grant', 'silka_run_select_variant',
-  'silka_run_send', 'silka_run_set_scheduler_config', 'silka_run_spawn_variants', 'silka_run_summarize_run',
+  'silka_run_memory_state', 'silka_run_memory_write', 'silka_run_replay', 'silka_run_revoke_grant',
+  'silka_run_select_variant',
+  'silka_run_send', 'silka_run_set_scheduler_config', 'silka_run_snapshot', 'silka_run_spawn_variants',
+  'silka_run_summarize_run',
   'silka_run_takeover', 'silka_run_update_scheduler_state', 'silka_run_variants']; // sorted
 
 function* walk(node) {
@@ -217,6 +220,50 @@ test('minimal synthetic fixtures satisfy each tool outputSchema subset', () => {
     silka_run_takeover: {
       runId: eventId, projectSessionId: eventId, holderId: 'bob', previousHolderId: 'alice',
       holderSince: '2026-01-01T00:00:00.000Z', eventId, alreadyHolder: false,
+    },
+    silka_run_snapshot: {
+      runId: eventId, projectSessionId: eventId, atEventId: eventId, includedEventIds: [eventId],
+      stateHash: 'a'.repeat(64), capturedAt: '2026-01-01T00:00:00.000Z',
+      events: [{
+        runId: eventId, at: '2026-01-01T00:00:00.000Z', actor: 'fixture',
+        view: { eventId, source: 'participant', text: 'synthetic event text' },
+      }],
+      forkedFrom: { runId: eventId, eventId, stateHash: 'b'.repeat(64),
+        at: '2026-01-01T00:00:00.000Z', eventCount: 1 },
+    },
+    silka_run_fork: {
+      runId: eventId, sourceRunId: eventId, atEventId: eventId, projectSessionId: eventId,
+      eventCount: 1, includedEventIds: [eventId], stateHash: 'a'.repeat(64),
+      forkedFrom: { runId: eventId, eventId, stateHash: 'b'.repeat(64),
+        at: '2026-01-01T00:00:00.000Z', eventCount: 1 },
+    },
+    silka_run_replay: {
+      runId: eventId, projectSessionId: eventId, atEventId: eventId, stateHash: 'a'.repeat(64),
+      steps: [{
+        index: 0, eventId, source: 'runtime', kind: null, stateHash: 'a'.repeat(64),
+        settledCount: 0, currentCheckpointIndex: 0,
+        nextAction: { action: 'noop', state: 'waiting-decision', checkpointIndex: 0, reason: 'decision-pending' },
+        checkpoints: [{ index: 0, receiptEventId: eventId, decisionEventId: null, status: 'waiting-decision' }],
+      }],
+      final: {
+        runId: eventId, projectSessionId: eventId, atEventId: eventId, eventCount: 1,
+        includedEventIds: [eventId],
+        receipts: [{ index: 0, eventId, journalIndex: 0, status: 'completed', exitCode: 0,
+          execution: 'exited', sessionId: 'session-1' }],
+        decisions: [],
+        checkpoints: [{ index: 0, receiptEventId: eventId, decisionEventId: null, status: 'waiting-decision' }],
+        settledCount: 0, currentCheckpointIndex: 0,
+        nextAction: { action: 'noop', state: 'waiting-decision', checkpointIndex: 0, reason: 'decision-pending' },
+        pendingParticipantEvents: [], stateHash: 'a'.repeat(64),
+      },
+    },
+    silka_run_diff: {
+      stateHashA: 'a'.repeat(64), stateHashB: 'b'.repeat(64), commonPrefixLength: 1,
+      addedEvents: { onlyInA: [{ eventId, source: 'runtime', kind: null }], onlyInB: [] },
+      changedReceipts: [{ index: 1, eventIdA: eventId, eventIdB: eventId,
+        receiptHashA: 'c'.repeat(64), receiptHashB: 'd'.repeat(64) }],
+      decisionChanges: [{ index: 2, eventIdA: eventId, eventIdB: eventId,
+        decisionHashA: 'e'.repeat(64), decisionHashB: null }],
     },
   };
   const byName = Object.fromEntries(contract.tools.map((t) => [t.name, t]));

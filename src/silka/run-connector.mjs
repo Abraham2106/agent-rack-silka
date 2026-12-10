@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createOpenCodeObserver, openCodeMessageId } from './opencode-observer.mjs';
 import { completionTarget } from './run-followup.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
+import { diffRunStates, replayRun, replaySummary } from './run-snapshots.mjs';
 import { silkaConfigDir } from './paths.mjs';
 import { createJsonlTelemetrySink, telemetryFileFromConfig } from './telemetry.mjs';
 
@@ -120,6 +121,18 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   runActions.set('silka_run_revoke_grant', runs.revokeGrant);
   runActions.set('silka_run_list_grants', runs.listGrants);
   runActions.set('silka_run_takeover', runs.takeoverRun);
+  // Time travel (§7.4, contract tools): snapshot/fork bind straight to the
+  // store methods; replay/diff snapshot server-side and derive here, so
+  // event texts never round-trip merely to be re-derived. Replay drops the
+  // event records (ids/hashes only); diff is ids/hashes by construction.
+  runActions.set('silka_run_snapshot', runs.runSnapshot);
+  runActions.set('silka_run_fork', runs.forkRun);
+  runActions.set('silka_run_replay', async (args) => replaySummary(await replayRun(
+    { runs, runId: args.runId },
+    { uptoEventId: args.atEventId, checkpointCount: args.checkpointCount })));
+  runActions.set('silka_run_diff', (args) => diffRunStates(
+    runs.runSnapshot({ runId: args.runIdA, ...(args.atEventIdA ? { eventId: args.atEventIdA } : {}) }),
+    runs.runSnapshot({ runId: args.runIdB, ...(args.atEventIdB ? { eventId: args.atEventIdB } : {}) })));
   if (followEnabled) {
     exposed.push(schema('silka_run_followups', 'List follow-up records for the configured project.', {}));
     runActions.set('silka_run_followups', runs.followups);

@@ -79,3 +79,24 @@ The system SHALL claim the run holder (`holderId`/`holderSince`) only by CAS tak
 #### Scenario: CAS, held actions, expiry (multiplayer.test.mjs, T4/T5/T6/T6b)
 - **WHEN** a live holder exists and another owner takes over with a wrong then a correct expected holder, the former holder attempts coordinator actions, the clock passes the TTL, and two participants race a takeover
 - **THEN** the wrong-expected attempt fails `E_HELD` with zero writes, the correct one transfers with one event, the former holder's coordinator actions fail held-by-<new> while its sends work, the expired claim is taken over without an expected holder, and the race yields exactly one winner and one takeover event
+
+### Requirement: FR-PR-08 Journal snapshot and deterministic replay (time-travel slice)
+The system SHALL snapshot a run as full journal prefix records with included ids, at-cursor id and a `stateHash` over a canonical run-id-independent projection, and SHALL deterministically re-derive state from prefix events (receipts, decisions, planned-last verify, pending participant events, predicted next action). Live replay SHALL be read-only and reproduce the snapshot hash; JSON snapshots SHALL replay without the store. No new store is introduced.
+
+#### Scenario: Prefix property and replay determinism (run-snapshots.test.mjs, T1/T3)
+- **WHEN** a scripted 3-checkpoint mission completes and every journal cursor is snapshotted and replayed, and one snapshot is replayed twice plus after a JSON round-trip
+- **THEN** snapshot events are exactly the journal prefix, replay-at-cursor `stateHash` equals the snapshot hash, all replays yield identical step sequences, and live replay leaves the store bytes unchanged
+
+### Requirement: FR-PR-09 Fork as an independent remapped journal copy
+The system SHALL fork a run at an exact event into a new same-project run whose journal is the remapped source prefix (ids remapped, replies re-pointed, receipts copied), marked `forkedFrom`. The fork at birth SHALL hash as the source at the cursor; advancing it SHALL NOT change the source. Fork requires coordinator on the source (legacy before grants), no holder gate; grants carry, holder does not; foreign projects fail unavailable with zero writes. History stays append-only.
+
+#### Scenario: Fork independence, corrective divergence, authorization (run-snapshots.test.mjs, T2/T5/T6)
+- **WHEN** a run is forked at a decision and at a receipt, forks are advanced by delegate+receipt and by a corrective note plus corrective decision, and viewer/editor/coordinator/foreign actors attempt forks
+- **THEN** the source hash and journal are unchanged, fork-of-fork provenance chains, the corrective fork's next action is delegate-next-checkpoint while the original still waits for its decision, viewer/editor forks fail `E_FORBIDDEN` and foreign forks fail unavailable with zero writes, and a coordinator fork carries the source grants
+
+### Requirement: FR-PR-10 Ids-only state diff
+The system SHALL diff two snapshots or derived states by canonical projection: common prefix length, events added on each side after divergence, same-position changed receipts and decision changes, and both state hashes. Diff output SHALL carry event ids, sources/kinds and hashes only — never event, criterion or receipt texts — and SHALL recognize a shared copied prefix across forks despite remapped event ids.
+
+#### Scenario: Divergent forks diff exactly (run-snapshots.test.mjs, T4)
+- **WHEN** two forks of one source each receipt and decide the next checkpoint differently (exit 0 vs exit 1, different criteria)
+- **THEN** the diff reports the shared prefix length, exactly the two divergent event ids per side, the one changed receipt and the one decision change by hash, and no criterion or receipt text appears in the serialized diff

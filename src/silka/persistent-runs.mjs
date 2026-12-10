@@ -8,6 +8,7 @@ import { withFileLock, writeDurableJson } from './lock.mjs';
 import { openCodeSessionId, openCodeMessageId } from './opencode-observer.mjs';
 import { redactSecrets } from './redact.mjs';
 import { resolveTelemetryEmitter } from './telemetry.mjs';
+import { stateHashForEvents } from './run-snapshots.mjs';
 import { MEMORY_TYPES, addMemory, readMemory, setMemoryStatus } from './memory.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -1202,6 +1203,158 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           hasMore: end < run.events.length,
         } };
       });
+    },
+    // --- Time travel (§7.4 smallest honest slice): snapshot + fork over
+    // the existing journal. run-snapshots.mjs owns the canonical projection
+    // and replay derivation; these store methods own the read/copy under the
+    // same tx+lock as every other run mutation. No new store, no new
+    // persistence format, and the journal stays append-only: a fork copy is
+    // a new run row with remapped event ids (global eventId uniqueness is
+    // what keeps evidence/decision lookups unambiguous), never a rewrite of
+    // the source. Editing means fork + a corrective participant event on
+    // the fork through send/acceptDecision — there is intentionally no
+    // replace/edit-history operation.
+    // Snapshot is a read (no role gate, like inbox/evidence): full event
+    // records up to the cursor, deep-copied so callers cannot mutate the
+    // store through the result. stateHash is the run-id-independent
+    // canonical projection hash from run-snapshots.mjs, so a fork taken at
+    // this cursor hashes identically to this snapshot.
+    runSnapshot(args) {
+      fields(args, ['runId', 'eventId'], ['runId']);
+      assertUuid(args.runId);
+      if (args.eventId !== undefined) assertUuid(args.eventId);
+      return tx((db) => {
+        const run = runOf(db, args.runId);
+        let end = run.events.length;
+        if (args.eventId !== undefined) {
+          const idx = run.events.indexOf(args.eventId);
+          if (idx < 0) throw unavailable();
+          end = idx + 1;
+        }
+        const keys = run.events.slice(0, end);
+        const events = keys.map((key) => {
+          const record = recordOf(db.events, key);
+          if (!record) throw fail('E_STATE', 'The run store is invalid.');
+          return JSON.parse(JSON.stringify(record));
+        });
+        return { value: {
+          runId: run.id, projectSessionId: run.projectId,
+          atEventId: keys.length ? keys[keys.length - 1] : null,
+          includedEventIds: [...keys],
+          stateHash: stateHashForEvents(events, run.projectId),
+          capturedAt: now(), events,
+          ...(run.forkedFrom ? { forkedFrom: { ...run.forkedFrom } } : {}),
+        } };
+      });
+    },
+    // Fork: new run whose journal is the source prefix up to atEventId with
+    // event ids remapped per copy (replyTo remapped with them; receipts
+    // copied with binding intact but a fresh receiptId and the new runId).
+    // Provenance rides on the run record as forkedFrom {runId, eventId,
+    // stateHash, at, eventCount}; the fork's snapshot at birth hashes
+    // identically to the source snapshot at the cursor. Grants are carried
+    // onto the fork (same roles, so an enforced source cannot be laundered
+    // into a legacy fork); the holder claim is not. Mission follow-up rows
+    // for the default `mission:<runId>:cp:<i>` keys are re-keyed to the
+    // fork run id so a supervisor for the fork sees those checkpoints as
+    // launched (their sessions still resolve under the source keys, and
+    // delivery records are not copied — see run-snapshots.mjs residuals).
+    // Variant rows, custom idempotency keys, attempts, operations, memory
+    // index and scheduler state are NOT copied. Authorization: coordinator
+    // on the source (legacy mode passes, per the transitional rule) with no
+    // holder gate, because the source is not modified; the project is the
+    // source project (a mismatched projectSessionId arg is unavailable).
+    // Foreign/unknown source fails unavailable before any write.
+    forkRun(args, operation) {
+      fields(args, ['sourceRunId', 'atEventId', 'projectSessionId', 'participantId', 'priority', 'wake'],
+        ['sourceRunId', 'atEventId']);
+      assertUuid(args.sourceRunId);
+      assertUuid(args.atEventId);
+      if (args.projectSessionId !== undefined) assertUuid(args.projectSessionId);
+      const config = (args.priority !== undefined || args.wake !== undefined)
+        ? normalizeSchedulerConfig({ priority: args.priority, wake: args.wake }) : null;
+      const caller = callerOf(args.participantId);
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let createdInfo;
+      const value = tx((db) => {
+        const source = runOf(db, args.sourceRunId);
+        if (args.projectSessionId !== undefined && args.projectSessionId !== source.projectId) throw unavailable();
+        assertRole(db, source, caller, 'coordinator');
+        const idx = source.events.indexOf(args.atEventId);
+        if (idx < 0) throw unavailable();
+        const prefixKeys = source.events.slice(0, idx + 1);
+        const prefixRecords = prefixKeys.map((key) => {
+          const record = recordOf(db.events, key);
+          if (!record) throw fail('E_STATE', 'The run store is invalid.');
+          return record;
+        });
+        const stateHash = stateHashForEvents(
+          prefixRecords.map((r) => JSON.parse(JSON.stringify(r))), source.projectId);
+        return once(db, args.sourceRunId, 'fork', operation,
+          [args.atEventId, args.projectSessionId ?? null,
+            caller.id ?? caller.claimed ?? null, config], () => {
+            const newRunId = randomUUID();
+            const idMap = new Map();
+            const included = [];
+            for (const key of prefixKeys) {
+              const copy = JSON.parse(JSON.stringify(recordOf(db.events, key)));
+              const newId = randomUUID();
+              idMap.set(key, newId);
+              if (copy.view) {
+                copy.view.eventId = newId;
+                if (copy.view.replyTo && idMap.has(copy.view.replyTo)) {
+                  copy.view.replyTo = idMap.get(copy.view.replyTo);
+                }
+              }
+              copy.runId = newRunId;
+              if (copy.receipt) {
+                if (Object.hasOwn(copy.receipt, 'runId')) copy.receipt.runId = newRunId;
+                if (copy.receipt.receiptId) copy.receipt.receiptId = randomUUID();
+              }
+              db.events[newId] = copy;
+              included.push(newId);
+            }
+            const forkedFrom = { runId: source.id, eventId: args.atEventId, stateHash,
+              at: now(), eventCount: prefixKeys.length };
+            const run = { id: newRunId, projectId: source.projectId,
+              events: [...included], forkedFrom };
+            if (config) run.schedulerConfig = { priority: config.priority, wake: config.wake };
+            else if (source.schedulerConfig) {
+              run.schedulerConfig = JSON.parse(JSON.stringify(source.schedulerConfig));
+            }
+            db.runs[newRunId] = run;
+            for (const row of grantsOf(db, source.id)) {
+              const key = hash(['grant', newRunId, row.participantId]);
+              db.grants[key] = { ...row, id: key, runId: newRunId };
+            }
+            for (const row of Object.values(db.followups)) {
+              if (row.runId !== source.id || typeof row.idempotencyKey !== 'string') continue;
+              if (/:v\d+$/.test(row.idempotencyKey)) continue; // variants not copied
+              const prefix = `mission:${source.id}:`;
+              if (!row.idempotencyKey.startsWith(prefix)) continue; // custom keys not re-keyed
+              const newKey = `mission:${newRunId}:${row.idempotencyKey.slice(prefix.length)}`;
+              const newFollowupId = hash([source.projectId, { idempotencyKey: newKey }]);
+              if (recordOf(db.followups, newFollowupId)) continue;
+              db.followups[newFollowupId] = { id: newFollowupId, runId: newRunId,
+                projectSessionId: source.projectId, repo: row.repo, pr: row.pr,
+                idempotencyKey: newKey };
+            }
+            createdInfo = { eventCount: prefixKeys.length };
+            return { value: { runId: newRunId, sourceRunId: source.id,
+              atEventId: args.atEventId, projectSessionId: source.projectId,
+              eventCount: prefixKeys.length, includedEventIds: included, stateHash,
+              forkedFrom: { ...forkedFrom } }, changed: true };
+          });
+      });
+      if (emit.enabled && createdInfo) {
+        emit('run.forked', { runId: value.runId, projectSessionId: value.projectSessionId,
+          ...(value.includedEventIds.length
+            ? { eventId: value.includedEventIds[value.includedEventIds.length - 1] } : {}),
+          outcome: 'forked',
+          attributes: { sourceRunId: args.sourceRunId, atEventId: args.atEventId,
+            eventCount: value.eventCount } }, startedAt);
+      }
+      return value;
     },
     send(args, operation) {
       fields(args, ['runId', 'text', 'to', 'replyTo', 'participantId'], ['runId', 'text']);

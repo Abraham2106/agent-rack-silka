@@ -54,6 +54,8 @@ import { redactSecrets } from './redact.mjs';
 //   run.revoked              persistent-runs revokeGrant (first revocation only)
 //   run.takeover_claimed     persistent-runs takeoverRun (holder transfer only)
 //   run.takeover_denied      persistent-runs takeoverRun CAS denial (errorCode E_HELD)
+//   run.forked               persistent-runs forkRun (first creation only;
+//                            source/atEvent ids + prefix count, no texts)
 //
 // Hot-path budget: the default sink is a no-op. resolveTelemetryEmitter(undefined)
 // returns one shared disabled emitter; call sites guard on `emit.enabled`
@@ -76,7 +78,7 @@ export const TELEMETRY_EVENT_NAMES = Object.freeze([
   'publish.stale_fallback', 'publish.unresolved', 'supervisor.pass', 'watch.fallback_pickup',
   'scheduler.pass_selected', 'scheduler.backpressured', 'scheduler.trigger_fired',
   'presence.heartbeat', 'run.granted', 'run.revoked',
-  'run.takeover_claimed', 'run.takeover_denied',
+  'run.takeover_claimed', 'run.takeover_denied', 'run.forked',
 ]);
 
 const TOP_LEVEL_KEYS = ['runId', 'projectSessionId', 'sessionId', 'turn', 'eventId', 'followupId', 'outcome', 'errorCode'];
