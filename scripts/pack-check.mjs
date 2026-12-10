@@ -26,7 +26,7 @@ const REQUIRED = [
   'shims/agent-shim.mjs',
   'skills/delegate/SKILL.md',
 ];
-const BANNED_PREFIXES = ['test/', 'evals/perf/', 'evals/reports/', '.silka/', 'docs/'];
+const BANNED_PREFIXES = ['test/', 'evals/perf/', 'evals/reports/', '.silka/', 'docs/', 'shims/logs/'];
 
 function run(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, { encoding: 'utf8', shell: IS_WIN && cmd === NPM, timeout: 180_000, ...opts });
@@ -84,6 +84,8 @@ function main() {
     for (const prefix of BANNED_PREFIXES) {
       if (names.some((name) => name.startsWith(prefix))) throw new Error(`tarball must exclude ${prefix}*`);
     }
+    const logFiles = names.filter((name) => name.toLowerCase().endsWith('.log'));
+    if (logFiles.length > 0) throw new Error(`tarball must exclude log files: ${logFiles.join(', ')}`);
 
     // Install check: the first unpack above is the fresh-dir install; run its CLI.
     const cli = path.join(first, 'src', 'silka', 'cli.mjs');

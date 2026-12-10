@@ -17,6 +17,7 @@
     "scripts/setup-native.mjs",
     "scripts/pack-check.mjs",
     "shims/",
+    "!shims/logs/**",
     "skills/",
     "evals/lib/",
     "evals/graders/",
