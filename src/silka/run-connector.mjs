@@ -3,12 +3,42 @@ import path from 'node:path';
 import { createOpenCodeObserver, openCodeMessageId } from './opencode-observer.mjs';
 import { completionTarget } from './run-followup.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
-import { NODE_ID_PATTERN, exportRun, failoverRun, importRun } from './run-sync.mjs';
-import { SYNC_TLS_CA_ENV, fetchSyncPacket } from './run-sync-server.mjs';
-import { diffRunStates, replayRun, replaySummary } from './run-snapshots.mjs';
-import { A2A_KINDS, A2AMailbox, createA2AChannel } from './a2a-protocol.mjs';
 import { silkaConfigDir } from './paths.mjs';
+import { runFeatureStates } from './feature-flags.mjs';
 import { createJsonlTelemetrySink, resolveTelemetryEmitter, telemetryFileFromConfig } from './telemetry.mjs';
+
+// Feature-flag lazy seams (TRIAGE-A2-FLAGS): run-sync.mjs,
+// run-sync-server.mjs, a2a-protocol.mjs and the connector side of
+// run-snapshots.mjs are NOT imported here any more. Their actions
+// dynamic-import the module on first use, and only when the matching
+// env flag is on, so with every flag off (the default) none of them
+// loads on the bridge startup path. The handful of constants their
+// schemas need are mirrored locally below (drift-guarded by
+// test/feature-flags.test.mjs against the owning modules):
+// NODE_ID_PATTERN (run-sync.mjs), SYNC_TLS_CA_ENV
+// (run-sync-server.mjs), A2A_KINDS (a2a-protocol.mjs).
+const SYNC_NODE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const SYNC_TLS_CA_ENV = 'SILKA_SYNC_TLS_CA';
+const A2A_KIND_NAMES = Object.freeze([
+  'discover', 'delegate', 'accept', 'reject', 'result', 'question', 'decision',
+]);
+// Contract tools gated by feature flags (the pinned run-tools-v2
+// contract itself is unchanged; the connector filters exposure).
+// silka_run_list_scheduler_runs is deliberately NOT gated: it is the
+// store's read-only run-discovery RPC that rack-view, the scheduler
+// library and autosync discovery all depend on (see report deviation).
+const MEMORY_TOOL_NAMES = new Set([
+  'silka_run_memory_write', 'silka_run_memory_search', 'silka_run_summarize_run', 'silka_run_memory_state',
+]);
+const SCHEDULER_WRITE_TOOL_NAMES = new Set([
+  'silka_run_update_scheduler_state', 'silka_run_set_scheduler_config',
+]);
+const SNAPSHOT_TOOL_NAMES = new Set([
+  'silka_run_snapshot', 'silka_run_fork', 'silka_run_replay', 'silka_run_diff',
+]);
+const SELF_EDIT_TOOL_NAMES = new Set([
+  'silka_run_self_edit_propose', 'silka_run_self_edits', 'silka_run_self_edit_apply', 'silka_run_self_edit_rollback',
+]);
 
 // silka_run_sync_fetch TLS plumbing: TLS material comes ONLY from the
 // bridge process env (SILKA_SYNC_TLS_CA, a PEM file path), never from
@@ -34,12 +64,29 @@ function syncFetchTlsOption(url) {
 }
 
 export function createRunTools({ settings, projects, ensureReady, connectorId, schema, projectSessionIdProp, sessionIdProp }) {
+  // Feature flags read once per construction (the bridge constructs run
+  // tools once at startup). Default off: gated features are not exposed,
+  // their modules are not imported, and their wiring is not installed.
+  const features = runFeatureStates();
   // Cross-node sync node identity (run-sync.mjs): additive profile setting.
-  // Unset keeps the bridge store legacy (no writer gate, exactly as today).
-  const syncNodeId = settings.nodeId;
-  if (syncNodeId !== undefined && (typeof syncNodeId !== 'string' || !NODE_ID_PATTERN.test(syncNodeId))) {
+  // Unset keeps the bridge store legacy (no writer gate). While
+  // SILKA_RUN_SYNC is off the setting is not read at all: no validation,
+  // no writer gate allocation (legacy store, exactly as unset).
+  const syncNodeId = features.sync ? settings.nodeId : undefined;
+  if (syncNodeId !== undefined && (typeof syncNodeId !== 'string' || !SYNC_NODE_ID_PATTERN.test(syncNodeId))) {
     throw Object.assign(new Error('Invalid nodeId in connector settings.'), { code: 'E_INPUT' });
   }
+  // Lazy first-use loaders for the separable feature modules. Each cache
+  // slot fills only when its gated action is first invoked (never at
+  // construction), so flags-off startup imports none of them.
+  let syncModulePromise;
+  let syncServerModulePromise;
+  let a2aModulePromise;
+  let snapshotsModulePromise;
+  const loadSyncModule = () => (syncModulePromise ??= import('./run-sync.mjs'));
+  const loadSyncServerModule = () => (syncServerModulePromise ??= import('./run-sync-server.mjs'));
+  const loadA2AModule = () => (a2aModulePromise ??= import('./a2a-protocol.mjs'));
+  const loadSnapshotsModule = () => (snapshotsModulePromise ??= import('./run-snapshots.mjs'));
   const defaultDeliveryDirectory = path.join(silkaConfigDir(), 'persistent-runs', 'delivery');
   const openCode = settings.openCodeUrl !== undefined
     ? createOpenCodeObserver(settings.openCodeUrl) : undefined;
@@ -77,12 +124,15 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     actor: connectorId,
     // Run memory resolves the workspace from the authorized project root;
     // facts land in that project's existing memory store (.silka/).
-    memoryWorkspaceFor: (id) => projects.requireProject(id).root,
+    // Wired only while SILKA_RUN_MEMORY is on: while off the store has no
+    // memory workspace resolver and its memory methods refuse E_POLICY.
+    ...(features.memory ? { memoryWorkspaceFor: (id) => projects.requireProject(id).root } : {}),
     // Self-edit file targets (routing/recipe) resolve the same project root;
     // prompt overrides need no workspace. No runSelfEvals is injected here:
     // evaluation stays library/supervisor-side (no candidate-aware runner
     // exists in the bridge), so MCP exposes propose/list/apply/rollback.
-    selfEditWorkspaceFor: (id) => projects.requireProject(id).root,
+    // Wired only while SILKA_RUN_SELFEDIT is on, same rule as memory.
+    ...(features.selfEdit ? { selfEditWorkspaceFor: (id) => projects.requireProject(id).root } : {}),
   });
   const openCodeEnabled = Boolean(openCode);
   const runActions = new Map();
@@ -107,8 +157,8 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   // precedent) because receipt/follow-up record shapes vary by adapter
   // version — those nested objects therefore allow additional properties
   // and are validated authoritatively server-side before any claim.
-  const syncNodeIdProp = { type: 'string', pattern: NODE_ID_PATTERN.source };
-  const nullableNodeIdProp = { type: ['string', 'null'], pattern: NODE_ID_PATTERN.source };
+  const syncNodeIdProp = { type: 'string', pattern: SYNC_NODE_ID_PATTERN.source };
+  const nullableNodeIdProp = { type: ['string', 'null'], pattern: SYNC_NODE_ID_PATTERN.source };
   const nullableUuidProp = { type: ['string', 'null'], pattern: '^[0-9a-f-]{36}$' };
   const sha256Prop = { type: 'string', pattern: '^[0-9a-f]{64}$' };
   const syncTextProp = { type: 'string', minLength: 1, maxLength: 12000 };
@@ -238,7 +288,7 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     protocol: { const: 'silka-a2a' },
     version: { type: 'integer', minimum: 1, maximum: 1 },
     id: projectSessionIdProp,
-    kind: { enum: [...A2A_KINDS] },
+    kind: { enum: [...A2A_KIND_NAMES] },
     from: { type: 'object', additionalProperties: false, properties: {
       nodeId: nullableNodeIdProp, participantId: tokenIdProp,
       actor: { type: ['string', 'null'], pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' },
@@ -252,11 +302,25 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     sentAt: { type: 'string', minLength: 1, maxLength: 64 },
     expiresAt: { type: ['string', 'null'], maxLength: 64 },
   }, required: ['protocol', 'version', 'kind', 'from', 'to', 'projectSessionId', 'payload'] };
-  const exposed = [...contract.tools,
+  // Feature-flag filtering of the contract exposure: with a flag off its
+  // contract tools are not listed and their actions are not bound below.
+  // silka_run_list_scheduler_runs always stays (read-only discovery RPC).
+  const contractTools = contract.tools.filter((tool) => {
+    if (!features.memory && MEMORY_TOOL_NAMES.has(tool.name)) return false;
+    if (!features.scheduler && SCHEDULER_WRITE_TOOL_NAMES.has(tool.name)) return false;
+    if (!features.snapshots && SNAPSHOT_TOOL_NAMES.has(tool.name)) return false;
+    if (!features.selfEdit && SELF_EDIT_TOOL_NAMES.has(tool.name)) return false;
+    return true;
+  });
+  const exposed = [...contractTools,
     schema('silka_run_open', 'Open a run in an authorized project.', {
       projectSessionId: projectSessionIdProp,
-      priority: { type: 'integer', minimum: -1000, maximum: 1000 },
-      wake: wakeProp,
+      // Scheduler seeding props only while SILKA_RUN_SCHEDULER is on; the
+      // open action below also strips them while off (defense in depth).
+      ...(features.scheduler ? {
+        priority: { type: 'integer', minimum: -1000, maximum: 1000 },
+        wake: wakeProp,
+      } : {}),
       budget: budgetProp,
     }, ['projectSessionId']),
     schema('silka_run_setup', 'Verify the local hub and create or recover the project setup run. Queues an optional ready notice to the locally configured destination.', {
@@ -283,6 +347,8 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     // Cross-node sync (run-sync.mjs, extras like halt above; the pinned
     // contract is unchanged). Export is a read; import/failover require
     // coordinator+ per the multiplayer matrix, enforced server-side.
+    // Listed only while SILKA_RUN_SYNC is on.
+    ...(features.sync ? [
     schema('silka_run_sync_export', 'Export a run as a hash-validated sync packet (journal snapshot plus writer/epoch metadata) for import on another node. Read-only.', {
       runId: projectSessionIdProp,
       cursor: projectSessionIdProp,
@@ -315,7 +381,9 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     schema('silka_run_sync_fetch', 'Fetch a sync packet from a sync server (url + runId) and import it into this store through the usual hash-validated claims. Coordinator+ on import. The bearer token comes only from the bridge environment (SILKA_SYNC_TOKEN), never from tool arguments; plaintext http URLs are loopback-only, and https URLs on non-loopback hosts require the bridge env SILKA_SYNC_TLS_CA.', {
       url: { type: 'string', minLength: 1, maxLength: 512 },
       runId: projectSessionIdProp,
-    }, ['url', 'runId']),
+    }, ['url', 'runId'])] : []),
+    // A2A transport extras, listed only while SILKA_RUN_A2A is on.
+    ...(features.a2a ? [
     schema('silka_a2a_send', 'Send one versioned Silka A2A message over the run journal (the only transport in this slice). The envelope schema is closed; kind payloads are validated server-side. Unknown kinds and versions above 1 refuse typed with zero writes. Negotiation execution (accept -> delegate) is library-only.', {
       envelope: a2aEnvelopeProp,
     }, ['envelope']),
@@ -325,13 +393,21 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
       nodeId: syncNodeIdProp,
       cursor: { type: 'string', minLength: 1, maxLength: 96 },
       limit: { type: 'integer', minimum: 1, maximum: 500 },
-    }, ['runId', 'participantId']),
+    }, ['runId', 'participantId'])] : []),
     schema('silka_run_observe', openCodeEnabled ? 'Observe a Rack turn or an OpenCode user message.' : 'Record a completion confirmed by Rack.', {
       runId: projectSessionIdProp, projectSessionId: projectSessionIdProp, sessionId: sessionIdProp,
       turn: { type: 'integer', minimum: 1 },
       ...(openCodeEnabled ? { messageId: { type: 'string', pattern: openCodeMessageId.source } } : {}),
     }, openCodeEnabled ? ['runId', 'projectSessionId', 'sessionId'] : undefined)];
-  runActions.set('silka_run_open', runs.open);
+  // Scheduler seeding is flag-gated at both layers: the schema above
+  // omits priority/wake while SILKA_RUN_SCHEDULER is off, and this
+  // wrapper strips them if a caller passes them anyway, so no
+  // schedulerConfig is ever seeded on an off-flag bridge.
+  runActions.set('silka_run_open', features.scheduler ? runs.open : (args, operation) => {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return runs.open(args, operation);
+    const { priority: _priority, wake: _wake, ...rest } = args;
+    return runs.open(rest, operation);
+  });
   runActions.set('silka_run_setup', async (args) => {
     if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, 'projectSessionId')) {
       throw Object.assign(new Error('Use projectSessionId.'), { code: 'E_INPUT' });
@@ -359,17 +435,23 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   // (Code Mode memory.add writes the workspace store directly and would
   // only ever surface here as dangling facts-without-index), so write,
   // search, summarize and state ship together; get/supersede stay
-  // library-only.
-  runActions.set('silka_run_memory_write', runs.writeMemory);
-  runActions.set('silka_run_memory_search', runs.searchMemory);
-  runActions.set('silka_run_summarize_run', runs.summarizeRun);
-  runActions.set('silka_run_memory_state', runs.memoryState);
+  // library-only. Bound only while SILKA_RUN_MEMORY is on.
+  if (features.memory) {
+    runActions.set('silka_run_memory_write', runs.writeMemory);
+    runActions.set('silka_run_memory_search', runs.searchMemory);
+    runActions.set('silka_run_summarize_run', runs.summarizeRun);
+    runActions.set('silka_run_memory_state', runs.memoryState);
+  }
   // Multi-mission scheduler (mission-scheduler.mjs): contract tools bound
   // like variants/memory; every method re-authorizes and re-validates
   // server-side (priority/wake rules live in mission-scheduler-config.mjs).
+  // The read-only discovery listing stays bound unconditionally (rack/
+  // autosync/scheduler depend on it); the writing tools are gated.
   runActions.set('silka_run_list_scheduler_runs', runs.listSchedulerRuns);
-  runActions.set('silka_run_update_scheduler_state', runs.updateSchedulerState);
-  runActions.set('silka_run_set_scheduler_config', runs.setSchedulerConfig);
+  if (features.scheduler) {
+    runActions.set('silka_run_update_scheduler_state', runs.updateSchedulerState);
+    runActions.set('silka_run_set_scheduler_config', runs.setSchedulerConfig);
+  }
   // Per-run budgets + exact-hash cache (contract tools in run-tools-v2.json):
   // bound like scheduler config; every method re-authorizes and revalidates
   // server-side (budget rules live in budget.mjs).
@@ -390,19 +472,22 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   // like acceptDecision. Evaluate is intentionally library-only (injected
   // runner); list maps to summaries so patch values stay out of the MCP
   // surface. Every method re-authorizes and re-checks roles server-side.
-  runActions.set('silka_run_self_edit_propose', runs.proposeSelfEdit);
-  runActions.set('silka_run_self_edits', (args) => {
-    const listed = runs.listSelfEdits(args);
-    return { projectSessionId: listed.projectSessionId, runId: listed.runId,
-      proposals: listed.proposals.map((row) => ({
-        proposalId: row.id, runId: row.runId, kind: row.kind, target: row.target,
-        state: row.state, createdAt: row.createdAt, authorId: row.author?.id ?? null,
-        score: row.evalResult?.score ?? null, applied: Boolean(row.appliedAt),
-        rolledBack: Boolean(row.rolledBackAt),
-      })) };
-  });
-  runActions.set('silka_run_self_edit_apply', runs.applySelfEdit);
-  runActions.set('silka_run_self_edit_rollback', runs.rollbackSelfEdit);
+  // Bound only while SILKA_RUN_SELFEDIT is on.
+  if (features.selfEdit) {
+    runActions.set('silka_run_self_edit_propose', runs.proposeSelfEdit);
+    runActions.set('silka_run_self_edits', (args) => {
+      const listed = runs.listSelfEdits(args);
+      return { projectSessionId: listed.projectSessionId, runId: listed.runId,
+        proposals: listed.proposals.map((row) => ({
+          proposalId: row.id, runId: row.runId, kind: row.kind, target: row.target,
+          state: row.state, createdAt: row.createdAt, authorId: row.author?.id ?? null,
+          score: row.evalResult?.score ?? null, applied: Boolean(row.appliedAt),
+          rolledBack: Boolean(row.rolledBackAt),
+        })) };
+    });
+    runActions.set('silka_run_self_edit_apply', runs.applySelfEdit);
+    runActions.set('silka_run_self_edit_rollback', runs.rollbackSelfEdit);
+  }
   runActions.set('silka_run_heartbeat_presence', runs.heartbeatPresence);
   runActions.set('silka_run_list_presence', runs.listPresence);
   runActions.set('silka_run_grant', runs.grantRun);
@@ -423,60 +508,99 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   // Cross-node sync (extras): bound to the run-sync wrappers so packet
   // validation, telemetry and delivery-claim transfer live in one place;
   // the store methods they call re-authorize and re-check roles/writer.
-  runActions.set('silka_run_sync_export', (args) => exportRun(runs, args.runId, {
-    ...(args.cursor !== undefined ? { cursor: args.cursor } : {}),
-    ...(args.nodeId !== undefined ? { nodeId: args.nodeId } : {}),
-    deliveryDirectory: args.deliveryDirectory ?? defaultDeliveryDirectory,
-    telemetry: telemetryEmit,
-  }));
-  runActions.set('silka_run_sync_import', (args) => importRun(runs, args.packet, {
-    ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
-    ...(args.nodeId !== undefined ? { nodeId: args.nodeId } : syncNodeId !== undefined ? { nodeId: syncNodeId } : {}),
-    deliveryDirectory: args.deliveryDirectory ?? defaultDeliveryDirectory,
-    telemetry: telemetryEmit,
-  }));
-  runActions.set('silka_run_sync_failover', (args) => failoverRun(runs, args.runId, {
-    toNodeId: args.toNodeId, expectedEpoch: args.expectedEpoch,
-    ...(args.expectedWriterNodeId !== undefined ? { expectedWriterNodeId: args.expectedWriterNodeId } : {}),
-    ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
-    telemetry: telemetryEmit,
-  }));
-  runActions.set('silka_run_writer_state', (args) => runs.writerState(args));
-  runActions.set('silka_run_sync_fetch', async (args) => {
-    const packet = await fetchSyncPacket({
-      baseUrl: args.url, runId: args.runId, token: process.env.SILKA_SYNC_TOKEN,
-      ...syncFetchTlsOption(args.url),
+  // Bound only while SILKA_RUN_SYNC is on; run-sync/run-sync-server are
+  // dynamic-imported on first action use, never at construction. While
+  // off, SILKA_SYNC_TOKEN/SILKA_SYNC_TLS_CA are never read here.
+  if (features.sync) {
+    runActions.set('silka_run_sync_export', async (args) => {
+      const { exportRun } = await loadSyncModule();
+      return exportRun(runs, args.runId, {
+        ...(args.cursor !== undefined ? { cursor: args.cursor } : {}),
+        ...(args.nodeId !== undefined ? { nodeId: args.nodeId } : {}),
+        deliveryDirectory: args.deliveryDirectory ?? defaultDeliveryDirectory,
+        telemetry: telemetryEmit,
+      });
     });
-    return importRun(runs, packet, {
-      ...(syncNodeId !== undefined ? { nodeId: syncNodeId } : {}),
-      deliveryDirectory: defaultDeliveryDirectory,
-      telemetry: telemetryEmit,
+    runActions.set('silka_run_sync_import', async (args) => {
+      const { importRun } = await loadSyncModule();
+      return importRun(runs, args.packet, {
+        ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
+        ...(args.nodeId !== undefined ? { nodeId: args.nodeId } : syncNodeId !== undefined ? { nodeId: syncNodeId } : {}),
+        deliveryDirectory: args.deliveryDirectory ?? defaultDeliveryDirectory,
+        telemetry: telemetryEmit,
+      });
     });
-  });
+    runActions.set('silka_run_sync_failover', async (args) => {
+      const { failoverRun } = await loadSyncModule();
+      return failoverRun(runs, args.runId, {
+        toNodeId: args.toNodeId, expectedEpoch: args.expectedEpoch,
+        ...(args.expectedWriterNodeId !== undefined ? { expectedWriterNodeId: args.expectedWriterNodeId } : {}),
+        ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
+        telemetry: telemetryEmit,
+      });
+    });
+    runActions.set('silka_run_writer_state', (args) => runs.writerState(args));
+    runActions.set('silka_run_sync_fetch', async (args) => {
+      const [{ fetchSyncPacket }, { importRun }] = await Promise.all([
+        loadSyncServerModule(), loadSyncModule(),
+      ]);
+      const packet = await fetchSyncPacket({
+        baseUrl: args.url, runId: args.runId, token: process.env.SILKA_SYNC_TOKEN,
+        ...syncFetchTlsOption(args.url),
+      });
+      return importRun(runs, packet, {
+        ...(syncNodeId !== undefined ? { nodeId: syncNodeId } : {}),
+        deliveryDirectory: defaultDeliveryDirectory,
+        telemetry: telemetryEmit,
+      });
+    });
+  }
   // A2A transport extras: a channel/mailbox over this same store instance.
   // The envelope from.participantId is a claim recorded beside the connector
   // actor (the callerOf honesty rule); authorization stays the store's.
-  runActions.set('silka_a2a_send', (args) => createA2AChannel({
-    runs,
-    participantId: args.envelope.from.participantId,
-    actor: connectorId,
-    nodeId: syncNodeId ?? null,
-  }).send(args.envelope));
-  runActions.set('silka_a2a_inbox', (args) => new A2AMailbox(runs, {
-    runId: args.runId, participantId: args.participantId,
-    nodeId: args.nodeId ?? syncNodeId ?? null,
-  }).poll({
-    ...(args.cursor !== undefined ? { cursor: args.cursor } : {}),
-    ...(args.limit !== undefined ? { limit: args.limit } : {}),
-  }));
-  runActions.set('silka_run_snapshot', runs.runSnapshot);
-  runActions.set('silka_run_fork', runs.forkRun);
-  runActions.set('silka_run_replay', async (args) => replaySummary(await replayRun(
-    { runs, runId: args.runId },
-    { uptoEventId: args.atEventId, checkpointCount: args.checkpointCount })));
-  runActions.set('silka_run_diff', (args) => diffRunStates(
-    runs.runSnapshot({ runId: args.runIdA, ...(args.atEventIdA ? { eventId: args.atEventIdA } : {}) }),
-    runs.runSnapshot({ runId: args.runIdB, ...(args.atEventIdB ? { eventId: args.atEventIdB } : {}) })));
+  // Bound only while SILKA_RUN_A2A is on, with a2a-protocol.mjs imported
+  // on first action use (no mailbox/channel exists while off).
+  if (features.a2a) {
+    runActions.set('silka_a2a_send', async (args) => {
+      const { createA2AChannel } = await loadA2AModule();
+      return createA2AChannel({
+        runs,
+        participantId: args.envelope.from.participantId,
+        actor: connectorId,
+        nodeId: syncNodeId ?? null,
+      }).send(args.envelope);
+    });
+    runActions.set('silka_a2a_inbox', async (args) => {
+      const { A2AMailbox } = await loadA2AModule();
+      return new A2AMailbox(runs, {
+        runId: args.runId, participantId: args.participantId,
+        nodeId: args.nodeId ?? syncNodeId ?? null,
+      }).poll({
+        ...(args.cursor !== undefined ? { cursor: args.cursor } : {}),
+        ...(args.limit !== undefined ? { limit: args.limit } : {}),
+      });
+    });
+  }
+  // Time-travel tools, bound only while SILKA_RUN_SNAPSHOTS is on. The
+  // connector side of run-snapshots.mjs (replay/diff derivations) is
+  // imported on first use; the module still loads via persistent-runs'
+  // canonical-projection use (documented residual, storage untouched).
+  if (features.snapshots) {
+    runActions.set('silka_run_snapshot', runs.runSnapshot);
+    runActions.set('silka_run_fork', runs.forkRun);
+    runActions.set('silka_run_replay', async (args) => {
+      const { replayRun, replaySummary } = await loadSnapshotsModule();
+      return replaySummary(await replayRun(
+        { runs, runId: args.runId },
+        { uptoEventId: args.atEventId, checkpointCount: args.checkpointCount }));
+    });
+    runActions.set('silka_run_diff', async (args) => {
+      const { diffRunStates } = await loadSnapshotsModule();
+      return diffRunStates(
+        runs.runSnapshot({ runId: args.runIdA, ...(args.atEventIdA ? { eventId: args.atEventIdA } : {}) }),
+        runs.runSnapshot({ runId: args.runIdB, ...(args.atEventIdB ? { eventId: args.atEventIdB } : {}) }));
+    });
+  }
   if (followEnabled) {
     exposed.push(schema('silka_run_followups', 'List follow-up records for the configured project.', {}));
     runActions.set('silka_run_followups', runs.followups);
@@ -487,7 +611,7 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
       runActions.set('silka_run_follow', runs.follow);
     }
   }
-  return { tools: exposed, actions: runActions,
+  return { tools: exposed, actions: runActions, features,
     // Approvals adapter + shared telemetry emitter for the bridge's safety
     // guard (late-bound there, mirroring assertVariantSendable): the guard
     // consumes one-time approvals from this same store and emits

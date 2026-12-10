@@ -20,6 +20,13 @@ import {
 } from '../src/silka/run-sync-server.mjs';
 import { runSyncCommand } from '../src/silka/run-sync.mjs';
 
+// TRIAGE-A2-FLAGS per-suite opt-in (merge collision fix): this B suite
+// predates the default-off SILKA_RUN_SYNC gate in runSyncCommand and
+// the connector sync extras; like run-sync-network/run-sync-tls it
+// enables the flag for its own process only. The off state stays
+// proven in test/feature-flags.test.mjs.
+process.env.SILKA_RUN_SYNC = '1';
+
 const RUN_ID = '00000000-0000-4000-8000-0000000000aa';
 const TOKEN = 'test-triage-b-token-aaaa1111';
 const TOKEN_A = 'test-triage-b-client-a-2222';

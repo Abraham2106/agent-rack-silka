@@ -1,0 +1,127 @@
+{
+  "tool": "evals/perf/flags-startup.mjs",
+  "generatedAt": "2026-12-10T17:49:47.950Z",
+  "host": {
+    "platform": "win32",
+    "node": "v24.22.3",
+    "arch": "x64"
+  },
+  "method": "spawn silka delegation-mcp (temp SILKA_CONFIG_DIR/DATA, temp connector+agent-rack.json, no hub started; stdio initialize + tools/list; RSS = child WorkingSet64 sampled after tools/list on win32, else N/D)",
+  "committedBaselinesForContext": {
+    "hubStartupMs_baseline8ce52a4": 2424.83,
+    "bridgeStartupMs_baseline8ce52a4_minimalShape": 729.87
+  },
+  "results": {
+    "minimal": {
+      "note": "no persistentRuns (baseline bridge shape)",
+      "reps": 5,
+      "warmupDiscardedMs": 750.49,
+      "startupMs": {
+        "n": 5,
+        "min": 721.76,
+        "median": 760.21,
+        "mean": 797.02,
+        "max": 970.8,
+        "spread": 249.04,
+        "samples": [
+          774.02,
+          970.8,
+          760.21,
+          758.31,
+          721.76
+        ]
+      },
+      "rssMiB": {
+        "n": 5,
+        "min": 71.41,
+        "median": 71.63,
+        "mean": 71.72,
+        "max": 72.06,
+        "spread": 0.65,
+        "samples": [
+          71.57,
+          71.41,
+          71.63,
+          72.06,
+          71.93
+        ]
+      },
+      "toolsListed": 6,
+      "errors": []
+    },
+    "persistent-off": {
+      "note": "persistentRuns:true, all flags unset (default env)",
+      "reps": 5,
+      "warmupDiscardedMs": 881.78,
+      "startupMs": {
+        "n": 5,
+        "min": 716.43,
+        "median": 804.57,
+        "mean": 781.16,
+        "max": 821.64,
+        "spread": 105.21,
+        "samples": [
+          748.47,
+          814.69,
+          821.64,
+          804.57,
+          716.43
+        ]
+      },
+      "rssMiB": {
+        "n": 5,
+        "min": 74.55,
+        "median": 74.71,
+        "mean": 74.81,
+        "max": 75.33,
+        "spread": 0.78,
+        "samples": [
+          74.85,
+          75.33,
+          74.71,
+          74.55,
+          74.63
+        ]
+      },
+      "toolsListed": 36,
+      "errors": []
+    },
+    "persistent-on": {
+      "note": "persistentRuns:true, all seven flags =1",
+      "reps": 5,
+      "warmupDiscardedMs": 830.8,
+      "startupMs": {
+        "n": 5,
+        "min": 762.14,
+        "median": 795.92,
+        "mean": 791.97,
+        "max": 814.38,
+        "spread": 52.24,
+        "samples": [
+          814.38,
+          810.38,
+          762.14,
+          795.92,
+          777.05
+        ]
+      },
+      "rssMiB": {
+        "n": 5,
+        "min": 74.39,
+        "median": 75.3,
+        "mean": 75.17,
+        "max": 75.62,
+        "spread": 1.23,
+        "samples": [
+          75.3,
+          75.62,
+          74.39,
+          75,
+          75.52
+        ]
+      },
+      "toolsListed": 57,
+      "errors": []
+    }
+  }
+}

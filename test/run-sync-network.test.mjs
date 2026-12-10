@@ -19,6 +19,12 @@ import {
   DEFAULT_MAX_BODY_BYTES,
 } from '../src/silka/run-sync-server.mjs';
 
+// TRIAGE-A2-FLAGS per-suite opt-in: this file exercises the sync feature
+// surface (CLI verbs + MCP extras), so it enables SILKA_RUN_SYNC for its
+// own test process only. The default-env off state stays proven in
+// test/feature-flags.test.mjs; test/setup-env.mjs is not flag-enabled.
+process.env.SILKA_RUN_SYNC = '1';
+
 const projectSessionId = '00000000-0000-4000-8000-000000000001';
 const target = { projectSessionId, repo: 'fixture/repo', pr: 11 };
 const TOKEN = 'sync-network-test-token-7f3a9c51e2';

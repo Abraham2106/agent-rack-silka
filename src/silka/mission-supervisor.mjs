@@ -11,6 +11,7 @@ import {
   createJsonlTelemetrySink, resolveTelemetryEmitter, resolveTelemetryFile, telemetryFileFromConfig,
 } from './telemetry.mjs';
 import { variantIdempotencyKey } from './persistent-runs.mjs';
+import { runFeatureEnabled } from './feature-flags.mjs';
 import { diffRunStates, replayRun, replaySummary } from './run-snapshots.mjs';
 
 // Mission supervisor: ONE loop per run advancing a checkpoint sequence from
@@ -1104,11 +1105,14 @@ export async function watchMission(profile, opts = {}) {
       connector: opts.connector, connectors: opts.connectors, connectorRegistry: effectiveConnectorRegistry,
       telemetry, now: opts.now,
       // Run memory over the bridge: older bridges without these tools make
-      // the dep throw, which pass() degrades to memory unavailable.
-      memory: {
+      // the dep throw, which pass() degrades to memory unavailable. Wired
+      // only while SILKA_RUN_MEMORY is on in this watcher process: while
+      // off, passes carry no memory field and make no memory RPCs (the
+      // keep-four supervisor core path is unchanged either way).
+      ...(runFeatureEnabled('memory') ? { memory: {
         summarizeRun: (args) => connection.call('silka_run_summarize_run', args),
         memoryState: (args) => connection.call('silka_run_memory_state', args),
-      },
+      } } : {}),
       delegate: (args) => connection.call('silka_delegate',
         { projectSessionId: target.projectSessionId, runId, ...args }),
       readStatusEvidence: opts.readStatusEvidence ?? (async ({ sessionId }) => {

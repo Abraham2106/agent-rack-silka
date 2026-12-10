@@ -15,6 +15,7 @@ import {
   computeEffectivePriority, schedulerFieldError, DEFAULT_MAX_CONCURRENT, AGING_STEP_MS, AGING_CAP,
 } from './mission-scheduler-config.mjs';
 import { isSessionLimitError, noteSessionLimit, sessionLimitActive } from './tasks/session-capacity.mjs';
+import { assertRunFeatureEnabled, runFeatureEnabled } from './feature-flags.mjs';
 
 // Multi-mission scheduler (MISSION §7.8 smallest slice): ONE loop over MANY
 // runs replacing N single-mission watcher loops, deriving everything from
@@ -609,6 +610,11 @@ export function missionsFromProfile(config) {
 // lists runs + checkpoint plans only, plus optional priority/wake seeds
 // for legacy runs without a stored config).
 export async function watchMissions(profile, opts = {}) {
+  // The scheduler loop is default-off: refuse before any file read,
+  // directory creation or wake-gate allocation while
+  // SILKA_RUN_SCHEDULER is unset. (The CLI gate refuses even earlier,
+  // before this module loads; this is the library-level gate.)
+  assertRunFeatureEnabled('scheduler');
   const config = JSON.parse(fs.readFileSync(profile, 'utf8'));
   const target = completionTarget(config.runCompletion);
   const missions = missionsFromProfile(config);
@@ -674,10 +680,13 @@ export async function watchMissions(profile, opts = {}) {
               { projectSessionId: target.projectSessionId, sessionId });
           } catch { return undefined; }
         }),
-        memory: {
+        // Run-memory dep only while SILKA_RUN_MEMORY is on in this
+        // watcher process: while off, passes carry no memory field and
+        // no memory RPCs are made (the supervisor core is unchanged).
+        ...(runFeatureEnabled('memory') ? { memory: {
           summarizeRun: (args) => connection.call('silka_run_summarize_run', args),
           memoryState: (args) => connection.call('silka_run_memory_state', args),
-        },
+        } } : {}),
       },
     });
     return scheduler.tick();

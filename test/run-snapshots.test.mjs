@@ -461,6 +461,15 @@ test('T6 fork authorization: coordinator tier, grants carried to the fork, forei
 });
 
 test('T7 MCP/bridge exposure: snapshot/fork/replay/diff are closed contract tools reaching the store', async (t) => {
+  // TRIAGE-A2-FLAGS per-test opt-in: snapshot tools are default-off in
+  // the connector (callFromRuns library routes above stay ungated); the
+  // connector off state is proven in test/feature-flags.test.mjs.
+  const previousSnapshotsFlag = process.env.SILKA_RUN_SNAPSHOTS;
+  process.env.SILKA_RUN_SNAPSHOTS = '1';
+  t.after(() => {
+    if (previousSnapshotsFlag === undefined) delete process.env.SILKA_RUN_SNAPSHOTS;
+    else process.env.SILKA_RUN_SNAPSHOTS = previousSnapshotsFlag;
+  });
   const h = harness(t);
   // Supervisor bridge routes (callFromRuns) expose the same four tools.
   const runs = h.makeRuns();
