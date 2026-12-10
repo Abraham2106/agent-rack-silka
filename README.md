@@ -178,6 +178,11 @@ Both watcher loops (`watch-mission` and `watch-runs`) are event-driven: after th
 
 Telemetry is opt-in JSONL (`--telemetry <file>` on `watch-mission`): one sanitized lifecycle event per line (`run.*`, `publish.*`, `supervisor.pass`, `watch.fallback_pickup`) carrying ids, durations and outcome/error codes only — never task or message bodies. Render a capture as a static, dependency-free trace page (flame-style per-run timeline, `supervisor.pass` parent frames where derivable; no server, no network) with `node evals/perf/trace-view.mjs <telemetry.jsonl|-> <traces.html>`; traces over 200 steps collapse into expandable `<details>` sections.
 
+### Rack dashboard (web)
+
+`silka rack --html <file> --config <file>` writes a static, self-contained HTML dashboard from the current rack snapshot (inline CSS, no scripts or external assets); it is point-in-time — a `file://` page cannot refresh itself beyond a meta-refresh reload of the file. `silka rack serve --config <file> [--port <n>] [--interval <ms>]` serves the same page on loopback only (`127.0.0.1`), regenerating the snapshot on every request (`/`, `/healthz`, `/snapshot.json`).
+The dashboard is read-only, and loopback is its trust boundary: any local process can read those routes, including run and receipt ids in `/snapshot.json` — the same boundary as the local run-store files. Reported tokens are shown only when a receipt reported them; unreported tokens render as `unmeasurable`, never `0`.
+
 | Derived state | Pass action | Resulting state |
 |---|---|---|
 | No delegation yet, or decision accepted | Delegate next checkpoint (deterministic idempotency key `mission:<runId>:cp:<i>`) | `waiting-worker` / `advanced` |

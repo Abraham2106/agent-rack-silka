@@ -15,6 +15,7 @@ import {
 import { silkaConfigDir } from './paths.mjs';
 import { completionTarget } from './run-followup.mjs';
 import { requireRunsProfile } from './connector-profile.mjs';
+import { createRackDashboardServer, rackDashboardHtml } from './rack-dashboard.mjs';
 
 // Live rack view (§7.12 smallest honest slice): ONE terminal-first snapshot
 // over every mission in a project — status, load (participants, follow-ups),
@@ -72,9 +73,11 @@ import { requireRunsProfile } from './connector-profile.mjs';
 // watch-missions), inspect is this view plus the run inbox tools, and talk
 // already exists as the MCP silka_run_send / silka_run_reply_worker tools —
 // so `rack talk` prints that guidance and sends nothing. Voice is a future
-// connector over this same snapshot; the web dashboard is a later slice
-// over rackSnapshot verbatim (plain JSON-serializable output, no I/O, no
-// texts — journals contribute ids, codes, timestamps and counts only).
+// connector over this same snapshot. The web dashboard (rack-dashboard.mjs)
+// renders this snapshot verbatim — `rack --html <file>` writes a static
+// point-in-time page and `rack serve` regenerates it per request on
+// loopback only (plain JSON-serializable output, no I/O, no texts — journals
+// contribute ids, codes, timestamps and counts only).
 //
 // TUI integration is deferred deliberately: ui.mjs aggregates HUB sessions
 // (client.listSessions + the workspace scanner worker) and has no
@@ -657,7 +660,8 @@ export function formatRackSnapshot(snapshot) {
   return lines.join('\n');
 }
 
-export const RACK_USAGE = 'Usage: silka rack [--config <file>] [--json] [--watch] [--interval <ms>]'
+export const RACK_USAGE = 'Usage: silka rack [--config <file>] [--json] [--watch] [--interval <ms>] [--html <file>]'
+  + ' | silka rack serve --config <file> [--port <n>] [--interval <ms>]'
   + ' | silka rack kill|halt <runId> --config <file>'
   + ' | silka rack resume <runId> --config <file>'
   + ' | silka rack talk <runId>';
@@ -671,6 +675,8 @@ export function parseRackArgs(argv = []) {
   let watch = false;
   let quiet = false;
   let intervalMs;
+  let htmlFile = null;
+  let port;
   let telemetryFile;
   let participantId;
   let reason;
@@ -689,21 +695,35 @@ export function parseRackArgs(argv = []) {
       const raw = valueOf(i); i += 1;
       intervalMs = Number(raw);
       if (!Number.isSafeInteger(intervalMs) || intervalMs < 1) throw input(RACK_USAGE);
+    } else if (arg === '--html') { htmlFile = valueOf(i); i += 1; }
+    else if (arg === '--port') {
+      port = Number(valueOf(i)); i += 1;
+      if (!Number.isSafeInteger(port) || port < 0 || port > 65535) throw input(RACK_USAGE);
     } else if (arg === '--telemetry') { telemetryFile = valueOf(i); i += 1; }
     else if (arg === '--participant' || arg === '--participant-id') { participantId = valueOf(i); i += 1; }
     else if (arg === '--reason') { reason = valueOf(i); i += 1; }
     else if (typeof arg === 'string' && arg.startsWith('--')) throw input(RACK_USAGE);
     else positional.push(arg);
   }
-  const verbs = new Set(['kill', 'halt', 'resume', 'unhalt', 'talk']);
+  const verbs = new Set(['kill', 'halt', 'resume', 'unhalt', 'talk', 'serve']);
   if (positional.length) {
-    if (!verbs.has(positional[0]) || positional.length !== 2) throw input(RACK_USAGE);
-    verb = positional[0] === 'halt' ? 'kill' : positional[0] === 'unhalt' ? 'resume' : positional[0];
-    runId = positional[1];
+    if (!verbs.has(positional[0])) throw input(RACK_USAGE);
+    if (positional[0] === 'serve') {
+      if (positional.length !== 1) throw input(RACK_USAGE);
+      verb = 'serve';
+    } else {
+      if (positional.length !== 2) throw input(RACK_USAGE);
+      verb = positional[0] === 'halt' ? 'kill' : positional[0] === 'unhalt' ? 'resume' : positional[0];
+      runId = positional[1];
+    }
   }
-  if (verb !== 'view' && !runId) throw input(RACK_USAGE);
+  if (verb !== 'view' && verb !== 'serve' && !runId) throw input(RACK_USAGE);
   if (watch && verb !== 'view') throw input(RACK_USAGE);
-  return { verb, runId, config, json, watch, quiet, intervalMs, telemetryFile, participantId, reason };
+  if (htmlFile !== null && verb !== 'view') throw input(RACK_USAGE);
+  if (htmlFile !== null && (json || watch)) throw input(RACK_USAGE);
+  if (port !== undefined && verb !== 'serve') throw input(RACK_USAGE);
+  if (verb === 'serve' && json) throw input(RACK_USAGE);
+  return { verb, runId, config, json, watch, quiet, intervalMs, htmlFile, port, telemetryFile, participantId, reason };
 }
 
 /**
@@ -771,6 +791,22 @@ function emitSnapshotTaken(emit, snapshot) {
       errors: snapshot.totals.errors,
       halted: snapshot.totals.halted,
     },
+  });
+}
+
+// Serve-mode stop wait, mirroring run-sync.mjs waitForStopSignal: SIGINT /
+// SIGTERM (plus SIGBREAK on Windows) or an injected AbortSignal resolves.
+function waitForRackStopSignal(signal) {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const signals = process.platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM'];
+    const done = () => {
+      for (const name of signals) process.off(name, done);
+      signal?.removeEventListener?.('abort', done);
+      resolve();
+    };
+    for (const name of signals) process.once(name, done);
+    signal?.addEventListener?.('abort', done, { once: true });
   });
 }
 
@@ -859,9 +895,40 @@ export async function runRackCommand(argv, deps = {}) {
       verify: deps.verify,
     });
 
+    if (args.verb === 'serve') {
+      // Loopback-only dashboard server (rack-dashboard.mjs): every GET
+      // regenerates buildSnapshot() fresh over this same connection; the
+      // --interval value only becomes the meta-refresh hint in the HTML.
+      let server = null;
+      try {
+        server = createRackDashboardServer({
+          snapshot: buildSnapshot,
+          host: '127.0.0.1',
+          port: args.port ?? 0,
+          ...(args.intervalMs !== undefined ? { refreshMs: args.intervalMs } : {}),
+        });
+        await server.listen();
+        const summary = { verb: 'serve', url: server.url, host: '127.0.0.1', port: server.port };
+        print(JSON.stringify(summary));
+        await waitForRackStopSignal(deps.abortSignal ?? deps.signal);
+        return summary;
+      } finally {
+        await server?.close?.().catch(() => {});
+      }
+    }
+
     if (!args.watch) {
       const snapshot = await buildSnapshot();
       emitSnapshotTaken(emit, snapshot);
+      if (args.htmlFile) {
+        const html = rackDashboardHtml(snapshot, {
+          ...(args.intervalMs !== undefined ? { refreshMs: args.intervalMs } : {}),
+        });
+        fs.mkdirSync(path.dirname(path.resolve(args.htmlFile)), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(args.htmlFile, html, { mode: 0o600 });
+        print(`rack dashboard written to ${args.htmlFile} (generatedAt ${snapshot.generatedAt}; static point-in-time page)`);
+        return { snapshot, htmlFile: args.htmlFile };
+      }
       print(args.json ? JSON.stringify(snapshot) : formatRackSnapshot(snapshot));
       return { snapshot };
     }

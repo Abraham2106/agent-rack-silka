@@ -32,6 +32,8 @@ function printHelp() {
   silka project watch-missions --config <file> [--once] [--telemetry <file>]   (profile missions:[{runId,checkpoints,priority?,wake?}]; fair multi-mission scheduler over ONE wake gate, priority/wake discovered from the run records; loops until every mission is terminal unless --once)
   silka project watch-completion <projectSessionId> <sessionId> --config <file> --repo <owner/name> --pr <n> --state <file> [--run <runId>] [--turn <n> | --message <msg_id>]
   silka rack --config <file> [--json] [--watch] [--interval <ms>]   (live rack snapshot: missions, state, load, reported-token cost, traces; --watch re-renders on store wake with a labeled safety-net poll)
+  silka rack --html <file> --config <file> [--interval <ms>]   (write a static, self-contained HTML dashboard from the current snapshot; point-in-time, no server needed to view)
+  silka rack serve --config <file> [--port <n>] [--interval <ms>]   (loopback-only HTML dashboard on 127.0.0.1, regenerated per request; read-only)
   silka rack kill|halt <runId> --config <file>   (halt mission advancement durably; journal preserved, hub sessions untouched)
   silka rack resume <runId> --config <file>
   silka rack talk <runId>   (prints the existing silka_run_send guidance; sends nothing)
