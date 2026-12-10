@@ -5,6 +5,7 @@ import { withFileLock, writeDurableJson } from './lock.mjs';
 import { openCodeSessionId, openCodeMessageId } from './opencode-observer.mjs';
 import { redactSecrets } from './redact.mjs';
 import { resolveTelemetryEmitter } from './telemetry.mjs';
+import { MEMORY_TYPES, addMemory, readMemory, setMemoryStatus } from './memory.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const token = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
@@ -40,6 +41,99 @@ function variantBudgetOf(budget) {
   return normalized;
 }
 const sameVariantBudget = (a, b) => JSON.stringify(a ?? {}) === JSON.stringify(b ?? {});
+
+// Run-scoped shared memory (SHARED-MEMORY slice): facts are NOT a second
+// store. The fact text lives in the existing per-workspace memory store
+// (.silka/decisions.jsonl, via memory.mjs); this module keeps only an index
+// table (`memory`: factId -> {runId, projectSessionId, eventId, kind,
+// createdAt, supersededBy?}) inside runs.json. Provenance rides in the
+// memory row's existing `source` ref:
+//   run-memory:v1:run=<runId>:project=<projectSessionId>:event=<eventId|->
+//     :actor=<actor>:scope=<scope>:at=<iso>        (values URI-encoded)
+// memory.mjs has no scope field (its `tags` are path scopes), so per-agent /
+// per-user scope is recorded here: index row + source ref, defaulting to
+// the acting agent identity (the event actor, else the configured actor).
+// Search is lexical over fact text in the local store: distinct query-token
+// overlap (score = matched/query tokens), then recency, then factId.
+export const RUN_MEMORY_SUMMARY_MAX_BYTES = 1024;
+const memoryFactId = /^[A-Za-z0-9_-]{1,64}$/;
+const memoryScopePattern = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+
+function oneLine(value, max = 120) {
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`;
+}
+function truncateBytes(text, max) {
+  if (Buffer.byteLength(text, 'utf8') <= max) return text;
+  let out = '';
+  let bytes = 0;
+  for (const ch of text) {
+    const size = Buffer.byteLength(ch, 'utf8');
+    if (bytes + size > max - 3) break;
+    out += ch;
+    bytes += size;
+  }
+  return `${out}…`;
+}
+function lexicalTokens(text) {
+  const found = String(text ?? '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return [...new Set(found.filter((token) => token.length >= 2))];
+}
+function memorySource({ runId, projectSessionId, eventId, actor, scope, at }) {
+  const enc = (value) => encodeURIComponent(String(value ?? '-'));
+  return `run-memory:v1:run=${enc(runId)}:project=${enc(projectSessionId)}`
+    + `:event=${enc(eventId ?? '-')}:actor=${enc(actor)}:scope=${enc(scope)}:at=${enc(at)}`;
+}
+function parseMemorySource(source) {
+  if (typeof source !== 'string' || !source.startsWith('run-memory:v1:')) return null;
+  const out = {};
+  for (const part of source.slice('run-memory:v1:'.length).split(':')) {
+    const eq = part.indexOf('=');
+    if (eq < 1) continue;
+    try { out[part.slice(0, eq)] = decodeURIComponent(part.slice(eq + 1)); } catch { return null; }
+  }
+  const value = (key) => (out[key] && out[key] !== '-' ? out[key] : null);
+  return { runId: value('run'), projectSessionId: value('project'), eventId: value('event'),
+    actor: value('actor'), scope: value('scope'), at: value('at') };
+}
+function cleanActorScope(value) {
+  const clean = String(value ?? '').trim();
+  if (!clean || clean.length > 64 || /[\u0000-\u001f\u007f]/.test(clean)) throw input();
+  return clean;
+}
+function isSuperseded(row, entry) {
+  return Boolean(row?.supersededBy || entry?.replacedBy || entry?.status === 'reemplazada');
+}
+function supersededByOf(row, entry) {
+  return row?.supersededBy || entry?.replacedBy || null;
+}
+// Deterministic run summary template (no model call): mission identity,
+// settled checkpoints (= accepted decisions, the only settlement the run
+// store records), receipts, accepted criteria, unanswered participant
+// events as pending, and the last event. Capped at 1024 bytes by bytes.
+function deriveRunSummary(runId, projectSessionId, records) {
+  const receipts = records.filter((r) => r.view.source === 'runtime');
+  const decisions = records.filter((r) => r.view.decision);
+  const answered = new Set(records.map((r) => r.view.replyTo).filter(Boolean));
+  const pending = records.filter((r) => r.view.source === 'participant'
+    && (r.view.to === 'dot' || r.view.to === 'worker') && !answered.has(r.view.eventId));
+  const receiptText = receipts.map((r) => `${r.receipt?.status ?? 'unknown'}/${r.receipt?.exitCode ?? '?'}`).join(',');
+  const lines = [
+    `Mission run ${runId} (project ${projectSessionId}): ${records.length} events.`,
+    `Checkpoints settled: ${decisions.length} accepted decision(s).`,
+    `Receipts: ${receipts.length}${receipts.length ? ` [${receiptText}]` : ''}.`,
+    `Accepted decisions: ${decisions.length}.`,
+    ...decisions.slice(0, 6).map((r) => `- ${oneLine(r.view.decision.criterion, 140)}`),
+    ...(decisions.length > 6 ? [`- (+${decisions.length - 6} more)`] : []),
+    `Pending: ${pending.length} unanswered participant event(s)`
+      + `${pending.length ? ` [${pending.slice(0, 4).map((r) => String(r.view.eventId).slice(0, 8)).join(',')}]` : ''}.`,
+  ];
+  const last = records[records.length - 1];
+  lines.push(last
+    ? `Last event: ${last.view.eventId} ${last.view.source} ${oneLine(last.view.text, 120)}`
+    : 'Last event: none.');
+  return truncateBytes(redactSecrets(lines.join('\n')), RUN_MEMORY_SUMMARY_MAX_BYTES);
+}
 
 function fields(args, allow, required = allow) {
   if (!args || typeof args !== 'object' || Array.isArray(args)
@@ -87,7 +181,8 @@ function position(after, id, count) {
   return n;
 }
 
-export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, telemetry, onChange, now = () => new Date().toISOString() }) {
+export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, telemetry, onChange, memoryWorkspaceFor, now = () => new Date().toISOString() }) {
+  if (memoryWorkspaceFor !== undefined && typeof memoryWorkspaceFor !== 'function') throw input();
   // Opt-in injected sink (default shared no-op emitter: one enabled check per
   // instrumented step, no now()/I/O when unset). See telemetry.mjs.
   const emit = resolveTelemetryEmitter(telemetry, { now });
@@ -122,6 +217,10 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (!db.variants || typeof db.variants !== 'object' || Array.isArray(db.variants)) {
         throw fail('E_STATE', 'Invalid run variant state.');
       }
+      if (!Object.hasOwn(db, 'memory')) db.memory = {};
+      if (!db.memory || typeof db.memory !== 'object' || Array.isArray(db.memory)) {
+        throw fail('E_STATE', 'Invalid run memory index state.');
+      }
       const { value, changed } = fn(db);
       if (changed) {
         writeDurableJson(file, db);
@@ -142,6 +241,34 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     authorize(run.projectId);
     return run;
   }
+  // Run-memory helpers. Workspace resolution happens BEFORE the write tx
+  // (the resolver may take the project registry lock; lock order is always
+  // runs -> memory, never nested the other way). The memory append/mark
+  // itself runs INSIDE the runs tx: if it throws (broken ledger), the tx
+  // aborts and no index row is committed — writes fail closed, never a
+  // reported success. Cross-store atomicity is still impossible: a crash
+  // after the memory append but before writeDurableJson commits runs.json
+  // leaves an unindexed fact. Search reports both directions as dangling
+  // (index-without-fact / fact-without-index) instead of dropping either.
+  function resolveMemoryWorkspace(projectSessionId) {
+    if (!memoryWorkspaceFor) throw fail('E_POLICY', 'Run memory is not configured for this store.');
+    const workspace = memoryWorkspaceFor(projectSessionId);
+    if (typeof workspace !== 'string' || !workspace) {
+      throw fail('E_POLICY', 'Run memory is not configured for this project.');
+    }
+    return workspace;
+  }
+  function projectOfRun(runId) {
+    return tx((db) => ({ value: runOf(db, runId).projectId }));
+  }
+  function authorizeProjectOrNull(projectSessionId) {
+    try { authorize(projectSessionId); return true; }
+    catch (err) {
+      if (['E_NOT_FOUND', 'E_SCOPE'].includes(err?.code)) return false;
+      throw err;
+    }
+  }
+  const unavailableSearch = () => ({ state: 'unavailable', items: [], dangling: [] });
   function append(db, run, view, receipt) {
     const eventId = randomUUID();
     db.events[eventId] = { runId: run.id, at: now(), actor: view.source === 'runtime' ? (receipt.binding.adapter === 'opencode' ? 'opencode' : 'rack') : actor, view: { eventId, ...view }, receipt };
@@ -683,6 +810,372 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         db.operations[claim.key].value = value;
         return { value, changed: true };
       }), 'sent');
+    },
+    // Write one run fact: memory-store append + index row, in that order,
+    // inside the runs tx (see lock/crash-window note above). With an
+    // operation id, an identical replay returns the same fact (once())
+    // without a second memory append.
+    writeMemory(args, operation) {
+      fields(args, ['runId', 'eventId', 'text', 'type', 'tags', 'actor', 'scope'], ['runId', 'text']);
+      const { runId, eventId } = args;
+      assertUuid(runId);
+      if (eventId !== undefined) assertUuid(eventId);
+      const type = args.type ?? 'aprendizaje';
+      if (!MEMORY_TYPES.includes(type)) throw input();
+      if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 8000) throw input();
+      if (args.tags !== undefined && (!Array.isArray(args.tags) || args.tags.length > 32
+          || args.tags.some((tag) => typeof tag !== 'string' || tag.length > 256))) throw input();
+      const actorArg = args.actor !== undefined ? cleanActorScope(args.actor) : undefined;
+      if (args.scope !== undefined
+          && (typeof args.scope !== 'string' || !memoryScopePattern.test(args.scope.trim()))) throw input();
+      const text = redactSecrets(args.text.trim());
+      const projectSessionId = projectOfRun(runId);
+      const workspace = resolveMemoryWorkspace(projectSessionId);
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let createdInfo;
+      const value = tx((db) => {
+        const run = runOf(db, runId);
+        if (run.projectId !== projectSessionId) throw unavailable();
+        let sourceEvent;
+        if (eventId !== undefined) {
+          sourceEvent = recordOf(db.events, eventId);
+          if (!sourceEvent || sourceEvent.runId !== runId) throw unavailable();
+        }
+        // Provenance actor is the fact author: explicit arg, else this
+        // store's configured actor (the cited event's own actor stays
+        // resolvable through that event).
+        const actorValue = cleanActorScope(actorArg ?? actor ?? sourceEvent?.actor ?? 'tú');
+        const scopeValue = args.scope !== undefined ? args.scope.trim() : actorValue;
+        return once(db, runId, 'memory-write', operation,
+          [text, type, eventId ?? null, actorValue, scopeValue, args.tags ?? []], () => {
+            const at = now();
+            const entry = addMemory(workspace, {
+              type, text, tags: args.tags ?? [], author: actorValue,
+              source: memorySource({ runId, projectSessionId: run.projectId,
+                eventId: eventId ?? null, actor: actorValue, scope: scopeValue, at }),
+            });
+            if (recordOf(db.memory, entry.id)) {
+              throw fail('E_STATE', 'Memory fact id collided with an indexed fact; the append landed unindexed.');
+            }
+            db.memory[entry.id] = { factId: entry.id, runId, projectSessionId: run.projectId,
+              eventId: eventId ?? null, kind: 'fact', actor: actorValue, scope: scopeValue, createdAt: at };
+            createdInfo = { projectSessionId: run.projectId, eventId: eventId ?? null };
+            return { value: { factId: entry.id, runId, projectSessionId: run.projectId,
+              eventId: eventId ?? null, kind: 'fact', createdAt: at }, changed: true };
+          });
+      });
+      const result = { ...value, replayed: !createdInfo };
+      if (emit.enabled) {
+        emit('run.memory_written', { runId, projectSessionId,
+          ...(result.eventId ? { eventId: result.eventId } : {}),
+          outcome: createdInfo ? 'created' : 'replayed',
+          attributes: { created: Boolean(createdInfo) } }, startedAt);
+      }
+      return result;
+    },
+    // Lexical search over indexed facts in the local memory store. Reads
+    // never throw for a foreign/missing project or run: they return the
+    // evidence-style {state:'unavailable'} shape (no leak). Rows whose fact
+    // is missing, and run-memory facts with no index row, are reported in
+    // `dangling` — never silently dropped, never a crash.
+    searchMemory(args = {}) {
+      fields(args, ['query', 'projectSessionId', 'runId', 'scope', 'limit', 'includeSuperseded'], ['query']);
+      const { query, projectSessionId, runId, scope, limit = 10, includeSuperseded = false } = args;
+      if (typeof query !== 'string' || !query.trim() || query.length > 512
+          || !integer(limit) || limit < 1 || limit > 100
+          || typeof includeSuperseded !== 'boolean'
+          || (scope !== undefined && (typeof scope !== 'string' || !memoryScopePattern.test(scope.trim())))
+          || (projectSessionId !== undefined && (typeof projectSessionId !== 'string' || !uuid.test(projectSessionId)))
+          || (runId !== undefined && (typeof runId !== 'string' || !uuid.test(runId)))) throw input();
+      const queryTokens = lexicalTokens(query);
+      if (!queryTokens.length) throw input();
+
+      let onlyProject = null;
+      let onlyRun = null;
+      if (runId !== undefined) {
+        let run;
+        try { run = tx((db) => ({ value: runOf(db, runId) })); }
+        catch (err) {
+          if (['E_NOT_FOUND', 'E_SCOPE'].includes(err?.code)) return unavailableSearch();
+          throw err;
+        }
+        if (projectSessionId !== undefined && projectSessionId !== run.projectId) return unavailableSearch();
+        onlyProject = run.projectId;
+        onlyRun = runId;
+      } else if (projectSessionId !== undefined) {
+        if (!authorizeProjectOrNull(projectSessionId)) return unavailableSearch();
+        onlyProject = projectSessionId;
+      }
+      if (!memoryWorkspaceFor) return unavailableSearch();
+
+      const rowsAll = tx((db) => ({ value: Object.values(db.memory).map((row) => ({ ...row })) }));
+      let rows;
+      if (onlyRun) rows = rowsAll.filter((row) => row.runId === onlyRun);
+      else if (onlyProject) rows = rowsAll.filter((row) => row.projectSessionId === onlyProject);
+      else {
+        const authCache = new Map();
+        rows = rowsAll.filter((row) => {
+          if (!authCache.has(row.projectSessionId)) {
+            authCache.set(row.projectSessionId, authorizeProjectOrNull(row.projectSessionId));
+          }
+          return authCache.get(row.projectSessionId);
+        });
+      }
+      const scopeValue = scope !== undefined ? scope.trim() : undefined;
+      if (scopeValue) rows = rows.filter((row) => row.scope === scopeValue);
+
+      const projectsToScan = new Set(rows.map((row) => row.projectSessionId));
+      if (onlyProject) projectsToScan.add(onlyProject);
+      const entriesByProject = new Map();
+      for (const project of projectsToScan) {
+        let workspace;
+        try { workspace = resolveMemoryWorkspace(project); }
+        catch (err) {
+          if (err?.code === 'E_POLICY') { entriesByProject.set(project, new Map()); continue; }
+          throw err;
+        }
+        entriesByProject.set(project, new Map(readMemory(workspace).map((e) => [e.id, e])));
+      }
+
+      const items = [];
+      const dangling = [];
+      for (const row of rows) {
+        const entry = entriesByProject.get(row.projectSessionId)?.get(row.factId);
+        if (!entry) {
+          dangling.push({ factId: row.factId, kind: 'index-without-fact', runId: row.runId,
+            projectSessionId: row.projectSessionId, eventId: row.eventId ?? null });
+          continue;
+        }
+        const superseded = isSuperseded(row, entry);
+        if (!includeSuperseded
+            && !(entry.status === 'vigente' && !row.supersededBy && !entry.replacedBy)) continue;
+        const factTokens = new Set(lexicalTokens(entry.text));
+        const matched = queryTokens.filter((token) => factTokens.has(token)).length;
+        if (!matched) continue;
+        items.push({
+          factId: row.factId, text: entry.text, type: entry.type, kind: row.kind,
+          score: matched / queryTokens.length, createdAt: row.createdAt,
+          superseded, supersededBy: supersededByOf(row, entry),
+          provenance: { runId: row.runId, eventId: row.eventId ?? null,
+            projectSessionId: row.projectSessionId, actor: row.actor, scope: row.scope, at: row.createdAt },
+        });
+      }
+      // Orphan scan: run-memory facts in authorized workspaces with no index
+      // row (the crash window between the two stores). Only facts whose
+      // parsed provenance matches the authorized scope are reported.
+      const indexedIds = new Set(rowsAll.map((row) => row.factId));
+      for (const project of projectsToScan) {
+        for (const entry of entriesByProject.get(project)?.values() ?? []) {
+          if (indexedIds.has(entry.id)) continue;
+          const parsed = parseMemorySource(entry.source);
+          if (!parsed || parsed.projectSessionId !== project) continue;
+          if (onlyRun && parsed.runId !== onlyRun) continue;
+          if (onlyProject && parsed.projectSessionId !== onlyProject) continue;
+          if (scopeValue && parsed.scope !== scopeValue) continue;
+          dangling.push({ factId: entry.id, kind: 'fact-without-index', runId: parsed.runId,
+            projectSessionId: parsed.projectSessionId, eventId: parsed.eventId });
+        }
+      }
+      items.sort((a, b) => (b.score - a.score)
+        || String(b.createdAt).localeCompare(String(a.createdAt))
+        || a.factId.localeCompare(b.factId));
+      dangling.sort((a, b) => a.factId.localeCompare(b.factId) || a.kind.localeCompare(b.kind));
+      return { state: 'found', items: items.slice(0, limit), dangling };
+    },
+    // Fetch one indexed fact by id — including superseded facts, which stay
+    // resolvable forever (nothing is ever hard-deleted). Foreign/missing
+    // ids report evidence-style unavailable; an indexed id whose fact is
+    // gone reports dangling.
+    getMemory(args) {
+      fields(args, ['factId', 'projectSessionId', 'runId'], ['factId']);
+      const { factId, projectSessionId, runId } = args;
+      if (typeof factId !== 'string' || !memoryFactId.test(factId)) throw input();
+      if (projectSessionId !== undefined && (typeof projectSessionId !== 'string' || !uuid.test(projectSessionId))) throw input();
+      if (runId !== undefined && (typeof runId !== 'string' || !uuid.test(runId))) throw input();
+      const row = tx((db) => ({ value: recordOf(db.memory, factId) }));
+      if (!row) return { state: 'unavailable', factId };
+      if (projectSessionId !== undefined && projectSessionId !== row.projectSessionId) {
+        return { state: 'unavailable', factId };
+      }
+      if (runId !== undefined && runId !== row.runId) return { state: 'unavailable', factId };
+      if (!authorizeProjectOrNull(row.projectSessionId) || !memoryWorkspaceFor) {
+        return { state: 'unavailable', factId };
+      }
+      let workspace;
+      try { workspace = resolveMemoryWorkspace(row.projectSessionId); }
+      catch (err) {
+        if (err?.code === 'E_POLICY') return { state: 'unavailable', factId };
+        throw err;
+      }
+      const entry = readMemory(workspace).find((item) => item.id === factId);
+      if (!entry) return { state: 'dangling', factId, kind: 'index-without-fact' };
+      return { state: 'found', fact: {
+        factId, text: entry.text, type: entry.type, status: entry.status, tags: entry.tags,
+        kind: row.kind, superseded: isSuperseded(row, entry),
+        supersededBy: supersededByOf(row, entry),
+        provenance: { runId: row.runId, eventId: row.eventId ?? null,
+          projectSessionId: row.projectSessionId, actor: row.actor, scope: row.scope, at: row.createdAt },
+      } };
+    },
+    // Supersession is the only forgetting: mark the old fact replaced in
+    // both stores. The row and the fact stay resolvable by id. Replaying
+    // the same supersession is a no-op; a different one is E_CONFLICT.
+    supersedeMemory(args) {
+      fields(args, ['factId', 'supersededBy', 'by'], ['factId', 'supersededBy']);
+      const { factId, supersededBy } = args;
+      if (typeof factId !== 'string' || !memoryFactId.test(factId)
+          || typeof supersededBy !== 'string' || !memoryFactId.test(supersededBy)) throw input();
+      const by = args.by !== undefined ? cleanActorScope(args.by) : undefined;
+      const existing = tx((db) => ({ value: recordOf(db.memory, factId) }));
+      if (!existing) throw unavailable();
+      let workspace;
+      try { workspace = resolveMemoryWorkspace(existing.projectSessionId); }
+      catch (err) {
+        if (err?.code !== 'E_POLICY') throw err;
+        workspace = null; // policy is re-checked after authorization inside
+      }
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let marked;
+      const value = tx((db) => {
+        const row = recordOf(db.memory, factId);
+        if (!row) throw unavailable();
+        authorize(row.projectSessionId);
+        const target = recordOf(db.memory, supersededBy);
+        if (!target || target.projectSessionId !== row.projectSessionId) throw unavailable();
+        if (row.supersededBy) {
+          if (row.supersededBy === supersededBy) {
+            return { value: { factId, supersededBy, superseded: true, alreadySuperseded: true } };
+          }
+          throw fail('E_CONFLICT', 'This fact already has a different superseding fact.');
+        }
+        if (!workspace) throw fail('E_POLICY', 'Run memory is not configured for this project.');
+        setMemoryStatus(workspace, factId, 'reemplazada',
+          { by: by ?? actor ?? 'tú', replacedBy: supersededBy });
+        row.supersededBy = supersededBy;
+        row.supersededAt = now();
+        marked = { projectSessionId: row.projectSessionId, eventId: row.eventId ?? null };
+        return { value: { factId, supersededBy, superseded: true, alreadySuperseded: false }, changed: true };
+      });
+      if (emit.enabled && marked) {
+        emit('run.memory_superseded', { runId: existing.runId, projectSessionId: marked.projectSessionId,
+          ...(marked.eventId ? { eventId: marked.eventId } : {}), outcome: 'superseded' }, startedAt);
+      }
+      return value;
+    },
+    // Deterministic summary of one run from its own events, stored as a
+    // kind:'summary' fact. Idempotent per run state hash: summarizing an
+    // unchanged run returns the same fact; a changed run writes a new
+    // summary and supersedes the previous one(s).
+    summarizeRun(runIdOrArgs) {
+      const args = typeof runIdOrArgs === 'string' ? { runId: runIdOrArgs } : runIdOrArgs;
+      fields(args, ['runId', 'projectSessionId'], ['runId']);
+      const { runId } = args;
+      assertUuid(runId);
+      if (args.projectSessionId !== undefined) assertUuid(args.projectSessionId);
+      const projectSessionId = projectOfRun(runId);
+      if (args.projectSessionId !== undefined && args.projectSessionId !== projectSessionId) {
+        throw unavailable();
+      }
+      const workspace = resolveMemoryWorkspace(projectSessionId);
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let outcome;
+      const value = tx((db) => {
+        const run = runOf(db, runId);
+        const records = run.events.map((id) => recordOf(db.events, id)).filter(Boolean);
+        const stateHash = hash([runId, run.projectId, records.map((r) => [
+          r.view.eventId, r.view.source, r.view.kind ?? null, r.view.text ?? null,
+          r.view.to ?? null, r.view.replyTo ?? null, r.view.decision ?? null,
+          r.receipt ? [r.receipt.status ?? null, r.receipt.exitCode ?? null] : null,
+        ])]);
+        const summaries = Object.values(db.memory)
+          .filter((row) => row.runId === runId && row.kind === 'summary');
+        const current = summaries.find((row) => row.stateHash === stateHash && !row.supersededBy);
+        if (current) {
+          const entry = readMemory(workspace).find((item) => item.id === current.factId);
+          if (entry && entry.status !== 'reemplazada' && !entry.replacedBy) {
+            outcome = { created: false, eventId: current.eventId ?? null };
+            return { value: { factId: current.factId, runId, projectSessionId: run.projectId,
+              kind: 'summary', eventId: current.eventId ?? null,
+              sourceEventIds: [...(current.sourceEventIds ?? [])], stateHash,
+              created: false, supersededFactId: null,
+              textBytes: Buffer.byteLength(entry.text, 'utf8') } };
+          }
+        }
+        const actorValue = cleanActorScope(actor ?? 'tú');
+        const at = now();
+        const lastEventId = run.events.length ? run.events[run.events.length - 1] : null;
+        const text = deriveRunSummary(runId, run.projectId, records);
+        const entry = addMemory(workspace, {
+          type: 'aprendizaje', text, tags: [`run:${runId}`], author: actorValue,
+          source: memorySource({ runId, projectSessionId: run.projectId,
+            eventId: lastEventId, actor: actorValue, scope: actorValue, at }),
+        });
+        if (recordOf(db.memory, entry.id)) {
+          throw fail('E_STATE', 'Memory fact id collided with an indexed fact; the append landed unindexed.');
+        }
+        db.memory[entry.id] = { factId: entry.id, runId, projectSessionId: run.projectId,
+          eventId: lastEventId, sourceEventIds: [...run.events], kind: 'summary',
+          actor: actorValue, scope: actorValue, createdAt: at, stateHash };
+        let supersededFactId = null;
+        const entriesNow = readMemory(workspace);
+        for (const prev of summaries) {
+          if (prev.supersededBy || prev.factId === entry.id) continue;
+          if (entriesNow.some((item) => item.id === prev.factId)) {
+            setMemoryStatus(workspace, prev.factId, 'reemplazada',
+              { by: actorValue, replacedBy: entry.id });
+          }
+          prev.supersededBy = entry.id;
+          prev.supersededAt = at;
+          supersededFactId = prev.factId;
+        }
+        outcome = { created: true, eventId: lastEventId };
+        return { value: { factId: entry.id, runId, projectSessionId: run.projectId,
+          kind: 'summary', eventId: lastEventId, sourceEventIds: [...run.events],
+          stateHash, created: true, supersededFactId,
+          textBytes: Buffer.byteLength(text, 'utf8') }, changed: true };
+      });
+      if (emit.enabled && outcome) {
+        emit('run.memory_summarized', { runId, projectSessionId,
+          ...(outcome.eventId ? { eventId: outcome.eventId } : {}),
+          outcome: outcome.created ? 'created' : 'reused',
+          attributes: { created: outcome.created } }, startedAt);
+      }
+      return value;
+    },
+    // Derived run-memory state for the mission supervisor pass: indexed,
+    // resolvable, non-superseded fact count plus the latest summary. Like
+    // inbox it is run-scoped and throws unavailable for a foreign run.
+    memoryState(runIdOrArgs) {
+      const args = typeof runIdOrArgs === 'string' ? { runId: runIdOrArgs } : runIdOrArgs;
+      fields(args, ['runId', 'projectSessionId'], ['runId']);
+      const { runId } = args;
+      assertUuid(runId);
+      if (args.projectSessionId !== undefined) assertUuid(args.projectSessionId);
+      const projectSessionId = projectOfRun(runId);
+      if (args.projectSessionId !== undefined && args.projectSessionId !== projectSessionId) {
+        throw unavailable();
+      }
+      const workspace = resolveMemoryWorkspace(projectSessionId);
+      const rows = tx((db) => ({ value: Object.values(db.memory)
+        .filter((row) => row.runId === runId).map((row) => ({ ...row })) }));
+      const entries = new Map(readMemory(workspace).map((e) => [e.id, e]));
+      let factsCount = 0;
+      let danglingCount = 0;
+      let latestSummary = null;
+      for (const row of rows) {
+        const entry = entries.get(row.factId);
+        if (!entry) { danglingCount += 1; continue; }
+        if (entry.status === 'vigente' && !row.supersededBy && !entry.replacedBy) {
+          factsCount += 1;
+          if (row.kind === 'summary'
+              && (!latestSummary || String(row.createdAt) > String(latestSummary.createdAt))) {
+            latestSummary = row;
+          }
+        }
+      }
+      return { state: 'found', runId, projectSessionId, factsCount,
+        lastSummaryEventId: latestSummary?.eventId ?? null,
+        summaryFactId: latestSummary?.factId ?? null, danglingCount };
     },
     evidence(args) {
       fields(args, ['eventId', 'detail'], ['eventId']);

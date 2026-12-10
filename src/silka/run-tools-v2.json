@@ -712,6 +712,222 @@
         },
         "required": ["exhausted", "alreadyExhausted", "index", "checkpointIndex"]
       }
+    },
+    {
+      "name": "silka_run_memory_write",
+      "description": "Write one factual memory entry for a run. The fact lands in the project's existing memory store with run provenance (run, project, source event, actor, scope) and is indexed for silka_run_memory_search. With an operation id, an identical replay returns the same fact. A broken memory ledger rejects the write; nothing is reported saved.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+          },
+          "eventId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          },
+          "text": { "type": "string", "minLength": 1, "maxLength": 8000 },
+          "type": {
+            "enum": ["decisión", "aprendizaje", "preferencia"]
+          },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string", "maxLength": 256 }
+          },
+          "actor": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "scope": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+          }
+        },
+        "required": ["runId", "text"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "factId": { "type": "string" },
+          "runId": { "type": "string" },
+          "projectSessionId": { "type": "string" },
+          "eventId": {
+            "type": ["string", "null"],
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          },
+          "kind": { "const": "fact" },
+          "createdAt": { "type": "string" },
+          "replayed": { "type": "boolean" }
+        },
+        "required": ["factId", "runId", "projectSessionId", "eventId", "kind", "createdAt", "replayed"]
+      }
+    },
+    {
+      "name": "silka_run_memory_search",
+      "description": "Lexical search over facts indexed for authorized runs: distinct query-token overlap over fact text, then recency. Each hit carries its provenance (run, source event, project, actor, scope). Superseded facts are excluded unless includeSuperseded is set. A foreign project or run reports state unavailable with no hits. Facts or index rows lost across the two stores are reported in dangling, never silently dropped.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "projectSessionId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          },
+          "runId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+          },
+          "scope": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+          },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "includeSuperseded": { "type": "boolean" }
+        },
+        "required": ["query"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "state": { "enum": ["found", "unavailable"] },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "factId": { "type": "string" },
+                "text": { "type": "string" },
+                "type": { "enum": ["decisión", "aprendizaje", "preferencia"] },
+                "kind": { "enum": ["fact", "summary"] },
+                "score": { "type": "number" },
+                "createdAt": { "type": "string" },
+                "superseded": { "type": "boolean" },
+                "supersededBy": { "type": ["string", "null"] },
+                "provenance": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "runId": { "type": "string" },
+                    "eventId": {
+                      "type": ["string", "null"],
+                      "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+                    },
+                    "projectSessionId": { "type": "string" },
+                    "actor": { "type": "string" },
+                    "scope": { "type": "string" },
+                    "at": { "type": "string" }
+                  },
+                  "required": ["runId", "eventId", "projectSessionId", "actor", "scope", "at"]
+                }
+              },
+              "required": ["factId", "text", "type", "kind", "score", "createdAt", "superseded", "supersededBy", "provenance"]
+            }
+          },
+          "dangling": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "factId": { "type": "string" },
+                "kind": { "enum": ["index-without-fact", "fact-without-index"] },
+                "runId": { "type": ["string", "null"] },
+                "projectSessionId": { "type": ["string", "null"] },
+                "eventId": { "type": ["string", "null"] }
+              },
+              "required": ["factId", "kind", "runId", "projectSessionId", "eventId"]
+            }
+          }
+        },
+        "required": ["state", "items", "dangling"]
+      }
+    },
+    {
+      "name": "silka_run_summarize_run",
+      "description": "Derive a deterministic summary (at most 1024 bytes, no model call) from the run's own events — mission, settled checkpoints, receipts, accepted decisions, pending — and store it as a summary fact pointing at its source events. Idempotent per run state: summarizing an unchanged run returns the same summary; a changed run supersedes the previous summary.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+          },
+          "projectSessionId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          }
+        },
+        "required": ["runId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "factId": { "type": "string" },
+          "runId": { "type": "string" },
+          "projectSessionId": { "type": "string" },
+          "kind": { "const": "summary" },
+          "eventId": {
+            "type": ["string", "null"],
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          },
+          "sourceEventIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+            }
+          },
+          "stateHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "created": { "type": "boolean" },
+          "supersededFactId": { "type": ["string", "null"] },
+          "textBytes": { "type": "integer", "minimum": 0 }
+        },
+        "required": ["factId", "runId", "projectSessionId", "kind", "eventId", "sourceEventIds", "stateHash", "created", "supersededFactId", "textBytes"]
+      }
+    },
+    {
+      "name": "silka_run_memory_state",
+      "description": "Derived memory state for one run: count of indexed, resolvable, non-superseded facts, the latest summary fact and the last event it covers, and the dangling count. Foreign runs are rejected like run reads.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+          },
+          "projectSessionId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          }
+        },
+        "required": ["runId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "state": { "const": "found" },
+          "runId": { "type": "string" },
+          "projectSessionId": { "type": "string" },
+          "factsCount": { "type": "integer", "minimum": 0 },
+          "lastSummaryEventId": {
+            "type": ["string", "null"],
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          },
+          "summaryFactId": {
+            "type": ["string", "null"],
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "danglingCount": { "type": "integer", "minimum": 0 }
+        },
+        "required": ["state", "runId", "projectSessionId", "factsCount", "lastSummaryEventId", "summaryFactId", "danglingCount"]
+      }
     }
   ]
 }

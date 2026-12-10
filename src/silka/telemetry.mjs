@@ -26,6 +26,9 @@ import { redactSecrets } from './redact.mjs';
 //   run.variant_spawned      persistent-runs spawnVariants (per variant row; outcome created|reused)
 //   run.variant_exhausted    persistent-runs markVariantExhausted (first marking only)
 //   run.variant_selected     persistent-runs selectVariant (outcome selected|replayed)
+//   run.memory_written       persistent-runs writeMemory (outcome created|replayed)
+//   run.memory_summarized    persistent-runs summarizeRun (outcome created|reused)
+//   run.memory_superseded    persistent-runs supersedeMemory (first marking only)
 //   publish.claim_acquired   project-completion deliverSignal / github publisher.deliver
 //   publish.posted           publisher.publish / publisher.deliver returned a comment id
 //   publish.reconcile_found  existing comment found by exact marker (attributes.via)
@@ -53,6 +56,7 @@ export const TELEMETRY_EVENT_NAMES = Object.freeze([
   'run.sent', 'run.reply_dispatched', 'run.observe_pending', 'run.observe_terminal',
   'run.decision_accepted', 'run.decision_replayed',
   'run.variant_spawned', 'run.variant_exhausted', 'run.variant_selected',
+  'run.memory_written', 'run.memory_summarized', 'run.memory_superseded',
   'publish.claim_acquired', 'publish.posted', 'publish.reconcile_found',
   'publish.stale_fallback', 'publish.unresolved', 'supervisor.pass', 'watch.fallback_pickup',
 ]);

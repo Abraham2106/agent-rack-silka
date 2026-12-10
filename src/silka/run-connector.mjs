@@ -34,6 +34,9 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
         ? (nextTurn, sid) => runs.reserveSendTurn(runId, id, sid, nextTurn)
         : undefined),
     actor: connectorId,
+    // Run memory resolves the workspace from the authorized project root;
+    // facts land in that project's existing memory store (.silka/).
+    memoryWorkspaceFor: (id) => projects.requireProject(id).root,
   });
   const openCodeEnabled = Boolean(openCode);
   const runActions = new Map();
@@ -77,6 +80,16 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   runActions.set('silka_run_variants', runs.listVariants);
   runActions.set('silka_run_select_variant', runs.selectVariant);
   runActions.set('silka_run_mark_variant_exhausted', runs.markVariantExhausted);
+  // Run memory (SHARED-MEMORY slice): contract tools bound like variants.
+  // There is no pre-existing bridge memory tool that creates index rows
+  // (Code Mode memory.add writes the workspace store directly and would
+  // only ever surface here as dangling facts-without-index), so write,
+  // search, summarize and state ship together; get/supersede stay
+  // library-only.
+  runActions.set('silka_run_memory_write', runs.writeMemory);
+  runActions.set('silka_run_memory_search', runs.searchMemory);
+  runActions.set('silka_run_summarize_run', runs.summarizeRun);
+  runActions.set('silka_run_memory_state', runs.memoryState);
   if (followEnabled) {
     exposed.push(schema('silka_run_followups', 'List follow-up records for the configured project.', {}));
     runActions.set('silka_run_followups', runs.followups);

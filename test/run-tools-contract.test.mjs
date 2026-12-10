@@ -11,8 +11,9 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const contract = JSON.parse(fs.readFileSync(path.join(root, 'src/silka/run-tools-v2.json'), 'utf8'));
 
 const EXPECTED_TOOL_NAMES = ['silka_run_accept_decision', 'silka_run_evidence', 'silka_run_inbox',
-  'silka_run_mark_variant_exhausted', 'silka_run_select_variant', 'silka_run_send',
-  'silka_run_spawn_variants', 'silka_run_variants']; // sorted
+  'silka_run_mark_variant_exhausted', 'silka_run_memory_search', 'silka_run_memory_state',
+  'silka_run_memory_write', 'silka_run_select_variant', 'silka_run_send',
+  'silka_run_spawn_variants', 'silka_run_summarize_run', 'silka_run_variants']; // sorted
 
 function* walk(node) {
   if (Array.isArray(node)) {
@@ -140,6 +141,30 @@ test('minimal synthetic fixtures satisfy each tool outputSchema subset', () => {
     silka_run_mark_variant_exhausted: {
       exhausted: true, alreadyExhausted: false, index: 0, checkpointIndex: 0,
       exhaustReason: 'turns', turnCount: 4,
+    },
+    silka_run_memory_write: {
+      factId: 'abc12345', runId: eventId, projectSessionId: eventId, eventId,
+      kind: 'fact', createdAt: '2026-01-01T00:00:00.000Z', replayed: false,
+    },
+    silka_run_memory_search: {
+      state: 'found',
+      items: [{
+        factId: 'abc12345', text: 'synthetic fact text', type: 'aprendizaje', kind: 'fact',
+        score: 1, createdAt: '2026-01-01T00:00:00.000Z', superseded: false, supersededBy: null,
+        provenance: { runId: eventId, eventId, projectSessionId: eventId,
+          actor: 'fixture', scope: 'fixture', at: '2026-01-01T00:00:00.000Z' },
+      }],
+      dangling: [{ factId: 'def67890', kind: 'fact-without-index', runId: eventId,
+        projectSessionId: eventId, eventId: null }],
+    },
+    silka_run_summarize_run: {
+      factId: 'abc12345', runId: eventId, projectSessionId: eventId, kind: 'summary',
+      eventId, sourceEventIds: [eventId], stateHash: 'a'.repeat(64), created: true,
+      supersededFactId: null, textBytes: 321,
+    },
+    silka_run_memory_state: {
+      state: 'found', runId: eventId, projectSessionId: eventId, factsCount: 2,
+      lastSummaryEventId: eventId, summaryFactId: 'abc12345', danglingCount: 0,
     },
   };
   const byName = Object.fromEntries(contract.tools.map((t) => [t.name, t]));

@@ -32,6 +32,11 @@ import { variantIdempotencyKey } from './persistent-runs.mjs';
 //              SILKA_DEPTH unchanged); budget-exceeded variants are marked
 //              exhausted and excluded, then the first verify-passing variant
 //              in index order is claimed once as winner (see variantPass)
+//   memory     optional additive dep {summarizeRun?, memoryState?}: the
+//              complete pass stores the final run summary through it and
+//              every pass exposes derived state as result.memory; without
+//              the dep (or when it throws) the pass shape/state is exactly
+//              as before — a mission never dies because memory did
 //
 // Pass -> resulting state (one action per pass; noop is first-class):
 //   cp0 not launched / decision accepted -> delegate -> waiting-worker|advanced
@@ -132,6 +137,8 @@ function callFromRuns(runs) {
     silka_run_variants: (args) => runs.listVariants(args),
     silka_run_select_variant: (args) => runs.selectVariant(args),
     silka_run_mark_variant_exhausted: (args) => runs.markVariantExhausted(args),
+    silka_run_memory_state: (args) => runs.memoryState(args),
+    silka_run_summarize_run: (args) => runs.summarizeRun(args),
   };
   return async (name, args) => {
     const route = routes[name];
@@ -154,6 +161,10 @@ export function createMissionSupervisor(deps = {}) {
   // Opt-in injected sink (default shared no-op when unset): supervisor.pass
   // events are emitted here, where action/state/duration are already known.
   const emit = resolveTelemetryEmitter(deps.telemetry, { now: deps.now });
+  const memory = deps.memory;
+  if (memory !== undefined && (!memory || typeof memory !== 'object' || Array.isArray(memory)
+      || (memory.summarizeRun !== undefined && typeof memory.summarizeRun !== 'function')
+      || (memory.memoryState !== undefined && typeof memory.memoryState !== 'function'))) throw input();
 
   async function snapshot(sentIds = new Set()) {
     const items = [];
@@ -467,6 +478,31 @@ export function createMissionSupervisor(deps = {}) {
     const startedAt = emit.enabled ? performance.now() : 0;
     try {
       const result = await passInner();
+      // Additive run-memory exposure (see header): on complete the final
+      // summary is stored through the dep (idempotent per run state), and
+      // derived state rides along as result.memory. Any failure degrades
+      // to {state:'unavailable'} — the pass result itself never changes.
+      if (memory) {
+        try {
+          let info;
+          if (result.state === 'complete' && typeof memory.summarizeRun === 'function') {
+            const summary = await memory.summarizeRun({ runId, projectSessionId });
+            if (summary) {
+              info = { summaryFactId: summary.factId ?? null,
+                lastSummaryEventId: summary.eventId ?? null };
+            }
+          }
+          if (typeof memory.memoryState === 'function') {
+            const state = await memory.memoryState({ runId, projectSessionId });
+            if (state) {
+              info = { ...(info ?? {}), factsCount: state.factsCount,
+                ...(state.lastSummaryEventId ? { lastSummaryEventId: state.lastSummaryEventId } : {}),
+                ...(state.summaryFactId ? { summaryFactId: state.summaryFactId } : {}) };
+            }
+          }
+          if (info) result.memory = info;
+        } catch { result.memory = { state: 'unavailable' }; }
+      }
       if (emit.enabled) {
         emit('supervisor.pass', { runId, projectSessionId,
           ...(result.sessionId ? { sessionId: result.sessionId } : {}),
@@ -603,6 +639,12 @@ export async function watchMission(profile, opts = {}) {
       projectSessionId: target.projectSessionId, runId, checkpoints, target, directory,
       call: connection.call, publisher: opts.publisher, verify: opts.verify,
       telemetry, now: opts.now,
+      // Run memory over the bridge: older bridges without these tools make
+      // the dep throw, which pass() degrades to memory unavailable.
+      memory: {
+        summarizeRun: (args) => connection.call('silka_run_summarize_run', args),
+        memoryState: (args) => connection.call('silka_run_memory_state', args),
+      },
       delegate: (args) => connection.call('silka_delegate',
         { projectSessionId: target.projectSessionId, runId, ...args }),
       readStatusEvidence: opts.readStatusEvidence ?? (async ({ sessionId }) => {
