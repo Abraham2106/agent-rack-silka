@@ -57,10 +57,11 @@ const PLACEHOLDER_USERNAMES = new Set(['x', 'usuario', 'user', 'username', 'your
 
 // (b) Credential literals: a credential name assigned a quoted literal of at
 // least 8 chars, or an env-style NAME=value line. On HEAD the only quoted
-// hits are the two fake values in test/hub-ready.test.mjs, allowlisted below.
+// hits are the fake test values allowlisted below.
 const CREDENTIAL_ALLOWLIST = [
   { file: 'test/hub-ready.test.mjs', valuePrefix: 'test-', reason: 'redaction fixtures using an obviously fake token' },
   { file: 'test/a2a-protocol.test.mjs', valuePrefix: 'sk-abcdefgh', reason: 'secret-shaped redaction fixture; value appears only inside an assertion that it never reaches the journal' },
+  { file: 'test/run-sync-network.test.mjs', valuePrefix: 'sync-network-test-token-', reason: 'fake sync bearer fixture for loopback auth tests; compared only for equality/absence, never a real credential' },
 ];
 const PLACEHOLDER_VALUE = /^(test[-_]|fake|example|placeholder|redacted|your[-_]|xxx)/i;
 
