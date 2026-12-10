@@ -15,7 +15,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  createSyncServer, fetchSyncPacket, validateSyncBaseUrl, DEFAULT_MAX_BODY_BYTES,
+  createSyncServer, fetchSyncPacket, pushSyncPacket, remoteFailover,
+  validateSyncBaseUrl, DEFAULT_MAX_BODY_BYTES,
   hashTokenForRing, loadTokenRingFile, createAuthRateLimiter,
 } from '../src/silka/run-sync-server.mjs';
 import { runSyncCommand } from '../src/silka/run-sync.mjs';
@@ -259,6 +260,104 @@ test('TLS bridge: MCP silka_run_sync_fetch refuses non-loopback https without br
   );
 });
 
+// ============ SECFIX-B F1: TLS validation/dispatch bind one snapshot ========
+// Judge probe: a tls object whose rejectUnauthorized getter flips from true
+// to false after N reads dialed with verification disabled and the opt-in
+// env unset, because validateSyncBaseUrl checked the RAW object (reading
+// true) while syncRequest re-normalized separately (reading false). The
+// flip schedule below is tuned to the judge-proven vulnerable read counts
+// (true for the first 4 reads: the discarded normalization's 3 reads plus
+// the raw check; false afterwards, i.e. at dispatch normalization). After
+// the fix, validation and dispatch bind the SAME normalized snapshot,
+// captured with exactly one read of the caller property, so the flip can
+// never switch verification off: the request dials with verification ON
+// and the self-signed handshake fails (E_NETWORK), the warning hook never
+// fires, and the server handler is never reached.
+
+test('TLS TOCTOU: stateful rejectUnauthorized getter flipping between reads cannot disable verification (no warning, handler never reached, exactly one caller read)', { skip: CERT_SKIP }, async (t) => {
+  withEnv(t, { SILKA_SYNC_TLS_INSECURE: undefined, NODE_TLS_REJECT_UNAUTHORIZED: undefined });
+  const calls = {};
+  const { url } = await startHttpsLoopback(t, { handlers: fakeHandlers(calls) });
+  let reads = 0;
+  const tls = {};
+  Object.defineProperty(tls, 'rejectUnauthorized', {
+    enumerable: true,
+    get() { reads += 1; return reads <= 4; },
+  });
+  const warnings = [];
+  await assert.rejects(
+    fetchSyncPacket({
+      baseUrl: url, token: TOKEN, runId: RUN_ID, tls,
+      onWarning: (line) => warnings.push(String(line)),
+    }),
+    (err) => err.code === 'E_NETWORK',
+    'secure handshake against the self-signed server must fail verification (no silent insecure dial)',
+  );
+  assert.equal(warnings.length, 0, 'insecure-dial warning hook must never fire');
+  assert.equal(calls.exports || 0, 0, 'server handler never reached');
+  assert.equal(reads, 1, 'caller rejectUnauthorized read exactly once (single normalized snapshot binds validate + dispatch)');
+});
+
+// ============ SECFIX-B F6: process-env TLS downgrade cannot bypass =========
+
+test('process-env TLS bypass (SECFIX F6): NODE_TLS_REJECT_UNAUTHORIZED=0 cannot downgrade verification on https or fetch transports; documented loopback opt-in still succeeds with warning', { skip: CERT_SKIP }, async (t) => {
+  // withEnv restores both variables after the test (finally-equivalent).
+  withEnv(t, { NODE_TLS_REJECT_UNAUTHORIZED: '0', SILKA_SYNC_TLS_INSECURE: undefined });
+  const calls = {};
+  const { url } = await startHttpsLoopback(t, { handlers: fakeHandlers(calls) });
+  const warnings = [];
+  const onWarning = (line) => warnings.push(String(line));
+  // https.request transport (caller tls options supplied, default CA
+  // verification): explicit rejectUnauthorized:true must override env=0.
+  await assert.rejects(
+    fetchSyncPacket({ baseUrl: url, token: TOKEN, runId: RUN_ID, tls: {}, onWarning }),
+    (err) => err.code === 'E_NETWORK', 'https transport must fail cert validation despite env=0',
+  );
+  await assert.rejects(
+    pushSyncPacket({ baseUrl: url, token: TOKEN, packet: { runId: RUN_ID }, tls: {}, onWarning }),
+    (err) => err.code === 'E_NETWORK', 'push helper (same dispatch) must fail cert validation despite env=0',
+  );
+  // Fetch transport (no tls options, https loopback): global fetch cannot
+  // express per-request TLS options and undici is not importable here, so
+  // the fix routes https-without-injected-fetch through the explicit-true
+  // https transport; either way env=0 must not accept the self-signed cert.
+  await assert.rejects(
+    fetchSyncPacket({ baseUrl: url, token: TOKEN, runId: RUN_ID, onWarning }),
+    (err) => err.code === 'E_NETWORK', 'fetch-path https must fail cert validation despite env=0',
+  );
+  assert.equal(warnings.length, 0, 'no downgrade warning hook fired (refusals are silent cert failures, not opt-ins)');
+  assert.equal(calls.exports || 0, 0, 'server handler never reached');
+  assert.equal(calls.imports || 0, 0, 'server handler never reached (push)');
+  // The documented opt-in (env exactly "1" + loopback + warning) remains
+  // the ONLY path to rejectUnauthorized=false and still succeeds.
+  process.env.SILKA_SYNC_TLS_INSECURE = '1';
+  const packet = await fetchSyncPacket({
+    baseUrl: url, token: TOKEN, runId: RUN_ID, tls: { rejectUnauthorized: false }, onWarning,
+  });
+  assert.equal(packet.runId, RUN_ID);
+  assert.ok(warnings.length >= 1, 'opt-in connection warned');
+});
+
+// ============ SECFIX-B F5e: insecure refusal on push/failover helpers =======
+
+test('insecure TLS refusal covers pushSyncPacket and remoteFailover (E_POLICY pre-dial, env unset, non-loopback and loopback; no warning/dial)', async (t) => {
+  withEnv(t, { SILKA_SYNC_TLS_INSECURE: undefined });
+  const warnings = [];
+  const onWarning = (line) => warnings.push(String(line));
+  const tls = { rejectUnauthorized: false };
+  for (const baseUrl of ['https://203.0.113.10:8443', 'https://127.0.0.1:9']) {
+    await assert.rejects(
+      pushSyncPacket({ baseUrl, token: TOKEN, packet: { runId: RUN_ID }, tls, onWarning }),
+      (err) => err.code === 'E_POLICY', 'pushSyncPacket ' + baseUrl,
+    );
+    await assert.rejects(
+      remoteFailover({ baseUrl, token: TOKEN, runId: RUN_ID, expectedEpoch: 0, tls, onWarning }),
+      (err) => err.code === 'E_POLICY', 'remoteFailover ' + baseUrl,
+    );
+  }
+  assert.equal(warnings.length, 0, 'no connection attempted under the opt-out');
+});
+
 // ============================ Item 2: token ring ============================
 
 test('token ring: hashTokenForRing + loadTokenRingFile closed validation (bad hash, duplicate id, junk refused; no raw token anywhere)', async (t) => {
@@ -402,6 +501,83 @@ test('token ring CLI: serve --token-ring file (mtime re-read) revokes without re
   }
 });
 
+// ============ SECFIX-B F5a/F5b: ring getter/reload failure denies ===========
+
+test('token ring getter failure modes (SECFIX F5a): throws / malformed / null ring all deny 401 even with the correct legacy token presented', async (t) => {
+  let mode = 'throws';
+  const getter = () => {
+    if (mode === 'throws') throw new Error('ring backend down');
+    if (mode === 'malformed') return { 'client-a': { tokenHash: 'not-a-hash', revoked: false } };
+    if (mode === 'null') return null;
+    return { legacy: { tokenHash: sha(TOKEN), revoked: false } };
+  };
+  const server = createSyncServer({
+    handlers: fakeHandlers(), token: TOKEN, tokenRing: getter, host: '127.0.0.1',
+  });
+  await server.listen();
+  t.after(async () => { await server.close(); });
+  for (const m of ['throws', 'malformed', 'null']) {
+    mode = m;
+    await assert.rejects(
+      fetchSyncPacket({ baseUrl: server.url, token: TOKEN, runId: RUN_ID }),
+      (err) => err.status === 401 && err.code === 'E_UNAUTHORIZED',
+      'getter mode ' + m + ' must deny even the correct legacy token (no fallback)',
+    );
+  }
+  mode = 'ok';
+  assert.equal((await fetchSyncPacket({ baseUrl: server.url, token: TOKEN, runId: RUN_ID })).runId, RUN_ID,
+    'same server accepts once the getter returns a valid ring with a legacy entry');
+});
+
+test('token ring CLI reload failure (SECFIX F5b): corrupt ring file after start denies via empty ring (legacy token present, no fallback) and recovers when fixed', async (t) => {
+  const root = tempRoot(t, 'silka-triageb-ringreload-');
+  const profile = path.join(root, 'profile.json');
+  fs.writeFileSync(profile, JSON.stringify({ persistentRuns: true }));
+  const ringFile = path.join(root, 'ring.json');
+  const good = JSON.stringify([{ clientId: 'client-a', tokenHash: hashTokenForRing(TOKEN_A), revoked: false }]);
+  const writeRing = (text) => {
+    fs.writeFileSync(ringFile, text);
+    const future = new Date(Date.now() + 5000);
+    fs.utimesSync(ringFile, future, future);
+  };
+  writeRing(good);
+  // Legacy env token present on purpose: reload failure must NOT fall back to it.
+  withEnv(t, { SILKA_SYNC_TOKEN: TOKEN });
+  const printed = [];
+  const controller = new AbortController();
+  const servePromise = runSyncCommand(
+    ['serve', '--config', profile, '--token-ring', ringFile],
+    {
+      print: (line) => printed.push(String(line)),
+      warn: () => {},
+      abortSignal: controller.signal,
+      connect: async () => ({
+        call: async (name, args) => (name === 'silka_run_sync_export' ? { runId: args.runId, kind: 'silka-run-sync' } : {}),
+        close: async () => {},
+      }),
+    },
+  );
+  try {
+    const ready = JSON.parse(await waitFor(() => printed[0], 'serve ready line'));
+    assert.equal((await fetchSyncPacket({ baseUrl: ready.url, token: TOKEN_A, runId: RUN_ID })).runId, RUN_ID);
+    writeRing('this is not json{{');
+    await assert.rejects(
+      fetchSyncPacket({ baseUrl: ready.url, token: TOKEN_A, runId: RUN_ID }),
+      (err) => err.status === 401, 'corrupt ring file -> empty ring denies the previously valid client',
+    );
+    await assert.rejects(
+      fetchSyncPacket({ baseUrl: ready.url, token: TOKEN, runId: RUN_ID }),
+      (err) => err.status === 401, 'legacy env token gets no fallback on reload failure',
+    );
+    writeRing(good);
+    assert.equal((await fetchSyncPacket({ baseUrl: ready.url, token: TOKEN_A, runId: RUN_ID })).runId, RUN_ID,
+      'fixed ring file is picked up again without restart');
+  } finally {
+    controller.abort();
+    await servePromise;
+  }
+});
+
 // ========================= Item 3: failed-auth rate limit ===================
 
 test('rate limiter unit: lockout engages, correct token refused during lockout, recovery after clock, success resets, backoff doubles, distinct IPs isolated', async (t) => {
@@ -499,6 +675,128 @@ test('rate limiter HTTP: brute force engages 429 + Retry-After, correct token 42
   assert.equal(calls.exports, 1);
 });
 
+// ============ SECFIX-B F5d: X-Forwarded-For never keys the limiter =========
+
+test('rate limiter keying (SECFIX F5d): spoofed X-Forwarded-For headers do not change the limiter key (socket address keys; header ignored)', async (t) => {
+  let nowMs = 6_000_000;
+  const calls = {};
+  const server = createSyncServer({
+    handlers: fakeHandlers(calls), token: TOKEN, host: '127.0.0.1',
+    authRateLimit: {
+      maxFailures: 3, windowMs: 60_000, baseBackoffMs: 1000, maxBackoffMs: 30_000, lockoutMs: 4000,
+      now: () => nowMs,
+    },
+  });
+  await server.listen();
+  t.after(async () => { await server.close(); });
+  const url = new URL(server.url);
+  const post = (token, xff) => new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: url.hostname, port: url.port, path: '/runs/' + RUN_ID + '/packet', method: 'POST',
+      headers: {
+        authorization: 'Bearer ' + token, 'content-type': 'application/json',
+        'x-forwarded-for': xff,
+      },
+    }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    req.end('{}');
+  });
+  // Limitation: loopback clients all share ONE socket address (127.0.0.1),
+  // so two distinct socket IPs cannot be produced against a loopback-only
+  // plaintext server; rotating XFF proves the header is never consulted
+  // for keying (distinct-IP isolation is covered by the limiter unit test
+  // above). If the key came from XFF, three failures under three
+  // different headers would never lock.
+  for (const xff of ['203.0.113.1', '203.0.113.2', '198.51.100.9']) {
+    assert.equal(await post(WRONG, xff), 401, 'failure under XFF ' + xff);
+  }
+  assert.equal(await post(TOKEN, '203.0.113.77'), 429,
+    'correct token refused under a fourth XFF: lockout keyed by socket IP, header ignored');
+  assert.equal(calls.exports || 0, 0, 'handler never reached');
+});
+
+// ============ SECFIX-B F2/F3: limiter defaults coherence + bounded retention
+
+test('rate limiter defaults (SECFIX F2/F5c): shipped lockout stays 30000 ms effective cycle1 and cycle2 (floor == cap dominates; doubling only when operator lowers lockoutMs below maxBackoffMs); incoherent lockoutMs > maxBackoffMs rejected E_INPUT', async () => {
+  let nowMs = 1_000_000;
+  // Shipped defaults (what CLI serve runs with no authRateLimit):
+  // maxFailures=5, windowMs=60000, baseBackoffMs=1000, maxBackoffMs=30000,
+  // lockoutMs=30000 (floor == cap). Documented semantics: duration =
+  // min(cap, max(floor, base*2^(cycle-1))) = 30000 for every cycle, so the
+  // first-lockout duration is unchanged from the pre-fix effective posture
+  // (previously min(30000, max(60000, ...)) also yielded 30000, with the
+  // 60s floor dead). Exponential doubling becomes observable only when an
+  // operator sets lockoutMs below maxBackoffMs (covered above with
+  // lockoutMs=500 < maxBackoffMs=10000, where cycle2 doubles to 2000).
+  const limiter = createAuthRateLimiter({ now: () => nowMs });
+  const ip = '192.0.2.20';
+  for (let i = 0; i < 4; i += 1) assert.equal(limiter.recordFailure(ip).locked, false);
+  const first = limiter.recordFailure(ip);
+  assert.equal(first.locked, true);
+  assert.equal(first.retryAfterMs, 30000, 'cycle1: min(cap 30000, max(floor 30000, base 1000))');
+  nowMs += 30001; // past cycle1 lockout, still inside the 60000 ms window
+  for (let i = 0; i < 4; i += 1) assert.equal(limiter.recordFailure(ip).locked, false);
+  const second = limiter.recordFailure(ip);
+  assert.equal(second.locked, true);
+  assert.equal(second.retryAfterMs, 30000, 'cycle2: floor == cap dominates under shipped defaults');
+  // Incoherent options refuse typed at construction (floor above cap made
+  // both the documented floor and the doubling dead before this fix).
+  assert.throws(() => createAuthRateLimiter({ lockoutMs: 60001 }),
+    (err) => err.code === 'E_INPUT');
+  assert.throws(() => createAuthRateLimiter({ lockoutMs: 20000, maxBackoffMs: 10000 }),
+    (err) => err.code === 'E_INPUT');
+});
+
+test('rate limiter bounded retention (SECFIX F3): locked entries survive eviction churn; brand-new IPs fail open only when every tracked entry is locked', async () => {
+  let nowMs = 2_000_000;
+  const limiter = createAuthRateLimiter({
+    maxFailures: 2, windowMs: 60_000, baseBackoffMs: 1000, maxBackoffMs: 10_000,
+    lockoutMs: 1000, maxTrackedIps: 3, now: () => nowMs,
+  });
+  const lock = (ip) => { limiter.recordFailure(ip); return limiter.recordFailure(ip); };
+  assert.equal(lock('192.0.2.30').locked, true);
+  // Rotate many single-failure IPs past the cap: unlocked churn entries are
+  // evicted, the locked entry must never be evicted early (that would
+  // reopen brute force against it).
+  for (let i = 0; i < 10; i += 1) limiter.recordFailure('192.0.2.4' + i);
+  const still = limiter.check('192.0.2.30');
+  assert.equal(still.allowed, false, 'locked entry survives unbounded-looking rotation churn');
+  assert.ok(still.retryAfterMs > 0 && still.retryAfterMs <= 1000);
+  // Fill every slot with a locked entry, then a brand-new IP is not tracked
+  // (fail-open for brand-new IPs only, documented): its failures never lock.
+  lock('192.0.2.48');
+  lock('192.0.2.49');
+  for (let i = 0; i < 3; i += 1) {
+    assert.equal(limiter.recordFailure('192.0.2.99').locked, false, 'new IP untracked while all slots locked (attempt ' + (i + 1) + ')');
+  }
+  assert.equal(limiter.check('192.0.2.99').allowed, true);
+  assert.equal(limiter.check('192.0.2.30').allowed, false, 'original locked IP still locked');
+});
+
+test('rate limiter bounded retention (SECFIX F3): oldest unlocked evicted first under cap pressure; expired entry re-tracks fresh', async () => {
+  let nowMs = 3_000_000;
+  const limiter = createAuthRateLimiter({
+    maxFailures: 2, windowMs: 10_000, baseBackoffMs: 1000, maxBackoffMs: 10_000,
+    lockoutMs: 1000, maxTrackedIps: 3, now: () => nowMs,
+  });
+  const a = '192.0.2.50'; const b = '192.0.2.51'; const c = '192.0.2.52'; const d = '192.0.2.53';
+  limiter.recordFailure(a); limiter.recordFailure(b); limiter.recordFailure(c);
+  limiter.recordFailure(d); // cap pressure: evict oldest unlocked (a)
+  assert.equal(limiter.recordFailure(b).locked, true, 'b retained its earlier failure (only the oldest unlocked was evicted)');
+  assert.equal(limiter.recordFailure(a).locked, false, 'a was evicted: this failure is its first again, not its second');
+  // Past the window and past b's lockout: b expired -> re-tracks fresh with
+  // the cycle reset (first-cycle duration again, not doubled).
+  nowMs += 10_001;
+  assert.equal(limiter.check(b).allowed, true, 'expired entry no longer locked');
+  assert.equal(limiter.recordFailure(b).locked, false);
+  const relock = limiter.recordFailure(b);
+  assert.equal(relock.locked, true);
+  assert.equal(relock.retryAfterMs, 1000, 'fresh cycle after expiry: max(lockoutMs=1000, base=1000), not doubled');
+});
+
 // ========================= Item 4: oversized bodies =========================
 
 test('oversized bodies: over-cap Content-Length 413 typed on every mutating route, nothing imported, server healthy after', async (t) => {
@@ -554,6 +852,41 @@ test('oversized bodies: chunked under-declared body over cap also 413 (actual by
   assert.equal(result.status, 413);
   assert.equal(JSON.parse(result.text).error.code, 'E_TOO_LARGE');
   assert.equal(calls.imports || 0, 0);
+});
+
+test('oversized bodies (SECFIX F5f): chunked oversized body on the EXPORT route also 413 typed, handler not reached, server healthy after', async (t) => {
+  const calls = {};
+  const server = createSyncServer({
+    handlers: fakeHandlers(calls), token: TOKEN, host: '127.0.0.1', maxBodyBytes: 1024,
+  });
+  await server.listen();
+  t.after(async () => { await server.close(); });
+  const url = new URL(server.url);
+  const result = await new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: url.hostname, port: url.port, path: '/runs/' + RUN_ID + '/packet', method: 'POST',
+      headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' },
+      // No content-length: node streams this chunked (complementing the
+      // import-route chunked coverage above).
+    }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => resolve({ status: res.statusCode, text }));
+    });
+    req.on('error', reject);
+    req.write(JSON.stringify({ cursor: 'x'.repeat(2048) }));
+    req.end();
+  });
+  assert.equal(result.status, 413);
+  assert.equal(JSON.parse(result.text).error.code, 'E_TOO_LARGE');
+  assert.equal(calls.exports || 0, 0, 'export handler not reached for chunked oversized body');
+  const ok = await fetch(server.url + '/runs/' + RUN_ID + '/packet', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(ok.status, 200, 'server answers a normal export afterwards');
+  assert.equal(calls.exports, 1);
 });
 
 test('oversized bodies: DEFAULT_MAX_BODY_BYTES cap enforced on import route', async (t) => {
@@ -612,6 +945,34 @@ test('manager normalization: no-op setSessionAlive and schedule persist canonica
   assert.equal(disk.version, 1);
 });
 
+// ============ SECFIX-B F5g: canonical store stays write-free ===============
+
+test('manager normalization (SECFIX F5g): canonical tasks store stays byte- and mtime-identical on no-op setSessionAlive/schedule (no rewrite)', async (t) => {
+  const { createTaskManager } = await import('../src/silka/tasks/manager.mjs');
+  const { tasksRoot } = await import('../src/silka/tasks/store.mjs');
+  const { STATES } = await import('../src/silka/tasks/states.mjs');
+  const repo = tempRoot(t, 'silka-triageb-canon-');
+  const file = path.join(tasksRoot(repo), 'tasks.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  // Start legacy, canonicalize once through the manager (the persist
+  // behavior proven by the Item 5a test), then pin bytes + mtime.
+  fs.writeFileSync(file, JSON.stringify({
+    version: '1', maxConcurrentTasks: '5',
+    tasks: [{ id: 'w', state: STATES.WORKING, sessionAlive: true, transitions: [] }],
+  }, null, 2) + '\n');
+  const mgr = createTaskManager(repo);
+  mgr.setSessionAlive('w', true);
+  const canonicalBytes = fs.readFileSync(file, 'utf8');
+  const past = new Date('2020-01-01T00:00:00Z');
+  fs.utimesSync(file, past, past);
+  const before = fs.statSync(file);
+  mgr.setSessionAlive('w', true); // no-op against a canonical store
+  const started = mgr.schedule(); // no-op: WORKING task is not pickable, nothing changed
+  assert.deepEqual(started, []);
+  assert.equal(fs.readFileSync(file, 'utf8'), canonicalBytes, 'canonical bytes unchanged (no rewrite)');
+  assert.equal(fs.statSync(file).mtimeMs, before.mtimeMs, 'canonical mtime unchanged (file not rewritten)');
+});
+
 // ========================= Item 5b: NUL handling ============================
 
 test('NUL handling: tasks/setup.mjs source has no raw NUL bytes and lockfileHash still separates contents', async (t) => {
@@ -644,6 +1005,86 @@ test('NUL handling: verify rejects NUL/non-string commands typed before spawn', 
   const ok = runVerifyCommands(dir, ['echo verify-ok']);
   assert.equal(ok.ok, true);
   assert.match(ok.log, /verify-ok/);
+});
+
+// ============ SECFIX-B F4: archive-path typing at the spawn seam ============
+
+test('archive path typing (SECFIX F4): spawnShellCommand rejects NUL/non-string commands typed E_TASK_INVALID before any spawn; runArchiveCommands inherits it', async (t) => {
+  const { spawnShellCommand } = await import('../src/silka/tasks/verify.mjs');
+  const { runArchiveCommands } = await import('../src/silka/tasks/workspace.mjs');
+  const dir = tempRoot(t, 'silka-triageb-archive-');
+  const marker = path.join(dir, 'spawned.txt');
+  // Direct seam: before the fix these surfaced as raw spawnSync errors
+  // (ERR_INVALID_ARG_VALUE) or reached the shell.
+  assert.throws(
+    () => spawnShellCommand(dir, 'echo spawned > ' + marker + '\u0000'),
+    (err) => err.code === 'E_TASK_INVALID' && /null/i.test(err.message),
+  );
+  assert.equal(fs.existsSync(marker), false, 'no spawn attempted for NUL command');
+  assert.throws(() => spawnShellCommand(dir, 42), (err) => err.code === 'E_TASK_INVALID');
+  assert.throws(() => spawnShellCommand(dir, null), (err) => err.code === 'E_TASK_INVALID');
+  // Archive path (workspace.mjs runArchiveCommands calls the seam directly
+  // and previously bypassed the verify funnel's typing).
+  assert.throws(
+    () => runArchiveCommands(dir, ['echo a\u0000b']),
+    (err) => err.code === 'E_TASK_INVALID' && /null/i.test(err.message),
+  );
+  assert.throws(() => runArchiveCommands(dir, [42]), (err) => err.code === 'E_TASK_INVALID');
+  const ok = runArchiveCommands(dir, ['echo archive-ok']);
+  assert.deepEqual(ok, [{ cmd: 'echo archive-ok', ok: true, exitCode: 0 }], 'valid archive commands still run');
+});
+
+// ============ SECFIX-B F7: archive failure must not skip cleanup ===========
+
+test('archive cleanup on failure (SECFIX F7): NUL archive command throws typed E_TASK_INVALID AND cleanup still removes the worktree; benign archive still cleans up as before', async (t) => {
+  const gitProbe = spawnSync('git', ['--version'], { encoding: 'utf8' });
+  if (gitProbe.status !== 0) { t.skip('git unavailable on this host'); return; }
+  const { createTaskManager } = await import('../src/silka/tasks/manager.mjs');
+  const { tasksRoot } = await import('../src/silka/tasks/store.mjs');
+  const { STATES } = await import('../src/silka/tasks/states.mjs');
+  const { createTaskWorktree } = await import('../src/silka/tasks/worktree.mjs');
+  const repo = tempRoot(t, 'silka-triageb-f7-');
+  const git = (...args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+  git('init', '-b', 'main');
+  git('config', 'user.email', 't@example.com');
+  git('config', 'user.name', 'test');
+  fs.writeFileSync(path.join(repo, 'README.md'), 'base\n');
+  git('add', '-A');
+  git('commit', '-m', 'base');
+  const head = git('rev-parse', 'HEAD').stdout.trim();
+  const recipeFile = path.join(repo, 'silka.json');
+  const tasksFile = path.join(tasksRoot(repo), 'tasks.json');
+  const mgr = createTaskManager(repo);
+  const stageTask = (id, archiveCmd) => {
+    fs.writeFileSync(recipeFile, JSON.stringify({ archive: archiveCmd }));
+    const wt = createTaskWorktree(repo, id, head, { denylist: [] }).worktreePath;
+    fs.mkdirSync(path.dirname(tasksFile), { recursive: true });
+    let store = { version: 1, maxConcurrentTasks: 5, plans: [], tasks: [] };
+    if (fs.existsSync(tasksFile)) store = JSON.parse(fs.readFileSync(tasksFile, 'utf8'));
+    store.tasks.push({
+      id, title: id, state: STATES.WORKING, sessionAlive: false,
+      worktreePath: wt, transitions: [],
+    });
+    fs.writeFileSync(tasksFile, JSON.stringify(store, null, 2) + '\n');
+    return wt;
+  };
+
+  // Throwing archive path: typed error surfaces AND cleanup ran.
+  const badWt = stageTask('f7-arch', 'echo a\u0000b');
+  assert.ok(fs.existsSync(badWt), 'fixture worktree exists before archive');
+  assert.throws(
+    () => mgr.archiveTaskWorkspace('f7-arch'),
+    (err) => err.code === 'E_TASK_INVALID' && /null/i.test(err.message),
+    'typed archive error still propagates after cleanup',
+  );
+  assert.equal(fs.existsSync(badWt), false, 'worktree removed despite archive throw (cleanup via finally)');
+
+  // Benign path unchanged: archive runs, cleanup removes the worktree.
+  const okWt = stageTask('f7-benign', 'echo archive-ok');
+  const res = mgr.archiveTaskWorkspace('f7-benign');
+  assert.equal(res.archive[0].ok, true, 'benign archive command ran');
+  assert.equal(res.worktreeRemoved, true, 'benign archive still removes the worktree');
+  assert.equal(fs.existsSync(okWt), false);
 });
 
 // ===================== Item 5c: text off argv (gh + shim) ===================

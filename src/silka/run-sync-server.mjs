@@ -52,12 +52,24 @@ import { redactSecrets } from './redact.mjs';
 // with Retry-After — including a correct token; that is deliberate, so a
 // lockout cannot be probed for validity. A successful auth outside
 // lockout resets the counter and the cycle. Windows expire lazily.
+// Shipped defaults set the lockout floor equal to the cap (30000 ms), so
+// every lockout lasts exactly 30000 ms; doubling across cycles is
+// observable only when an operator lowers lockoutMs below maxBackoffMs
+// (lockoutMs > maxBackoffMs refuses E_INPUT). Tracked IPs are capped
+// (maxTrackedIps): expired entries evict first, then oldest unlocked;
+// locked entries are never evicted early, and a brand-new IP is left
+// untracked (fail-open) only while every slot is locked.
 //
 // Insecure TLS fails closed: client tls.rejectUnauthorized === false is
 // refused (E_POLICY, before any dial) unless SYNC_TLS_INSECURE_ENV is
 // exactly "1" AND the host is loopback; non-loopback insecure is refused
 // even with the opt-in. Every connection attempt under the opt-in warns
-// via the injectable onWarning hook (default: stderr).
+// via the injectable onWarning hook (default: stderr). The normalized
+// client tls always carries explicit rejectUnauthorized (true by default),
+// and https dispatch rides the node:https transport, so a process-wide
+// NODE_TLS_REJECT_UNAUTHORIZED=0 in the operator environment cannot
+// silently downgrade verification on either transport (SECFIX F6; the
+// caller-injected-fetch seam is documented at the client header).
 
 export const SYNC_TOKEN_ENV = 'SILKA_SYNC_TOKEN';
 export const SYNC_TLS_INSECURE_ENV = 'SILKA_SYNC_TLS_INSECURE';
@@ -67,6 +79,9 @@ export const SYNC_TLS_INSECURE_ENV = 'SILKA_SYNC_TLS_INSECURE';
 export const SYNC_TLS_CA_ENV = 'SILKA_SYNC_TLS_CA';
 export const DEFAULT_MAX_BODY_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_SYNC_TIMEOUT_MS = 10000;
+// Hard cap on tracked IPs in the failed-auth limiter (SECFIX F3); see
+// createAuthRateLimiter for the eviction policy.
+export const DEFAULT_MAX_TRACKED_AUTH_IPS = 10000;
 export const LOOPBACK_HOSTS = Object.freeze(['127.0.0.1', '::1', 'localhost']);
 
 const fail = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra);
@@ -141,19 +156,35 @@ function normalizeClientTls(tls) {
   for (const key of Object.keys(tls)) {
     if (!CLIENT_TLS_KEYS.includes(key)) throw input('Unsupported sync client TLS option "' + key + '".');
   }
-  const hasCert = tls.cert !== undefined;
-  const hasKey = tls.key !== undefined;
+  // Read each caller property exactly once into locals: the returned plain
+  // object is the single snapshot that both validation policy and dispatch
+  // bind to, so a stateful getter flipping rejectUnauthorized between
+  // reads cannot make validation see one value and dispatch another
+  // (SECFIX F1 TOCTOU).
+  const ca = tls.ca;
+  const cert = tls.cert;
+  const key = tls.key;
+  const rejectUnauthorized = tls.rejectUnauthorized;
+  const hasCert = cert !== undefined;
+  const hasKey = key !== undefined;
   if (hasCert !== hasKey) throw input('Sync client TLS cert and key must be supplied together (mTLS client identity).');
   const opts = {};
-  if (tls.ca !== undefined) opts.ca = pemMaterial(tls.ca, 'ca');
+  if (ca !== undefined) opts.ca = pemMaterial(ca, 'ca');
   if (hasCert) {
-    opts.cert = pemMaterial(tls.cert, 'cert');
-    opts.key = pemMaterial(tls.key, 'key');
+    opts.cert = pemMaterial(cert, 'cert');
+    opts.key = pemMaterial(key, 'key');
   }
-  if (tls.rejectUnauthorized !== undefined) {
-    if (typeof tls.rejectUnauthorized !== 'boolean') throw input('Sync client TLS rejectUnauthorized must be a boolean.');
-    opts.rejectUnauthorized = tls.rejectUnauthorized;
+  if (rejectUnauthorized !== undefined && typeof rejectUnauthorized !== 'boolean') {
+    throw input('Sync client TLS rejectUnauthorized must be a boolean.');
   }
+  // SECFIX F6: the normalized snapshot always carries an explicit
+  // rejectUnauthorized (true by default) so a process-wide
+  // NODE_TLS_REJECT_UNAUTHORIZED=0 in the operator environment cannot
+  // silently downgrade verification — Node applies that env var only when
+  // the per-request option is absent, and an explicit true overrides it.
+  // Explicit false still binds to the loopback + SILKA_SYNC_TLS_INSECURE=1
+  // gate in validateSyncBaseUrlInternal plus the per-connection warning.
+  opts.rejectUnauthorized = rejectUnauthorized === undefined ? true : rejectUnauthorized;
   return opts;
 }
 
@@ -166,8 +197,13 @@ function normalizeClientTls(tls) {
 // verification via the https transport"). Credentials embedded in the URL
 // refuse as well. Returns a URL whose pathname has any trailing slash
 // stripped for route joins.
-export function validateSyncBaseUrl(baseUrl, opts = {}) {
-  const tls = opts?.tls;
+// SECFIX F1: the internal form normalizes the caller's tls options ONCE
+// and returns that normalized snapshot alongside the URL; every policy
+// check below reads the snapshot, never the raw caller object again, and
+// syncRequest dispatches with the same snapshot (no second normalization,
+// no re-read of caller properties).
+function validateSyncBaseUrlInternal(baseUrl, opts = {}) {
+  const tlsInput = opts?.tls;
   const env = opts?.env ?? process.env;
   if (typeof baseUrl !== 'string' || !baseUrl.trim()) throw input('A sync base URL is required.');
   let url;
@@ -176,12 +212,12 @@ export function validateSyncBaseUrl(baseUrl, opts = {}) {
     throw policy('Sync server URLs must use http or https.');
   }
   if (url.username || url.password) throw policy('Sync base URLs must not embed credentials.');
-  // Shape-validate TLS options eagerly so a bad combo refuses pre-network.
-  if (tls !== undefined) normalizeClientTls(tls);
+  // Normalize once; the snapshot binds validation and dispatch (F1).
+  const clientTls = tlsInput !== undefined ? normalizeClientTls(tlsInput) : undefined;
   // Insecure TLS fails closed: rejectUnauthorized=false is refused before
   // any dial unless the loudly named env opt-in is exactly "1" AND the
   // target is loopback. Non-loopback insecure refuses even with opt-in.
-  if (tls?.rejectUnauthorized === false) {
+  if (clientTls?.rejectUnauthorized === false) {
     if (!isLoopbackHost(url.hostname)) {
       throw policy('Sync client refused insecure TLS (rejectUnauthorized=false) for a non-loopback host; insecure sync TLS is loopback-only even with ' + SYNC_TLS_INSECURE_ENV + '=1.');
     }
@@ -193,16 +229,20 @@ export function validateSyncBaseUrl(baseUrl, opts = {}) {
     if (!isLoopbackHost(url.hostname)) {
       throw policy('Sync client targets loopback only over plaintext HTTP (127.0.0.1, ::1 or localhost); a non-loopback target requires https with TLS options.');
     }
-    if (tls !== undefined) {
+    if (clientTls !== undefined) {
       throw policy('Sync client TLS options require an https URL; refusing to combine them with plaintext http.');
     }
-  } else if (!isLoopbackHost(url.hostname) && tls === undefined) {
+  } else if (!isLoopbackHost(url.hostname) && clientTls === undefined) {
     throw policy('Sync client targets a non-loopback host only over https with caller-supplied TLS options (the tls option: ca/cert/key); refusing without them.');
   }
   url.pathname = url.pathname.replace(/\/+$/, '');
   url.search = '';
   url.hash = '';
-  return url;
+  return { url, tls: clientTls };
+}
+
+export function validateSyncBaseUrl(baseUrl, opts = {}) {
+  return validateSyncBaseUrlInternal(baseUrl, opts).url;
 }
 
 function resolveTokenParam(token, env = process.env) {
@@ -318,31 +358,72 @@ export function loadTokenRingFile(filePath) {
 // lockout cannot be probed for validity. recordSuccess clears counter AND
 // cycle. Expired windows reset the count lazily on the next failure;
 // attempts during lockout do not extend it. State is process memory only.
+//
+// SECFIX F2 (defaults coherence): shipped defaults are baseBackoffMs=1000,
+// lockoutMs=30000 (floor) and maxBackoffMs=30000 (cap). Every lockout then
+// lasts exactly min(30000, max(30000, 1000*2^(cycle-1))) = 30000 ms — the
+// same effective first-lockout duration the previous incoherent defaults
+// (floor 60000 over cap 30000) actually shipped, so the security posture
+// is unchanged, while the documented model is now true: the floor
+// dominates at the defaults, and exponential doubling governs later
+// cycles only when an operator sets lockoutMs below maxBackoffMs.
+// lockoutMs > maxBackoffMs refuses E_INPUT at construction.
+//
+// SECFIX F3 (bounded retention): at most maxTrackedIps entries are kept
+// (default DEFAULT_MAX_TRACKED_AUTH_IPS). On inserting a NEW IP at cap:
+// expired entries (unlocked and window elapsed) are evicted first, then
+// the oldest unlocked entries (insertion order); a locked entry is NEVER
+// evicted early (that would reopen brute force). If every slot is locked,
+// the new IP is simply not tracked (fail-open for brand-new IPs only) and
+// starts counting once a slot frees. check() also drops its own expired
+// entry opportunistically. Tracked IPs keep identical per-IP semantics.
 export function createAuthRateLimiter(opts = {}) {
   const {
     maxFailures = 5, windowMs = 60000, baseBackoffMs = 1000,
-    maxBackoffMs = 30000, lockoutMs = 60000, now = Date.now,
+    maxBackoffMs = 30000, lockoutMs = 30000, maxTrackedIps = DEFAULT_MAX_TRACKED_AUTH_IPS,
+    now = Date.now,
   } = opts ?? {};
   const bad = (v, min) => !Number.isSafeInteger(v) || v < min;
   if (bad(maxFailures, 1) || bad(windowMs, 1) || bad(baseBackoffMs, 1)
-      || bad(maxBackoffMs, 1) || bad(lockoutMs, 0) || typeof now !== 'function') {
+      || bad(maxBackoffMs, 1) || bad(lockoutMs, 0) || bad(maxTrackedIps, 1)
+      || typeof now !== 'function') {
     throw input('Invalid sync auth rate limit options.');
   }
   if (maxBackoffMs < baseBackoffMs) {
     throw input('Invalid sync auth rate limit options: maxBackoffMs must be >= baseBackoffMs.');
+  }
+  if (lockoutMs > maxBackoffMs) {
+    throw input('Invalid sync auth rate limit options: lockoutMs must be <= maxBackoffMs.');
   }
   const entries = new Map();
   const clockMs = () => {
     const value = Number(now());
     return Number.isFinite(value) ? value : Date.now();
   };
+  const isExpired = (entry, t) => entry.lockedUntil <= t && t - entry.windowStart >= windowMs;
+  // Make room for a NEW entry: expired first, then oldest unlocked; locked
+  // entries are never evicted. Returns false when every slot is locked
+  // (caller then fails open for this brand-new IP only).
+  function makeRoom(t) {
+    if (entries.size < maxTrackedIps) return true;
+    for (const [key, entry] of entries) {
+      if (isExpired(entry, t)) entries.delete(key);
+    }
+    for (const [key, entry] of entries) {
+      if (entries.size < maxTrackedIps) break;
+      if (entry.lockedUntil <= t) entries.delete(key);
+    }
+    return entries.size < maxTrackedIps;
+  }
   return {
     check(ip) {
-      const entry = entries.get(String(ip));
+      const key = String(ip);
+      const entry = entries.get(key);
       const t = clockMs();
       if (entry && entry.lockedUntil > t) {
         return { allowed: false, retryAfterMs: entry.lockedUntil - t };
       }
+      if (entry && isExpired(entry, t)) entries.delete(key);
       return { allowed: true, retryAfterMs: 0 };
     },
     recordFailure(ip) {
@@ -350,6 +431,7 @@ export function createAuthRateLimiter(opts = {}) {
       const t = clockMs();
       let entry = entries.get(key);
       if (!entry) {
+        if (!makeRoom(t)) return { locked: false, retryAfterMs: 0 };
         entry = { count: 0, windowStart: t, lockedUntil: 0, cycle: 0 };
         entries.set(key, entry);
       }
@@ -758,6 +840,16 @@ export function createSyncServer(opts = {}) {
 // node:https transport below instead of fetch: undici/global fetch cannot
 // take per-request TLS options, and no agent/undici dependency is added.
 // An explicit fetchImpl is then ignored (tls wins — documented choice).
+// SECFIX F6: https requests without tls options and without an injected
+// fetch also ride the node:https transport, with explicit
+// rejectUnauthorized:true, because global fetch cannot express that option
+// (undici is not importable on supported runtimes) and would otherwise
+// silently honor NODE_TLS_REJECT_UNAUTHORIZED=0. The normalized tls
+// snapshot likewise always carries explicit rejectUnauthorized (true by
+// default; false only via the loopback opt-in gate). Remaining seam: an
+// explicitly injected fetchImpl without tls options keeps the fetch
+// transport, so TLS behavior inside that caller-supplied fetch (including
+// any process-env downgrade it honors) is caller-owned.
 // Requests are bounded by an AbortController timeout (10s default).
 // Non-2xx replies reject with a typed error carrying .status and the
 // server's .code (plus the safe extras) when present; transport failures
@@ -781,8 +873,9 @@ function httpsSyncRequest({ url, bodyText, token, tls, signal }) {
         'content-length': Buffer.byteLength(bodyText),
       },
       // ca/cert/key/rejectUnauthorized forwarded verbatim from the
-      // normalized caller options (rejectUnauthorized only present when
-      // the caller set it explicitly; Node defaults verification on).
+      // normalized snapshot (SECFIX F6: rejectUnauthorized is always
+      // explicit — true by default — so NODE_TLS_REJECT_UNAUTHORIZED=0
+      // cannot downgrade verification on this transport).
       ...tls,
     }, (res) => {
       const chunks = [];
@@ -817,8 +910,10 @@ function httpsSyncRequest({ url, bodyText, token, tls, signal }) {
 const TLS_INSECURE_WARNING = 'WARNING: silka sync TLS certificate verification is disabled (rejectUnauthorized=false) under ' + SYNC_TLS_INSECURE_ENV + '=1 for a loopback host; the server identity is NOT authenticated.';
 
 async function syncRequest({ baseUrl, token, route, body, fetchImpl, timeoutMs, signal, tls, onWarning }) {
-  const base = validateSyncBaseUrl(baseUrl, { tls });
-  const clientTls = normalizeClientTls(tls);
+  // Single normalized tls snapshot binds validation policy (inside
+  // validateSyncBaseUrlInternal) and dispatch below; caller properties
+  // are never re-read here (SECFIX F1).
+  const { url: base, tls: clientTls } = validateSyncBaseUrlInternal(baseUrl, { tls });
   // Opt-in insecure connections warn once per connection attempt (each
   // syncRequest dials once). validateSyncBaseUrl has already refused
   // every non-opted-in or non-loopback case before this point.
@@ -829,9 +924,22 @@ async function syncRequest({ baseUrl, token, route, body, fetchImpl, timeoutMs, 
   }
   const resolvedToken = resolveTokenParam(token);
   const fetchFn = fetchImpl ?? globalThis.fetch;
-  if (clientTls === undefined && typeof fetchFn !== 'function') {
+  // SECFIX F6 transport selection: caller tls options ride the node:https
+  // transport with their normalized snapshot (explicit rejectUnauthorized
+  // true by default). https WITHOUT tls options and WITHOUT an injected
+  // fetch rides the same transport with explicit verification — global
+  // fetch cannot express per-request TLS options and undici is not
+  // importable on supported runtimes (no new dependency), so the fetch
+  // path would otherwise honor NODE_TLS_REJECT_UNAUTHORIZED=0 silently.
+  // An explicitly injected fetchImpl without tls options keeps the fetch
+  // transport: TLS inside a caller-supplied fetch is caller-owned (the
+  // remaining seam, documented in the client header).
+  const useHttpsTransport = clientTls !== undefined
+    || (base.protocol === 'https:' && fetchImpl === undefined);
+  if (!useHttpsTransport && typeof fetchFn !== 'function') {
     throw fail('E_POLICY', 'No fetch implementation is available for sync requests.');
   }
+  const transportTls = clientTls ?? { rejectUnauthorized: true };
   const timeout = timeoutMs === undefined ? DEFAULT_SYNC_TIMEOUT_MS : timeoutMs;
   if (!Number.isFinite(timeout) || timeout <= 0) throw input('Invalid sync request timeout.');
   const controller = new AbortController();
@@ -848,9 +956,9 @@ async function syncRequest({ baseUrl, token, route, body, fetchImpl, timeoutMs, 
     // trailing slash, which would double-slash the route join.
     const requestUrl = base.origin + base.pathname.replace(/\/+$/, '') + route;
     const bodyText = JSON.stringify(body ?? {});
-    response = clientTls !== undefined
+    response = useHttpsTransport
       ? await httpsSyncRequest({
-        url: new URL(requestUrl), bodyText, token: resolvedToken, tls: clientTls, signal: controller.signal,
+        url: new URL(requestUrl), bodyText, token: resolvedToken, tls: transportTls, signal: controller.signal,
       })
       : await fetchFn(requestUrl, {
         method: 'POST',

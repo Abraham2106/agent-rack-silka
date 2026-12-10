@@ -683,10 +683,17 @@ export class TaskManager {
     const wt = task.worktreePath;
     const { recipe } = this.recipeFor();
     const stops = wt ? stopAllWorkspaceRuns(wt, { ports: task.allocatedPorts || [] }) : [];
-    const archive = wt && recipe
-      ? runArchiveCommands(wt, commandsFor(recipe.archive), { shell: recipe.shell, env: this.envFor(task) })
-      : [];
-    this.cleanupTask(taskId);
+    // SECFIX F7: cleanup runs whether the archive commands succeed, return
+    // failures, or throw (e.g. a typed E_TASK_INVALID from the spawn seam);
+    // the error still propagates to the caller after cleanup.
+    let archive;
+    try {
+      archive = wt && recipe
+        ? runArchiveCommands(wt, commandsFor(recipe.archive), { shell: recipe.shell, env: this.envFor(task) })
+        : [];
+    } finally {
+      this.cleanupTask(taskId);
+    }
     return { taskId, stops, archive, worktreeRemoved: !wt || !fs.existsSync(wt) };
   }
 

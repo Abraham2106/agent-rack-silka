@@ -91,6 +91,40 @@ Files: `src/silka/run-sync-server.mjs` only.
 Residual: per-process memory only — a restart clears counters, and limits
 are per server process, not shared across processes.
 
+SECFIX-B postscript (F2/F3, supersedes the defaults sentence above): the
+original defaults (60s floor over a 30s cap) made the documented floor and
+per-cycle doubling dead — the effective lockout was always 30s. The shipped
+defaults are now coherent: `lockoutMs` 30000 (floor) = `maxBackoffMs` 30000
+(cap), `lockoutMs > maxBackoffMs` refuses `E_INPUT`, so every lockout lasts
+exactly 30000 ms as before (posture unchanged); doubling across cycles is
+observable only when an operator sets `lockoutMs` below `maxBackoffMs`.
+Tracked IPs are also capped (`maxTrackedIps`): expired entries evict first,
+then oldest unlocked; locked entries are never evicted early.
+
+SECFIX-B hang postscript (verification incident, 2026-12-10 local): the
+first targeted batch (triage + run-sync family files in one `node --test`
+invocation, started 16:07:20, parent PID 42100) wedged on the
+`run-sync-autosync.test.mjs` worker (PID 28152, started 16:07:21,
+`--test-timeout=0` so no watchdog fires) and its T1 grandchild
+`autosync-tls-child.mjs` (PID 30996, serving store A on 127.0.0.1:52843).
+Evidence before any termination (16:44-16:45): worker CPU frozen at
+4.296875 s across sample pairs (integrator measured 4.22 s flat earlier),
+zero TCP sockets on the worker, child in Listen with zero connections,
+store files frozen (node-b `runs.json` 16:07:26, node-a 16:07:57), temp
+root already partially cleaned. After command-line re-verification the
+worker and grandchild were terminated (~16:47, never the hub PID) and the
+batch parent drained: 76 tests, 75 pass, 1 fail — T1's body had completed
+(3957 ms) and failed only in its `t.after` temp-cleanup hook
+(`ENOTEMPTY` from a single-attempt `rmSync` racing the still-live child).
+Root cause: NOT the SECFIX F1/F6 TLS changes. Isolated reruns of
+`run-sync-autosync.test.mjs` pass 8/8 both with SECFIX applied (15.8 s, T1
+1.5 s through the new single-snapshot TLS binding) and on pristine
+65987d5 (7.7 s); the batch wedge was a post-T1 parked await (exact await
+unproven — no inspector listener was actually bound; CPU, sockets and
+timers all idle) exposed by four concurrent suites contending on one
+machine with no test timeout armed. A later full `npm test` completed
+cleanly (868 tests, 867 pass, 0 fail, 1 skip), autosync included.
+
 ## Item 4 — oversized bodies
 
 Defect: none found. Verified by test at base (green before any fix):
