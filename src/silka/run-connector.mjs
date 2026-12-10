@@ -4,6 +4,7 @@ import { createOpenCodeObserver, openCodeMessageId } from './opencode-observer.m
 import { completionTarget } from './run-followup.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 import { NODE_ID_PATTERN, exportRun, failoverRun, importRun } from './run-sync.mjs';
+import { fetchSyncPacket } from './run-sync-server.mjs';
 import { diffRunStates, replayRun, replaySummary } from './run-snapshots.mjs';
 import { A2A_KINDS, A2AMailbox, createA2AChannel } from './a2a-protocol.mjs';
 import { silkaConfigDir } from './paths.mjs';
@@ -274,6 +275,19 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
       expectedWriterNodeId: syncNodeIdProp,
       participantId: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' },
     }, ['runId', 'toNodeId', 'expectedEpoch']),
+    // Network sync extras (run-sync-server.mjs, loopback slice): writer
+    // state is the read the CLI `pull --failover` CAS is built on, and
+    // sync_fetch pulls a packet from a loopback sync server into THIS
+    // bridge store. The bearer token is NEVER a tool argument: it comes
+    // only from the bridge process env (SILKA_SYNC_TOKEN), and the URL is
+    // validated loopback-only client-side before any request.
+    schema('silka_run_writer_state', 'Read a run\'s durable single-writer state (writerNodeId, writeEpoch, this node\'s identity). Read-only.', {
+      runId: projectSessionIdProp,
+    }, ['runId']),
+    schema('silka_run_sync_fetch', 'Fetch a sync packet from a loopback HTTP sync server (url + runId) and import it into this store through the usual hash-validated claims. Coordinator+ on import. The bearer token comes only from the bridge environment (SILKA_SYNC_TOKEN), never from tool arguments; non-loopback URLs refuse.', {
+      url: { type: 'string', minLength: 1, maxLength: 512 },
+      runId: projectSessionIdProp,
+    }, ['url', 'runId']),
     schema('silka_a2a_send', 'Send one versioned Silka A2A message over the run journal (the only transport in this slice). The envelope schema is closed; kind payloads are validated server-side. Unknown kinds and versions above 1 refuse typed with zero writes. Negotiation execution (accept -> delegate) is library-only.', {
       envelope: a2aEnvelopeProp,
     }, ['envelope']),
@@ -399,6 +413,17 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
     telemetry: telemetryEmit,
   }));
+  runActions.set('silka_run_writer_state', (args) => runs.writerState(args));
+  runActions.set('silka_run_sync_fetch', async (args) => {
+    const packet = await fetchSyncPacket({
+      baseUrl: args.url, runId: args.runId, token: process.env.SILKA_SYNC_TOKEN,
+    });
+    return importRun(runs, packet, {
+      ...(syncNodeId !== undefined ? { nodeId: syncNodeId } : {}),
+      deliveryDirectory: defaultDeliveryDirectory,
+      telemetry: telemetryEmit,
+    });
+  });
   // A2A transport extras: a channel/mailbox over this same store instance.
   // The envelope from.participantId is a claim recorded beside the connector
   // actor (the callerOf honesty rule); authorization stays the store's.

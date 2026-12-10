@@ -38,6 +38,8 @@ function printHelp() {
   silka runs sync export <runId> --config <file> --file <packet.json> [--node <id>] [--cursor <eventId>] [--delivery-dir <dir>]   (export a run sync packet for another node; explicit pull, no auto-sync loop)
   silka runs sync import --config <file> --file <packet.json> [--node <id>] [--participant <id>] [--delivery-dir <dir>]   (import/merge a packet; divergent or tampered packets refuse with zero writes)
   silka runs sync failover <runId> --config <file> --node <newWriterNodeId> --epoch <expectedEpoch>   (transfer the single writer by epoch CAS)
+  silka runs sync serve --config <file> [--port <n>]   (authenticated loopback HTTP sync server until SIGINT; token from SILKA_SYNC_TOKEN env, refused when unset)
+  silka runs sync pull --url <loopbackBaseUrl> --run <runId> --config <file> [--failover]   (fetch a packet over loopback HTTP and import it locally; --failover CASes from the local writerState)
   silka connect <claude|codex|cursor|opencode|all> [--dry-run] [--with-graph]
   silka disconnect <claude|codex|cursor|opencode|all> [--dry-run]
   silka graph status [workspace]
@@ -417,7 +419,7 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` of ${cat.tota
   if (cmd === 'runs') {
     if (argv[1] !== 'sync') {
       printHelp();
-      throw new Error('Usage: silka runs sync export|import|failover --config <file> --file <packet.json>');
+      throw new Error('Usage: silka runs sync export|import|failover|serve|pull --config <file>');
     }
     const { runSyncCommand } = await import('./run-sync.mjs');
     await runSyncCommand(argv.slice(2));
