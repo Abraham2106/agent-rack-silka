@@ -520,6 +520,13 @@ test('legacy instances without nodeId keep today behavior and sync with writer n
 });
 
 test('CLI sync commands: export writes the packet file, import and failover drive the bridge calls', async (t) => {
+  // TRIAGE-A2-FLAGS per-test opt-in: sync CLI verbs are default-off.
+  const previousSyncFlag = process.env.SILKA_RUN_SYNC;
+  process.env.SILKA_RUN_SYNC = '1';
+  t.after(() => {
+    if (previousSyncFlag === undefined) delete process.env.SILKA_RUN_SYNC;
+    else process.env.SILKA_RUN_SYNC = previousSyncFlag;
+  });
   const h = harness(t);
   const aRuns = h.makeRuns('a');
   const { runId } = aRuns.open({ projectSessionId });
@@ -579,6 +586,13 @@ test('CLI sync commands: export writes the packet file, import and failover driv
 });
 
 test('MCP sync extras: export/import/failover over the bridge, packet nulls accepted by the closed schemas', async (t) => {
+  // TRIAGE-A2-FLAGS per-test opt-in: sync MCP tools are default-off.
+  const previousSyncFlag = process.env.SILKA_RUN_SYNC;
+  process.env.SILKA_RUN_SYNC = '1';
+  t.after(() => {
+    if (previousSyncFlag === undefined) delete process.env.SILKA_RUN_SYNC;
+    else process.env.SILKA_RUN_SYNC = previousSyncFlag;
+  });
   const fakeProjects = {
     requireProject(id) {
       if (id !== projectSessionId) throw Object.assign(new Error('unavailable'), { code: 'E_NOT_FOUND' });

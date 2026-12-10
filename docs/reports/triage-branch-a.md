@@ -366,3 +366,169 @@ added/changed tests without changing the total at this host.
 - Files changed by this package (all uncommitted): `docs/reports/triage-branch-a.md` (this report),
   plus compare artifacts `evals/perf/baseline-5026656.{json,md}` and
   `evals/perf/compare-5026656.{json,md}` from the single allowed `compare.mjs` run. No JS touched.
+
+---
+
+## (e) TRIAGE-A2-FLAGS implementation (2026-12-10, branch triage/a-evidence @c3baa07, uncommitted)
+
+Implements the §(b) seven-flag proposal. All seven flags default **off**, are read once per
+construction/command from the owning process env (`src/silka/feature-flags.mjs:11-50`;
+enabled iff `1` or case-insensitive `true`), and sit inside the unchanged master gate
+`settings.persistentRuns === true` (`delegation-bridge.mjs:407`, re-verified). Re-verified
+standing facts: `cli.mjs` still has **0 static imports** (flags module is dynamically
+imported only inside the gated branches); hub and plain-bridge boot paths are untouched
+(`git diff` for `cli.mjs` shows only the two gate insertions). The keep four (supervisor,
+decision gate, turn reservation, event-driven wake) are **not** flagged: they stay listed,
+bound, and green at default env (30/30, below). `persistent-runs.mjs` was not split and the
+storage layer was not touched, per scope.
+
+Tests were written first (`test/feature-flags.test.mjs`, 15 tests): run against base
+`c3baa07` before implementation, the off/trace/CLI assertions failed as expected (gated
+tools exposed, sync/a2a modules loaded at construction, no flag refusal on CLI sync/watch/
+watch-missions) while the on-path assertions passed (the behavior pre-existed). After
+implementation all 15 pass.
+
+### Per-flag mechanism, off proof, on proof
+
+| Flag | Gate mechanism (file:line) | Off guarantees proven (test) | On proof |
+|---|---|---|---|
+| `SILKA_RUN_SYNC=1` | Connector: features snapshot `run-connector.mjs:70`; `settings.nodeId` read/validated only when on `:75`; sync tool schemas conditional spread `:347`; actions bound only when on `:510`; `run-sync.mjs`/`run-sync-server.mjs` dynamic-imported on first action use `:86-87`. CLI: `cli.mjs:438` refuses before importing `run-sync.mjs`; library handler repeats the gate `run-sync.mjs:471`. | `flags off: connector exposes no gated tools/actions…` (export/import/failover/fetch/writer_state unlisted+unbound); `sync off: settings.nodeId is not validated…` (valid id opens no writer gate, invalid id tolerated, no `writerNodeId` on record); `trace: connector construction…` (no `run-sync.mjs`/`run-sync-server.mjs` in load trace); `trace+cli: silka runs sync export with sync off…` (exit 1 naming `SILKA_RUN_SYNC`, no packet file, trace lacks all three sync modules). `SILKA_SYNC_TOKEN`/`SILKA_SYNC_TLS_CA` are read only inside the gated fetch action. | `sync on: …export produces a packet…` (invalid nodeId throws `E_INPUT`, packet `kind`/`nodeId`/`events`, `writer_state`); schema pattern drift-guarded vs `NODE_ID_PATTERN`; existing suites `run-sync`/`-network`/`-tls` MCP extras + CLI serve/pull (41-test sync batch green). |
+| `SILKA_RUN_AUTOSYNC=1` | CLI: `cli.mjs:439` (in addition to sync) before any sync import; handler: `run-sync.mjs:635` before token read and before the `run-sync-loop.mjs` dynamic import; constructor: `run-sync-loop.mjs:313` (no loop object ⇒ no fs.watch, no fallback/backoff timers). | `autosync off: runSyncCommand watch refuses on the flag before token/print…` (rejects `SILKA_RUN_AUTOSYNC`, prints nothing, runs.json untouched path); `trace+cli: silka runs sync watch with autosync off…` (trace lacks `run-sync-loop.mjs`/`run-sync-server.mjs`/`run-sync.mjs`). | Same flags test, second half: with both flags on the refusal becomes the pre-existing `SILKA_SYNC_TOKEN` gate (flag gate passed); existing autosync suites (loop convergence, CLI watch converge/abort, HTTPS watch) green in the 41-test batch. |
+| `SILKA_RUN_A2A=1` | Connector: schemas conditional spread `run-connector.mjs:382`; actions `:559`; `a2a-protocol.mjs` dynamic-imported on first send/inbox `:86-89` (no mailbox/channel built while off). | Off test 1 (send/inbox unlisted+unbound); `flags off: exercising open/send…` (inbox contains no `silka-a2a` journal events); trace lacks `a2a-protocol.mjs` while off, and (lazy control) also at construction while on. | `a2a on: send/inbox work through the actions…` (discover envelope lands once, inbox replays it; kind enum drift-guarded vs `A2A_KINDS`); `a2a-protocol` suite T7 MCP extras green (per-test opt-in). |
+| `SILKA_RUN_MEMORY=1` | Connector: contract filter `:304`; actions `:435`; workspace resolver wired only when on `:129`; watcher memory deps wired only when on `mission-supervisor.mjs:1112`, `mission-scheduler.mjs:686`. | Off test 1 (4 memory tools unlisted+unbound); `flags off: exercising open/send…` (no `.silka` workspace file, no memory index rows for the run); supervisor/event-wake suites green at default env with no memory field. | `memory on: write/search/state…` (fact counted in state, workspace `decisions.jsonl` written only then); `run-memory` suite (8) green incl. T7 MCP (per-test opt-in). |
+| `SILKA_RUN_SELFEDIT=1` | Connector: contract filter `:304`; actions `:472`; workspace resolver wired only when on `:135`. | Off test 1 (4 self-edit tools unlisted+unbound); `flags off: exercising open/send…` (no self-edit rows for the run). | `self-edit on: propose/list…` (proposal `proposed`, list returns it); `self-edit` suite (10, library-direct) unchanged and green — it never used the connector. |
+| `SILKA_RUN_SNAPSHOTS=1` | Connector: contract filter `:304`; actions `:584`; connector-side `run-snapshots.mjs` (replay/diff) imported on first use `:86-89`. | Off test 1 (snapshot/fork/replay/diff unlisted+unbound); `flags off: exercising open/send…` (run count +1 only — no fork written). | `snapshots on: snapshot/fork/replay/diff…` (fork provenance, replay hash equality, diff ids/hashes); `run-snapshots` suite (7) green incl. T7 MCP (per-test opt-in). |
+| `SILKA_RUN_SCHEDULER=1` | Connector: write-tool filter `:304`; `silka_run_open` priority/wake props only when on `:316` and stripped in the action wrapper `:402`; set/update actions `:447`. CLI: `cli.mjs:151` refuses before importing `mission-scheduler.mjs`. Library: `watchMissions` refuses at `mission-scheduler.mjs:617` before any read/mkdir/gate. | Off test 1 (set/update unlisted+unbound; `list_scheduler_runs` retained — deviation 3); `flags off: exercising open/send…` (priority/wake passed straight to the action still seed nothing: no `schedulerConfig`/`schedulerState`); `trace+cli: silka project watch-missions with scheduler off…` (exit 1 naming `SILKA_RUN_SCHEDULER`, trace lacks `mission-scheduler.mjs`). | `scheduler on: open seeds priority, set/list…` (priority 7 seeded, set to 9, list shows 9); `mission-scheduler` suite (13) green incl. `watchMissions` tick (per-suite opt-in). |
+
+### Deviations from the §(b) proposal (each forced by code, with evidence)
+
+1. **Sync CLI verbs are gated too** (`cli.mjs:438`, `run-sync.mjs:471`), beyond the proposal's
+   MCP-tools scope: the CLI verbs drive the same bridge sync tools (serve/pull adapters and
+   file verbs call `silka_run_sync_*`, `run-sync.mjs:506-522,590-607`) and would otherwise
+   load `run-sync.mjs`/`run-sync-server.mjs` while off, breaking the no-load goal.
+2. **Autosync watch requires both flags** (sync + autosync at `cli.mjs:438-439`,
+   `run-sync.mjs:471,635`): the loop's bridge adapter calls the sync tools and the scheduler
+   discovery RPC (`run-sync-loop.mjs:278-279`), so autosync-alone cannot work through a
+   bridge; the CLI process env propagates to the bridge child (`run-sync.mjs:387-392`).
+3. **`silka_run_list_scheduler_runs` stays always exposed** (read-only discovery): rack-view
+   throws without it (`rack-view.mjs:540-546`), and autosync discovery depends on it
+   (`run-sync-loop.mjs:278`). Only the scheduler *writing* tools, seeding props, and loops
+   are gated. It allocates no state and writes nothing (read-only tx,
+   `persistent-runs.mjs:1460`).
+4. **Scheduler loop gated at CLI pre-import (`cli.mjs:151`) and library entry
+   (`mission-scheduler.mjs:617`)**, not only in the connector. The tick-level
+   `createMissionScheduler` stays an ungated library API (explicit in-process use).
+5. **Watcher memory deps gated by the watcher process env**
+   (`mission-supervisor.mjs:1112`, `mission-scheduler.mjs:686`): while `SILKA_RUN_MEMORY`
+   is off, `watchMission`/`watchMissions` pass no memory dep, so passes make no failing
+   memory RPCs and carry no `result.memory` field — the designed degradation forwarder
+   (`mission-supervisor.mjs:932-955`) is preserved for injected deps. The supervisor core
+   path is byte-identical either way (keep suites green).
+6. **Lazy-load seam is first-action-use dynamic import, not an async builder**
+   (`run-connector.mjs:86-89`): `createRunTools` is a synchronous API (bridge caller +
+   8 test callers); converting it to async would break sync callers. The trace control
+   test proves the stronger property anyway: even with flags on, construction loads
+   neither `run-sync.mjs` nor `a2a-protocol.mjs` — they load on first action use.
+7. **Schema constants mirrored locally** (`SYNC_NODE_ID_PATTERN`, `SYNC_TLS_CA_ENV`,
+   `A2A_KIND_NAMES`, `run-connector.mjs:19-23`) instead of importing the owning modules for
+   schemas; drift is test-guarded (sync pattern equality, a2a kind-enum equality in the
+   on-tests above).
+8. **No safety flag implemented**: the proposal's 8th row was an inverted, on-by-default
+   `SILKA_SAFETY_ASSERTIONS=0` bypass, outside this package's seven default-off flags.
+   `safety-policy.mjs` still loads statically at delegation-mcp boot
+   (`delegation-bridge.mjs:20`) — unchanged residual, as the audit recorded.
+9. **Flag values**: `1` or case-insensitive `true` enable; anything else (incl. unset/`0`)
+   is off (`feature-flags.mjs:24-28`). The proposal wrote `=1`; accepting `true` is additive.
+10. **A2A node identity follows the sync flag**: with sync off but a2a on, the connector
+    passes `nodeId: null` to channel/mailbox construction (sync identity is the sync
+    feature); previously `settings.nodeId` flowed regardless (`run-connector.mjs:75`).
+
+### Residuals (still loading/present while off, and why)
+
+- **Store helper modules load via `persistent-runs.mjs`** whenever the store loads:
+  `run-snapshots.mjs` (canonical projection, `persistent-runs.mjs:12`), `self-edit.mjs`
+  (`:20-24`), `memory.mjs` (`:13`), `mission-scheduler-config.mjs` (`:5-7`). The load-trace
+  test asserts their presence while off (and asserts the separable modules' absence).
+  Removing them needs the persistent-runs split — explicitly a later package. Their cost
+  is inside both measurement configs (below), so the off-vs-on delta is unaffected.
+- **Store methods for gated features remain library-side** (memory write, self-edit
+  propose, fork, scheduler config, sync import/failover inside `persistent-runs.mjs`):
+  direct in-process calls are explicit code opt-in; MCP/CLI exposure is gated. The empty
+  tables (`memory:{}`, `selfEdits:{}`…) are initialized inside every tx
+  (`persistent-runs.mjs:315-334`) — pre-existing store shape, no feature rows (asserted).
+- **Supervisor `callFromRuns` routes stay ungated library-side**
+  (`mission-supervisor.mjs:173+`): injected-connection tests and the scheduler library
+  depend on them; bridge exposure of the same names is gated in the connector.
+- **Schema descriptor literals** for sync/a2a tool props are built per `createRunTools`
+  call even while off (pure connector-local objects; no module load, I/O, store, cache,
+  timer, watcher, mailbox, or server). The proposal's allocate guarantees (no
+  server/mailbox/timers, token never read) are unaffected.
+- **`safety-policy.mjs` / `budget.mjs`** static loads at delegation-mcp boot (audit §(b),
+  deviation 8) — allocate and write nothing at boot; unchanged.
+
+### Startup / RAM measurement (`node evals/perf/flags-startup.mjs`, two full runs)
+
+Method: spawn `silka delegation-mcp` over stdio (temp config/data dirs, temp connector and
+agent-rack config, no hub started), time spawn→`tools/list` after `initialize` (the
+`bridgeStartup` endpoint of `baseline.mjs`), sample child RSS (win32 `WorkingSet64`) after
+`tools/list`; 5 measured reps + 1 discarded warmup per configuration per run. Artifacts:
+`evals/perf/flags-startup-triage-a.{json,md}` (run 1) and
+`evals/perf/flags-startup-triage-a-run2.{json,md}` (run 2). No thresholds were tuned or
+applied (the script only reports).
+
+| Config | Run 1 startup median (spread) | Run 2 startup median (spread) | Run 1 RSS median | Run 2 RSS median | Tools listed |
+|---|---|---|---|---|---|
+| minimal (control, no persistentRuns) | 760.21 ms (249.04) | 761.76 ms (74.10) | 71.63 MiB | 71.91 MiB | 6 |
+| persistent-off (all flags unset) | 804.57 ms (105.21) | 747.41 ms (56.64) | 74.71 MiB | 74.80 MiB | 36 |
+| persistent-on (all flags `1`) | 795.92 ms (52.24) | 759.94 ms (35.91) | 75.30 MiB | 75.08 MiB | 57 |
+
+Against the committed baselines: minimal-shape bridge median here (760.21 / 761.76 ms) sits
+~+4% over the `baseline-8ce52a4` bridge median **729.87 ms** (same endpoint; this script
+speaks NDJSON directly instead of the SDK client, and the machine state is this session's —
+read as a same-method control, not a regression claim). Hub startup (**2424.83 ms**
+baseline) is an unaffected control: the hub path is untouched by this diff (only gated
+branch insertions in `cli.mjs`), so no hub number was re-measured.
+
+Off-vs-on honesty: the startup delta flips sign between runs (−8.65 ms in run 1,
++12.53 ms in run 2) and is smaller than either configuration's spread in both runs — **the
+startup delta sits inside run-to-run noise**; turning all seven features on costs no
+measurable startup time at this scale. RSS is consistently higher with flags on
+(+0.59 MiB run 1, +0.28 MiB run 2) with overlapping spreads (~1 MiB), so the direction is
+consistent but the magnitude is inside the spread — reported as suggestive, not conclusive.
+The 21-tool exposure difference (36 vs 57) confirms the on-config really wired everything.
+
+### Test opt-ins applied to existing suites (setup-env.mjs untouched, verified by git status)
+
+Per-test (flag set inside the one test, restored after): `a2a-protocol` T7
+(`SILKA_RUN_A2A`), `run-memory` T7 (`SILKA_RUN_MEMORY`), `run-snapshots` T7
+(`SILKA_RUN_SNAPSHOTS`), `run-sync` CLI-commands and MCP-extras tests (`SILKA_RUN_SYNC`).
+Per-suite (file-top env for that test process only): `run-sync-network`,
+`run-sync-tls` (`SILKA_RUN_SYNC`); `run-sync-autosync`, `run-sync-autosync-net`
+(`SILKA_RUN_SYNC` + `SILKA_RUN_AUTOSYNC`); `mission-scheduler` (`SILKA_RUN_SCHEDULER`).
+Verified unaffected, no change: `decision-gate` T7 (keep tools only), `safety-policy` T6
+(approvals are not gated), `self-edit` (library-direct, no connector), `rack-view`/
+`rack-dashboard` (spawn-free `callFromRuns` + retained discovery tool), `delegation`
+(listTools without runTools), `run-tools-contract` (pinned JSON unchanged),
+`swarm-variants`/`multiplayer`/`budget` (ungated features), `mission-supervisor`/
+`event-driven-wake` (keep-four; memory dep now omitted by default, no `memory` assertions
+exist in those files).
+
+### Verification counts (this session, this worktree)
+
+- New flags suite: **15/15 pass** (incl. 5 subprocess load-trace tests).
+- Keep-four targeted: **30/30 pass** (mission-supervisor 6, decision-gate 8,
+  send-reservation 6, event-driven-wake 10) at default env.
+- Per-feature targeted: a2a+memory+snapshots+self-edit+scheduler **46/46**; five sync
+  suites **41/41**; safety+rack-view+rack-dashboard+delegation+contract **64/64**.
+- Full `npm test`: **759 tests · 758 pass · 1 skipped · 0 fail** (duration 180343 ms).
+  The single skip is the same POSIX-symlink case as base §(d); delta vs base (744) is
+  exactly the 15 new flags tests. No pre-existing failures to isolate (§(d) base was green
+  743/1/0, and the full suite here is green with zero failures).
+
+Files changed (all uncommitted, this worktree only): `src/silka/feature-flags.mjs` (new),
+`src/silka/run-connector.mjs`, `src/silka/cli.mjs`, `src/silka/run-sync.mjs`,
+`src/silka/run-sync-loop.mjs`, `src/silka/mission-scheduler.mjs`,
+`src/silka/mission-supervisor.mjs`; tests `test/feature-flags.test.mjs` (+
+`flags-trace-{hooks,register,child}.mjs`, new) and the nine opt-in test files above;
+`evals/perf/flags-startup.mjs` (new) + its two run artifacts; this report append.
+`test/setup-env.mjs` untouched; no new npm dependencies; no commits.

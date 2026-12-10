@@ -16,6 +16,10 @@ import {
 import { createMemoryTelemetrySink, TELEMETRY_EVENT_NAMES } from '../src/silka/telemetry.mjs';
 import { createCoalescingWake } from '../src/silka/watch-wake.mjs';
 
+// TRIAGE-A2-FLAGS per-suite opt-in: this file drives watchMissions (the
+// scheduler loop entry), which is default-off without SILKA_RUN_SCHEDULER.
+process.env.SILKA_RUN_SCHEDULER = '1';
+
 const projectSessionId = '00000000-0000-4000-8000-000000000001';
 const target = { projectSessionId, repo: 'fixture/repo', pr: 31 };
 const sha = (value) => createHash('sha256').update(value).digest('hex');

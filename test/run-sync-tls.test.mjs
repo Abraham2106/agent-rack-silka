@@ -20,6 +20,9 @@ import {
   createSyncServer, fetchSyncPacket, pushSyncPacket, validateSyncBaseUrl,
 } from '../src/silka/run-sync-server.mjs';
 
+// TRIAGE-A2-FLAGS per-suite opt-in (see run-sync-network.test.mjs).
+process.env.SILKA_RUN_SYNC = '1';
+
 const projectSessionId = '00000000-0000-4000-8000-000000000001';
 const target = { projectSessionId, repo: 'fixture/repo', pr: 11 };
 // Values start with `test-` so the repo-hygiene credential scan treats

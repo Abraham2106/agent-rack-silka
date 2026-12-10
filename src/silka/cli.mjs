@@ -145,6 +145,10 @@ async function main() {
       }
       const { requireRunsProfile } = await import('./connector-profile.mjs');
       requireRunsProfile(argv[3]);
+      // Scheduler is default-off: refuse before importing the scheduler
+      // loop module while SILKA_RUN_SCHEDULER is unset.
+      const { assertRunFeatureEnabled } = await import('./feature-flags.mjs');
+      assertRunFeatureEnabled('scheduler');
       const { watchMissions } = await import('./mission-scheduler.mjs');
       await watchMissions(argv[3], { once, telemetryFile });
       return;
@@ -426,6 +430,13 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` of ${cat.tota
       printHelp();
       throw new Error('Usage: silka runs sync export|import|failover|serve|pull|watch --config <file>');
     }
+    // Sync verbs are default-off: refuse before importing run-sync.mjs
+    // (and, for watch, before the autosync loop can load) while the
+    // matching flag is unset. The autosync loop additionally needs the
+    // sync tools in the bridge child, which inherits this env.
+    const { assertRunFeatureEnabled } = await import('./feature-flags.mjs');
+    assertRunFeatureEnabled('sync');
+    if (argv[2] === 'watch') assertRunFeatureEnabled('autosync');
     const { runSyncCommand } = await import('./run-sync.mjs');
     await runSyncCommand(argv.slice(2));
     return;

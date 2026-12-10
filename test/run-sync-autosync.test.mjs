@@ -22,6 +22,11 @@ import { createRunSyncLoop } from '../src/silka/run-sync-loop.mjs';
 import { FALLBACK_POLL_MS, createCoalescingWake } from '../src/silka/watch-wake.mjs';
 import { createMemoryTelemetrySink } from '../src/silka/telemetry.mjs';
 
+// TRIAGE-A2-FLAGS per-suite opt-in: this file exercises the autosync loop
+// and the sync CLI handler, so it enables both flags for its own process.
+process.env.SILKA_RUN_SYNC = '1';
+process.env.SILKA_RUN_AUTOSYNC = '1';
+
 const projectSessionId = '00000000-0000-4000-8000-000000000001';
 const target = { projectSessionId, repo: 'fixture/repo', pr: 11 };
 // Values start with `test-` so the repo-hygiene credential scan treats them

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { stateHashForEvents } from './run-snapshots.mjs';
 import { requireRunsProfile } from './connector-profile.mjs';
+import { assertRunFeatureEnabled } from './feature-flags.mjs';
 import { resolveTelemetryEmitter } from './telemetry.mjs';
 import { silkaConfigDir } from './paths.mjs';
 
@@ -464,6 +465,10 @@ function waitForStopSignal(abortSignal) {
 
 export async function runSyncCommand(argv, deps = {}) {
   const args = parseSyncArgs(argv);
+  // Sync is default-off (SILKA_RUN_SYNC): every verb refuses here while
+  // the flag is unset, before any profile read, token read or import of
+  // the server/loop modules below. Usage errors above stay usage errors.
+  assertRunFeatureEnabled('sync');
   const print = deps.print ?? ((line) => console.log(line));
   const warn = deps.warn ?? ((line) => process.stderr.write(String(line) + '\n'));
   const profilePath = args.config ?? deps.profile ?? null;
@@ -625,6 +630,9 @@ export async function runSyncCommand(argv, deps = {}) {
     // the same loud warning as pull. Runs until SIGINT/abortSignal, like
     // serve; the startup line is printed once (never the token), the loop
     // converges in the background, and stop() leaves no writes behind.
+    // Autosync is its own default-off flag on top of sync: refused here,
+    // before the token read and before run-sync-loop.mjs is imported.
+    assertRunFeatureEnabled('autosync');
     const token = resolveSyncToken(deps);
     const clientTls = resolveWatchTls(args, warn);
     const { validateSyncBaseUrl } = await import('./run-sync-server.mjs');

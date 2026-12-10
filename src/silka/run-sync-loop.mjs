@@ -10,6 +10,7 @@ import {
 } from './watch-wake.mjs';
 import { resolveTelemetryEmitter } from './telemetry.mjs';
 import { redactSecrets } from './redact.mjs';
+import { assertRunFeatureEnabled } from './feature-flags.mjs';
 
 // Authenticated AUTO-SYNC loop over the existing sync transport (§7.13
 // residual): when a peer run changes locally, the loop pushes/pulls packets
@@ -307,6 +308,9 @@ function buildAdapter(opts, explicitRunIds, projectIds) {
 }
 
 export function createRunSyncLoop(opts = {}) {
+  // Autosync is default-off: constructing the loop (and therefore ever
+  // allocating its fs.watch/fallback timers) requires SILKA_RUN_AUTOSYNC=1.
+  assertRunFeatureEnabled('autosync');
   if (!opts || typeof opts !== 'object' || Array.isArray(opts)) throw input();
   const remote = opts.remote ?? {};
   if (!remote || typeof remote !== 'object' || Array.isArray(remote)) throw input('Run sync loop remote options must be an object.');

@@ -396,6 +396,14 @@ test('T6 supervisor: memory failure never blocks a pass; complete stores the fin
 });
 
 test('T7 MCP: bridge exposes memory write/search/summarize/state with closed schemas', async (t) => {
+  // TRIAGE-A2-FLAGS per-test opt-in: memory tools are default-off in the
+  // connector; the off state is proven in test/feature-flags.test.mjs.
+  const previousMemoryFlag = process.env.SILKA_RUN_MEMORY;
+  process.env.SILKA_RUN_MEMORY = '1';
+  t.after(() => {
+    if (previousMemoryFlag === undefined) delete process.env.SILKA_RUN_MEMORY;
+    else process.env.SILKA_RUN_MEMORY = previousMemoryFlag;
+  });
   const mcpProject = '00000000-0000-4000-8000-0000000000bb';
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-runmem-mcp-ws-'));
   t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));

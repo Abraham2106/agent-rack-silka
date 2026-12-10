@@ -396,6 +396,14 @@ test('T6 cross-node: offer on A syncs to B, accept+result on B sync back — exa
 });
 
 test('T7 MCP extras: silka_a2a_send/silka_a2a_inbox ride the connector extras pattern (pinned v2 contract untouched)', async (t) => {
+  // TRIAGE-A2-FLAGS per-test opt-in: a2a tools are default-off in the
+  // connector; the off state is proven in test/feature-flags.test.mjs.
+  const previousA2aFlag = process.env.SILKA_RUN_A2A;
+  process.env.SILKA_RUN_A2A = '1';
+  t.after(() => {
+    if (previousA2aFlag === undefined) delete process.env.SILKA_RUN_A2A;
+    else process.env.SILKA_RUN_A2A = previousA2aFlag;
+  });
   const fakeProjects = {
     requireProject(id) {
       if (id !== projectSessionId) throw Object.assign(new Error('unavailable'), { code: 'E_NOT_FOUND' });
