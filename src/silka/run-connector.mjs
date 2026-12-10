@@ -41,8 +41,20 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   const openCodeEnabled = Boolean(openCode);
   const runActions = new Map();
   const contract = JSON.parse(fs.readFileSync(new URL('./run-tools-v2.json', import.meta.url), 'utf8'));
+  // Scheduler seed props (mission-scheduler.mjs): validated server-side
+  // with field-named errors; the schema only bounds shapes (fail-closed
+  // validation stays in persistent-runs, like variant budgets).
+  const wakeProp = { type: 'object', additionalProperties: false, properties: {
+    cron: { type: 'string', minLength: 1, maxLength: 128 },
+    onMessageToDot: { type: 'boolean' },
+    onFileChange: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 512 }, maxItems: 32 },
+  } };
   const exposed = [...contract.tools,
-    schema('silka_run_open', 'Open a run in an authorized project.', { projectSessionId: projectSessionIdProp }),
+    schema('silka_run_open', 'Open a run in an authorized project.', {
+      projectSessionId: projectSessionIdProp,
+      priority: { type: 'integer', minimum: -1000, maximum: 1000 },
+      wake: wakeProp,
+    }, ['projectSessionId']),
     schema('silka_run_setup', 'Verify the local hub and create or recover the project setup run. Queues an optional ready notice to the locally configured destination.', {
       projectSessionId: projectSessionIdProp,
     }),
@@ -90,6 +102,12 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   runActions.set('silka_run_memory_search', runs.searchMemory);
   runActions.set('silka_run_summarize_run', runs.summarizeRun);
   runActions.set('silka_run_memory_state', runs.memoryState);
+  // Multi-mission scheduler (mission-scheduler.mjs): contract tools bound
+  // like variants/memory; every method re-authorizes and re-validates
+  // server-side (priority/wake rules live in mission-scheduler-config.mjs).
+  runActions.set('silka_run_list_scheduler_runs', runs.listSchedulerRuns);
+  runActions.set('silka_run_update_scheduler_state', runs.updateSchedulerState);
+  runActions.set('silka_run_set_scheduler_config', runs.setSchedulerConfig);
   if (followEnabled) {
     exposed.push(schema('silka_run_followups', 'List follow-up records for the configured project.', {}));
     runActions.set('silka_run_followups', runs.followups);

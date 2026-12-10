@@ -928,6 +928,149 @@
         },
         "required": ["state", "runId", "projectSessionId", "factsCount", "lastSummaryEventId", "summaryFactId", "danglingCount"]
       }
+    },
+    {
+      "name": "silka_run_list_scheduler_runs",
+      "description": "Discover the runs of one authorized project for the multi-mission scheduler: each run's stored priority/wake config (defaults with hasConfig=false for runs opened before scheduler fields existed) plus its durable scheduler state (lastAdvancedAt, readySince, watched-file mtime snapshots, last cron fire minute, last Dot message event). Read-only; foreign projects are rejected.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "projectSessionId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          }
+        },
+        "required": ["projectSessionId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "projectSessionId": { "type": "string" },
+          "runs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "runId": { "type": "string" },
+                "projectSessionId": { "type": "string" },
+                "priority": { "type": "integer" },
+                "wake": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "cron": { "type": "string" },
+                    "onMessageToDot": { "type": "boolean" },
+                    "onFileChange": { "type": "array", "items": { "type": "string" } }
+                  },
+                  "required": ["onMessageToDot"]
+                },
+                "hasConfig": { "type": "boolean" },
+                "state": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "lastAdvancedAt": { "type": ["string", "null"] },
+                    "readySince": { "type": ["string", "null"] },
+                    "fileSnapshots": { "type": "object", "additionalProperties": { "type": ["number", "null"] } },
+                    "lastCronFireMinute": { "type": ["integer", "null"] },
+                    "lastMessageEventId": { "type": ["string", "null"] }
+                  },
+                  "required": ["lastAdvancedAt", "readySince", "fileSnapshots", "lastCronFireMinute", "lastMessageEventId"]
+                }
+              },
+              "required": ["runId", "projectSessionId", "priority", "wake", "hasConfig", "state"]
+            }
+          }
+        },
+        "required": ["projectSessionId", "runs"]
+      }
+    },
+    {
+      "name": "silka_run_update_scheduler_state",
+      "description": "Patch one run's durable scheduler state (lastAdvancedAt, readySince, watched-file mtime snapshots merged per path, last cron fire minute, last Dot message event) inside the run store transaction. Unchanged patches write nothing. Used by the multi-mission scheduler tick; values are revalidated server-side.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+          },
+          "lastAdvancedAt": { "type": ["string", "null"], "maxLength": 64 },
+          "readySince": { "type": ["string", "null"], "maxLength": 64 },
+          "fileSnapshots": { "type": "object", "additionalProperties": { "type": ["number", "null"] } },
+          "lastCronFireMinute": { "type": ["integer", "null"], "minimum": 0 },
+          "lastMessageEventId": { "type": ["string", "null"], "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" }
+        },
+        "required": ["runId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string" },
+          "state": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "lastAdvancedAt": { "type": ["string", "null"] },
+              "readySince": { "type": ["string", "null"] },
+              "fileSnapshots": { "type": "object", "additionalProperties": { "type": ["number", "null"] } },
+              "lastCronFireMinute": { "type": ["integer", "null"] },
+              "lastMessageEventId": { "type": ["string", "null"] }
+            },
+            "required": ["lastAdvancedAt", "readySince", "fileSnapshots", "lastCronFireMinute", "lastMessageEventId"]
+          }
+        },
+        "required": ["runId", "state"]
+      }
+    },
+    {
+      "name": "silka_run_set_scheduler_config",
+      "description": "Seed or replace one run's scheduler config (priority and/or wake triggers) durably on the run record, revalidating the same strict rules as silka_run_open. This is the seed path for runs opened before open() carried scheduler fields.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+          },
+          "priority": { "type": "integer", "minimum": -1000, "maximum": 1000 },
+          "wake": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "cron": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "onMessageToDot": { "type": "boolean" },
+              "onFileChange": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 512 }, "maxItems": 32 }
+            }
+          }
+        },
+        "required": ["runId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string" },
+          "priority": { "type": "integer" },
+          "wake": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "cron": { "type": "string" },
+              "onMessageToDot": { "type": "boolean" },
+              "onFileChange": { "type": "array", "items": { "type": "string" } }
+            },
+            "required": ["onMessageToDot"]
+          }
+        },
+        "required": ["runId", "priority", "wake"]
+      }
     }
   ]
 }

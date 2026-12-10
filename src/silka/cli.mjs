@@ -26,6 +26,7 @@ function printHelp() {
   silka project reconnect <projectSessionId> --config <config-local.json>
   silka project watch-runs --config <file> [--once]
   silka project watch-mission --config <file> [--once] [--telemetry <file>]   (profile mission:{runId,checkpoints}; loops until complete/needs-correction unless --once; --telemetry opts into a JSONL telemetry sink, relative to the profile dir)
+  silka project watch-missions --config <file> [--once] [--telemetry <file>]   (profile missions:[{runId,checkpoints,priority?,wake?}]; fair multi-mission scheduler over ONE wake gate, priority/wake discovered from the run records; loops until every mission is terminal unless --once)
   silka project watch-completion <projectSessionId> <sessionId> --config <file> --repo <owner/name> --pr <n> --state <file> [--run <runId>] [--turn <n> | --message <msg_id>]
   silka connect <claude|codex|cursor|opencode|all> [--dry-run] [--with-graph]
   silka disconnect <claude|codex|cursor|opencode|all> [--dry-run]
@@ -112,6 +113,23 @@ async function main() {
       requireRunsProfile(argv[3]);
       const { watchMission } = await import('./mission-supervisor.mjs');
       await watchMission(argv[3], { once, telemetryFile });
+      return;
+    }
+    if (argv[1] === 'watch-missions') {
+      if (argv[2] !== '--config' || !argv[3]) {
+        throw new Error('Usage: silka project watch-missions --config <file> [--once] [--telemetry <file>]');
+      }
+      let once = false;
+      let telemetryFile;
+      for (let i = 4; i < argv.length; i += 1) {
+        if (argv[i] === '--once' && !once) once = true;
+        else if (argv[i] === '--telemetry' && telemetryFile === undefined && argv[i + 1]) telemetryFile = argv[++i];
+        else throw new Error('Usage: silka project watch-missions --config <file> [--once] [--telemetry <file>]');
+      }
+      const { requireRunsProfile } = await import('./connector-profile.mjs');
+      requireRunsProfile(argv[3]);
+      const { watchMissions } = await import('./mission-scheduler.mjs');
+      await watchMissions(argv[3], { once, telemetryFile });
       return;
     }
     if (argv[1] === 'watch-completion') {

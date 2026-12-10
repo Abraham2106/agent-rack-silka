@@ -39,6 +39,13 @@ import { redactSecrets } from './redact.mjs';
 //   watch.fallback_pickup    watcher loops (run-followup/mission-supervisor): a fallback
 //                            safety-net pass found work the event wake missed
 //                            (outcome fallback, attributes via=fallback-poll)
+//   scheduler.pass_selected  mission-scheduler: the tick ran one mission pass
+//                            (attributes priority/effectivePriority/waitMs/trigger/action)
+//   scheduler.backpressured  mission-scheduler: nothing admitted this tick
+//                            (attributes reason=session-capacity|max-concurrent,
+//                            maxConcurrent, activeCount, blockedRunId)
+//   scheduler.trigger_fired  mission-scheduler: a wake trigger fired for the
+//                            selected mission (attributes kind=cron|file-change|message)
 //
 // Hot-path budget: the default sink is a no-op. resolveTelemetryEmitter(undefined)
 // returns one shared disabled emitter; call sites guard on `emit.enabled`
@@ -59,12 +66,15 @@ export const TELEMETRY_EVENT_NAMES = Object.freeze([
   'run.memory_written', 'run.memory_summarized', 'run.memory_superseded',
   'publish.claim_acquired', 'publish.posted', 'publish.reconcile_found',
   'publish.stale_fallback', 'publish.unresolved', 'supervisor.pass', 'watch.fallback_pickup',
+  'scheduler.pass_selected', 'scheduler.backpressured', 'scheduler.trigger_fired',
 ]);
 
 const TOP_LEVEL_KEYS = ['runId', 'projectSessionId', 'sessionId', 'turn', 'eventId', 'followupId', 'outcome', 'errorCode'];
 const ATTRIBUTE_KEYS = ['status', 'execution', 'exitCode', 'action', 'state', 'checkpointIndex',
   'commentId', 'created', 'via', 'messageId', 'receiptEventId', 'code',
-  'variantIndex', 'variantCount', 'winnerIndex', 'exhaustReason', 'turnCount', 'wallMs'];
+  'variantIndex', 'variantCount', 'winnerIndex', 'exhaustReason', 'turnCount', 'wallMs',
+  'priority', 'effectivePriority', 'waitMs', 'trigger', 'kind', 'reason',
+  'maxConcurrent', 'activeCount', 'blockedRunId', 'holderRunId', 'checked', 'statCalls'];
 const errorCodePattern = /^E_[A-Z_]+$/;
 
 function noopEmit() { return false; }

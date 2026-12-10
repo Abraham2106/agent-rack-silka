@@ -127,7 +127,7 @@ export function defaultMissionVerify({ evidence, statusEvidence }) {
   return { passed: true };
 }
 
-function callFromRuns(runs) {
+export function callFromRuns(runs) {
   const routes = {
     silka_run_followups: (args) => runs.followups(args),
     silka_run_observe: (args) => runs.observe(args),
@@ -139,6 +139,11 @@ function callFromRuns(runs) {
     silka_run_mark_variant_exhausted: (args) => runs.markVariantExhausted(args),
     silka_run_memory_state: (args) => runs.memoryState(args),
     silka_run_summarize_run: (args) => runs.summarizeRun(args),
+    // Multi-mission scheduler state (mission-scheduler.mjs) rides the same
+    // adapter: discovery/config/state over the one persistent-runs store.
+    silka_run_list_scheduler_runs: (args) => runs.listSchedulerRuns(args),
+    silka_run_update_scheduler_state: (args) => runs.updateSchedulerState(args),
+    silka_run_set_scheduler_config: (args) => runs.setSchedulerConfig(args),
   };
   return async (name, args) => {
     const route = routes[name];
@@ -471,6 +476,108 @@ export function createMissionSupervisor(deps = {}) {
     return { state: 'waiting-decision', action: 'noop', runId, projectSessionId, reason: 'decision-pending' };
   }
 
+  // Read-only derivation for schedulers (additive; pass/watch unchanged):
+  // peek() predicts the action the next pass would take — delegate when the
+  // current checkpoint has no follow-up row (or a variant is unlaunched),
+  // publish when a receipt exists but its delivery record is not sent (or a
+  // variant winner is unpublished), select-variant when every candidate is
+  // terminal and verify picks one — and reports ready/active/terminal for
+  // backpressure and fairness math. It never delegates, publishes, spawns,
+  // selects or observes: snapshot reads plus the same injected verify used
+  // by the last-checkpoint pass (which may read status evidence but writes
+  // nothing). A launched checkpoint without a receipt reads waiting-worker
+  // (not ready): discovering that completion still takes a real pass, which
+  // is exactly the observe-on-pass behavior the scheduler's discovery tick
+  // (and the labeled 30s fallback) provides.
+  async function peekInner() {
+    const snap = await snapshot();
+    let started = false;
+    const out = (index, state, action, extra = {}) => ({
+      state, action, runId, projectSessionId, checkpointIndex: index,
+      ready: ['delegate', 'publish', 'select-variant'].includes(action),
+      active: started && state !== 'complete' && state !== 'needs-correction',
+      terminal: state === 'complete' || state === 'needs-correction',
+      ...extra,
+    });
+    for (let index = 0; index < plan.length; index += 1) {
+      if (plan[index].variants) {
+        const cp = plan[index];
+        const listing = await call('silka_run_variants', { runId, checkpointIndex: index });
+        const variants = [...(listing?.variants ?? [])].sort((a, b) => a.index - b.index);
+        if (variants.length) started = true;
+        if (variants.length < cp.variants.count) {
+          return out(index, 'waiting-worker', 'delegate', { active: started });
+        }
+        const missing = variants.find((v) => !v.sessionId && !v.exhausted);
+        if (missing) return out(index, 'waiting-worker', 'delegate', { variantIndex: missing.index });
+        const selection = listing?.selection ?? null;
+        if (selection) {
+          const winner = variants.find((v) => v.index === selection.winnerIndex);
+          const receipt = winner?.sessionId
+            ? snap.receipts.find((r) => r.sessionId === winner.sessionId) : undefined;
+          if (!receipt) return out(index, 'waiting-worker', 'noop', { reason: 'worker-running' });
+          if (!isPublished(winner.followupId, receipt.eventId, new Set())) {
+            return out(index, 'unpublished', 'publish', { winnerIndex: winner.index });
+          }
+          if (index < plan.length - 1) {
+            if (!snap.decisions.get(receipt.eventId)) {
+              return out(index, 'waiting-decision', 'noop', { reason: 'decision-pending' });
+            }
+            continue;
+          }
+          const verdict = await runVerify({
+            projectSessionId, runId, checkpointIndex: index, variantIndex: winner.index, checkpoint: cp,
+            receiptEventId: receipt.eventId, evidence: receipt.evidence,
+            sessionId: winner.sessionId ?? receipt.sessionId, followupId: winner.followupId,
+          });
+          return out(index, verdict.passed ? 'complete' : 'needs-correction', 'noop', { verified: verdict.passed });
+        }
+        const pending = variants.filter((v) => !v.exhausted
+          && !snap.receipts.find((r) => r.sessionId === v.sessionId));
+        if (pending.length) return out(index, 'waiting-worker', 'noop', { reason: 'worker-running' });
+        for (const v of variants) {
+          if (v.exhausted) continue;
+          const receipt = snap.receipts.find((r) => r.sessionId === v.sessionId);
+          const verdict = await runVerify({
+            projectSessionId, runId, checkpointIndex: index, variantIndex: v.index, checkpoint: cp,
+            receiptEventId: receipt.eventId, evidence: receipt.evidence,
+            sessionId: v.sessionId ?? receipt.sessionId, followupId: v.followupId,
+          });
+          if (verdict.passed) {
+            return out(index, 'selected', 'select-variant', { winnerIndex: v.index, active: true });
+          }
+        }
+        return out(index, 'needs-correction', 'noop', { reason: 'no-variant-passed' });
+      }
+      const d = derive(snap, index);
+      if (!d.row) {
+        return out(index, index === 0 ? 'waiting-worker' : 'advanced', 'delegate', {
+          active: started, followupId: d.followupId,
+        });
+      }
+      started = true;
+      if (!d.published) {
+        if (!d.receipt) return out(index, 'waiting-worker', 'noop', { reason: 'worker-running', followupId: d.followupId });
+        return out(index, 'published', 'publish', { followupId: d.followupId, receiptEventId: d.receipt.eventId });
+      }
+      if (index < plan.length - 1) {
+        if (!d.decision) return out(index, 'waiting-decision', 'noop', { reason: 'decision-pending', followupId: d.followupId });
+        continue; // settled: next checkpoint decides
+      }
+      const verdict = await verifyLast(d);
+      return out(index, verdict.passed ? 'complete' : 'needs-correction', 'noop', {
+        verified: verdict.passed, followupId: d.followupId,
+        active: false,
+      });
+    }
+    return { state: 'waiting-decision', action: 'noop', runId, projectSessionId,
+      ready: false, active: started, terminal: false, reason: 'decision-pending' };
+  }
+
+  async function peek() {
+    return peekInner();
+  }
+
   // One supervisor.pass event per pass: action + derived state + duration
   // from the already-computed pass result; a throwing pass emits errorCode
   // and rethrows unchanged. Disabled sink: one enabled check, no fields built.
@@ -573,7 +680,7 @@ export function createMissionSupervisor(deps = {}) {
     }
   }
 
-  return { pass, watch };
+  return { pass, watch, peek };
 }
 
 export async function superviseMissionPass(deps) {

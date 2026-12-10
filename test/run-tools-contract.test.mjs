@@ -11,9 +11,10 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const contract = JSON.parse(fs.readFileSync(path.join(root, 'src/silka/run-tools-v2.json'), 'utf8'));
 
 const EXPECTED_TOOL_NAMES = ['silka_run_accept_decision', 'silka_run_evidence', 'silka_run_inbox',
-  'silka_run_mark_variant_exhausted', 'silka_run_memory_search', 'silka_run_memory_state',
-  'silka_run_memory_write', 'silka_run_select_variant', 'silka_run_send',
-  'silka_run_spawn_variants', 'silka_run_summarize_run', 'silka_run_variants']; // sorted
+  'silka_run_list_scheduler_runs', 'silka_run_mark_variant_exhausted', 'silka_run_memory_search',
+  'silka_run_memory_state', 'silka_run_memory_write', 'silka_run_select_variant', 'silka_run_send',
+  'silka_run_set_scheduler_config', 'silka_run_spawn_variants', 'silka_run_summarize_run',
+  'silka_run_update_scheduler_state', 'silka_run_variants']; // sorted
 
 function* walk(node) {
   if (Array.isArray(node)) {
@@ -165,6 +166,25 @@ test('minimal synthetic fixtures satisfy each tool outputSchema subset', () => {
     silka_run_memory_state: {
       state: 'found', runId: eventId, projectSessionId: eventId, factsCount: 2,
       lastSummaryEventId: eventId, summaryFactId: 'abc12345', danglingCount: 0,
+    },
+    silka_run_list_scheduler_runs: {
+      projectSessionId: eventId,
+      runs: [{
+        runId: eventId, projectSessionId: eventId, priority: 3,
+        wake: { onMessageToDot: true, cron: '5 12 * * *', onFileChange: ['watched.txt'] },
+        hasConfig: true,
+        state: { lastAdvancedAt: '2026-01-01T12:00:00.000Z', readySince: null,
+          fileSnapshots: { 'watched.txt': 1234.5, 'gone.txt': null },
+          lastCronFireMinute: 1767266400000, lastMessageEventId: null },
+      }],
+    },
+    silka_run_update_scheduler_state: {
+      runId: eventId,
+      state: { lastAdvancedAt: null, readySince: '2026-01-01T12:00:00.000Z', fileSnapshots: {},
+        lastCronFireMinute: null, lastMessageEventId: eventId },
+    },
+    silka_run_set_scheduler_config: {
+      runId: eventId, priority: -2, wake: { onMessageToDot: false },
     },
   };
   const byName = Object.fromEntries(contract.tools.map((t) => [t.name, t]));

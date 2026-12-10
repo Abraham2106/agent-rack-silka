@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import {
+  normalizeSchedulerConfig, normalizeWakeConfig, schedulerFieldError, assertRelativeSchedulerPath,
+} from './mission-scheduler-config.mjs';
 import { withFileLock, writeDurableJson } from './lock.mjs';
 import { openCodeSessionId, openCodeMessageId } from './opencode-observer.mjs';
 import { redactSecrets } from './redact.mjs';
@@ -139,6 +142,35 @@ function fields(args, allow, required = allow) {
   if (!args || typeof args !== 'object' || Array.isArray(args)
       || Object.keys(args).some((key) => !allow.includes(key))
       || required.some((key) => !Object.hasOwn(args, key))) throw input();
+}
+// Scheduler config/state on the run record (multi-mission scheduler slice):
+// additive fields with the same lazy-migration pattern as the followups /
+// setups / variants tables — runs opened before this slice simply have no
+// schedulerConfig/schedulerState and read back with defaults
+// (priority 0, wake {onMessageToDot:true}, empty state). Config is seeded
+// at open() time (or later via setSchedulerConfig for legacy runs); state
+// is written only by scheduler ticks through updateSchedulerState, inside
+// the existing tx, and only when a value actually changes.
+const defaultSchedulerState = () => ({
+  lastAdvancedAt: null, readySince: null, fileSnapshots: {},
+  lastCronFireMinute: null, lastMessageEventId: null,
+});
+function schedulerConfigOf(run) {
+  if (!run.schedulerConfig) return null;
+  const { priority, wake } = normalizeSchedulerConfig(run.schedulerConfig);
+  return { priority, wake };
+}
+function schedulerStateOf(run) {
+  const state = run.schedulerState && typeof run.schedulerState === 'object' && !Array.isArray(run.schedulerState)
+    ? run.schedulerState : {};
+  return {
+    lastAdvancedAt: typeof state.lastAdvancedAt === 'string' ? state.lastAdvancedAt : null,
+    readySince: typeof state.readySince === 'string' ? state.readySince : null,
+    fileSnapshots: state.fileSnapshots && typeof state.fileSnapshots === 'object'
+      && !Array.isArray(state.fileSnapshots) ? { ...state.fileSnapshots } : {},
+    lastCronFireMinute: integer(state.lastCronFireMinute) ? state.lastCronFireMinute : null,
+    lastMessageEventId: typeof state.lastMessageEventId === 'string' ? state.lastMessageEventId : null,
+  };
 }
 function assertUuid(id) {
   if (typeof id !== 'string' || !uuid.test(id)) throw input();
@@ -634,15 +666,128 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       return { target: completionTarget, targets };
     },
     open(args, operation) {
+      fields(args, ['projectSessionId', 'priority', 'wake'], ['projectSessionId']);
+      const { projectSessionId } = args;
+      assertUuid(projectSessionId);
+      authorize(projectSessionId);
+      // Scheduler seed (additive, validated at open time with field-named
+      // errors): honored on creation; an operation-id replay returns the
+      // existing run under the existing once() semantics (use
+      // setSchedulerConfig to seed a run that already exists).
+      const config = (args.priority !== undefined || args.wake !== undefined)
+        ? normalizeSchedulerConfig({ priority: args.priority, wake: args.wake }) : null;
+      return tx((db) => once(db, projectSessionId, 'open', operation, [], () => {
+        const runId = randomUUID();
+        const run = { id: runId, projectId: projectSessionId, events: [] };
+        if (config) run.schedulerConfig = { priority: config.priority, wake: config.wake };
+        db.runs[runId] = run;
+        return { value: { runId }, changed: true };
+      }));
+    },
+    // Discovery for the multi-mission scheduler: every run of one authorized
+    // project with its stored scheduler config + state (read-only tx: no
+    // write, no notification). Runs without a stored config report defaults
+    // with hasConfig=false so callers can apply explicit-config fallbacks.
+    listSchedulerRuns(args) {
       fields(args, ['projectSessionId']);
       const { projectSessionId } = args;
       assertUuid(projectSessionId);
       authorize(projectSessionId);
-      return tx((db) => once(db, projectSessionId, 'open', operation, [], () => {
-        const runId = randomUUID();
-        db.runs[runId] = { id: runId, projectId: projectSessionId, events: [] };
-        return { value: { runId }, changed: true };
+      return tx((db) => ({
+        value: {
+          projectSessionId,
+          runs: Object.values(db.runs)
+            .filter((run) => run.projectId === projectSessionId)
+            .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+            .map((run) => {
+              const config = schedulerConfigOf(run);
+              return {
+                runId: run.id, projectSessionId,
+                priority: config?.priority ?? 0,
+                wake: config?.wake ?? normalizeWakeConfig(undefined),
+                hasConfig: Boolean(config),
+                state: schedulerStateOf(run),
+              };
+            }),
+        },
       }));
+    },
+    // Seed/replace one run's scheduler config (the seed path for runs opened
+    // before open() carried priority/wake). Whole-config replace with the
+    // same normalization as open(); unchanged rewrites do not write.
+    setSchedulerConfig(args) {
+      fields(args, ['runId', 'priority', 'wake'], ['runId']);
+      assertUuid(args.runId);
+      if (args.priority === undefined && args.wake === undefined) {
+        throw schedulerFieldError('priority', 'setSchedulerConfig requires priority and/or wake');
+      }
+      const config = normalizeSchedulerConfig({ priority: args.priority, wake: args.wake });
+      const stored = { priority: config.priority, wake: config.wake };
+      return tx((db) => {
+        const run = runOf(db, args.runId);
+        const changed = JSON.stringify(run.schedulerConfig ?? null) !== JSON.stringify(stored);
+        if (changed) run.schedulerConfig = stored;
+        return { value: { runId: run.id, priority: stored.priority, wake: stored.wake }, changed };
+      });
+    },
+    // Atomic scheduler-state patch inside the existing tx: merges the given
+    // fields (fileSnapshots merge per path), and only writes/notifies when a
+    // value actually changes — scheduler ticks evaluate state every pass,
+    // so unchanged patches must stay free of store writes.
+    updateSchedulerState(args) {
+      fields(args, ['runId', 'lastAdvancedAt', 'readySince', 'fileSnapshots', 'lastCronFireMinute', 'lastMessageEventId'],
+        ['runId']);
+      assertUuid(args.runId);
+      const timestamp = (value, field) => {
+        if (value === null) return null;
+        if (typeof value !== 'string' || value.length > 64 || !Number.isFinite(Date.parse(value))) {
+          throw schedulerFieldError(field, 'must be an ISO timestamp or null');
+        }
+        return value;
+      };
+      const patch = {};
+      if (Object.hasOwn(args, 'lastAdvancedAt')) patch.lastAdvancedAt = timestamp(args.lastAdvancedAt, 'lastAdvancedAt');
+      if (Object.hasOwn(args, 'readySince')) patch.readySince = timestamp(args.readySince, 'readySince');
+      if (Object.hasOwn(args, 'lastCronFireMinute')) {
+        const value = args.lastCronFireMinute;
+        if (value !== null && (!integer(value) || value < 0)) {
+          throw schedulerFieldError('lastCronFireMinute', 'must be a non-negative integer minute timestamp or null');
+        }
+        patch.lastCronFireMinute = value;
+      }
+      if (Object.hasOwn(args, 'lastMessageEventId')) {
+        const value = args.lastMessageEventId;
+        if (value !== null && (typeof value !== 'string' || !uuid.test(value))) {
+          throw schedulerFieldError('lastMessageEventId', 'must be an event id or null');
+        }
+        patch.lastMessageEventId = value;
+      }
+      if (Object.hasOwn(args, 'fileSnapshots')) {
+        const snapshots = args.fileSnapshots;
+        if (!snapshots || typeof snapshots !== 'object' || Array.isArray(snapshots)
+            || Object.keys(snapshots).length > 64) {
+          throw schedulerFieldError('fileSnapshots', 'must be an object of relative path -> mtimeMs|null');
+        }
+        for (const [entryPath, mtime] of Object.entries(snapshots)) {
+          assertRelativeSchedulerPath(entryPath, 'fileSnapshots');
+          if (mtime !== null && (!Number.isFinite(mtime) || mtime < 0)) {
+            throw schedulerFieldError('fileSnapshots', 'mtime values must be non-negative numbers or null');
+          }
+        }
+        patch.fileSnapshots = { ...snapshots };
+      }
+      return tx((db) => {
+        const run = runOf(db, args.runId);
+        const current = schedulerStateOf(run);
+        const next = { ...current, fileSnapshots: { ...current.fileSnapshots } };
+        for (const [key, value] of Object.entries(patch)) {
+          if (key === 'fileSnapshots') Object.assign(next.fileSnapshots, value);
+          else next[key] = value;
+        }
+        const changed = JSON.stringify(next) !== JSON.stringify(current);
+        if (changed) run.schedulerState = next;
+        return { value: { runId: run.id, state: next }, changed };
+      });
     },
     inbox(args) {
       fields(args, ['runId', 'after', 'limit'], ['runId']);
