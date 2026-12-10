@@ -10,11 +10,12 @@ import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const contract = JSON.parse(fs.readFileSync(path.join(root, 'src/silka/run-tools-v2.json'), 'utf8'));
 
-const EXPECTED_TOOL_NAMES = ['silka_run_accept_decision', 'silka_run_evidence', 'silka_run_inbox',
+const EXPECTED_TOOL_NAMES = ['silka_run_accept_decision', 'silka_run_evidence', 'silka_run_grant',
+  'silka_run_heartbeat_presence', 'silka_run_inbox', 'silka_run_list_grants', 'silka_run_list_presence',
   'silka_run_list_scheduler_runs', 'silka_run_mark_variant_exhausted', 'silka_run_memory_search',
-  'silka_run_memory_state', 'silka_run_memory_write', 'silka_run_select_variant', 'silka_run_send',
-  'silka_run_set_scheduler_config', 'silka_run_spawn_variants', 'silka_run_summarize_run',
-  'silka_run_update_scheduler_state', 'silka_run_variants']; // sorted
+  'silka_run_memory_state', 'silka_run_memory_write', 'silka_run_revoke_grant', 'silka_run_select_variant',
+  'silka_run_send', 'silka_run_set_scheduler_config', 'silka_run_spawn_variants', 'silka_run_summarize_run',
+  'silka_run_takeover', 'silka_run_update_scheduler_state', 'silka_run_variants']; // sorted
 
 function* walk(node) {
   if (Array.isArray(node)) {
@@ -185,6 +186,37 @@ test('minimal synthetic fixtures satisfy each tool outputSchema subset', () => {
     },
     silka_run_set_scheduler_config: {
       runId: eventId, priority: -2, wake: { onMessageToDot: false },
+    },
+    silka_run_heartbeat_presence: {
+      participantId: 'alice', effectiveParticipantId: 'alice', actor: 'connector-1',
+      selfAsserted: true, projectSessionId: eventId, runId: eventId, role: 'editor',
+      lastSeenAt: '2026-01-01T00:00:00.000Z', firstSeen: true,
+      meta: { clientName: 'fixture', cursor: 'inbox-12' },
+    },
+    silka_run_list_presence: {
+      state: 'found', projectSessionId: eventId, runId: null,
+      participants: [{
+        participantId: 'alice', effectiveParticipantId: 'alice', actor: null,
+        selfAsserted: true, projectSessionId: eventId, runId: null, role: null,
+        lastSeenAt: '2026-01-01T00:00:00.000Z', meta: { cursor: 'cp0' },
+      }],
+    },
+    silka_run_grant: {
+      runId: eventId, projectSessionId: eventId, participantId: 'bob', role: 'viewer',
+      grantedBy: 'alice', created: true, seededOwner: true,
+    },
+    silka_run_revoke_grant: {
+      runId: eventId, projectSessionId: eventId, participantId: 'bob', role: 'viewer', revoked: true,
+    },
+    silka_run_list_grants: {
+      runId: eventId, projectSessionId: eventId,
+      grants: [{ participantId: 'bob', role: 'viewer', grantedBy: 'alice',
+        grantedAt: '2026-01-01T00:00:00.000Z' }],
+      holder: { holderId: 'alice', holderSince: '2026-01-01T00:00:00.000Z', live: true },
+    },
+    silka_run_takeover: {
+      runId: eventId, projectSessionId: eventId, holderId: 'bob', previousHolderId: 'alice',
+      holderSince: '2026-01-01T00:00:00.000Z', eventId, alreadyHolder: false,
     },
   };
   const byName = Object.fromEntries(contract.tools.map((t) => [t.name, t]));

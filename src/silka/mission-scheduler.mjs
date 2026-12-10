@@ -335,7 +335,25 @@ export function createMissionScheduler(deps = {}) {
     if (adapter.setConfig) {
       for (const mission of missions) {
         if (!mission.storedHasConfig && mission.hasExplicitConfig) {
-          await adapter.setConfig({ runId: mission.runId, priority: mission.priority, wake: mission.wake });
+          try {
+            await adapter.setConfig({ runId: mission.runId, priority: mission.priority, wake: mission.wake });
+          } catch (err) {
+            // Multiplayer holder claim: scheduler-config seeding is a
+            // coordinator action, so a non-holder scheduler reports the run
+            // held and advances nothing this tick (no pass runs).
+            if (err?.code === 'E_HELD') {
+              if (emit.enabled) {
+                emit('scheduler.backpressured', { runId: mission.runId, projectSessionId,
+                  outcome: 'backpressured',
+                  attributes: { reason: 'held-by-holder', maxConcurrent, activeCount: 0,
+                    blockedRunId: mission.runId } });
+              }
+              return { state: 'held', reason: 'held-by-holder', runId: mission.runId,
+                holderId: err.holderId ?? null, holderSince: err.holderSince ?? null,
+                checked: missions.length, statCalls: 0, activeCount: 0, allTerminal: false };
+            }
+            throw err;
+          }
         }
       }
     }

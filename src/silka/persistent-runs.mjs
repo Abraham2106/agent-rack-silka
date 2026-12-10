@@ -30,6 +30,23 @@ const variantKeyPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const variantBaseKey = (runId, checkpointIndex) => `mission:${runId}:cp:${checkpointIndex}`;
 export const variantIdempotencyKey = (baseKey, index) => `${baseKey}:v${index}`;
 
+// Multiplayer (§7.1 smallest honest slice): several users/agents share ONE
+// rack and its runs through this single-host store — presence heartbeats, a
+// per-run role-grant table and a CAS holder claim are additive tables/fields
+// in runs.json, written by the same lock+tx as everything else. This is NOT
+// a CRDT/replication engine: there is exactly one writer at a time (the file
+// lock) and one host's journal; multi-host sync stays residual (§7.13). The
+// run journal (inbox/events) is already the shared mission state — presence
+// and grants are coordination metadata over it, not a second sync store.
+// Transitional authorization rule (see roleOf): a run with NO grants keeps
+// today's behavior exactly (any project-authorized participant acts as
+// before); once ANY grant exists for a run, non-granted participants are
+// viewers. The first grant act (legacy mode, project-authorized grantor)
+// seeds the grantor as owner, so enforced mode always starts with an owner.
+export const PRESENCE_TTL_MS = 60000;
+export const RUN_ROLES = Object.freeze(['viewer', 'editor', 'coordinator', 'owner']);
+const runRoleRank = { viewer: 0, editor: 1, coordinator: 2, owner: 3 };
+
 function variantBudgetOf(budget) {
   if (budget === undefined) return {};
   if (!budget || typeof budget !== 'object' || Array.isArray(budget)
@@ -253,6 +270,14 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (!db.memory || typeof db.memory !== 'object' || Array.isArray(db.memory)) {
         throw fail('E_STATE', 'Invalid run memory index state.');
       }
+      if (!Object.hasOwn(db, 'presence')) db.presence = {};
+      if (!db.presence || typeof db.presence !== 'object' || Array.isArray(db.presence)) {
+        throw fail('E_STATE', 'Invalid run presence state.');
+      }
+      if (!Object.hasOwn(db, 'grants')) db.grants = {};
+      if (!db.grants || typeof db.grants !== 'object' || Array.isArray(db.grants)) {
+        throw fail('E_STATE', 'Invalid run grant state.');
+      }
       const { value, changed } = fn(db);
       if (changed) {
         writeDurableJson(file, db);
@@ -301,6 +326,87 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     }
   }
   const unavailableSearch = () => ({ state: 'unavailable', items: [], dangling: [] });
+  // --- Multiplayer identity/roles/holder helpers (see PRESENCE_TTL_MS note).
+  // Provenance honesty: the session ACTOR (this instance's configured actor —
+  // the connector id through MCP) is the authorization identity whenever it
+  // exists. A claimed participantId arg is a display claim: it is recorded
+  // verbatim next to the actor (selfAsserted when they differ, or when no
+  // actor is configured at all) and NEVER grants rights by itself. With no
+  // configured actor, the claimed id becomes the effective id — self-asserted
+  // library/CLI identity, weaker proof, stated as a residual.
+  function callerOf(claimed) {
+    if (claimed !== undefined && (typeof claimed !== 'string' || !token.test(claimed))) throw input();
+    const sessionActor = actor ?? null;
+    if (sessionActor !== null) {
+      const valid = typeof sessionActor === 'string' && token.test(sessionActor);
+      return {
+        id: valid ? sessionActor : null, actor: sessionActor,
+        claimed: claimed ?? (valid ? sessionActor : null),
+        selfAsserted: claimed !== undefined && claimed !== sessionActor,
+      };
+    }
+    return { id: claimed ?? null, actor: null, claimed: claimed ?? null, selfAsserted: claimed !== undefined };
+  }
+  const effectiveOf = (caller) => caller.id ?? caller.claimed;
+  function grantsOf(db, runId) {
+    return Object.values(db.grants).filter((row) => row.runId === runId);
+  }
+  function roleOf(db, run, caller) {
+    const grants = grantsOf(db, run.id);
+    if (!grants.length) return { mode: 'legacy', role: 'owner', grants };
+    const grant = caller.id ? grants.find((row) => row.participantId === caller.id) : undefined;
+    return { mode: 'enforced', role: grant?.role ?? 'viewer', grant, grants };
+  }
+  function assertRole(db, run, caller, minRole) {
+    const { mode, role } = roleOf(db, run, caller);
+    if (mode === 'legacy') return role;
+    if ((runRoleRank[role] ?? 0) < runRoleRank[minRole]) {
+      throw fail('E_FORBIDDEN', `Participant ${caller.id ?? 'unknown'} (${role}) cannot perform this action; ${minRole} is required.`);
+    }
+    return role;
+  }
+  const heldError = (run) => Object.assign(
+    new Error(`Run is held by ${run.holderId} since ${run.holderSince}.`),
+    { code: 'E_HELD', holderId: run.holderId, holderSince: run.holderSince ?? null });
+  // A holder is live while its claim is fresh: the later of holderSince and
+  // its latest presence heartbeat, within PRESENCE_TTL_MS of now.
+  function holderLive(db, run, atMs) {
+    if (!run.holderId) return false;
+    let last = Date.parse(run.holderSince ?? '');
+    for (const row of Object.values(db.presence)) {
+      if (row.projectSessionId === run.projectId && row.effectiveParticipantId === run.holderId) {
+        const seen = Date.parse(row.lastSeenAt ?? '');
+        if (Number.isFinite(seen)) last = Number.isFinite(last) ? Math.max(last, seen) : seen;
+      }
+    }
+    return Number.isFinite(last) && Number.isFinite(atMs) && (atMs - last) <= PRESENCE_TTL_MS;
+  }
+  function assertHolder(db, run, caller, atMs) {
+    if (!run.holderId) return;
+    if (caller.id && caller.id === run.holderId) return;
+    if (!holderLive(db, run, atMs)) return;
+    throw heldError(run);
+  }
+  function prunePresence(db, projectSessionId, atMs, expired) {
+    if (!Number.isFinite(atMs)) return;
+    for (const [key, row] of Object.entries(db.presence)) {
+      if (row.projectSessionId !== projectSessionId) continue;
+      const seen = Date.parse(row.lastSeenAt ?? '');
+      if (Number.isFinite(seen) && (atMs - seen) > PRESENCE_TTL_MS) {
+        delete db.presence[key];
+        expired?.push({ ...row });
+      }
+    }
+  }
+  function presenceView(row) {
+    return {
+      participantId: row.participantId, effectiveParticipantId: row.effectiveParticipantId,
+      actor: row.actor ?? null, selfAsserted: Boolean(row.selfAsserted),
+      projectSessionId: row.projectSessionId, runId: row.runId ?? null,
+      role: row.role ?? null, lastSeenAt: row.lastSeenAt,
+      ...(row.meta ? { meta: { ...row.meta } } : {}),
+    };
+  }
   function append(db, run, view, receipt) {
     const eventId = randomUUID();
     db.events[eventId] = { runId: run.id, at: now(), actor: view.source === 'runtime' ? (receipt.binding.adapter === 'opencode' ? 'opencode' : 'rack') : actor, view: { eventId, ...view }, receipt };
@@ -339,13 +445,16 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     db.followups[id] = { id, runId: run.id, projectSessionId, repo, pr, eventId };
     return true;
   }
-  function registerFollowup(runId, target, event) {
+  function registerFollowup(runId, target, event, minRole) {
     if (!completionTarget) throw fail('E_POLICY', 'The local profile has no follow-up target.');
     const { projectSessionId, repo, pr } = completionTarget;
     const startedAt = emit.enabled ? performance.now() : 0;
     let createdRow = false;
     const value = tx((db) => {
       const run = runOf(db, runId);
+      // Delegation/send-turn reservations are the editor-gated delegate path
+      // (multiplayer matrix); OpenCode follow() passes no minRole (system).
+      if (minRole) assertRole(db, run, callerOf(undefined), minRole);
       if (run.projectId !== projectSessionId) throw unavailable();
       const id = hash([projectSessionId, target]);
       const row = recordOf(db.followups, id);
@@ -417,7 +526,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     reserveDelegation(runId, projectSessionId, idempotencyKey) {
       if (projectSessionId !== completionTarget?.projectSessionId) throw unavailable();
       if (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(idempotencyKey)) throw input();
-      return registerFollowup(runId, { idempotencyKey }, { name: 'run.delegation_reserved' });
+      return registerFollowup(runId, { idempotencyKey }, { name: 'run.delegation_reserved' }, 'editor');
     },
     // A send-turn reservation binds the exact turn the send will create.
     // The target shape carries sessionId+turn (plus the kind marker), so its
@@ -429,7 +538,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (typeof sessionId !== 'string' || !session.test(sessionId)
           || !integer(turn) || turn < 1) throw input();
       return registerFollowup(runId, { kind: 'send-turn', sessionId, turn },
-        { name: 'run.send_turn_reserved', sessionId, turn });
+        { name: 'run.send_turn_reserved', sessionId, turn }, 'editor');
     },
     // Reserve N sibling variant follow-ups for one checkpoint. Idempotent:
     // replaying with the same shape returns the same rows (created=false);
@@ -437,7 +546,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     // E_CONFLICT. Session creation stays with the existing delegate path,
     // called once per variant idempotency key.
     spawnVariants(args) {
-      fields(args, ['runId', 'projectSessionId', 'checkpointIndex', 'count', 'budget', 'baseKey'],
+      fields(args, ['runId', 'projectSessionId', 'checkpointIndex', 'count', 'budget', 'baseKey', 'participantId'],
         ['runId', 'projectSessionId', 'checkpointIndex', 'count']);
       const { runId, projectSessionId, checkpointIndex, count } = args;
       assertUuid(runId);
@@ -453,6 +562,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const value = tx((db) => {
         const run = runOf(db, runId);
         if (run.projectId !== projectSessionId) throw unavailable();
+        assertRole(db, run, callerOf(args.participantId), 'editor');
         const existing = variantRowsOf(db, runId, checkpointIndex);
         if (existing.length) {
           const first = existing[0];
@@ -601,7 +711,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     // returns the same winner, a different winner is E_CONFLICT, and an
     // exhausted variant can never be selected. Emits only on first claim.
     selectVariant(args) {
-      fields(args, ['runId', 'projectSessionId', 'checkpointIndex', 'winnerIndex']);
+      fields(args, ['runId', 'projectSessionId', 'checkpointIndex', 'winnerIndex', 'participantId'],
+        ['runId', 'projectSessionId', 'checkpointIndex', 'winnerIndex']);
       const { runId, projectSessionId, checkpointIndex, winnerIndex } = args;
       assertUuid(runId);
       if (projectSessionId !== completionTarget?.projectSessionId) throw unavailable();
@@ -612,6 +723,10 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const value = tx((db) => {
         const run = runOf(db, runId);
         if (run.projectId !== projectSessionId) throw unavailable();
+        // Variant selection is a coordinator claim: role + live-holder gate.
+        const caller = callerOf(args.participantId);
+        assertRole(db, run, caller, 'coordinator');
+        assertHolder(db, run, caller, Date.parse(now()));
         const rows = variantRowsOf(db, runId, checkpointIndex);
         if (!rows.length) throw unavailable();
         const winner = rows.find((r) => r.index === winnerIndex);
@@ -716,7 +831,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     // before open() carried priority/wake). Whole-config replace with the
     // same normalization as open(); unchanged rewrites do not write.
     setSchedulerConfig(args) {
-      fields(args, ['runId', 'priority', 'wake'], ['runId']);
+      fields(args, ['runId', 'priority', 'wake', 'participantId'], ['runId']);
       assertUuid(args.runId);
       if (args.priority === undefined && args.wake === undefined) {
         throw schedulerFieldError('priority', 'setSchedulerConfig requires priority and/or wake');
@@ -725,6 +840,10 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const stored = { priority: config.priority, wake: config.wake };
       return tx((db) => {
         const run = runOf(db, args.runId);
+        // Scheduler config is a coordinator action: role + live-holder gate.
+        const caller = callerOf(args.participantId);
+        assertRole(db, run, caller, 'coordinator');
+        assertHolder(db, run, caller, Date.parse(now()));
         const changed = JSON.stringify(run.schedulerConfig ?? null) !== JSON.stringify(stored);
         if (changed) run.schedulerConfig = stored;
         return { value: { runId: run.id, priority: stored.priority, wake: stored.wake }, changed };
@@ -789,6 +908,286 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         return { value: { runId: run.id, state: next }, changed };
       });
     },
+    // --- Multiplayer: presence / grants / takeover (see slice note above).
+    // Presence rows are ephemeral-by-TTL (PRESENCE_TTL_MS=60s, expiry from the
+    // injected now()) and live in this store's `presence` table; expiry is
+    // lazy — reads/writes prune expired rows for the project and emit the
+    // expiry transition exactly once (the row is gone afterwards). Meta is a
+    // closed {clientName?, cursor?} display bag: cursor is an opaque bounded
+    // token surfaced verbatim, clientName is redacted like other strings.
+    // Shared mission state needs no new engine: it is this same journal.
+    heartbeatPresence(args) {
+      fields(args, ['participantId', 'projectSessionId', 'runId', 'role', 'meta'], ['projectSessionId']);
+      const { projectSessionId } = args;
+      assertUuid(projectSessionId);
+      if (args.runId !== undefined) assertUuid(args.runId);
+      if (args.role !== undefined && !RUN_ROLES.includes(args.role)) throw input();
+      let meta;
+      if (args.meta !== undefined) {
+        const bag = args.meta;
+        if (!bag || typeof bag !== 'object' || Array.isArray(bag)
+            || Object.keys(bag).some((key) => !['clientName', 'cursor'].includes(key))) throw input();
+        meta = {};
+        if (bag.clientName !== undefined) {
+          if (typeof bag.clientName !== 'string' || !bag.clientName.trim() || bag.clientName.length > 128
+              || /[\u0000-\u001f\u007f]/.test(bag.clientName)) throw input();
+          meta.clientName = redactSecrets(bag.clientName.trim());
+        }
+        if (bag.cursor !== undefined) {
+          if (typeof bag.cursor !== 'string' || !token.test(bag.cursor)) throw input();
+          meta.cursor = bag.cursor;
+        }
+      }
+      const caller = callerOf(args.participantId);
+      const effective = effectiveOf(caller);
+      if (!effective) throw input();
+      authorize(projectSessionId); // write: foreign project fails typed, like runs
+      const startedAt = emit.enabled ? performance.now() : 0;
+      const expired = [];
+      let firstSeen = false;
+      const value = tx((db) => {
+        if (args.runId !== undefined) {
+          const run = runOf(db, args.runId);
+          if (run.projectId !== projectSessionId) throw unavailable();
+        }
+        const at = now();
+        prunePresence(db, projectSessionId, Date.parse(at), expired);
+        const key = hash(['presence', projectSessionId, effective, args.runId ?? null]);
+        const old = recordOf(db.presence, key);
+        firstSeen = !old; // absent, or pruned as expired above (emitted below)
+        const row = {
+          participantId: caller.claimed ?? old?.participantId ?? effective,
+          effectiveParticipantId: effective, actor: caller.actor,
+          selfAsserted: caller.selfAsserted,
+          projectSessionId, runId: args.runId ?? null,
+          role: args.role ?? old?.role ?? null, lastSeenAt: at,
+          ...((meta ?? old?.meta) ? { meta: { ...(meta ?? old.meta) } } : {}),
+        };
+        db.presence[key] = row;
+        return { value: { ...presenceView(row), firstSeen }, changed: true };
+      });
+      if (emit.enabled) {
+        for (const row of expired) {
+          emit('presence.heartbeat', { projectSessionId, ...(row.runId ? { runId: row.runId } : {}),
+            outcome: 'expired',
+            attributes: { participantId: row.participantId, effectiveParticipantId: row.effectiveParticipantId } }, startedAt);
+        }
+        if (firstSeen) {
+          emit('presence.heartbeat', { projectSessionId, ...(args.runId ? { runId: args.runId } : {}),
+            outcome: 'first-seen',
+            attributes: { participantId: value.participantId, effectiveParticipantId: effective } }, startedAt);
+        }
+      }
+      return value;
+    },
+    // Read: foreign/unknown project or run reports evidence-style
+    // unavailable with no rows. Only rows inside the TTL are returned;
+    // project-scoped rows (runId null) are visible beside run-scoped ones.
+    listPresence(args = {}) {
+      fields(args, ['projectSessionId', 'runId'], ['projectSessionId']);
+      const { projectSessionId, runId } = args;
+      assertUuid(projectSessionId);
+      if (runId !== undefined) assertUuid(runId);
+      const none = { state: 'unavailable', projectSessionId, runId: runId ?? null, participants: [] };
+      if (!authorizeProjectOrNull(projectSessionId)) return none;
+      if (runId !== undefined) {
+        let run;
+        try { run = tx((db) => ({ value: runOf(db, runId) })); }
+        catch (err) {
+          if (['E_NOT_FOUND', 'E_SCOPE'].includes(err?.code)) return none;
+          throw err;
+        }
+        if (run.projectId !== projectSessionId) return none;
+      }
+      const startedAt = emit.enabled ? performance.now() : 0;
+      const expired = [];
+      const value = tx((db) => {
+        prunePresence(db, projectSessionId, Date.parse(now()), expired);
+        const participants = Object.values(db.presence)
+          .filter((row) => row.projectSessionId === projectSessionId
+            && (runId === undefined || row.runId === runId || row.runId === null))
+          .sort((a, b) => String(a.effectiveParticipantId).localeCompare(String(b.effectiveParticipantId))
+            || String(a.runId ?? '').localeCompare(String(b.runId ?? '')))
+          .map(presenceView);
+        return { value: { state: 'found', projectSessionId, runId: runId ?? null, participants },
+          changed: expired.length > 0 };
+      });
+      if (emit.enabled) {
+        for (const row of expired) {
+          emit('presence.heartbeat', { projectSessionId, ...(row.runId ? { runId: row.runId } : {}),
+            outcome: 'expired',
+            attributes: { participantId: row.participantId, effectiveParticipantId: row.effectiveParticipantId } }, startedAt);
+        }
+      }
+      return value;
+    },
+    // Per-run role grant. Bootstrap: with no grants for the run (legacy
+    // mode) any project-authorized, identified grantor may grant, and the act
+    // seeds the grantor as owner (a self-grant must therefore ask for owner).
+    // Afterwards only owners grant/revoke. Re-granting the same role changes
+    // nothing (created:false, no write). The granted participantId is the
+    // EFFECTIVE id (session actor when bound), never a display claim.
+    grantRun(args, operation) {
+      fields(args, ['runId', 'participantId', 'role', 'byParticipantId'], ['runId', 'participantId', 'role']);
+      const { runId, participantId, role } = args;
+      assertUuid(runId);
+      if (typeof participantId !== 'string' || !token.test(participantId)
+          || !RUN_ROLES.includes(role)) throw input();
+      const caller = callerOf(args.byParticipantId);
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let granted;
+      const value = tx((db) => {
+        const run = runOf(db, runId);
+        return once(db, runId, 'grant', operation, [participantId, role, caller.id ?? caller.claimed ?? null], () => {
+          const grants = grantsOf(db, runId);
+          let seededOwner = false;
+          if (!grants.length) {
+            if (!caller.id) throw fail('E_POLICY', 'Granting a role requires an identified caller participant.');
+            if (participantId === caller.id && role !== 'owner') {
+              throw fail('E_CONFLICT', 'The first grant seeds its grantor as owner; grant yourself owner first.');
+            }
+            seededOwner = true;
+          } else {
+            const mine = caller.id ? grants.find((row) => row.participantId === caller.id) : undefined;
+            if (!mine || mine.role !== 'owner') {
+              throw fail('E_FORBIDDEN', 'Only a run owner can grant roles.');
+            }
+          }
+          let created = false;
+          let changed = false;
+          const put = (pid, grantRole) => {
+            const key = hash(['grant', runId, pid]);
+            const old = recordOf(db.grants, key);
+            if (old?.role === grantRole) return;
+            db.grants[key] = { id: key, projectSessionId: run.projectId, runId,
+              participantId: pid, role: grantRole, grantedBy: caller.id, grantedAt: now() };
+            changed = true;
+            if (pid === participantId) created = true;
+          };
+          if (seededOwner && participantId !== caller.id) put(caller.id, 'owner');
+          put(participantId, role);
+          granted = { runId, projectSessionId: run.projectId, participantId, role,
+            grantedBy: caller.id, created, seededOwner };
+          return { value: { ...granted }, changed };
+        });
+      });
+      if (emit.enabled && granted) {
+        emit('run.granted', { runId, projectSessionId: value.projectSessionId, outcome: 'granted',
+          attributes: { participantId, role, grantedBy: granted.grantedBy ?? undefined, created: granted.created } }, startedAt);
+      }
+      return value;
+    },
+    revokeGrant(args, operation) {
+      fields(args, ['runId', 'participantId', 'byParticipantId'], ['runId', 'participantId']);
+      const { runId, participantId } = args;
+      assertUuid(runId);
+      if (typeof participantId !== 'string' || !token.test(participantId)) throw input();
+      const caller = callerOf(args.byParticipantId);
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let revokedInfo;
+      const value = tx((db) => {
+        const run = runOf(db, runId);
+        return once(db, runId, 'revoke', operation, [participantId, caller.id ?? caller.claimed ?? null], () => {
+          const grants = grantsOf(db, runId);
+          const key = hash(['grant', runId, participantId]);
+          const target = recordOf(db.grants, key);
+          // Legacy mode has nothing to revoke; enforced mode is owner-only.
+          if (!grants.length || !target) {
+            return { value: { runId, projectSessionId: run.projectId, participantId,
+              role: target?.role ?? null, revoked: false } };
+          }
+          const mine = caller.id ? grants.find((row) => row.participantId === caller.id) : undefined;
+          if (!mine || mine.role !== 'owner') throw fail('E_FORBIDDEN', 'Only a run owner can revoke roles.');
+          if (target.role === 'owner' && grants.filter((row) => row.role === 'owner').length === 1) {
+            throw fail('E_CONFLICT', 'The last owner of a run cannot be revoked.');
+          }
+          delete db.grants[key];
+          revokedInfo = { role: target.role, projectSessionId: run.projectId };
+          return { value: { runId, projectSessionId: run.projectId, participantId,
+            role: target.role, revoked: true }, changed: true };
+        });
+      });
+      if (emit.enabled && revokedInfo) {
+        emit('run.revoked', { runId, projectSessionId: revokedInfo.projectSessionId, outcome: 'revoked',
+          attributes: { participantId, role: revokedInfo.role, grantedBy: caller.id ?? undefined } }, startedAt);
+      }
+      return value;
+    },
+    listGrants(args) {
+      fields(args, ['runId'], ['runId']);
+      assertUuid(args.runId);
+      return tx((db) => {
+        const run = runOf(db, args.runId);
+        return { value: {
+          runId: run.id, projectSessionId: run.projectId,
+          grants: grantsOf(db, run.id)
+            .sort((a, b) => a.participantId.localeCompare(b.participantId))
+            .map((row) => ({ participantId: row.participantId, role: row.role,
+              grantedBy: row.grantedBy ?? null, grantedAt: row.grantedAt })),
+          holder: { holderId: run.holderId ?? null, holderSince: run.holderSince ?? null,
+            live: holderLive(db, run, Date.parse(now())) },
+        } };
+      });
+    },
+    // CAS takeover of the run's coordinator holder (owner-only in enforced
+    // mode; legacy-authorized in legacy mode). Succeeds when there is no
+    // holder, the holder has expired by TTL, expectedHolderId matches a live
+    // holder, or the caller already is the holder (refresh). A live holder
+    // with a missing/mismatched expectedHolderId denies with E_HELD and zero
+    // writes (only a denied telemetry event). A transfer appends exactly one
+    // participant takeover event (ids in text, to the coordinator) — the
+    // inbox view fields stay within the existing event shape.
+    takeoverRun(args, operation) {
+      fields(args, ['runId', 'participantId', 'expectedHolderId'], ['runId']);
+      const { runId } = args;
+      assertUuid(runId);
+      const expected = args.expectedHolderId ?? null;
+      if (expected !== null && (typeof expected !== 'string' || !token.test(expected))) throw input();
+      const caller = callerOf(args.participantId);
+      const effective = effectiveOf(caller);
+      if (!effective) throw input();
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let claimed;
+      let value;
+      try {
+        value = tx((db) => {
+          const run = runOf(db, runId);
+          return once(db, runId, 'takeover', operation, [effective, expected], () => {
+            assertRole(db, run, caller, 'owner');
+            const at = now();
+            const current = run.holderId ?? null;
+            const live = current !== null && holderLive(db, run, Date.parse(at));
+            const allowed = !current || !live || expected === current
+              || (effective === current && expected === null);
+            if (!allowed) throw heldError(run);
+            const alreadyHolder = current === effective;
+            run.holderId = effective;
+            run.holderSince = at;
+            let eventId = null;
+            if (!alreadyHolder) {
+              eventId = append(db, run, { source: 'participant', to: 'coordinator',
+                text: `takeover:${current ?? '-'}->${effective}` });
+            }
+            claimed = { previousHolderId: current, alreadyHolder, projectSessionId: run.projectId };
+            return { value: { runId, projectSessionId: run.projectId, holderId: effective,
+              previousHolderId: current, holderSince: at, eventId, alreadyHolder }, changed: true };
+          });
+        });
+      } catch (err) {
+        if (emit.enabled && err?.code === 'E_HELD') {
+          emit('run.takeover_denied', { runId, outcome: 'denied', errorCode: 'E_HELD',
+            attributes: { participantId: effective, holderId: err.holderId ?? undefined,
+              previousHolderId: err.holderId ?? undefined } }, startedAt);
+        }
+        throw err;
+      }
+      if (emit.enabled && claimed && !claimed.alreadyHolder) {
+        emit('run.takeover_claimed', { runId, projectSessionId: claimed.projectSessionId, outcome: 'claimed',
+          attributes: { participantId: effective,
+            previousHolderId: claimed.previousHolderId ?? undefined, holderId: effective } }, startedAt);
+      }
+      return value;
+    },
     inbox(args) {
       fields(args, ['runId', 'after', 'limit'], ['runId']);
       const { runId, after, limit = 12 } = args;
@@ -805,7 +1204,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       });
     },
     send(args, operation) {
-      fields(args, ['runId', 'text', 'to', 'replyTo'], ['runId', 'text']);
+      fields(args, ['runId', 'text', 'to', 'replyTo', 'participantId'], ['runId', 'text']);
       const { runId, text, to, replyTo } = args;
       if (typeof text !== 'string' || !text.trim() || text.length > 12000
           || (to !== undefined && (typeof to !== 'string' || !token.test(to)))) throw input();
@@ -816,6 +1215,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const value = tx((db) => {
         const run = runOf(db, runId);
         sentProjectId = run.projectId;
+        assertRole(db, run, callerOf(args.participantId), 'editor');
         if (replyTo !== undefined && recordOf(db.events, replyTo)?.runId !== runId) throw unavailable();
         return once(db, runId, 'send', operation, [text, to ?? null, replyTo ?? null], () => {
           const eventId = append(db, run, { source: 'participant', text: redactSecrets(text),
@@ -839,7 +1239,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     // stored acceptance, a different payload is E_CONFLICT. Acceptance is
     // coordinator-side, so nothing is queued for Dot (queued stays false).
     acceptDecision(args, operation) {
-      fields(args, ['runId', 'eventId', 'commentId', 'draftSha256', 'criterion', 'rationale', 'reference', 'verification'],
+      fields(args, ['runId', 'eventId', 'commentId', 'draftSha256', 'criterion', 'rationale', 'reference', 'verification', 'participantId'],
         ['runId', 'eventId', 'commentId', 'draftSha256', 'criterion']);
       const { runId, eventId, commentId, draftSha256, criterion, rationale, reference, verification } = args;
       assertUuid(runId);
@@ -862,6 +1262,10 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const run = runOf(db, runId);
         const target = recordOf(db.events, eventId);
         if (!target || target.runId !== runId || target.view?.source !== 'runtime' || !target.receipt) throw unavailable();
+        // Acceptance is the coordinator action the holder claim protects.
+        const caller = callerOf(args.participantId);
+        assertRole(db, run, caller, 'coordinator');
+        assertHolder(db, run, caller, Date.parse(now()));
         const key = hash(['decision-accept', runId, eventId]);
         const fingerprint = hash([commentId, draftSha256, stored.criterion,
           stored.rationale ?? null, stored.reference ?? null, stored.verification ?? null]);
@@ -909,6 +1313,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const question = recordOf(db.events, eventId);
         if (question?.view.source !== 'participant' || question.view.to !== 'dot') throw unavailable();
         const run = runOf(db, question.runId);
+        assertRole(db, run, callerOf(undefined), 'editor');
         const origin = recordOf(db.events, question.view.replyTo);
         const receipt = origin?.receipt;
         if (origin?.runId !== run.id || receipt?.binding?.adapter !== 'agent-rack'

@@ -108,6 +108,18 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   runActions.set('silka_run_list_scheduler_runs', runs.listSchedulerRuns);
   runActions.set('silka_run_update_scheduler_state', runs.updateSchedulerState);
   runActions.set('silka_run_set_scheduler_config', runs.setSchedulerConfig);
+  // Multiplayer (contract tools in run-tools-v2.json): presence/grants/
+  // takeover. Participant identity resolution lives in persistent-runs
+  // (callerOf): the connector actor is the authorization identity, a
+  // participantId arg is a claimed display identity recorded beside it.
+  // The delegation bridge defaults heartbeat meta.clientName from the MCP
+  // client name when omitted (see delegation-bridge.mjs).
+  runActions.set('silka_run_heartbeat_presence', runs.heartbeatPresence);
+  runActions.set('silka_run_list_presence', runs.listPresence);
+  runActions.set('silka_run_grant', runs.grantRun);
+  runActions.set('silka_run_revoke_grant', runs.revokeGrant);
+  runActions.set('silka_run_list_grants', runs.listGrants);
+  runActions.set('silka_run_takeover', runs.takeoverRun);
   if (followEnabled) {
     exposed.push(schema('silka_run_followups', 'List follow-up records for the configured project.', {}));
     runActions.set('silka_run_followups', runs.followups);

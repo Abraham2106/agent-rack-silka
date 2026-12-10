@@ -42,10 +42,18 @@ import { redactSecrets } from './redact.mjs';
 //   scheduler.pass_selected  mission-scheduler: the tick ran one mission pass
 //                            (attributes priority/effectivePriority/waitMs/trigger/action)
 //   scheduler.backpressured  mission-scheduler: nothing admitted this tick
-//                            (attributes reason=session-capacity|max-concurrent,
+//                            (attributes reason=session-capacity|max-concurrent|held-by-holder,
 //                            maxConcurrent, activeCount, blockedRunId)
 //   scheduler.trigger_fired  mission-scheduler: a wake trigger fired for the
 //                            selected mission (attributes kind=cron|file-change|message)
+//   presence.heartbeat       persistent-runs presence (MULTIPLAYER slice): only
+//                            first-seen and expiry transitions — heartbeats inside
+//                            the TTL are frequent by design and stay silent so
+//                            the stream keeps signal density (outcome first-seen|expired)
+//   run.granted              persistent-runs grantRun (attributes participantId/role/grantedBy)
+//   run.revoked              persistent-runs revokeGrant (first revocation only)
+//   run.takeover_claimed     persistent-runs takeoverRun (holder transfer only)
+//   run.takeover_denied      persistent-runs takeoverRun CAS denial (errorCode E_HELD)
 //
 // Hot-path budget: the default sink is a no-op. resolveTelemetryEmitter(undefined)
 // returns one shared disabled emitter; call sites guard on `emit.enabled`
@@ -67,6 +75,8 @@ export const TELEMETRY_EVENT_NAMES = Object.freeze([
   'publish.claim_acquired', 'publish.posted', 'publish.reconcile_found',
   'publish.stale_fallback', 'publish.unresolved', 'supervisor.pass', 'watch.fallback_pickup',
   'scheduler.pass_selected', 'scheduler.backpressured', 'scheduler.trigger_fired',
+  'presence.heartbeat', 'run.granted', 'run.revoked',
+  'run.takeover_claimed', 'run.takeover_denied',
 ]);
 
 const TOP_LEVEL_KEYS = ['runId', 'projectSessionId', 'sessionId', 'turn', 'eventId', 'followupId', 'outcome', 'errorCode'];
@@ -74,7 +84,8 @@ const ATTRIBUTE_KEYS = ['status', 'execution', 'exitCode', 'action', 'state', 'c
   'commentId', 'created', 'via', 'messageId', 'receiptEventId', 'code',
   'variantIndex', 'variantCount', 'winnerIndex', 'exhaustReason', 'turnCount', 'wallMs',
   'priority', 'effectivePriority', 'waitMs', 'trigger', 'kind', 'reason',
-  'maxConcurrent', 'activeCount', 'blockedRunId', 'holderRunId', 'checked', 'statCalls'];
+  'maxConcurrent', 'activeCount', 'blockedRunId', 'holderRunId', 'checked', 'statCalls',
+  'participantId', 'effectiveParticipantId', 'role', 'grantedBy', 'holderId', 'previousHolderId'];
 const errorCodePattern = /^E_[A-Z_]+$/;
 
 function noopEmit() { return false; }

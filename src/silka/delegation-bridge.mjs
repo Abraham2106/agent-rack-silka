@@ -137,6 +137,27 @@ export function registerDelegationTools(server, delegation, projects, runTools) 
   if (runTools) {
     exposed.push(...runTools.tools);
     for (const [name, fn] of runActions) actions.set(name, fn);
+    // Multiplayer presence: when the caller's meta omits clientName, default
+    // the claimed display name from the MCP client identity this bridge
+    // already sees (the stampForServer pattern above). This is provenance
+    // only — authorization still uses the connector actor in the run store,
+    // and an explicit clientName in args always wins.
+    const heartbeat = runActions.get('silka_run_heartbeat_presence');
+    if (heartbeat) {
+      actions.set('silka_run_heartbeat_presence', (args, operation, signal) => {
+        let clientName;
+        try { clientName = server.getClientVersion?.()?.name; } catch { clientName = undefined; }
+        const clean = typeof clientName === 'string'
+          ? clientName.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 128) : '';
+        if (!clean || !args || typeof args !== 'object' || Array.isArray(args)) {
+          return heartbeat(args, operation, signal);
+        }
+        const meta = args.meta && typeof args.meta === 'object' && !Array.isArray(args.meta)
+          ? { ...args.meta } : {};
+        if (meta.clientName === undefined) meta.clientName = clean;
+        return heartbeat({ ...args, meta }, operation, signal);
+      });
+    }
   }
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: exposed }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {

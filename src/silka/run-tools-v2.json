@@ -1071,6 +1071,230 @@
         },
         "required": ["runId", "priority", "wake"]
       }
+    },
+    {
+      "name": "silka_run_heartbeat_presence",
+      "description": "Record a presence heartbeat (TTL 60s) for this participant in an authorized project, optionally scoped to a run. The claimed participantId is a display identity recorded beside the connector actor (selfAsserted when they differ, or when meta.clientName is auto-filled from the MCP client name); authorization always uses the connector actor, never the claim. meta.cursor is an opaque bounded token surfaced verbatim by list_presence.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "participantId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+          "projectSessionId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "runId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+          "role": { "enum": ["viewer", "editor", "coordinator", "owner"] },
+          "meta": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "clientName": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "cursor": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" }
+            }
+          }
+        },
+        "required": ["projectSessionId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "participantId": { "type": "string" },
+          "effectiveParticipantId": { "type": "string" },
+          "actor": { "type": ["string", "null"] },
+          "selfAsserted": { "type": "boolean" },
+          "projectSessionId": { "type": "string" },
+          "runId": { "type": ["string", "null"] },
+          "role": { "type": ["string", "null"] },
+          "lastSeenAt": { "type": "string" },
+          "firstSeen": { "type": "boolean" },
+          "meta": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "clientName": { "type": "string" },
+              "cursor": { "type": "string" }
+            }
+          }
+        },
+        "required": ["participantId", "effectiveParticipantId", "actor", "selfAsserted", "projectSessionId", "runId", "role", "lastSeenAt", "firstSeen"]
+      }
+    },
+    {
+      "name": "silka_run_list_presence",
+      "description": "List non-expired presence rows (TTL 60s) for an authorized project, optionally scoped to a run (project-scoped rows included). A foreign project or run reports state unavailable with no rows. Expired rows are pruned lazily on read.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "projectSessionId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "runId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" }
+        },
+        "required": ["projectSessionId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "state": { "enum": ["found", "unavailable"] },
+          "projectSessionId": { "type": "string" },
+          "runId": { "type": ["string", "null"] },
+          "participants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "participantId": { "type": "string" },
+                "effectiveParticipantId": { "type": "string" },
+                "actor": { "type": ["string", "null"] },
+                "selfAsserted": { "type": "boolean" },
+                "projectSessionId": { "type": "string" },
+                "runId": { "type": ["string", "null"] },
+                "role": { "type": ["string", "null"] },
+                "lastSeenAt": { "type": "string" },
+                "meta": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "clientName": { "type": "string" },
+                    "cursor": { "type": "string" }
+                  }
+                }
+              },
+              "required": ["participantId", "effectiveParticipantId", "actor", "selfAsserted", "projectSessionId", "runId", "role", "lastSeenAt"]
+            }
+          }
+        },
+        "required": ["state", "projectSessionId", "runId", "participants"]
+      }
+    },
+    {
+      "name": "silka_run_grant",
+      "description": "Grant a per-run role (viewer|editor|coordinator|owner) to an effective participantId. Transitional rule: on a run with no grants yet (legacy mode) the project-authorized grantor acts and is seeded as owner; once any grant exists only owners may grant. Authorization uses the caller's connector actor; participantId here names the grantee's effective id (their connector actor), not a display claim.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+          "participantId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+          "role": { "enum": ["viewer", "editor", "coordinator", "owner"] },
+          "byParticipantId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" }
+        },
+        "required": ["runId", "participantId", "role"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string" },
+          "projectSessionId": { "type": "string" },
+          "participantId": { "type": "string" },
+          "role": { "type": "string" },
+          "grantedBy": { "type": ["string", "null"] },
+          "created": { "type": "boolean" },
+          "seededOwner": { "type": "boolean" }
+        },
+        "required": ["runId", "projectSessionId", "participantId", "role", "grantedBy", "created", "seededOwner"]
+      }
+    },
+    {
+      "name": "silka_run_revoke_grant",
+      "description": "Revoke one participant's per-run role grant (owners only; the last owner cannot be revoked). Revoking a missing grant is a no-op reporting revoked false. Legacy runs with no grants have nothing to revoke.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+          "participantId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+          "byParticipantId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" }
+        },
+        "required": ["runId", "participantId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string" },
+          "projectSessionId": { "type": "string" },
+          "participantId": { "type": "string" },
+          "role": { "type": ["string", "null"] },
+          "revoked": { "type": "boolean" }
+        },
+        "required": ["runId", "projectSessionId", "participantId", "role", "revoked"]
+      }
+    },
+    {
+      "name": "silka_run_list_grants",
+      "description": "List one run's role grants plus its current holder claim (holderId, holderSince, live within the 60s presence TTL). A run with no grants is in legacy mode: every project-authorized participant keeps today's rights.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" }
+        },
+        "required": ["runId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string" },
+          "projectSessionId": { "type": "string" },
+          "grants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "participantId": { "type": "string" },
+                "role": { "enum": ["viewer", "editor", "coordinator", "owner"] },
+                "grantedBy": { "type": ["string", "null"] },
+                "grantedAt": { "type": "string" }
+              },
+              "required": ["participantId", "role", "grantedBy", "grantedAt"]
+            }
+          },
+          "holder": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "holderId": { "type": ["string", "null"] },
+              "holderSince": { "type": ["string", "null"] },
+              "live": { "type": "boolean" }
+            },
+            "required": ["holderId", "holderSince", "live"]
+          }
+        },
+        "required": ["runId", "projectSessionId", "grants", "holder"]
+      }
+    },
+    {
+      "name": "silka_run_takeover",
+      "description": "CAS-claim the run's coordinator holder (owners only once grants exist; legacy-authorized before). Succeeds when no holder exists, the holder expired by the 60s TTL, expectedHolderId matches the live holder, or the caller already holds it. A live holder otherwise denies with E_HELD ('held by X since T') and writes nothing. A transfer appends one takeover event to the run inbox. The new holder is the caller's effective id (connector actor), not the claimed participantId.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+          "participantId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+          "expectedHolderId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" }
+        },
+        "required": ["runId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string" },
+          "projectSessionId": { "type": "string" },
+          "holderId": { "type": "string" },
+          "previousHolderId": { "type": ["string", "null"] },
+          "holderSince": { "type": "string" },
+          "eventId": { "type": ["string", "null"], "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "alreadyHolder": { "type": "boolean" }
+        },
+        "required": ["runId", "projectSessionId", "holderId", "previousHolderId", "holderSince", "eventId", "alreadyHolder"]
+      }
     }
   ]
 }

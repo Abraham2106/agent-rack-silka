@@ -54,3 +54,28 @@ The system SHALL keep publication, runtime receipt and verification as separate 
 #### Scenario: Slow or abandoned claimants never double-post (run-fault-injection.test.mjs, F3, M1)
 - **WHEN** a claimant's POST outlasts the stale-claim window while heartbeating, or a claimant is abandoned past the stale window
 - **THEN** the concurrent loser waits for the sent record or reconciles by exact marker only — one POST total — and exhaustive bounded exploration of the claim protocol finds no reachable double-post state
+
+### Requirement: FR-PR-05 Ephemeral presence over the one run store (multiplayer slice)
+The system SHALL record presence heartbeats as TTL-bound rows (60 seconds, from the store clock) in the same run store and transaction, beside each participant's claimed identity and session actor. Reads SHALL return only non-expired rows and report foreign projects/runs unavailable; foreign heartbeat writes SHALL fail typed. The run journal remains the shared state; no second store is introduced.
+
+#### Scenario: Heartbeat, list, expiry, provenance (multiplayer.test.mjs, T1/T7/T8)
+- **WHEN** two participants heartbeat (one with meta cursor/clientName, one claiming a display id different from its session actor), the clock advances past the TTL, and a foreign project is listed/heartbeat
+- **THEN** both rows list inside the TTL with meta verbatim and the differing claim recorded as self-asserted beside its actor, expired rows disappear, foreign reads report unavailable/empty, foreign writes fail `E_NOT_FOUND`, and heartbeat telemetry fires only on first-seen/expiry transitions
+
+### Requirement: FR-PR-06 Per-run roles with a transitional legacy mode
+The system SHALL enforce per-run roles (`viewer < editor < coordinator < owner`): sends/delegations require editor, acceptance/scheduler-config/variant-selection require coordinator, grant/revoke/takeover require owner, reads require none. With no grants, prior behavior SHALL hold exactly; once any grant exists, non-granted participants are viewers. The first grant seeds its grantor as owner; the last owner is not revocable.
+
+#### Scenario: Legacy mode is a regression pin (multiplayer.test.mjs, T2)
+- **WHEN** a run has no grants and a second participant sends, accepts a decision, and sets scheduler config
+- **THEN** all three succeed exactly as before the slice
+
+#### Scenario: Enforced matrix (multiplayer.test.mjs, T3)
+- **WHEN** viewer/editor/coordinator/owner grants are in force and each role attempts reads, sends, accepts, config changes, and grant/revoke
+- **THEN** each action succeeds or fails `E_FORBIDDEN` per the matrix, revocation returns a participant to implicit viewer, and revoking the last owner fails `E_CONFLICT`
+
+### Requirement: FR-PR-07 CAS holder claim and takeover
+The system SHALL claim the run holder (`holderId`/`holderSince`) only by CAS takeover: no holder, expired holder (past TTL, no fresh heartbeat), matching `expectedHolderId`, or holder refresh. Denied takeover writes nothing and fails `E_HELD` naming the holder; a transfer appends exactly one journal event. While live, non-holder coordinator actions fail `E_HELD`; editor sends continue.
+
+#### Scenario: CAS, held actions, expiry (multiplayer.test.mjs, T4/T5/T6/T6b)
+- **WHEN** a live holder exists and another owner takes over with a wrong then a correct expected holder, the former holder attempts coordinator actions, the clock passes the TTL, and two participants race a takeover
+- **THEN** the wrong-expected attempt fails `E_HELD` with zero writes, the correct one transfers with one event, the former holder's coordinator actions fail held-by-<new> while its sends work, the expired claim is taken over without an expected holder, and the race yields exactly one winner and one takeover event

@@ -144,6 +144,14 @@ export function callFromRuns(runs) {
     silka_run_list_scheduler_runs: (args) => runs.listSchedulerRuns(args),
     silka_run_update_scheduler_state: (args) => runs.updateSchedulerState(args),
     silka_run_set_scheduler_config: (args) => runs.setSchedulerConfig(args),
+    // Multiplayer (persistent-runs): presence/grants/takeover ride the same
+    // adapter; a held run surfaces E_HELD from the coordinator claims below.
+    silka_run_heartbeat_presence: (args) => runs.heartbeatPresence(args),
+    silka_run_list_presence: (args) => runs.listPresence(args),
+    silka_run_grant: (args) => runs.grantRun(args),
+    silka_run_revoke_grant: (args) => runs.revokeGrant(args),
+    silka_run_list_grants: (args) => runs.listGrants(args),
+    silka_run_takeover: (args) => runs.takeoverRun(args),
   };
   return async (name, args) => {
     const route = routes[name];
@@ -381,8 +389,23 @@ export function createMissionSupervisor(deps = {}) {
           sessionId: v.sessionId ?? v._receipt.sessionId, followupId: v.followupId,
         });
         if (verdict.passed) {
-          await call('silka_run_select_variant', { runId, projectSessionId,
-            checkpointIndex: index, winnerIndex: v.index });
+          try {
+            await call('silka_run_select_variant', { runId, projectSessionId,
+              checkpointIndex: index, winnerIndex: v.index });
+          } catch (err) {
+            // Multiplayer holder claim: a live holder other than this
+            // supervisor's participant blocks the coordinator selection.
+            // Report held (noop) instead of advancing or throwing — the
+            // scheduler records no advance for a noop pass, and the next
+            // pass retries once the holder releases/expires the claim.
+            if (err?.code === 'E_HELD') {
+              return { result: vbase('held', 'noop', {
+                reason: 'held-by-holder', holderId: err.holderId ?? null,
+                ...(err.holderSince ? { holderSince: err.holderSince } : {}),
+                winnerIndex: v.index, ...summary() }) };
+            }
+            throw err;
+          }
           return { result: vbase('selected', 'select-variant', {
             winnerIndex: v.index, followupId: v.followupId, sessionId: v.sessionId,
             receiptEventId: v._receipt.eventId, ...summary() }) };
