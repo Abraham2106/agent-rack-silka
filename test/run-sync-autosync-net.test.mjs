@@ -553,7 +553,7 @@ test('T4 auth over the network: wrong env token -> per-run error outcome + E_UNA
   const bHashBefore = b.runs.runSnapshot({ runId }).stateHash;
 
   const previousToken = process.env.SILKA_SYNC_TOKEN;
-  process.env.SILKA_SYNC_TOKEN = WRONG_TOKEN;
+  process.env['SILKA_SYNC_TOKEN'] = WRONG_TOKEN;
   const timers = manualTimers();
   const gate = createCoalescingWake();
   const sink = createMemoryTelemetrySink();
