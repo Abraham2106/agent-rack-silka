@@ -9,11 +9,27 @@ import { expandCommand, shellInvocation } from './recipe.mjs';
  * Windows uses windowsVerbatimArguments so that cmd.exe does not break internal quotes.
  * With `shell` (workspace recipe) use that shell and expand `${NAME}` with `env` before release.
  */
+// SECFIX F4: command typing lives at this spawn seam so every caller
+// (verify funnel, archive path in workspace.mjs, direct callers) gets the
+// typed E_TASK_INVALID instead of a raw ERR_INVALID_ARG_VALUE from
+// spawnSync or a silently mangled non-string.
+function assertShellCommandString(cmd) {
+  if (typeof cmd !== 'string') {
+    throw silkaError('E_TASK_INVALID', 'Command must be a string.');
+  }
+  if (cmd.includes('\0')) {
+    throw silkaError('E_TASK_INVALID', 'Command must not contain null bytes.');
+  }
+}
+
 export function spawnShellCommand(cwd, cmd, { timeoutMs = 120_000, env = {}, shell = null } = {}) {
+  assertShellCommandString(cmd);
   const started = Date.now();
   const mergedEnv = { ...harnessFreeEnv(process.env), ...env };
   if (shell) {
-    const inv = shellInvocation(shell, expandCommand(cmd, env));
+    const expanded = expandCommand(cmd, env);
+    assertShellCommandString(expanded);
+    const inv = shellInvocation(shell, expanded);
     return spawnSync(inv.file, inv.args, {
       cwd,
       encoding: 'utf8',
