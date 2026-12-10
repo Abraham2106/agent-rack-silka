@@ -12,10 +12,10 @@ import { canonicalProjection, stateHashForEvents } from './run-snapshots.mjs';
 import { MEMORY_TYPES, addMemory, readMemory, setMemoryStatus } from './memory.mjs';
 import { DEFAULT_RESULT_FORMAT } from './task-envelope.mjs';
 import {
-  normalizeBudget, hasBudget, deriveSpend, evaluateBudget, semanticCacheKey,
+  normalizeBudget, hasBudget, semanticCacheKey,
   tokensReportedOf,
 } from './budget.mjs';
-import { evaluateSafetyPolicy, auditSafetyDecision } from './safety-policy.mjs';
+import { evaluateSafetyPolicy } from './safety-policy.mjs';
 import {
   SELF_EDIT_VALUE_MAX_BYTES, SELF_EDIT_DEFAULT_EPSILON, SELF_EDIT_DEFAULT_MIN_SCORE,
   parseSelfEditTarget, selfEditDefForTarget, validateSelfEditValue, validateSelfEditRationale,
@@ -24,12 +24,25 @@ import {
 import {
   uuid, token, session, sha256Hex, variantKeyPattern, syncNodeIdPattern, syncNodeHolderPattern,
   fail, input, integer, hash, assertUuid, variantBudgetOf, RUN_ROLES, variantBaseKey, variantIdempotencyKey,
+  recordOf,
 } from './runs/run-primitives.mjs';
 import { writerOf, assertWriter, seedWriter } from './runs/writer-lineage.mjs';
 import { syncConflict, syncFollowupClass, validateSyncPacket } from './runs/sync-validation.mjs';
+import {
+  PRESENCE_TTL_MS, heldError, holderParts, storedHolderId, holderLive, assertHolder,
+} from './runs/holder-identity.mjs';
+import {
+  RUN_MEMORY_SUMMARY_MAX_BYTES, memoryFactId, memoryScopePattern, lexicalTokens, memorySource,
+  parseMemorySource, cleanActorScope, isSuperseded, supersededByOf, deriveRunSummary,
+} from './runs/memory-text.mjs';
+import { schedulerConfigOf, schedulerStateOf } from './runs/scheduler-helpers.mjs';
+import {
+  approvalView, expireApprovalRow, approvalTargetHash, approvalRequestKey, approvalBlocked, throwApprovalBlocked,
+} from './runs/approvals.mjs';
+import { budgetStateOf, markBudgetPausedInTx, emitBudgetMarking } from './runs/spend-marking.mjs';
 
 // Re-exported so existing importers of persistent-runs.mjs see no change.
-export { RUN_ROLES, variantBaseKey, variantIdempotencyKey };
+export { RUN_ROLES, variantBaseKey, variantIdempotencyKey, PRESENCE_TTL_MS, RUN_MEMORY_SUMMARY_MAX_BYTES };
 
 const terminal = new Set(['completed', 'failed', 'cancelled']);
 const unavailable = () => fail('E_NOT_FOUND', 'Run not available.');
@@ -49,7 +62,6 @@ const sleepMs = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 // before); once ANY grant exists for a run, non-granted participants are
 // viewers. The first grant act (legacy mode, project-authorized grantor)
 // seeds the grantor as owner, so enforced mode always starts with an owner.
-export const PRESENCE_TTL_MS = 60000;
 // Sandbox-safety approvals (§7.10 smallest honest slice): one-time-use human
 // approvals for policy actions that returned approve-required. Rows live in
 // this store's additive `approvals` table under the same lock+tx; there is
@@ -69,135 +81,11 @@ const runRoleRank = { viewer: 0, editor: 1, coordinator: 2, owner: 3 };
 
 const sameVariantBudget = (a, b) => JSON.stringify(a ?? {}) === JSON.stringify(b ?? {});
 
-// Run-scoped shared memory (SHARED-MEMORY slice): facts are NOT a second
-// store. The fact text lives in the existing per-workspace memory store
-// (.silka/decisions.jsonl, via memory.mjs); this module keeps only an index
-// table (`memory`: factId -> {runId, projectSessionId, eventId, kind,
-// createdAt, supersededBy?}) inside runs.json. Provenance rides in the
-// memory row's existing `source` ref:
-//   run-memory:v1:run=<runId>:project=<projectSessionId>:event=<eventId|->
-//     :actor=<actor>:scope=<scope>:at=<iso>        (values URI-encoded)
-// memory.mjs has no scope field (its `tags` are path scopes), so per-agent /
-// per-user scope is recorded here: index row + source ref, defaulting to
-// the acting agent identity (the event actor, else the configured actor).
-// Search is lexical over fact text in the local store: distinct query-token
-// overlap (score = matched/query tokens), then recency, then factId.
-export const RUN_MEMORY_SUMMARY_MAX_BYTES = 1024;
-const memoryFactId = /^[A-Za-z0-9_-]{1,64}$/;
-const memoryScopePattern = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
-
-function oneLine(value, max = 120) {
-  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
-  return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`;
-}
-function truncateBytes(text, max) {
-  if (Buffer.byteLength(text, 'utf8') <= max) return text;
-  let out = '';
-  let bytes = 0;
-  for (const ch of text) {
-    const size = Buffer.byteLength(ch, 'utf8');
-    if (bytes + size > max - 3) break;
-    out += ch;
-    bytes += size;
-  }
-  return `${out}…`;
-}
-function lexicalTokens(text) {
-  const found = String(text ?? '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  return [...new Set(found.filter((token) => token.length >= 2))];
-}
-function memorySource({ runId, projectSessionId, eventId, actor, scope, at }) {
-  const enc = (value) => encodeURIComponent(String(value ?? '-'));
-  return `run-memory:v1:run=${enc(runId)}:project=${enc(projectSessionId)}`
-    + `:event=${enc(eventId ?? '-')}:actor=${enc(actor)}:scope=${enc(scope)}:at=${enc(at)}`;
-}
-function parseMemorySource(source) {
-  if (typeof source !== 'string' || !source.startsWith('run-memory:v1:')) return null;
-  const out = {};
-  for (const part of source.slice('run-memory:v1:'.length).split(':')) {
-    const eq = part.indexOf('=');
-    if (eq < 1) continue;
-    try { out[part.slice(0, eq)] = decodeURIComponent(part.slice(eq + 1)); } catch { return null; }
-  }
-  const value = (key) => (out[key] && out[key] !== '-' ? out[key] : null);
-  return { runId: value('run'), projectSessionId: value('project'), eventId: value('event'),
-    actor: value('actor'), scope: value('scope'), at: value('at') };
-}
-function cleanActorScope(value) {
-  const clean = String(value ?? '').trim();
-  if (!clean || clean.length > 64 || /[\u0000-\u001f\u007f]/.test(clean)) throw input();
-  return clean;
-}
-function isSuperseded(row, entry) {
-  return Boolean(row?.supersededBy || entry?.replacedBy || entry?.status === 'reemplazada');
-}
-function supersededByOf(row, entry) {
-  return row?.supersededBy || entry?.replacedBy || null;
-}
-// Deterministic run summary template (no model call): mission identity,
-// settled checkpoints (= accepted decisions, the only settlement the run
-// store records), receipts, accepted criteria, unanswered participant
-// events as pending, and the last event. Capped at 1024 bytes by bytes.
-function deriveRunSummary(runId, projectSessionId, records) {
-  const receipts = records.filter((r) => r.view.source === 'runtime');
-  const decisions = records.filter((r) => r.view.decision);
-  const answered = new Set(records.map((r) => r.view.replyTo).filter(Boolean));
-  const pending = records.filter((r) => r.view.source === 'participant'
-    && (r.view.to === 'dot' || r.view.to === 'worker') && !answered.has(r.view.eventId));
-  const receiptText = receipts.map((r) => `${r.receipt?.status ?? 'unknown'}/${r.receipt?.exitCode ?? '?'}`).join(',');
-  const lines = [
-    `Mission run ${runId} (project ${projectSessionId}): ${records.length} events.`,
-    `Checkpoints settled: ${decisions.length} accepted decision(s).`,
-    `Receipts: ${receipts.length}${receipts.length ? ` [${receiptText}]` : ''}.`,
-    `Accepted decisions: ${decisions.length}.`,
-    ...decisions.slice(0, 6).map((r) => `- ${oneLine(r.view.decision.criterion, 140)}`),
-    ...(decisions.length > 6 ? [`- (+${decisions.length - 6} more)`] : []),
-    `Pending: ${pending.length} unanswered participant event(s)`
-      + `${pending.length ? ` [${pending.slice(0, 4).map((r) => String(r.view.eventId).slice(0, 8)).join(',')}]` : ''}.`,
-  ];
-  const last = records[records.length - 1];
-  lines.push(last
-    ? `Last event: ${last.view.eventId} ${last.view.source} ${oneLine(last.view.text, 120)}`
-    : 'Last event: none.');
-  return truncateBytes(redactSecrets(lines.join('\n')), RUN_MEMORY_SUMMARY_MAX_BYTES);
-}
 
 function fields(args, allow, required = allow) {
   if (!args || typeof args !== 'object' || Array.isArray(args)
       || Object.keys(args).some((key) => !allow.includes(key))
       || required.some((key) => !Object.hasOwn(args, key))) throw input();
-}
-// Scheduler config/state on the run record (multi-mission scheduler slice):
-// additive fields with the same lazy-migration pattern as the followups /
-// setups / variants tables — runs opened before this slice simply have no
-// schedulerConfig/schedulerState and read back with defaults
-// (priority 0, wake {onMessageToDot:true}, empty state). Config is seeded
-// at open() time (or later via setSchedulerConfig for legacy runs); state
-// is written only by scheduler ticks through updateSchedulerState, inside
-// the existing tx, and only when a value actually changes.
-const defaultSchedulerState = () => ({
-  lastAdvancedAt: null, readySince: null, fileSnapshots: {},
-  lastCronFireMinute: null, lastMessageEventId: null,
-});
-function schedulerConfigOf(run) {
-  if (!run.schedulerConfig) return null;
-  const { priority, wake } = normalizeSchedulerConfig(run.schedulerConfig);
-  return { priority, wake };
-}
-function schedulerStateOf(run) {
-  const state = run.schedulerState && typeof run.schedulerState === 'object' && !Array.isArray(run.schedulerState)
-    ? run.schedulerState : {};
-  return {
-    lastAdvancedAt: typeof state.lastAdvancedAt === 'string' ? state.lastAdvancedAt : null,
-    readySince: typeof state.readySince === 'string' ? state.readySince : null,
-    fileSnapshots: state.fileSnapshots && typeof state.fileSnapshots === 'object'
-      && !Array.isArray(state.fileSnapshots) ? { ...state.fileSnapshots } : {},
-    lastCronFireMinute: integer(state.lastCronFireMinute) ? state.lastCronFireMinute : null,
-    lastMessageEventId: typeof state.lastMessageEventId === 'string' ? state.lastMessageEventId : null,
-  };
-}
-function recordOf(table, key) {
-  return Object.hasOwn(table, key) ? table[key] : undefined;
 }
 // Process-local change registry, keyed by resolved store directory: any
 // instance in this process notifies every subscriber for the same directory.
@@ -340,89 +228,6 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       throw fail('E_FORBIDDEN', `Participant ${caller.id ?? 'unknown'} (${role}) cannot perform this action; ${minRole} is required.`);
     }
     return role;
-  }
-  const heldError = (run) => Object.assign(
-    new Error(`Run is held by ${run.holderId} since ${run.holderSince}.`),
-    { code: 'E_HELD', holderId: run.holderId, holderSince: run.holderSince ?? null });
-  // Holder ids are either a plain participant token (legacy rows and
-  // node-less instances, unchanged) or the cross-node form
-  // 'node:<nodeId>:<participant>' stored by takeoverRun on node-configured
-  // instances. Reads always split the form back apart, so legacy rows and
-  // legacy instances keep matching by participant alone.
-  function holderParts(holderId) {
-    if (typeof holderId !== 'string' || !holderId) return { nodeId: null, participantId: holderId ?? null };
-    if (!holderId.startsWith('node:')) return { nodeId: null, participantId: holderId };
-    const rest = holderId.slice('node:'.length);
-    const split = rest.indexOf(':');
-    if (split < 1) return { nodeId: null, participantId: holderId };
-    return { nodeId: rest.slice(0, split), participantId: rest.slice(split + 1) };
-  }
-  const storedHolderId = (effective) => (localNodeId ? `node:${localNodeId}:${effective}` : effective);
-  const isHolderCaller = (run, caller) => {
-    if (!caller.id || !run.holderId) return false;
-    const parts = holderParts(run.holderId);
-    if (caller.id !== parts.participantId) return false;
-    return parts.nodeId === null || localNodeId === null || parts.nodeId === localNodeId;
-  };
-  // A holder is live while its claim is fresh: the later of holderSince and
-  // its latest presence heartbeat, within PRESENCE_TTL_MS of now.
-  function holderLive(db, run, atMs) {
-    if (!run.holderId) return false;
-    const holderParticipant = holderParts(run.holderId).participantId;
-    let last = Date.parse(run.holderSince ?? '');
-    for (const row of Object.values(db.presence)) {
-      if (row.projectSessionId === run.projectId && row.effectiveParticipantId === holderParticipant) {
-        const seen = Date.parse(row.lastSeenAt ?? '');
-        if (Number.isFinite(seen)) last = Number.isFinite(last) ? Math.max(last, seen) : seen;
-      }
-    }
-    return Number.isFinite(last) && Number.isFinite(atMs) && (atMs - last) <= PRESENCE_TTL_MS;
-  }
-  function assertHolder(db, run, caller, atMs) {
-    if (!run.holderId) return;
-    if (isHolderCaller(run, caller)) return;
-    if (!holderLive(db, run, atMs)) return;
-    throw heldError(run);
-  }
-  // --- Sandbox-safety approvals (see APPROVAL_KINDS note). Expiry is lazy
-  // from the injected now(): pending/approved-unconsumed rows flip to
-  // 'expired' inside whichever tx touches them first. Consumed approvals
-  // are history and never flip. Blocked consume/decide outcomes return a
-  // marker value out of the tx (persisting any expiry flip) and the caller
-  // throws the typed error after commit — throwing inside tx would lose
-  // the flip because tx only writes on a returned changed:true.
-  function approvalView(row) {
-    return {
-      approvalId: row.id, projectSessionId: row.projectSessionId, runId: row.runId ?? null,
-      actionKind: row.actionKind, targetKeyHash: row.targetKeyHash,
-      requestedBy: row.requestedBy, requestedAt: row.requestedAt, state: row.state,
-      decidedBy: row.decidedBy ?? null, decidedAt: row.decidedAt ?? null,
-      ttlMs: row.ttlMs, expiresAt: row.expiresAt, consumedAt: row.consumedAt ?? null,
-    };
-  }
-  function expireApprovalRow(row, atMs) {
-    if (row.consumedAt || !['pending', 'approved'].includes(row.state)) return false;
-    if (!Number.isFinite(atMs) || atMs <= Date.parse(row.expiresAt ?? '')) return false;
-    row.state = 'expired';
-    return true;
-  }
-  function approvalTargetHash(targetKey) {
-    if (typeof targetKey !== 'string' || !targetKey.trim() || targetKey.length > 256
-        || /[\u0000-\u001f\u007f]/.test(targetKey)) throw input();
-    return hash(['approval-target', targetKey]);
-  }
-  function approvalRequestKey(projectSessionId, actionKind, targetKeyHash, requester) {
-    return hash(['approval', projectSessionId, actionKind, targetKeyHash, requester]);
-  }
-  const approvalBlocked = (reason) => ({ blocked: reason });
-  function throwApprovalBlocked(reason) {
-    const code = reason === 'denied' ? 'E_APPROVAL_DENIED'
-      : reason === 'expired' ? 'E_APPROVAL_EXPIRED' : 'E_APPROVAL_REQUIRED';
-    const err = fail(code, reason === 'denied' ? 'The approval was denied; the action cannot proceed.'
-      : reason === 'expired' ? 'The approval expired; the action cannot proceed.'
-        : 'A one-time approval is required (or was already consumed); the action cannot proceed.');
-    err.safetyReasons = [`approval-${reason}`];
-    throw err;
   }
   // --- Self-improving slice (§7.5 smallest honest slice): proposals to patch
   // OWN prompts/tools/harness CONFIG only (allowlist in self-edit.mjs), gated
@@ -732,9 +537,6 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   // (`budgetPause` + one journal event). A pause never touches receipts;
   // resume is a coordinator+ setBudget raise that no longer exhausts, which
   // clears the pause and appends the resume event in the same tx.
-  function budgetRecordsOf(db, run) {
-    return run.events.map((id) => recordOf(db.events, id)).filter(Boolean);
-  }
   function haltViewOf(run) {
     return {
       runId: run.id, projectSessionId: run.projectId, halted: Boolean(run.halted),
@@ -742,51 +544,6 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         ? { at: run.halted.at ?? null, by: run.halted.by ?? null, reason: run.halted.reason ?? null }
         : null,
     };
-  }
-  function budgetStateOf(db, run) {
-    const records = budgetRecordsOf(db, run);
-    let startedAtMs = Date.parse(run.createdAt ?? '');
-    if (!Number.isFinite(startedAtMs)) startedAtMs = Date.parse(records[0]?.at ?? '');
-    if (!Number.isFinite(startedAtMs)) startedAtMs = NaN;
-    const spend = deriveSpend(records, { nowMs: Date.parse(now()), startedAtMs });
-    const evaluated = evaluateBudget(normalizeBudget(run.budget ?? {}), spend);
-    return {
-      ...evaluated, runId: run.id, projectSessionId: run.projectId,
-      paused: Boolean(run.budgetPause),
-      pause: run.budgetPause
-        ? { reason: run.budgetPause.reason, at: run.budgetPause.at,
-            spend: { ...run.budgetPause.spend } }
-        : null,
-    };
-  }
-  function markBudgetPausedInTx(db, run, view) {
-    if (run.budgetPause || !view.exhaustReason) return null;
-    const at = now();
-    const spend = { turns: view.spend.turns, wallMs: view.spend.wallMs,
-      tokensReported: view.spend.tokensReported };
-    run.budgetPause = { reason: view.exhaustReason, at, spend };
-    append(db, run, { source: 'participant', to: 'coordinator',
-      text: `budget:paused:${view.exhaustReason}` });
-    return { reason: view.exhaustReason, at, spend, projectSessionId: run.projectId, runId: run.id };
-  }
-  function emitBudgetMarking(marking, startedAt) {
-    if (!emit.enabled || !marking) return;
-    const attributes = {
-      dimension: marking.reason,
-      ...(marking.spend.turns != null ? { spentTurns: marking.spend.turns } : {}),
-      ...(marking.spend.wallMs != null ? { spentWallMs: marking.spend.wallMs } : {}),
-      ...(marking.spend.tokensReported != null ? { spentTokensReported: marking.spend.tokensReported } : {}),
-    };
-    emit('budget.exhausted', { runId: marking.runId ?? undefined, projectSessionId: marking.projectSessionId,
-      outcome: 'exhausted', attributes }, startedAt);
-    emit('budget.paused', { runId: marking.runId ?? undefined, projectSessionId: marking.projectSessionId,
-      outcome: 'paused', attributes }, startedAt);
-    // Spending past the run budget is the high-risk 'spend' kind: the pause
-    // IS the approve-required outcome, and resume needs the coordinator+
-    // budget raise (no approval row is minted or consumed by pausing).
-    const action = { kind: 'spend', runId: marking.runId ?? undefined,
-      projectSessionId: marking.projectSessionId };
-    auditSafetyDecision(evaluateSafetyPolicy(action), action, { emit, blocked: () => {} });
   }
   return {
     // Process-local change subscription for this store directory (any
@@ -1035,7 +792,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         // Variant selection is a coordinator claim: role + live-holder gate.
         const caller = callerOf(args.participantId);
         assertRole(db, run, caller, 'coordinator');
-        assertHolder(db, run, caller, Date.parse(now()));
+        assertHolder(db, run, caller, Date.parse(now()), localNodeId);
         assertWriter(run, localNodeId);
         const rows = variantRowsOf(db, runId, checkpointIndex);
         if (!rows.length) throw unavailable();
@@ -1168,7 +925,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         // Scheduler config is a coordinator action: role + live-holder gate.
         const caller = callerOf(args.participantId);
         assertRole(db, run, caller, 'coordinator');
-        assertHolder(db, run, caller, Date.parse(now()));
+        assertHolder(db, run, caller, Date.parse(now()), localNodeId);
         assertWriter(run, localNodeId);
         const changed = JSON.stringify(run.schedulerConfig ?? null) !== JSON.stringify(stored);
         if (changed) run.schedulerConfig = stored;
@@ -1184,7 +941,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     budgetState(args) {
       fields(args, ['runId'], ['runId']);
       assertUuid(args.runId);
-      return tx((db) => ({ value: budgetStateOf(db, runOf(db, args.runId)) }));
+      return tx((db) => ({ value: budgetStateOf(db, runOf(db, args.runId), now) }));
     },
     setBudget(args) {
       fields(args, ['runId', 'budget', 'participantId'], ['runId', 'budget']);
@@ -1196,13 +953,13 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const value = tx((db) => {
         const run = runOf(db, args.runId);
         assertRole(db, run, caller, 'coordinator');
-        assertHolder(db, run, caller, Date.parse(now()));
+        assertHolder(db, run, caller, Date.parse(now()), localNodeId);
         assertWriter(run, localNodeId);
         const changedBudget = JSON.stringify(run.budget ?? {}) !== JSON.stringify(budget);
         const previousReason = run.budgetPause?.reason ?? null;
         let next = changedBudget ? budget : (run.budget ?? {});
         if (hasBudget(next)) run.budget = { ...next }; else delete run.budget;
-        let view = budgetStateOf(db, run);
+        let view = budgetStateOf(db, run, now);
         let resumed = false;
         let changed = changedBudget;
         if (run.budgetPause && !view.exhausted) {
@@ -1212,7 +969,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           resumed = true;
           changed = true;
           resumedInfo = { reason: previousReason, projectSessionId: run.projectId };
-          view = budgetStateOf(db, run);
+          view = budgetStateOf(db, run, now);
         }
         return { value: { runId: run.id, projectSessionId: run.projectId,
           budget: { ...(run.budget ?? {}) }, resumed, ...view }, changed };
@@ -1233,15 +990,15 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const value = tx((db) => {
         const run = runOf(db, args.runId);
         if (args.projectSessionId !== undefined && run.projectId !== args.projectSessionId) throw unavailable();
-        const view = budgetStateOf(db, run);
+        const view = budgetStateOf(db, run, now);
         if (!view.exhausted) {
           return { value: { ...view, paused: view.paused, alreadyPaused: view.paused } };
         }
-        marking = markBudgetPausedInTx(db, run, view);
-        const after = budgetStateOf(db, run);
+        marking = markBudgetPausedInTx(db, run, view, now, append);
+        const after = budgetStateOf(db, run, now);
         return { value: { ...after, alreadyPaused: !marking }, changed: Boolean(marking) };
       });
-      emitBudgetMarking(marking, startedAt);
+      emitBudgetMarking(marking, startedAt, emit);
       return value;
     },
     // --- Durable operator halt (RACK-DASHBOARD §7.12): an additive `halted`
@@ -1277,7 +1034,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const value = tx((db) => {
         const run = runOf(db, args.runId);
         assertRole(db, run, caller, 'coordinator');
-        assertHolder(db, run, caller, Date.parse(now()));
+        assertHolder(db, run, caller, Date.parse(now()), localNodeId);
         assertWriter(run, localNodeId);
         if (Boolean(run.halted) === args.halted) {
           return { value: { ...haltViewOf(run), changed: false } };
@@ -1320,9 +1077,9 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           if (!followup?.runId) return { value: { allowed: true } };
           const run = recordOf(db.runs, followup.runId);
           if (!run || !hasBudget(run.budget)) return { value: { allowed: true } };
-          const view = budgetStateOf(db, run);
+          const view = budgetStateOf(db, run, now);
           if (!view.exhausted) return { value: { allowed: true } };
-          marking = markBudgetPausedInTx(db, run, view);
+          marking = markBudgetPausedInTx(db, run, view, now, append);
           return { value: { allowed: false, reason: view.exhaustReason, runId: run.id,
             projectSessionId: run.projectId }, changed: Boolean(marking) };
         });
@@ -1330,7 +1087,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         if (err?.code === 'E_NOT_FOUND' || err?.code === 'E_SCOPE') return true;
         throw err;
       }
-      emitBudgetMarking(marking, startedAt);
+      emitBudgetMarking(marking, startedAt, emit);
       if (result.allowed) return true;
       const decision = evaluateSafetyPolicy({
         kind: 'spend', runId: result.runId, projectSessionId: result.projectSessionId,
@@ -1733,7 +1490,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
             const at = now();
             const current = run.holderId ?? null;
             const live = current !== null && holderLive(db, run, Date.parse(at));
-            const stored = storedHolderId(effective);
+            const stored = storedHolderId(effective, localNodeId);
             const currentParts = holderParts(current);
             const alreadyHolder = current !== null && currentParts.participantId === effective
               && (currentParts.nodeId === null || localNodeId === null || currentParts.nodeId === localNodeId);
@@ -2466,7 +2223,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         // Acceptance is the coordinator action the holder claim protects.
         const caller = callerOf(args.participantId);
         assertRole(db, run, caller, 'coordinator');
-        assertHolder(db, run, caller, Date.parse(now()));
+        assertHolder(db, run, caller, Date.parse(now()), localNodeId);
         assertWriter(run, localNodeId);
         const key = hash(['decision-accept', runId, eventId]);
         const fingerprint = hash([commentId, draftSha256, stored.criterion,
@@ -3155,7 +2912,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         if (!row) throw unavailable();
         const run = runOf(db, row.runId);
         assertRole(db, run, caller, 'coordinator');
-        assertHolder(db, run, caller, Date.parse(now()));
+        assertHolder(db, run, caller, Date.parse(now()), localNodeId);
         if (row.appliedAt) {
           return { value: { proposalId: row.id, runId: row.runId, projectSessionId: row.projectSessionId,
             kind: row.kind, target: row.target, state: row.state, applied: true, alreadyApplied: true,
@@ -3212,7 +2969,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         if (!row) throw unavailable();
         const run = runOf(db, row.runId);
         assertRole(db, run, caller, 'coordinator');
-        assertHolder(db, run, caller, Date.parse(now()));
+        assertHolder(db, run, caller, Date.parse(now()), localNodeId);
         if (row.state === 'rolled-back' && row.rolledBackAt) {
           return { value: { proposalId: row.id, runId: row.runId, projectSessionId: row.projectSessionId,
             kind: row.kind, target: row.target, state: 'rolled-back', rolledBack: true,

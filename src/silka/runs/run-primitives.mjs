@@ -48,3 +48,7 @@ export function variantBudgetOf(budget) {
 export function assertUuid(id) {
   if (typeof id !== 'string' || !uuid.test(id)) throw input();
 }
+
+export function recordOf(table, key) {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}

@@ -1078,3 +1078,174 @@ updates in `run-followup.mjs`, `mission-supervisor.mjs`, `mission-scheduler.mjs`
   log-opened, or staying on log explicitly.
 - Directory fsync remains best-effort (EPERM on Windows), as in A4a.
 
+---
+
+## (i) TRIAGE-A3-SPLIT-WAVE2 — behavior-preserving extraction of the queued pure domains (2026-12-10, branch triage/a-evidence @4925787, uncommitted)
+
+Goal: continue shrinking the monolith in the wave-2 order of §(f) (lines 616–621 at
+base; ranges recounted at this head). Public behavior identical: no error code, message,
+schema or export-shape changes, no test edits, no flag/storage/wake changes, no new
+dependencies. Head verified before editing: `4925787` on `triage/a-evidence`, clean tree.
+Canonical projection was **not** re-extracted (it already lives in `run-snapshots.mjs`).
+
+### (i.1) Per-domain verdicts, in brief order
+
+| # | Domain | Verdict | Destination / blocking dependency |
+|---|---|---|---|
+| 1 | Holder identity (`storedHolderId`, `isHolderCaller`, `holderParts`, `holderLive`, `assertHolder`, + `heldError`) | **Extracted** | New `src/silka/runs/holder-identity.mjs` (choice below); `localNodeId` → explicit parameter |
+| 2 | Memory text helpers | **Extracted** | New `src/silka/runs/memory-text.mjs` |
+| 3 | Scheduler config/state top-level helpers | **Extracted** | New `src/silka/runs/scheduler-helpers.mjs` (collision check in (i.2)) |
+| 4 | Approval pure helpers (+ `approvalBlocked`/`throwApprovalBlocked`) | **Extracted** | New `src/silka/runs/approvals.mjs` |
+| 5 | Spend-marking views (`budgetStateOf`, `markBudgetPausedInTx`, `emitBudgetMarking`, + `budgetRecordsOf`) | **Extracted** — parameterization is clean (detail in (i.2)) | New `src/silka/runs/spend-marking.mjs`; `now`/`append`/`emit` are explicit parameters, no back-import |
+
+Domain 1 destination choice: a **separate** `holder-identity.mjs`, not an extension of
+`writer-lineage.mjs`. Writer lineage is the cross-node write-epoch domain
+(`writerOf`/`assertWriter`/`seedWriter`, 31 lines, imports only `integer`); holder
+identity is the multiplayer CAS/presence domain and also owns `PRESENCE_TTL_MS` and
+`db.presence` reads. One file per domain keeps exports clear; both share the same
+`localNodeId`-as-parameter pattern. `PRESENCE_TTL_MS` moved with `holderLive` (its
+only internal consumer besides presence pruning in the store, which now imports it)
+and is re-exported by `persistent-runs.mjs`, so external importers
+(`a2a-protocol.mjs`, `rack-view.mjs`) see no change.
+
+### (i.2) Extraction detail and leaf-test evidence
+
+- **Holder** (was closure lines 344–386 at this head, dedented): `storedHolderId(effective, localNodeId)`,
+  `isHolderCaller(run, caller, localNodeId)`, `assertHolder(db, run, caller, atMs, localNodeId)`;
+  `holderParts`/`holderLive` signatures unchanged. 7 `assertHolder(... Date.parse(now()))`
+  call sites and 1 `storedHolderId(effective)` site updated to pass `localNodeId`.
+- **Memory text** (top-level 72–163 at this head, incl. the domain comment):
+  `RUN_MEMORY_SUMMARY_MAX_BYTES` (+ `memoryFactId`/`memoryScopePattern` patterns),
+  `oneLine`, `truncateBytes`, `lexicalTokens`, `memorySource`, `parseMemorySource`,
+  `cleanActorScope`, `isSuperseded`, `supersededByOf`, `deriveRunSummary`. Deps are
+  `input` (run-primitives) and `redactSecrets` (../redact.mjs) only.
+  `RUN_MEMORY_SUMMARY_MAX_BYTES` is re-exported by `persistent-runs.mjs`.
+- **Scheduler helpers** (top-level 170–198): `defaultSchedulerState`, `schedulerConfigOf`,
+  `schedulerStateOf`. Collision check first: grep for those three names in
+  `src/silka/mission-scheduler-config.mjs` → **no matches** at this head (that module
+  owns validation/cron math and is imported one-way). `defaultSchedulerState` has no
+  caller in `src/` (grep: definition only); it is preserved verbatim in the new module
+  and deliberately not imported back (no unused-import noise). No name collision.
+- **Approvals** (closure 387–426, dedented): `approvalView`, `expireApprovalRow`,
+  `approvalTargetHash`, `approvalRequestKey`, plus pure neighbors `approvalBlocked`
+  and `throwApprovalBlocked`. Deps are `fail`/`input`/`hash` (run-primitives) only;
+  `.map(approvalView)` call site is unaffected (extra map args were already ignored).
+- **Spend marking** (closure 735–737 + 746–790, dedented; `haltViewOf` between them
+  stays): `budgetStateOf(db, run, now)`, `markBudgetPausedInTx(db, run, view, now, append)`,
+  `emitBudgetMarking(marking, startedAt, emit)`. Honest parameterization: `now` is the
+  factory's injected clock, `append` is the store's journal-append callback, `emit` is
+  the telemetry emitter (also handed to `auditSafetyDecision` exactly as before, via the
+  same `{ emit, blocked: () => {} }` shape). After parameterization none of the four
+  helpers closes over instance state, and the new module imports nothing from the store
+  (deps: `../budget.mjs`, `../safety-policy.mjs`, `./run-primitives.mjs`). Call sites:
+  `budgetStateOf` ×6, `markBudgetPausedInTx` ×2, `emitBudgetMarking` ×2 pass the store's
+  own `now`/`append`/`emit`. One supporting primitive moved with it: `recordOf`
+  (top-level 199–201) → `runs/run-primitives.mjs` (it was already a wave-1 primitive
+  candidate; `budgetRecordsOf` needs it, and the store's ~70 `recordOf` uses now import
+  it). The store's now-unused `deriveSpend`/`evaluateBudget`/`auditSafetyDecision`
+  imports were dropped; no other import shapes changed.
+- **No back-imports (grep proof over `src/silka/runs/`):** searching for
+  `persistent-runs` in the directory returns only two pre-existing *comment* mentions in
+  `run-store.mjs:4,109`; searching for an import `from '...persistent-runs...'` returns
+  **no matches**. The five new modules contain no `persistent-runs` string at all.
+  Import lines of the new modules are only `run-primitives.mjs`, `../redact.mjs`,
+  `../mission-scheduler-config.mjs`, `../budget.mjs`, `../safety-policy.mjs`.
+- **Verbatim bodies** (normalized line comparison against the pre-edit file, kept in
+  temp storage for this session): original lines dedented (closure blocks), `export `
+  prefixes stripped on both sides, and the stated parameters reverted on the new side;
+  then line-by-line equality. Results: holder-identity **43/43** (+ `PRESENCE_TTL_MS`
+  1/1), memory-text **92/92**, scheduler-helpers **29/29**, approvals **40/40**,
+  spend-marking **49/49**, recordOf **3/3** — all equal, no other diffs.
+
+### (i.3) Accounting (splitlines via Python `splitlines()`, this worktree)
+
+| File | Before | After | Δ |
+|---|---|---|---|
+| `src/silka/persistent-runs.mjs` | 3680 | 3437 | **−243** |
+| `src/silka/runs/holder-identity.mjs` (new) | — | 51 | +51 |
+| `src/silka/runs/memory-text.mjs` (new) | — | 98 | +98 |
+| `src/silka/runs/scheduler-helpers.mjs` (new) | — | 36 | +36 |
+| `src/silka/runs/approvals.mjs` (new) | — | 45 | +45 |
+| `src/silka/runs/spend-marking.mjs` (new) | — | 59 | +59 |
+| `src/silka/runs/run-primitives.mjs` (`recordOf`) | 50 | 54 | +4 |
+| **Whole `src/`** | **37567** (185 tracked files) | **37617** (190 files on disk) | **+50 net** |
+
+Honest framing (same as wave 1): this is a boundary proof, not a line saving — headers,
+import blocks and the re-export list cost more than dedent/blank savings return, and no
+comments were deleted to pad the delta (domain comments moved with their code).
+
+Public exports before (8): `APPROVAL_KINDS,DEFAULT_APPROVAL_TTL_MS,PRESENCE_TTL_MS,RUN_MEMORY_SUMMARY_MAX_BYTES,RUN_ROLES,createPersistentRuns,variantBaseKey,variantIdempotencyKey`.
+After (8, import smoke of `persistent-runs.mjs`): identical list, verified equal.
+Defining module changed for two re-exported consts: `PRESENCE_TTL_MS`
+(`persistent-runs.mjs` → `runs/holder-identity.mjs`) and `RUN_MEMORY_SUMMARY_MAX_BYTES`
+(→ `runs/memory-text.mjs`); both re-exported with unchanged values. All other public
+exports keep their defining module.
+
+### (i.4) Verification (this session, this worktree, uncommitted)
+
+- `node --check` clean on all touched files: `persistent-runs.mjs`, `runs/run-primitives.mjs`,
+  `runs/holder-identity.mjs`, `runs/memory-text.mjs`, `runs/scheduler-helpers.mjs`,
+  `runs/approvals.mjs`, `runs/spend-marking.mjs` (LF line endings preserved).
+- Standalone import smokes: `holder OK PRESENCE_TTL_MS,assertHolder,heldError,holderLive,holderParts,isHolderCaller,storedHolderId`;
+  `memory OK RUN_MEMORY_SUMMARY_MAX_BYTES,cleanActorScope,deriveRunSummary,isSuperseded,lexicalTokens,memoryFactId,memoryScopePattern,memorySource,oneLine,parseMemorySource,supersededByOf,truncateBytes`;
+  `scheduler OK defaultSchedulerState,schedulerConfigOf,schedulerStateOf`;
+  `approvals OK approvalBlocked,approvalRequestKey,approvalTargetHash,approvalView,expireApprovalRow,throwApprovalBlocked`;
+  `spend OK budgetRecordsOf,budgetStateOf,emitBudgetMarking,markBudgetPausedInTx`;
+  `persistent OK` with the 8-name list above.
+- Targeted suites (91 tests): feature-flags + run-invariants + multiplayer + run-memory +
+  mission-scheduler + budget + safety-policy + run-tools-contract + opencode-observer
+  (upstream visibility) + persistent-runs + a2a-protocol = **91/91 pass**; approvals
+  coverage inside that set via safety-policy T2–T6 (approval flow/boundaries/audit/MCP
+  wiring), identified by grepping `Approval|consumeApproval|requestApproval` over `test/`.
+- `run-store-log` (slow suite, included): **12/12 pass**.
+- Full `npm test`: **771 tests · 770 pass · 1 skipped · 0 fail** — exactly the §(h.6)
+  base at this head (same single POSIX-symlink skip; no tests added, none edited).
+  Note: the kickoff quoted "766 pass" from A4b, but §(h.6) of this report records
+  770 pass at the same 771 total, and this run reproduces 770 — the delta is the
+  kickoff figure, not the suite (evidence: this run's counts above).
+- No failure was attributed to base, so no clean-checkout isolation rerun was needed.
+
+Files changed (uncommitted, this worktree only): `src/silka/persistent-runs.mjs`;
+`src/silka/runs/run-primitives.mjs` (+`recordOf`); new `src/silka/runs/holder-identity.mjs`,
+`memory-text.mjs`, `scheduler-helpers.mjs`, `approvals.mjs`, `spend-marking.mjs`;
+this report append. No new npm dependencies; no test edits; no commits; `main` untouched;
+live services and real `~/.config/silka` untouched (all stores temp dirs via test setup).
+
+### (i.5) Remaining-domains queue for wave 3 (what is left in `persistent-runs.mjs`, 3437 lines)
+
+Structure now: top-level helpers/constants (1–124) + factory closure (125–547:
+per-instance helpers) + returned store object (548–end, ~50 methods).
+
+- **Pure neighbors not in wave-2 scope, leaf-shaped:** `position` (top-level, pure,
+  tiny); `haltViewOf` (closure, pure over `run`); `presenceView` (pure over row);
+  `prunePresence` (pure over `db` + `PRESENCE_TTL_MS`, now importable from
+  holder-identity); `fields` (top-level generic validator — wave-1 primitive candidate
+  that stayed); `sameVariantBudget`/`runRoleRank` consts. Role cluster
+  (`grantsOf`/`roleOf`/`assertRole`) is already `db`-parameterized (only needs
+  `runRoleRank` + `fail`); `callerOf` needs the instance `actor` as an explicit
+  parameter (same pattern as `localNodeId`), `effectiveOf` is pure.
+- **Store-core blockers (need the storage/store-core carve-out, not leaf moves):**
+  `tx` (delegates to `run-store.mjs` `transact`), `runOf` (`authorize` closure),
+  `append` (`actor` + `now` + `randomUUID` journal writer), `once` (`actor`),
+  `setupOf`, `queueDotMessage` (`completionTarget` closure), `registerFollowup`
+  (`tx` + `emit` + `completionTarget`), variant row helpers over `db` tables.
+- **Workspace/callback-bound helpers:** `resolveMemoryWorkspace`/`resolveSelfEditWorkspace`
+  (`memoryWorkspaceFor`/`selfEditWorkspaceFor` closures), `effectiveAt`/`writeSurfaceValue`/
+  `candidateFor`/`previousAppliedProposalId` (self-edit file surfaces via workspace),
+  `loadEvalsHarness` (lazy harness import), per-instance `inflightEvals`/`inflightReevals`
+  mutable maps (stateful, cannot leaf-move).
+- **Module-level mutable state:** `changeListenersByDirectory` registry (process-local
+  per-directory listeners) — extractable only as a stateful module, a design decision,
+  not a pure leaf.
+- **All returned store methods** (~50: open/setup, inbox/follow, send/decision gate,
+  variants, scheduler/budget/halt methods, presence/grants/takeover, sync
+  export/import/failover, memory methods, self-edit methods, approval methods,
+  evidence, `observe` receipt mint): close over `tx`, `authorize`, `callerOf` gates,
+  `assertHolder`/`assertWriter`, `emit`, injected `observe*`/`findRackSession`/
+  `resumeWorker` callbacks and workspace resolvers. These stay until a store-core /
+  method-group package (with the storage interface) is scoped.
+- **Residual note:** `defaultSchedulerState` is exported from `scheduler-helpers.mjs`
+  but has no caller in `src/` at this head (pre-existing dead helper, preserved
+  verbatim — deleting it would be a behavior-visible export change of the new module,
+  out of scope for a behavior-preserving wave).
+
