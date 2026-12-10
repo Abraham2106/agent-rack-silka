@@ -1,0 +1,46 @@
+# Real Claude LLM judge for the rubric suite (MISSION §7.3 judge honesty).
+#
+# Manual only (workflow_dispatch): the real judge needs the `claude` CLI and
+# ANTHROPIC_API_KEY credentials, which credential-less forks and pull requests
+# must never require, break on, or leak. The PR/push gate stays the offline
+# simulated-judge smoke run in evals-smoke.yml; this workflow never runs
+# automatically. The candidate model is the default fake model, so this run
+# measures agreement between the simulated judge and a real LLM judge on the
+# same suite; judge tokens are recorded only when the CLI reports them.
+name: evals-judge
+
+on:
+  workflow_dispatch:
+    inputs:
+      judge_model:
+        description: 'Claude judge model id (optional; empty = claude CLI default)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  judge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the Claude Code CLI
+        run: npm install -g @anthropic-ai/claude-code
+      - name: Eval with the real Claude judge
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SILKA_EVAL_JUDGE_MODEL: ${{ inputs.judge_model }}
+        run: npm run evals -- --judge claude
+      - name: Upload eval reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evals-judge-reports
+          path: evals/reports/*.json
+          if-no-files-found: ignore
+          retention-days: 14

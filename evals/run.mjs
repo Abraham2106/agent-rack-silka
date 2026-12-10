@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Silka evaluation CLI. Usage:
 //   node evals/run.mjs [--suite exact|rubric|all] [--smoke] [--piso 0.9] [--modelo fake|opencode/hy4-flash-free]
-//                      [--juez simulado|opencode] [--json] [--casos <dir>] [--salida <dir>]
+//                      [--juez simulado|opencode|claude] [--judge-model <id>] [--json] [--casos <dir>] [--salida <dir>]
 //
 // Exit codes: 0 = all suites meet the threshold; 1 = at least one suite falls below it;
 // 2 = error of use or configuration (unknown option, malformed case, non-existing model).
@@ -10,6 +10,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runEvaluation } from './lib/runner.mjs';
+import { createClaudeJudge } from './lib/judge-real.mjs';
 import { getModel } from './models.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -18,13 +19,15 @@ const HELP = `Usage: node evals/run.mjs [options]
   --smoke                    run only cases with smoke: true
   --threshold <n>                 minimum accuracy per suite, 0–1 (default: 0.9)
   --model <id>              fake (default) or opencode/hy4-flash-free
-  --judge simulated|opencode  free-text judge (default: simulated)
+  --judge simulated|opencode|claude  free-text judge (default: simulated)
+  --judge-model <id>        Claude judge model (claude judge only; default:
+                            SILKA_EVAL_JUDGE_MODEL, else the claude CLI default)
   --json                     print the full report as JSON
   --cases <dir>              case directory (default: evals/cases)
   --output <dir>             report directory (default: evals/reports)`;
 
 function parseCliArgs(argv) {
-  const o = { suite: 'all', smoke: false, piso: 0.9, modelo: 'fake', juez: 'simulado', json: false, casos: join(HERE, 'cases'), salida: join(HERE, 'reports') };
+  const o = { suite: 'all', smoke: false, piso: 0.9, modelo: 'fake', juez: 'simulado', judgeModel: undefined, json: false, casos: join(HERE, 'cases'), salida: join(HERE, 'reports') };
   const value = (i, name) => {
     if (argv[i + 1] === undefined || argv[i + 1].startsWith('--')) throw new Error(`${name} requires a value`);
     return argv[i + 1];
@@ -41,6 +44,7 @@ function parseCliArgs(argv) {
         o.juez = judge === 'simulated' ? 'simulado' : judge;
         break;
       }
+      case '--judge-model': case '--juez-modelo': o.judgeModel = value(i++, a); break;
       case '--json': o.json = true; break;
       case '--cases': case '--casos': o.casos = resolve(value(i++, a)); break;
       case '--output': case '--salida': o.salida = resolve(value(i++, a)); break;
@@ -49,7 +53,7 @@ function parseCliArgs(argv) {
     }
   }
   if (!['exact', 'rubric', 'all'].includes(o.suite)) throw new Error('--suite must be exact, rubric, or all');
-  if (!['simulado', 'opencode'].includes(o.juez)) throw new Error('--judge must be simulated or opencode');
+  if (!['simulado', 'opencode', 'claude'].includes(o.juez)) throw new Error('--judge must be simulated, opencode, or claude');
   if (!Number.isFinite(o.piso) || o.piso < 0) throw new Error('--threshold must be a number >= 0');
   return o;
 }
@@ -84,6 +88,17 @@ async function main(argv) {
     process.stdout.write(`${HELP}\n`);
     return 0;
   }
+  // --judge claude: real LLM judge via the local claude CLI. The model comes
+  // from --judge-model or SILKA_EVAL_JUDGE_MODEL (else the CLI default).
+  // Credentials are never read or passed here: the CLI handles its own
+  // env/config auth, and its preflight runs inside runEvaluation before any
+  // case is judged (a missing CLI exits 2 below and credits zero cases).
+  let judgeFn;
+  let judgeModel;
+  if (o.juez === 'claude') {
+    judgeModel = (o.judgeModel && o.judgeModel.trim()) || (process.env.SILKA_EVAL_JUDGE_MODEL || '').trim() || undefined;
+    judgeFn = createClaudeJudge({ model: judgeModel });
+  }
   let report;
   try {
     report = await runEvaluation({
@@ -93,6 +108,8 @@ async function main(argv) {
       piso: o.piso,
       modelo: getModel(o.modelo),
       juez: o.juez,
+      judgeFn,
+      judgeModel,
     });
   } catch (error) {
     process.stderr.write(`error: ${error.message}\n`);

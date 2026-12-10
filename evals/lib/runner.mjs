@@ -11,6 +11,8 @@ import { performance } from 'node:perf_hooks';
 import { loadCases, SUITES } from './cases.mjs';
 import { exact } from '../graders/exact.mjs';
 import { meetsThreshold, judge, judgeWithOpenCode } from '../graders/rubric.mjs';
+import { createClaudeJudge, JUDGE_UNAVAILABLE_REASON } from './judge-real.mjs';
+import { redactSecrets } from '../../src/silka/redact.mjs';
 
 const NO_DATA = 'sin dato';
 
@@ -41,6 +43,15 @@ export function composeCaseVerdict({ exactResult = null, judgePassed = null } = 
 
 const round2 = (v) => Math.round(v * 100) / 100;
 
+/** Per-case judge usage fields: numbers only when the judge reported them, else null. */
+function judgeUsageFields(uso) {
+  return {
+    judgeTokensEntrada: typeof uso?.tokens_entrada === 'number' ? uso.tokens_entrada : null,
+    judgeTokensSalida: typeof uso?.tokens_salida === 'number' ? uso.tokens_salida : null,
+    judgeUsd: typeof uso?.usd === 'number' ? uso.usd : null,
+  };
+}
+
 /** Per-case usage fields: the model's reported numbers, or null when unreported (never estimated). */
 function caseUsageFields(usage) {
   return {
@@ -64,15 +75,45 @@ function finalizeUsage(acc) {
  * @param {boolean} [opciones.smoke=false]  only cases with smoke: true
  * @param {number} [opciones.piso=0.9]      minimum accuracy per suite (0..1, or higher to force failure)
  * @param {object} opciones.modelo           adapter from getModel()
- * @param {'simulado'|'opencode'} [opciones.juez='simulado']
+ * @param {'simulado'|'simulated'|'opencode'|'claude'} [opciones.juez='simulado']
+ * @param {Function} [opciones.judgeFn]        injected judge (output, rubric) -> verdict;
+ *   overrides the juez selection. Used by evals/run.mjs for --judge claude and by
+ *   tests with a fake exec. A judgeFn with a `preflight()` method is checked
+ *   before any case runs, so a missing CLI credits zero cases.
+ * @param {string} [opciones.judgeModel]       Claude judge model for juez 'claude'
+ *   when no judgeFn is injected.
  */
-export async function runEvaluation({ casosDir: casesDirectory, suite = 'all', smoke = false, piso: threshold = 0.9, modelo: model, juez: judgeMode = 'simulado' }) {
+export async function runEvaluation({ casosDir: casesDirectory, suite = 'all', smoke = false, piso: threshold = 0.9, modelo: model, juez: judgeModeInput = 'simulado', judgeFn = null, judgeModel = undefined }) {
   const allCases = loadCases(casesDirectory, { suite, smoke });
   if (allCases.length === 0) throw new Error('There are no cases to run with those filters.');
-  const gradeText = judgeMode === 'opencode' ? judgeWithOpenCode : judge;
+  const judgeMode = judgeModeInput === 'simulated' ? 'simulado' : judgeModeInput;
+
+  let gradeText;
+  let judgeLabel = judgeMode;
+  if (judgeFn) {
+    if (typeof judgeFn !== 'function') throw new TypeError('judgeFn must be a function');
+    gradeText = judgeFn;
+    if (!judgeMode || judgeMode === 'simulado') judgeLabel = judgeFn.juez ?? 'claude';
+  } else if (judgeMode === 'opencode') {
+    gradeText = judgeWithOpenCode;
+  } else if (judgeMode === 'claude') {
+    gradeText = createClaudeJudge({ model: judgeModel });
+  } else if (judgeMode === 'simulado') {
+    gradeText = judge;
+  } else {
+    throw new Error(`unknown judge: ${judgeMode}. Options: simulado, opencode, claude`);
+  }
+  // The simulated default keeps its exact historical report shape; real or
+  // injected judges additionally record per-case judge latency/usage.
+  const recordJudgeDetails = judgeMode !== 'simulado' || Boolean(judgeFn);
+  const effectiveJudgeModel = judgeModel ?? gradeText.model ?? undefined;
+  // Preflight (e.g. claude CLI present) runs before any case: a failure here
+  // rejects the whole evaluation and credits zero cases.
+  if (typeof gradeText.preflight === 'function') await gradeText.preflight();
 
   const suites = {};
   const cost = { sinDato: false };
+  const judgeCost = { sinDato: false };
   for (const name of SUITES) {
     const caseList = allCases.filter((c) => c.suite === name);
     if (caseList.length === 0) continue;
@@ -89,19 +130,45 @@ export async function runEvaluation({ casosDir: casesDirectory, suite = 'all', s
           const ok = composeCaseVerdict({ exactResult: g, judgePassed: null });
           cases.push({ id: testCase.id, ok, latencyMs: latencyMs(), ...usageFields, ...(g.ok ? {} : { diferencias: g.diferencias }) });
         } else {
-          const r = await gradeText(output, testCase.rubrica);
-          const judgePassed = meetsThreshold(r, testCase.rubrica);
           // Deterministic-checks-first: a rubric case may also declare
           // `esperado`; then the exact check must pass too — the judge
           // cannot override its failure (composeCaseVerdict).
           const exactResult = (testCase.esperado && typeof testCase.esperado === 'object')
             ? exact(output, testCase.esperado)
             : null;
-          const ok = composeCaseVerdict({ exactResult, judgePassed });
-          cases.push({
-            id: testCase.id, ok, score: Number(r.score.toFixed(2)), latencyMs: latencyMs(), ...usageFields,
-            ...(exactResult && !exactResult.ok ? { diferencias: exactResult.diferencias } : {}),
-          });
+          const judgeStartedAt = performance.now();
+          let r;
+          try {
+            r = await gradeText(output, testCase.rubrica);
+            if (!r || typeof r !== 'object' || typeof r.score !== 'number' || !Number.isFinite(r.score) || !Array.isArray(r.criterios)) {
+              throw new Error('judge returned a malformed verdict (numeric score and criterios are required)');
+            }
+          } catch (error) {
+            // Judge failure/timeout/unparsable verdict: a case failure with
+            // reason 'judge-unavailable', never a pass or a credited score.
+            const ok = composeCaseVerdict({ exactResult, judgePassed: false });
+            cases.push({
+              id: testCase.id, ok, reason: JUDGE_UNAVAILABLE_REASON,
+              error: redactSecrets(String(error?.message ?? error)).slice(0, 300),
+              latencyMs: latencyMs(),
+              ...(recordJudgeDetails ? { judgeLatencyMs: round2(performance.now() - judgeStartedAt), ...judgeUsageFields(null) } : {}),
+              ...usageFields,
+              ...(exactResult && !exactResult.ok ? { diferencias: exactResult.diferencias } : {}),
+            });
+          }
+          if (r) {
+            const judgeLatencyMs = round2(performance.now() - judgeStartedAt);
+            const judgePassed = meetsThreshold(r, testCase.rubrica);
+            const ok = composeCaseVerdict({ exactResult, judgePassed });
+            const judgeUso = r.uso ?? r.usage ?? null;
+            if (recordJudgeDetails) Object.assign(judgeCost, accumulateUsage(judgeCost, judgeUso));
+            cases.push({
+              id: testCase.id, ok, score: Number(r.score.toFixed(2)), latencyMs: latencyMs(),
+              ...(recordJudgeDetails ? { judgeLatencyMs, ...judgeUsageFields(judgeUso) } : {}),
+              ...usageFields,
+              ...(exactResult && !exactResult.ok ? { diferencias: exactResult.diferencias } : {}),
+            });
+          }
         }
       } catch (error) {
         cases.push({ id: testCase.id, ok: false, error: error.message, latencyMs: latencyMs(), ...caseUsageFields(null) });
@@ -116,11 +183,13 @@ export async function runEvaluation({ casosDir: casesDirectory, suite = 'all', s
   return {
     fecha: new Date().toISOString(),
     modelo: model.nombre,
-    juez: judgeMode,
+    juez: judgeLabel,
+    ...(recordJudgeDetails && effectiveJudgeModel ? { judgeModel: effectiveJudgeModel } : {}),
     piso: threshold,
     smoke,
     suites,
     coste: finalizeUsage(cost),
+    ...(recordJudgeDetails ? { judgeCoste: finalizeUsage(judgeCost) } : {}),
     resultado: belowThreshold ? 'bajo_piso' : 'ok',
   };
 }
