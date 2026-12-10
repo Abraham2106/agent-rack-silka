@@ -44,6 +44,7 @@ function printHelp() {
   silka runs sync failover <runId> --config <file> --node <newWriterNodeId> --epoch <expectedEpoch>   (transfer the single writer by epoch CAS)
   silka runs sync serve --config <file> [--port <n>] [--host <host>] [--tls-cert <pemFile> --tls-key <pemFile> [--tls-ca <pemFile>]]   (authenticated sync server until SIGINT; plaintext binds loopback only, non-loopback --host requires TLS; token from SILKA_SYNC_TOKEN env, refused when unset)
   silka runs sync pull --url <baseUrl> --run <runId> --config <file> [--failover] [--tls-ca <pemFile>] [--tls-cert <pemFile> --tls-key <pemFile>] [--insecure]   (fetch a packet and import it locally; http loopback-only, non-loopback https requires tls flags or --insecure; --failover CASes from the local writerState)
+  silka runs sync watch --config <file> --url <baseUrl> [--run <runId>]... [--tls-ca <pemFile>] [--tls-cert <pemFile> --tls-key <pemFile>] [--insecure]   (auto-sync loop until SIGINT: push-then-fetch per tracked run on store wake/fs.watch with the labeled 30s fallback; divergence surfaces and stops that pass, never merges; token from SILKA_SYNC_TOKEN env only)
   silka connect <claude|codex|cursor|opencode|all> [--dry-run] [--with-graph]
   silka disconnect <claude|codex|cursor|opencode|all> [--dry-run]
   silka graph status [workspace]
@@ -423,7 +424,7 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` of ${cat.tota
   if (cmd === 'runs') {
     if (argv[1] !== 'sync') {
       printHelp();
-      throw new Error('Usage: silka runs sync export|import|failover|serve|pull --config <file>');
+      throw new Error('Usage: silka runs sync export|import|failover|serve|pull|watch --config <file>');
     }
     const { runSyncCommand } = await import('./run-sync.mjs');
     await runSyncCommand(argv.slice(2));

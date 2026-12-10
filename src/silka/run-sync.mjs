@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { stateHashForEvents } from './run-snapshots.mjs';
 import { requireRunsProfile } from './connector-profile.mjs';
 import { resolveTelemetryEmitter } from './telemetry.mjs';
+import { silkaConfigDir } from './paths.mjs';
 
 // Cross-node run sync (MISSION §7.13 smallest honest slice): the same rack
 // works across machines local-first by moving a run's journal as a
@@ -13,10 +14,12 @@ import { resolveTelemetryEmitter } from './telemetry.mjs';
 // unchanged. There is still NO consensus/CRDT and NO multi-host routing
 // (one explicit base URL / bind host per invocation); the network slice
 // allows non-loopback hosts ONLY over TLS (see run-sync-server.mjs), with
-// plaintext HTTP loopback-only as before. There is NO auto-sync loop
-// (scheduler/wake integration is a later slice): sync is explicit pull — exportRun /
-// importRun / failoverRun here, the `silka runs sync` CLI verbs, and the
-// matching MCP extras in run-connector.mjs.
+// plaintext HTTP loopback-only as before. The auto-sync loop itself lives
+// in run-sync-loop.mjs (`silka runs sync watch` below drives it): it reuses
+// exportRun / importRun / failoverRun here and the transport above
+// unchanged, and never transfers the writer on its own. Explicit verbs
+// remain — exportRun / importRun / failoverRun here, the `silka runs sync`
+// CLI verbs, and the matching MCP extras in run-connector.mjs.
 //
 // Split of duties mirrors run-snapshots.mjs: this module owns packet
 // assembly/validation, delivery-claim file transfer and sync telemetry;
@@ -283,12 +286,13 @@ export const RUN_SYNC_USAGE = 'Usage: silka runs sync export <runId> --config <f
   + ' | silka runs sync import --config <file> --file <packet.json> [--node <id>] [--participant <id>] [--delivery-dir <dir>]'
   + ' | silka runs sync failover <runId> --config <file> --node <newWriterNodeId> --epoch <expectedEpoch> [--participant <id>] [--expected-writer <nodeId>]'
   + ' | silka runs sync serve --config <file> [--port <n>] [--host <host>] [--node <id>] [--delivery-dir <dir>] [--tls-cert <pemFile> --tls-key <pemFile> [--tls-ca <pemFile>]] (sync server; plaintext binds loopback only, a non-loopback --host requires --tls-cert/--tls-key; token from SILKA_SYNC_TOKEN env, refused when unset; runs until SIGINT)'
-  + ' | silka runs sync pull --url <baseUrl> --run <runId> --config <file> [--failover] [--node <id>] [--participant <id>] [--delivery-dir <dir>] [--tls-ca <pemFile>] [--tls-cert <pemFile> --tls-key <pemFile>] [--insecure] (fetch a packet and import it locally; http is loopback-only, non-loopback https requires the tls flags (or --insecure, warned loudly); --failover reads the expected epoch from the local writerState)';
+  + ' | silka runs sync pull --url <baseUrl> --run <runId> --config <file> [--failover] [--node <id>] [--participant <id>] [--delivery-dir <dir>] [--tls-ca <pemFile>] [--tls-cert <pemFile> --tls-key <pemFile>] [--insecure] (fetch a packet and import it locally; http is loopback-only, non-loopback https requires the tls flags (or --insecure, warned loudly); --failover reads the expected epoch from the local writerState)'
+  + ' | silka runs sync watch --config <file> --url <baseUrl> [--run <runId>]... [--node <id>] [--participant <id>] [--delivery-dir <dir>] [--tls-ca <pemFile>] [--tls-cert <pemFile> --tls-key <pemFile>] [--insecure] (auto-sync loop until SIGINT: push-then-fetch per tracked run on store wake/fs.watch with the labeled 30s fallback safety net; divergence fails closed and surfaces, never merges; token from SILKA_SYNC_TOKEN env only, refused when unset; without --run, runs are discovered for the profile project)';
 
 export function parseSyncArgs(argv = []) {
   if (!Array.isArray(argv)) throw input(RUN_SYNC_USAGE);
   const verb = argv[0];
-  if (!['export', 'import', 'failover', 'serve', 'pull'].includes(verb)) throw input(RUN_SYNC_USAGE);
+  if (!['export', 'import', 'failover', 'serve', 'pull', 'watch'].includes(verb)) throw input(RUN_SYNC_USAGE);
   let runId = null;
   let config = null;
   let file = null;
@@ -301,6 +305,7 @@ export function parseSyncArgs(argv = []) {
   let port;
   let url;
   let run;
+  const runIds = [];
   let host;
   let tlsCert;
   let tlsKey;
@@ -328,7 +333,7 @@ export function parseSyncArgs(argv = []) {
       port = Number(valueOf(i)); i += 1;
       if (!Number.isSafeInteger(port) || port < 0 || port > 65535) throw input(RUN_SYNC_USAGE);
     } else if (arg === '--url') { url = valueOf(i); i += 1; }
-    else if (arg === '--run') { run = valueOf(i); i += 1; }
+    else if (arg === '--run') { run = valueOf(i); runIds.push(run); i += 1; }
     else if (arg === '--host') { host = valueOf(i); i += 1; }
     else if (arg === '--tls-cert') { tlsCert = valueOf(i); i += 1; }
     else if (arg === '--tls-key') { tlsKey = valueOf(i); i += 1; }
@@ -355,6 +360,14 @@ export function parseSyncArgs(argv = []) {
         || expectedWriterNodeId !== undefined || port !== undefined || host !== undefined) {
       throw input(RUN_SYNC_USAGE);
     }
+  } else if (verb === 'watch') {
+    if (positional.length || !url
+        || file !== null || cursor !== undefined || expectedEpoch !== undefined
+        || expectedWriterNodeId !== undefined || port !== undefined || host !== undefined
+        || failover) {
+      throw input(RUN_SYNC_USAGE);
+    }
+    if (runIds.some((id) => !uuidPattern.test(id))) throw input(RUN_SYNC_USAGE);
   } else {
     if (positional.length !== 1) throw input(RUN_SYNC_USAGE);
     runId = positional[0];
@@ -365,7 +378,7 @@ export function parseSyncArgs(argv = []) {
   if (nodeId !== undefined) assertNodeId(nodeId, '--node');
   if (expectedWriterNodeId !== undefined) assertNodeId(expectedWriterNodeId, '--expected-writer');
   return {
-    verb, runId, config, file, nodeId, cursor, participantId, deliveryDirectory,
+    verb, runId, runIds, config, file, nodeId, cursor, participantId, deliveryDirectory,
     expectedWriterNodeId, expectedEpoch, port, url, failover,
     host, tlsCert, tlsKey, tlsCa, insecure,
   };
@@ -408,15 +421,24 @@ function resolveServeTls(args) {
   };
 }
 
-// --insecure is pull-only and maps to rejectUnauthorized:false with a loud
-// stderr warning (deps.warn in tests). Without any tls material and
-// without --insecure, undefined is returned and the client's URL policy
-// refuses non-loopback targets (plaintext or bare https alike).
+// --insecure is client-side only (pull/watch) and maps to
+// rejectUnauthorized:false with a loud stderr warning (deps.warn in tests).
+// Without any tls material and without --insecure, undefined is returned
+// and the client's URL policy refuses non-loopback targets (plaintext or
+// bare https alike).
 function resolvePullTls(args, warn) {
+  return resolveClientTls(args, warn, 'pull');
+}
+
+function resolveWatchTls(args, warn) {
+  return resolveClientTls(args, warn, 'watch');
+}
+
+function resolveClientTls(args, warn, verb) {
   const hasMaterial = args.tlsCert !== undefined || args.tlsKey !== undefined || args.tlsCa !== undefined;
   if (!hasMaterial && !args.insecure) return undefined;
   if (args.insecure) {
-    warn('WARNING: silka runs sync pull --insecure disables TLS certificate verification (rejectUnauthorized=false): traffic stays encrypted but the server identity is NOT authenticated. Prefer --tls-ca wherever possible.');
+    warn('WARNING: silka runs sync ' + verb + ' --insecure disables TLS certificate verification (rejectUnauthorized=false): traffic stays encrypted but the server identity is NOT authenticated. Prefer --tls-ca wherever possible.');
   }
   return {
     ...(args.tlsCa !== undefined ? { ca: readSyncPemFile(args.tlsCa, 'ca') } : {}),
@@ -592,6 +614,91 @@ export async function runSyncCommand(argv, deps = {}) {
       print(JSON.stringify(summary));
       return summary;
     } finally {
+      await connection?.close?.().catch(() => {});
+    }
+  }
+
+  if (args.verb === 'watch') {
+    // Auto-sync loop (run-sync-loop.mjs): token env-only (deps.token in
+    // tests, like serve/pull), refused before anything is printed or
+    // connected when unset. --insecure is client-side only here too, with
+    // the same loud warning as pull. Runs until SIGINT/abortSignal, like
+    // serve; the startup line is printed once (never the token), the loop
+    // converges in the background, and stop() leaves no writes behind.
+    const token = resolveSyncToken(deps);
+    const clientTls = resolveWatchTls(args, warn);
+    const { validateSyncBaseUrl } = await import('./run-sync-server.mjs');
+    validateSyncBaseUrl(args.url, { tls: clientTls });
+    const { createRunSyncLoop, AUTOSYNC_FALLBACK_POLL_MS } = await import('./run-sync-loop.mjs');
+    const serverNodeId = args.nodeId ?? deps.nodeId
+      ?? (typeof config?.nodeId === 'string' && NODE_ID_PATTERN.test(config.nodeId) ? config.nodeId : undefined);
+    const deliveryDirectory = args.deliveryDirectory ?? deps.deliveryDirectory;
+    const explicitRunIds = args.runIds ?? [];
+    const discoveredProjectIds = [...new Set([
+      config?.projectSessionId,
+      typeof config?.runCompletion?.projectSessionId === 'string' ? config.runCompletion.projectSessionId : undefined,
+      deps.projectSessionId,
+    ].filter((v) => typeof v === 'string' && v))];
+    if (!explicitRunIds.length && !discoveredProjectIds.length) {
+      throw input('Sync watch without --run requires a profile project (projectSessionId or runCompletion.projectSessionId) to discover tracked runs; refusing a whole-store scan.');
+    }
+    const loopBase = {
+      ...(serverNodeId !== undefined ? { nodeId: serverNodeId } : {}),
+      ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
+      ...(deliveryDirectory !== undefined ? { deliveryDirectory } : {}),
+      ...(explicitRunIds.length ? { runIds: explicitRunIds } : { projectSessionIds: discoveredProjectIds }),
+      ...(deps.now !== undefined ? { now: deps.now } : {}),
+      ...(deps.telemetry !== undefined ? { telemetry: deps.telemetry } : {}),
+      ...(deps.wake !== undefined ? { wake: deps.wake } : {}),
+      ...(deps.timers !== undefined ? { timers: deps.timers } : {}),
+      remote: {
+        baseUrl: args.url, token,
+        ...(clientTls !== undefined ? { tls: clientTls } : {}),
+        ...(deps.fetchSyncPacket !== undefined ? { fetchSyncPacket: deps.fetchSyncPacket } : {}),
+        ...(deps.pushSyncPacket !== undefined ? { pushSyncPacket: deps.pushSyncPacket } : {}),
+        ...(deps.remoteFailover !== undefined ? { remoteFailover: deps.remoteFailover } : {}),
+        ...(deps.fetch !== undefined ? { fetch: deps.fetch } : {}),
+        ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
+      },
+    };
+    let connection = null;
+    let loop = null;
+    try {
+      if (deps.runs) {
+        loop = createRunSyncLoop({
+          ...loopBase, runs: deps.runs,
+          ...((deps.runsDirectory ?? deps.storeDirectory)
+            ? { storeDirectory: deps.runsDirectory ?? deps.storeDirectory } : {}),
+        });
+      } else {
+        if (deps.connect) {
+          connection = await deps.connect({ profile: profilePath, config });
+        } else {
+          if (!profilePath) throw input(RUN_SYNC_USAGE);
+          connection = await defaultSyncConnect(profilePath);
+        }
+        // Bridge-owned store in another process on this host: fs.watch on
+        // the default runs directory is the wake source (mirror of
+        // watchMission), overridable via deps.runsDirectory in tests.
+        loop = createRunSyncLoop({
+          ...loopBase, call: connection.call,
+          storeDirectory: deps.runsDirectory ?? deps.storeDirectory
+            ?? path.join(silkaConfigDir(), 'persistent-runs'),
+        });
+      }
+      const summary = {
+        verb: 'watch', url: args.url, runs: [...explicitRunIds],
+        ...(explicitRunIds.length ? {} : { projectSessionIds: discoveredProjectIds }),
+        scheme: new URL(args.url).protocol.replace(/:$/, ''),
+        fallbackMs: AUTOSYNC_FALLBACK_POLL_MS,
+      };
+      print(JSON.stringify(summary));
+      loop.start();
+      await waitForStopSignal(deps.abortSignal);
+      await loop.stop();
+      return { ...summary, state: loop.state() };
+    } finally {
+      await loop?.stop().catch(() => {});
       await connection?.close?.().catch(() => {});
     }
   }
