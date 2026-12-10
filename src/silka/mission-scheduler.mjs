@@ -629,8 +629,9 @@ export async function watchMissions(profile, opts = {}) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   // Connector composition root (same rule as watchRunFollowups/watchMission).
   const effectiveConnectorRegistry = opts.connectorRegistry
-    ?? (!opts.connector && !opts.connectors && (opts.webhook || opts.github || (target.connector ?? 'github') === 'webhook')
-      ? connectorRegistryForTarget(target, { telemetry, now: opts.now, webhook: opts.webhook, github: opts.github })
+    ?? (!opts.connector && !opts.connectors && (opts.webhook || opts.github || opts.chat || opts.voice
+        || ['webhook', 'chat', 'voice'].includes(target.connector ?? 'github'))
+      ? connectorRegistryForTarget(target, { telemetry, now: opts.now, webhook: opts.webhook, github: opts.github, chat: opts.chat, voice: opts.voice })
       : undefined);
   const fallbackMs = opts.fallbackMs ?? opts.intervalMs ?? FALLBACK_POLL_MS;
   const reconnectDelayMs = opts.reconnectDelayMs ?? opts.intervalMs ?? RECONNECT_DELAY_MS;
@@ -639,7 +640,7 @@ export async function watchMissions(profile, opts = {}) {
   }
   const connect = opts.connect ?? (async () => {
     const env = Object.fromEntries(Object.entries(process.env)
-      .filter(([key]) => !/^(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN$/i.test(key)));
+      .filter(([key]) => !/^(?:(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN|SILKA_CHAT_TOKEN|SILKA_VOICE_TOKEN)$/i.test(key)));
     const { connectProjectClient } = await import('./project-reconnect.mjs');
     return connectProjectClient(profile, { env });
   });

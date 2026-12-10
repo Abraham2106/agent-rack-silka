@@ -20,10 +20,12 @@ const error = (code, message) => Object.assign(new Error(code + ': ' + message),
 // runCompletion gains optional `connector` (default 'github' — old profiles
 // parse with identical old-field semantics plus this default) and optional
 // `connectorOptions` (validated per connector in connectors.mjs: webhook
-// {url} https-or-loopback with no stored credentials; github stores no
-// options at all). Unknown connector ids fail here with E_INPUT; ids that
-// are only registered programmatically still resolve (or fail typed) at
-// pass time in runFollowupPass when a target object is supplied directly.
+// {url} https-or-loopback, chat {channelId}, voice {voiceId?, rate?} — all
+// credential-free, auth comes from the environment at publish time; github
+// stores no options at all). Unknown connector ids fail here with E_INPUT;
+// ids that are only registered programmatically still resolve (or fail
+// typed) at pass time in runFollowupPass when a target object is supplied
+// directly.
 export function completionTarget(value) {
   const { projectSessionId, repo, pr, wakeOnMessages = false, connector, connectorOptions } = value ?? {};
   if (!value || Object.keys(value).some((key) => !['projectSessionId', 'repo', 'pr', 'wakeOnMessages', 'connector', 'connectorOptions'].includes(key))
@@ -180,7 +182,7 @@ export async function runFollowupPass({ target, directory, call, publisher, conn
 export async function watchRunFollowups(profile, {
   once = false, telemetry: telemetryOpt, telemetryFile, now,
   connect, directory: deliveryDirectory, runsDirectory, wake, publisher,
-  connector, connectors, connectorRegistry, webhook, github,
+  connector, connectors, connectorRegistry, webhook, github, chat, voice,
   fallbackMs = FALLBACK_POLL_MS, reconnectDelayMs = RECONNECT_DELAY_MS,
   sleep, timers, signal, log = (line) => console.log(line), onRows, onFallbackPickup, quiet = false,
 } = {}) {
@@ -190,14 +192,18 @@ export async function watchRunFollowups(profile, {
   const telemetry = telemetryOpt
     ?? (resolvedFile ? createJsonlTelemetrySink(resolveTelemetryFile(profile, resolvedFile)) : undefined);
   // Connector composition root: an explicit registry/connector/connectors
-  // (or explicit webhook/github factory opts) is passed through to the
-  // pass; for a webhook profile target with none of those, the registry
-  // is built here with the real fetch transport injected explicitly at
-  // this root (auth from the process env at publish time). Github targets
-  // and legacy injected publishers keep the historical path untouched.
+  // (or explicit webhook/github/chat/voice factory opts) is passed through
+  // to the pass; for a webhook profile target with none of those, the
+  // registry is built here with the real fetch transport injected
+  // explicitly at this root (auth from the process env at publish time),
+  // and for chat/voice targets a transport-less adapter is registered so
+  // rows fail closed with E_CONNECTOR_TRANSPORT until a transport is
+  // injected. Github targets and legacy injected publishers keep the
+  // historical path untouched.
   const effectiveConnectorRegistry = connectorRegistry
-    ?? (!connector && !connectors && (webhook || github || (target.connector ?? 'github') === 'webhook')
-      ? connectorRegistryForTarget(target, { telemetry, now, webhook, github })
+    ?? (!connector && !connectors && (webhook || github || chat || voice
+        || ['webhook', 'chat', 'voice'].includes(target.connector ?? 'github'))
+      ? connectorRegistryForTarget(target, { telemetry, now, webhook, github, chat, voice })
       : undefined);
   const directory = deliveryDirectory ?? path.join(silkaConfigDir(), 'persistent-runs', 'delivery');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -209,8 +215,11 @@ export async function watchRunFollowups(profile, {
   const emit = resolveTelemetryEmitter(telemetry, { now });
   const connectFn = connect ?? (async () => {
     const { connectProjectClient } = await import('./project-reconnect.mjs');
+    // Bridge children never inherit publisher credentials: GitHub tokens
+    // (existing rule) plus the chat/voice connector tokens, which are
+    // read only by this watcher process from its env at publish time.
     const env = Object.fromEntries(Object.entries(process.env)
-      .filter(([key]) => !/^(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN$/i.test(key)));
+      .filter(([key]) => !/^(?:(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN|SILKA_CHAT_TOKEN|SILKA_VOICE_TOKEN)$/i.test(key)));
     return connectProjectClient(profile, { env });
   });
   let connection;
