@@ -50,6 +50,14 @@ import { diffRunStates, replayRun, replaySummary } from './run-snapshots.mjs';
 //              base+':retry'+attempt with routing attempt escalated
 //              cheap-first, bounded by retries and budget; without retries
 //              the historical terminal needs-correction is unchanged.
+//   halt       durable operator halt on the run record (persistent-runs
+//              haltState/setHalted, fetched per pass through the same call
+//              adapter; a missing route degrades to not-halted exactly like
+//              budgets): while halted, pass and peek stop BEFORE any
+//              delegate/publish/select-variant/variant-spawn and report
+//              state 'halted' (noop). Journal and receipts are preserved;
+//              clearing the halt resumes from derived state alone. This is
+//              mission-advancement halting, never worker process killing.
 //   cache      optional per-checkpoint semanticCache (opt-in): before
 //              delegating, an exact normalized-text cache hit returns the
 //              prior receipt reference (state cache-hit) instead of
@@ -184,6 +192,10 @@ export function callFromRuns(runs) {
     silka_run_budget_state: (args) => runs.budgetState(args),
     silka_run_set_budget: (args) => runs.setBudget(args),
     silka_run_mark_budget_paused: (args) => runs.markBudgetPaused(args),
+    // Durable operator halt (rack-view): same adapter; an older store
+    // without haltState degrades fetchHalt to not-halted (see below).
+    silka_run_halt_state: (args) => runs.haltState(args),
+    silka_run_set_halted: (args) => runs.setHalted(args),
     silka_run_semantic_cache_lookup: (args) => runs.lookupSemanticCache(args),
     silka_run_semantic_cache_store: (args) => runs.storeSemanticCache(args),
     // Multiplayer (persistent-runs): presence/grants/takeover ride the same
@@ -395,6 +407,29 @@ export function createMissionSupervisor(deps = {}) {
     spentTokensReported: budget.spend?.tokensReported ?? null,
     tokensState: budget.spend?.tokensState ?? null,
   } : {});
+  // Halt fetch mirrors fetchBudget: only a missing-route adapter degrades
+  // to not-halted; a real store failure fails the pass closed. The halt is
+  // checked before every advancing action in passInner/peekInner (including
+  // variant spawning), so a halted pass performs reads only.
+  let haltUnsupported = false;
+  async function fetchHalt() {
+    if (deps.halt === false || haltUnsupported) return null;
+    try {
+      const state = await call('silka_run_halt_state', { runId });
+      if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('halt unavailable');
+      return state;
+    } catch (err) {
+      const missingRoute = err?.code === 'E_INPUT' || err?.code === 'E_POLICY'
+        || /silka_run_halt_state|haltState|unexpected call|not enabled|Unsupported run call|not a function/i.test(String(err?.message ?? ''));
+      if (!missingRoute) throw err;
+      haltUnsupported = true;
+      return null;
+    }
+  }
+  const haltedResult = (halt) => ({
+    state: 'halted', action: 'noop', runId, projectSessionId, reason: 'halted', halted: true,
+    halt: { at: halt?.halt?.at ?? null, by: halt?.halt?.by ?? null },
+  });
   async function markPaused(budget) {
     try {
       await call('silka_run_mark_budget_paused', { runId, projectSessionId });
@@ -591,6 +626,8 @@ export function createMissionSupervisor(deps = {}) {
   async function passInner() {
     const snap = await snapshot();
     const budget = await fetchBudget();
+    const halt = await fetchHalt();
+    if (halt?.halted) return haltedResult(halt);
     for (let index = 0; index < plan.length; index += 1) {
       if (plan[index].variants) {
         const outcome = await variantPass(index, budget);
@@ -718,6 +755,15 @@ export function createMissionSupervisor(deps = {}) {
   async function peekInner() {
     const snap = await snapshot();
     const budget = await fetchBudget();
+    const halt = await fetchHalt();
+    if (halt?.halted) {
+      // Halt precedes checkpoint derivation, so checkpointIndex is the
+      // conventional 0; ready/active/terminal carry the scheduler meaning.
+      return {
+        state: 'halted', action: 'noop', runId, projectSessionId, checkpointIndex: 0,
+        ready: false, active: false, terminal: false, reason: 'halted', halted: true,
+      };
+    }
     let started = false;
     const out = (index, state, action, extra = {}) => ({
       state, action, runId, projectSessionId, checkpointIndex: index,

@@ -82,6 +82,18 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     schema('silka_run_reply_worker', 'Reply to a Dot question linked to a completed worker turn and resume that worker.', {
       eventId: projectSessionIdProp, text: { type: 'string', minLength: 1, maxLength: 12000 },
     }),
+    // Durable operator halt (rack-view extras, like silka_run_open above —
+    // the pinned run-tools-v2 contract is unchanged by this slice; the
+    // store enforces coordinator+ under grants server-side).
+    schema('silka_run_halt_state', 'Read one run\'s durable halt flag: halted runs stop mission advancement (supervisor reports halted) with the journal preserved.', {
+      runId: projectSessionIdProp,
+    }),
+    schema('silka_run_set_halted', 'Halt or resume one run\'s mission advancement durably. Coordinator+ once grants exist. Halting never kills hub worker sessions; clearing the halt resumes from the journal.', {
+      runId: projectSessionIdProp,
+      halted: { type: 'boolean' },
+      participantId: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' },
+      reason: { type: 'string', minLength: 1, maxLength: 256 },
+    }, ['runId', 'halted']),
     schema('silka_run_observe', openCodeEnabled ? 'Observe a Rack turn or an OpenCode user message.' : 'Record a completion confirmed by Rack.', {
       runId: projectSessionIdProp, projectSessionId: projectSessionIdProp, sessionId: sessionIdProp,
       turn: { type: 'integer', minimum: 1 },
@@ -129,6 +141,8 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   // Per-run budgets + exact-hash cache (contract tools in run-tools-v2.json):
   // bound like scheduler config; every method re-authorizes and revalidates
   // server-side (budget rules live in budget.mjs).
+  runActions.set('silka_run_halt_state', runs.haltState);
+  runActions.set('silka_run_set_halted', runs.setHalted);
   runActions.set('silka_run_budget_state', runs.budgetState);
   runActions.set('silka_run_set_budget', runs.setBudget);
   runActions.set('silka_run_mark_budget_paused', runs.markBudgetPaused);

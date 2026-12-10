@@ -79,6 +79,10 @@ import { redactSecrets } from './redact.mjs';
 //                            spend is turns/wall, tokens-reported-or-null only)
 //   budget.paused            persistent-runs markBudgetPaused (first marking)
 //   budget.resumed           persistent-runs setBudget (pause cleared by a raise)
+//   run.halted / run.resumed persistent-runs setHalted (transition only;
+//                            attributes carry the halted boolean, no texts)
+//   rack.snapshot_taken      rack CLI handler (counts only: missions,
+//                            activeWorkers, errors, halted)
 //   route.escalated          mission-supervisor retry delegate (attempt>0;
 //                            agent/model ids only, never prompt text)
 //   cache.hit / cache.miss   persistent-runs semantic cache lookup (key hash
@@ -113,6 +117,7 @@ export const TELEMETRY_EVENT_NAMES = Object.freeze([
   'safety.approval_consumed',
   'budget.exhausted', 'budget.paused', 'budget.resumed',
   'route.escalated', 'cache.hit', 'cache.miss',
+  'run.halted', 'run.resumed', 'rack.snapshot_taken',
 ]);
 
 const TOP_LEVEL_KEYS = ['runId', 'projectSessionId', 'sessionId', 'turn', 'eventId', 'followupId', 'outcome', 'errorCode'];
@@ -126,7 +131,8 @@ const ATTRIBUTE_KEYS = ['status', 'execution', 'exitCode', 'action', 'state', 'c
   'actionKind', 'decision', 'backend', 'enforcement', 'approvalId',
   'attempt', 'agent', 'model', 'dimension', 'cacheKey',
   'spentTurns', 'spentWallMs', 'spentTokensReported', 'tokensState',
-  'maxTurns', 'maxWallMs', 'maxTokensReported'];
+  'maxTurns', 'maxWallMs', 'maxTokensReported',
+  'halted', 'missions', 'activeWorkers', 'errors'];
 const errorCodePattern = /^E_[A-Z_]+$/;
 
 function noopEmit() { return false; }

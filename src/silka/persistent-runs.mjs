@@ -788,6 +788,14 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   function budgetRecordsOf(db, run) {
     return run.events.map((id) => recordOf(db.events, id)).filter(Boolean);
   }
+  function haltViewOf(run) {
+    return {
+      runId: run.id, projectSessionId: run.projectId, halted: Boolean(run.halted),
+      halt: run.halted
+        ? { at: run.halted.at ?? null, by: run.halted.by ?? null, reason: run.halted.reason ?? null }
+        : null,
+    };
+  }
   function budgetStateOf(db, run) {
     const records = budgetRecordsOf(db, run);
     let startedAtMs = Date.parse(run.createdAt ?? '');
@@ -1276,6 +1284,64 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         return { value: { ...after, alreadyPaused: !marking }, changed: Boolean(marking) };
       });
       emitBudgetMarking(marking, startedAt);
+      return value;
+    },
+    // --- Durable operator halt (RACK-DASHBOARD §7.12): an additive `halted`
+    // field on the run record ({at, by, reason?}), absent = not halted (the
+    // lazy-migration pattern of schedulerConfig/budgetPause: runs opened
+    // before this slice read back unhalted with no write). Halting stops
+    // mission ADVANCEMENT only: the supervisor pass/peek report state
+    // 'halted' and delegate/publish/select nothing, while the journal,
+    // receipts and hub sessions are untouched (hub sessions are the hub's
+    // domain — this is not a process kill). Resume deletes the field and
+    // appends the counterpart journal event in the same tx. Authorization
+    // mirrors setBudget/setSchedulerConfig: coordinator+ with the holder
+    // gate (legacy mode — no grants — passes for any project-authorized
+    // caller, per the transitional rule in roleOf).
+    haltState(args) {
+      fields(args, ['runId'], ['runId']);
+      assertUuid(args.runId);
+      return tx((db) => ({ value: haltViewOf(runOf(db, args.runId)) }));
+    },
+    setHalted(args) {
+      fields(args, ['runId', 'halted', 'participantId', 'reason'], ['runId', 'halted']);
+      assertUuid(args.runId);
+      if (typeof args.halted !== 'boolean') throw input();
+      let reason;
+      if (args.reason !== undefined) {
+        if (typeof args.reason !== 'string' || !args.reason.trim() || args.reason.length > 256
+            || /[\u0000-\u001f\u007f]/.test(args.reason)) throw input();
+        reason = args.reason.trim();
+      }
+      const caller = callerOf(args.participantId);
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let transition = null;
+      const value = tx((db) => {
+        const run = runOf(db, args.runId);
+        assertRole(db, run, caller, 'coordinator');
+        assertHolder(db, run, caller, Date.parse(now()));
+        if (Boolean(run.halted) === args.halted) {
+          return { value: { ...haltViewOf(run), changed: false } };
+        }
+        if (args.halted) {
+          run.halted = { at: now(), by: effectiveOf(caller), ...(reason ? { reason } : {}) };
+          append(db, run, { source: 'participant', to: 'coordinator',
+            text: `run:halted:${reason ?? 'operator'}` });
+        } else {
+          const previousReason = run.halted?.reason;
+          delete run.halted;
+          append(db, run, { source: 'participant', to: 'coordinator',
+            text: `run:resumed:${previousReason ?? 'operator'}` });
+        }
+        transition = { projectSessionId: run.projectId };
+        return { value: { ...haltViewOf(run), changed: true }, changed: true };
+      });
+      if (emit.enabled && transition) {
+        emit(args.halted ? 'run.halted' : 'run.resumed', { runId: args.runId,
+          projectSessionId: transition.projectSessionId,
+          outcome: args.halted ? 'halted' : 'resumed',
+          attributes: { halted: args.halted } }, startedAt);
+      }
       return value;
     },
     // Dispatch guard threaded into delegation delegate/send (the
