@@ -923,10 +923,20 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     }
     if (decision.acceptedAt !== undefined && !isoStamp(decision.acceptedAt)) throw input();
   }
+  // Receipt tokens naming (UPSTREAM-VISIBILITY): a receipt's own
+  // `tokensReported` is the PER-DELEGATION upstream report for that one
+  // turn (complete usage only; absent/null = unreported, never estimated).
+  // It is NOT the run-level spend: that cumulative is derived live by
+  // budget.mjs deriveSpend and surfaces as spend.tokensReported /
+  // budgetPause.spend.tokensReported, and in telemetry marking attributes
+  // as `spentTokensReported`. Same derivation source, different layer —
+  // never conflate the per-turn receipt field with the run-level spend.
   function validateSyncViewReceipt(receipt) {
-    if (!closedKeys(receipt, ['execution', 'exitCode', 'verification', 'scope'])) throw input();
+    if (!closedKeys(receipt, ['execution', 'exitCode', 'verification', 'scope', 'tokensReported'])) throw input();
     if (!['not_observed', 'exited', 'signaled', 'blocked', 'terminal_unknown'].includes(receipt.execution)) throw input();
     if (!(receipt.exitCode === null || integer(receipt.exitCode))) throw input();
+    if (receipt.tokensReported !== undefined
+      && !(receipt.tokensReported === null || (integer(receipt.tokensReported) && receipt.tokensReported >= 0))) throw input();
     if (!['not_verified', 'passed', 'failed', 'stale'].includes(receipt.verification)) throw input();
     if (receipt.scope !== undefined && (typeof receipt.scope !== 'string' || receipt.scope.length > 256)) throw input();
   }
@@ -951,6 +961,10 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (receipt[key] !== undefined && (typeof receipt[key] !== 'string' || receipt[key].length > 64)) throw input();
     }
     if (receipt.exitCode !== undefined && !(receipt.exitCode === null || integer(receipt.exitCode))) throw input();
+    // Per-delegation upstream report (see validateSyncViewReceipt naming
+    // note): optional, integer >= 0 or null; absent = unreported.
+    if (receipt.tokensReported !== undefined
+      && !(receipt.tokensReported === null || (integer(receipt.tokensReported) && receipt.tokensReported >= 0))) throw input();
   }
   function validateSyncEventRecord(record, runId) {
     if (!closedKeys(record, ['runId', 'at', 'actor', 'view', 'receipt'])) throw input();
@@ -3905,7 +3919,13 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       // reported. Older receipts without a status normalize the same way here.
       const statusOf = (receipt) => receipt.status
         ?? (receipt.rackStatus === 'completed' && integer(receipt.exitCode) && receipt.exitCode !== 0 ? 'failed' : receipt.rackStatus);
-      const resultOf = (old) => ({ state: 'terminal', eventId: old.view.eventId, status: statusOf(old.receipt) });
+      // Terminal tool result (UPSTREAM-VISIBILITY): additive exitCode +
+      // tokensReported read back from the stored receipt (the single source
+      // of truth). Unreported renders explicit null in this MCP-shaped
+      // result — never 0, never display text — while the STORED receipt
+      // keeps the legacy absent-field shape (see the minting site below).
+      const resultOf = (old) => ({ state: 'terminal', eventId: old.view.eventId, status: statusOf(old.receipt),
+        exitCode: old.receipt.exitCode ?? null, tokensReported: tokensReportedOf(old.receipt) });
       function binding(db) {
         const run = runOf(db, runId);
         if (run.projectId !== projectSessionId) throw unavailable();
@@ -3972,7 +3992,11 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         }
         // Tokens-as-reported: stored only when the observed info actually
         // carried a complete usage report (see budget.mjs). Absent stays
-        // absent on the receipt — never 0, never estimated.
+        // absent on BOTH receipt shapes (full + view) — never 0, never
+        // estimated — so every pre-existing stored receipt stays
+        // byte-identical and still validates. This per-delegation field is
+        // the source deriveSpend sums; the run-level spend at budget
+        // marking is the separate `spentTokensReported` telemetry name.
         const tokensReported = tokensReportedOf(observed);
         const receipt = {
           receiptId: randomUUID(), projectId: run.projectId, runId,
@@ -3987,10 +4011,11 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         // Minting a new receipt is a journal write: only the writer node may.
         assertWriter(run);
         const eventId = append(db, run, { source: 'runtime', text,
-          receipt: { execution, exitCode, verification: 'not_verified' } }, receipt);
+          receipt: { execution, exitCode, verification: 'not_verified',
+            ...(tokensReported !== null ? { tokensReported } : {}) } }, receipt);
         db.attempts[key] = { ...attempt, eventId };
         if (emit.enabled) observedOutcome = { kind: 'terminal', eventId, status: effective, execution, exitCode };
-        return { value: { state: 'terminal', eventId, status: effective }, changed: true };
+        return { value: { state: 'terminal', eventId, status: effective, exitCode, tokensReported }, changed: true };
       });
       if (emit.enabled && observedOutcome) {
         if (observedOutcome.kind === 'pending') {

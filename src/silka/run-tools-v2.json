@@ -84,6 +84,13 @@
                     "scope": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "tokensReported": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
                     }
                   },
                   "required": [
@@ -1342,7 +1349,8 @@
                         "execution": { "enum": ["not_observed", "exited", "signaled", "blocked", "terminal_unknown"] },
                         "exitCode": { "type": ["integer", "null"] },
                         "verification": { "enum": ["not_verified", "passed", "failed", "stale"] },
-                        "scope": { "type": "string", "minLength": 1 }
+                        "scope": { "type": "string", "minLength": 1 },
+                        "tokensReported": { "type": ["integer", "null"], "minimum": 0 }
                       },
                       "required": ["execution", "exitCode", "verification"]
                     },
@@ -1521,7 +1529,8 @@
                     "status": { "type": ["string", "null"] },
                     "exitCode": { "type": ["integer", "null"] },
                     "execution": { "type": ["string", "null"] },
-                    "sessionId": { "type": ["string", "null"] }
+                    "sessionId": { "type": ["string", "null"] },
+                    "tokensReported": { "type": ["integer", "null"], "minimum": 0 }
                   },
                   "required": ["index", "eventId", "journalIndex", "status", "exitCode", "execution", "sessionId"]
                 }

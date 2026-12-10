@@ -109,7 +109,7 @@ test('T1 snapshot shape: ordering, waiting-decision, paused-budget, complete, to
     effectivePriority: 8, // 5 + min(cap 10, floor(180000/60000)=3) — readySince aging (mission-scheduler-config)
     participants: [{ participantId: 'alice', role: 'coordinator', lastSeenAgoMs: 60_000 }],
     checkpoints: { settled: 0, total: 3 },
-    receipts: [{ eventId: ev(11), sessionId: 'sess-1', turn: 1, status: 'completed', execution: 'exited', exitCode: 0 }],
+    receipts: [{ eventId: ev(11), sessionId: 'sess-1', turn: 1, status: 'completed', execution: 'exited', exitCode: 0, tokensReported: null }],
     budget: {
       budget: { maxTurns: 10, maxTokensReported: 100 },
       dimensions: {

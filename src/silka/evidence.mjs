@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { tokensReportedOf } from './budget.mjs';
 
 const idPattern = /^[A-Za-z0-9_-]{8,128}$/;
 const sha256 = /^[a-f0-9]{64}$/;
@@ -31,6 +32,10 @@ export function readTrustedVerification(directory, sessionId) {
 
 export function delegationEvidence({ info, entry, result, changes, readVerification, artifactIdentity }) {
   const exitCode = Number.isSafeInteger(info.exitCode) ? info.exitCode : null;
+  // Tokens-as-reported (budget.mjs): a complete upstream usage report only.
+  // Partial usage (input without output) reads null here and stays absent
+  // from the observed evidence — never estimated, never a partial total.
+  const tokensReported = tokensReportedOf(info);
   const reported = result?.summary && !exitCode
     ? { source: result.structured ? 'worker' : 'hub_summary', ref: 'result' } : null;
   let verification = { outcome: 'not_verified' };
@@ -49,6 +54,7 @@ export function delegationEvidence({ info, entry, result, changes, readVerificat
   return {
     reported,
     observed: { hubStatus: info.hubStatus ?? info.status, exitCode,
+      ...(tokensReported !== null ? { tokensReported } : {}),
       ...(changes ? { changes: changes.available ? 'changes' : null } : {}) },
     verification,
   };

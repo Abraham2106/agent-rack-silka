@@ -3,7 +3,7 @@ import path from 'node:path';
 import { callFromRuns } from './mission-supervisor.mjs';
 import { computeEffectivePriority } from './mission-scheduler-config.mjs';
 import { PRESENCE_TTL_MS } from './persistent-runs.mjs';
-import { deriveSpend, evaluateBudget, normalizeBudget } from './budget.mjs';
+import { deriveSpend, evaluateBudget, normalizeBudget, tokensReportedOf } from './budget.mjs';
 import { deriveRunState } from './run-snapshots.mjs';
 import { assembleTraces, summarizeTrace } from './trace.mjs';
 import {
@@ -183,6 +183,7 @@ function synthesizeRecords(descriptor) {
         receipt: {
           execution: full.execution, exitCode: full.exitCode, verification: 'not_verified',
           ...(r.artifactHash ? { artifact: r.artifactHash } : {}),
+          ...(full.tokensReported != null ? { tokensReported: full.tokensReported } : {}),
         },
       },
       receipt: full,
@@ -275,6 +276,10 @@ function buildReceipts(records) {
       status: full?.status ?? null,
       execution: full?.execution ?? viewReceipt?.execution ?? null,
       exitCode: full?.exitCode ?? viewReceipt?.exitCode ?? null,
+      // Per-receipt upstream report beside exitCode (null = unreported,
+      // like the aggregate spend below; rendering decides 200 vs
+      // 'unmeasurable', this layer never invents a number).
+      tokensReported: tokensReportedOf(full) ?? tokensReportedOf(viewReceipt),
     });
   }
   return receipts;

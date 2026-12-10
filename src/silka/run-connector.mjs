@@ -122,6 +122,9 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     exitCode: { type: ['integer', 'null'] },
     verification: { enum: ['not_verified', 'passed', 'failed', 'stale'] },
     scope: { type: 'string', maxLength: 256 },
+    // Per-delegation upstream tokens report (complete usage only); absent
+    // or null = unreported. Additive: pre-existing packets omit it.
+    tokensReported: { type: ['integer', 'null'], minimum: 0 },
   }, required: ['execution', 'exitCode', 'verification'] };
   const syncBindingProp = { type: 'object', additionalProperties: false, properties: {
     adapter: { type: 'string', minLength: 1, maxLength: 64 },
@@ -135,6 +138,7 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     observedAt: { type: 'string', maxLength: 64 }, status: { type: 'string', maxLength: 64 },
     rackStatus: { type: 'string', maxLength: 64 }, execution: { type: 'string', maxLength: 64 },
     exitCode: { type: ['integer', 'null'] },
+    tokensReported: { type: ['integer', 'null'], minimum: 0 },
   } };
   const syncEventRecordProp = { type: 'object', additionalProperties: false, properties: {
     runId: projectSessionIdProp,

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { tokensReportedOf } from './budget.mjs';
 
 // Time travel over the existing run journal (§7.4 smallest honest slice):
 // snapshot + rewind + fork + deterministic replay. There is NO new store
@@ -137,6 +138,11 @@ export function deriveRunState(events, { runId = null, projectSessionId = null, 
         exitCode: full?.exitCode ?? view.receipt?.exitCode ?? null,
         execution: full?.execution ?? view.receipt?.execution ?? null,
         sessionId: full?.binding?.sessionId ?? null,
+        // Per-delegation upstream report from the stored receipt (single
+        // source of truth), null when unreported — never estimated. NOT
+        // part of receiptCanonOf/stateHash: token counts are evidence,
+        // not journal identity, so old hashes stay valid.
+        tokensReported: tokensReportedOf(full) ?? tokensReportedOf(view.receipt),
       });
     }
     if (view.decision) {
@@ -352,9 +358,11 @@ function normalizeForDiff(value) {
       const receipt = derived.receipts.find((r) => r.index === i);
       if (receipt) {
         events.push({ view: { eventId: receipt.eventId, source: 'runtime', text: null,
-            receipt: { execution: receipt.execution, exitCode: receipt.exitCode } },
+            receipt: { execution: receipt.execution, exitCode: receipt.exitCode,
+              ...(receipt.tokensReported != null ? { tokensReported: receipt.tokensReported } : {}) } },
           receipt: { status: receipt.status, rackStatus: null, execution: receipt.execution,
-            exitCode: receipt.exitCode, binding: { sessionId: receipt.sessionId } } });
+            exitCode: receipt.exitCode, binding: { sessionId: receipt.sessionId },
+            ...(receipt.tokensReported != null ? { tokensReported: receipt.tokensReported } : {}) } });
       }
       const decision = cp?.decisionEventId
         ? derived.decisions?.find((d) => d.eventId === cp.decisionEventId) : null;
