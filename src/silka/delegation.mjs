@@ -419,7 +419,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       return { ...receipt, result, ...(changes ? { changes } : {}),
         evidence: delegationEvidence({ info, entry, result, changes, readVerification, artifactIdentity }) };
     },
-    async send(args, expectedTurn) {
+    async send(args, expectedTurn, beforeSend) {
       const entry = sessionId(args, ['sessionId', 'text']);
       const id = entry.sessionId;
       validateResume?.(entry);
@@ -441,6 +441,23 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         throw fail('E_EXPIRED', 'The session is no longer in the hub.');
       }
       if (!terminal.has(info.status) || !info.supportsFollowUp) throw fail('E_NOT_READY', 'The session is not ready for another turn.');
+      // The bridge passes the MCP abort signal as this handler's third
+      // argument; only a function is a reservation callback.
+      if (typeof beforeSend === 'function') {
+        // Run-scoped send: predict the exact turn this dispatch will create
+        // from this same hub lookup (current turnCount + 1), so prediction
+        // and dispatch share one status read. A hub that cannot confirm the
+        // current turn fails closed here: nothing is reserved or dispatched.
+        // expectedTurn, when supplied, was already matched against the same
+        // turnCount above, so nextTurn is also expectedTurn + 1 on that path.
+        if (!Number.isSafeInteger(info.turnCount) || info.turnCount < 1) {
+          throw fail('E_STALE_TURN', 'The worker turn could not be confirmed for a reserved follow-up. No message was sent.');
+        }
+        const reserved = await beforeSend(info.turnCount + 1, id);
+        if (!reserved || typeof reserved.followupId !== 'string' || !reserved.followupId) {
+          throw fail('E_POLICY', 'The follow-up reservation could not be established. No message was sent.');
+        }
+      }
       await callHub('agent_session_send', { sessionId: id, message: stamp(followUpEnvelope(text)) });
       return { sessionId: id, accepted: true };
     },

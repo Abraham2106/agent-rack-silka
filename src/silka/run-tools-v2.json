@@ -140,6 +140,50 @@
                 "replyTo": {
                   "type": "string",
                   "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+                },
+                "decision": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "commentId": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "draftSha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "criterion": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 12000
+                    },
+                    "rationale": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 12000
+                    },
+                    "reference": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 12000
+                    },
+                    "verification": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 12000
+                    },
+                    "acceptedAt": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "commentId",
+                    "draftSha256",
+                    "criterion",
+                    "acceptedAt"
+                  ]
                 }
               },
               "required": [
@@ -237,6 +281,84 @@
       }
     },
     {
+      "name": "silka_run_accept_decision",
+      "description": "Accept a coordinator decision bound to one runtime receipt. One-time per receipt: an identical replay returns the same acceptance and a different payload is rejected. Acceptance is coordinator-side and queues no Dot wake.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+          },
+          "eventId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          },
+          "commentId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "draftSha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "criterion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 12000
+          },
+          "rationale": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 12000
+          },
+          "reference": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 12000
+          },
+          "verification": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 12000
+          }
+        },
+        "required": [
+          "runId",
+          "eventId",
+          "commentId",
+          "draftSha256",
+          "criterion"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "eventId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          },
+          "accepted": {
+            "type": "boolean"
+          },
+          "alreadyAccepted": {
+            "type": "boolean"
+          },
+          "queued": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "eventId",
+          "accepted",
+          "alreadyAccepted",
+          "queued"
+        ]
+      }
+    },
+    {
       "name": "silka_run_evidence",
       "description": "Request detailed evidence for an event when needed.",
       "inputSchema": {
@@ -279,6 +401,59 @@
           },
           "verification": {
             "type": "object"
+          },
+          "decision": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "state": {
+                "const": "accepted"
+              },
+              "eventId": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+              },
+              "commentId": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "draftSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "criterion": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              },
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              },
+              "reference": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              },
+              "verification": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              },
+              "acceptedAt": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "state",
+              "eventId",
+              "commentId",
+              "draftSha256",
+              "criterion",
+              "acceptedAt"
+            ]
           }
         },
         "required": [

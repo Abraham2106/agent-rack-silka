@@ -156,6 +156,21 @@ After a successful worker turn, observe it with `silka_run_observe`. Send the wo
 
 Reply with `silka_run_reply_worker({ eventId, text })` (or `silka project reply <eventId> --config <profile> "<text>"`), using the **question's** event ID. Silka records the answer in the run and resumes the same worker at the linked turn. `sent` means the hub accepted the reply, not that the next turn passed. `stale` means that the worker has already moved past that turn. If delivery is `dispatch_unknown`, inspect the worker's status; Silka will not send the same reply again automatically. No file is needed to carry the answer.
 
+Accept a coordinator decision on a receipt with `silka_run_accept_decision({ runId, eventId, commentId, draftSha256, criterion, rationale?, reference?, verification? })`: it validates that the event is a runtime receipt in that run before writing anything, and acceptance is one-time per receipt — an identical replay returns the same acceptance event (`alreadyAccepted: true`), while a different payload is `E_CONFLICT`.
+Acceptance is coordinator-side only: it launches no worker and queues no Dot wake (`queued: false`). The acceptance event appears in the run inbox, and `silka_run_evidence` for the receipt surfaces it additively as `decision: { state: 'accepted', eventId, commentId, draftSha256, criterion, … }`.
+
+### Supervise a checkpoint mission
+
+Run one mission supervisor per run with `silka project watch-mission --config <profile> [--once]`. The profile carries `runCompletion` plus `mission: {runId, checkpoints:[{task, acceptance, role?, access?, workspace?}]}`. Each pass derives the next action from durable state only (inbox receipts/decisions, follow-up rows, delivery records), so a restarted supervisor continues safely:
+
+| Derived state | Pass action | Resulting state |
+|---|---|---|
+| No delegation yet, or decision accepted | Delegate next checkpoint (deterministic idempotency key `mission:<runId>:cp:<i>`) | `waiting-worker` / `advanced` |
+| Delegated, worker still running | Nothing | `waiting-worker` (noop) |
+| Worker done, receipt not yet published | Publish via the run follow-up path, exactly once | `published` |
+| Published, no coordinator decision yet | Nothing; the supervisor never fabricates or polls for a decision | `waiting-decision` (noop) |
+| Final checkpoint published | Verify (completed receipt + recorded artifact hash by default) | `complete`, or `needs-correction` on failure (no silent retry) |
+
 ### Let your agent set up Silka + Persistent Runs + Dot
 
 Want a notification? Tell Dot **once**: "Listen for Silka messages on `owner/repo#PR`." Use an open PR you control. Wait until Dot confirms that it's listening before running the setup below. Skip GitHub entirely if you only want local runs.

@@ -25,6 +25,7 @@ function printHelp() {
   silka project reply <eventId> --config <file> <text>
   silka project reconnect <projectSessionId> --config <config-local.json>
   silka project watch-runs --config <file> [--once]
+  silka project watch-mission --config <file> [--once]   (profile mission:{runId,checkpoints}; loops until complete/needs-correction unless --once)
   silka project watch-completion <projectSessionId> <sessionId> --config <file> --repo <owner/name> --pr <n> --state <file> [--run <runId>] [--turn <n> | --message <msg_id>]
   silka connect <claude|codex|cursor|opencode|all> [--dry-run] [--with-graph]
   silka disconnect <claude|codex|cursor|opencode|all> [--dry-run]
@@ -94,6 +95,16 @@ async function main() {
       requireRunsProfile(argv[3]);
       const { watchRunFollowups } = await import('./run-followup.mjs');
       await watchRunFollowups(argv[3], { once: argv[4] === '--once' });
+      return;
+    }
+    if (argv[1] === 'watch-mission') {
+      if (argv[2] !== '--config' || !argv[3] || (argv[4] && argv[4] !== '--once') || argv.length > 5) {
+        throw new Error('Usage: silka project watch-mission --config <file> [--once]');
+      }
+      const { requireRunsProfile } = await import('./connector-profile.mjs');
+      requireRunsProfile(argv[3]);
+      const { watchMission } = await import('./mission-supervisor.mjs');
+      await watchMission(argv[3], { once: argv[4] === '--once' });
       return;
     }
     if (argv[1] === 'watch-completion') {

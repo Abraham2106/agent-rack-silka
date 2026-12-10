@@ -87,6 +87,10 @@ export function registerDelegationTools(server, delegation, projects, runTools) 
         anyOf: [{ required: ['workspace'] }, { required: ['projectSessionId'] }],
       } };
     }
+    // Run-scoped sends mirror run-scoped delegates: runId is an optional
+    // property (existing callers are unchanged); when supplied and project
+    // follow-up is enabled, the send reserves its exact turn server-side.
+    if (index === 2 && runTools?.reserveSendTurn) properties.runId = projectSessionIdProp;
     return { ...tool, inputSchema: { ...tool.inputSchema, properties } };
   }), ...projectTools] : tools;
   if (projects) {
@@ -104,6 +108,20 @@ export function registerDelegationTools(server, delegation, projects, runTools) 
           const { runId, projectSessionId, ...rest } = args;
           const group = projects.delegation(projectSessionId);
           return group.delegateProject(rest, () => runTools.reserveDelegation(runId, projectSessionId, rest.idempotencyKey), signal);
+        }
+        if (method === 'send' && args && Object.hasOwn(args, 'runId')) {
+          if (!runTools?.reserveSendTurn || !Object.hasOwn(args, 'projectSessionId')) {
+            throw error('E_INPUT', 'The run requires a project and enabled follow-up.');
+          }
+          const { runId, projectSessionId, ...rest } = args;
+          const group = projects.delegation(projectSessionId);
+          // Fail closed: a run-scoped send whose reservation cannot be
+          // established never reaches dispatch (see delegation.send).
+          const beforeSend = (nextTurn, sessionId) =>
+            runTools.reserveSendTurn(runId, projectSessionId, sessionId, nextTurn);
+          return typeof group.sendProject === 'function'
+            ? group.sendProject(rest, beforeSend)
+            : group.send(rest, undefined, beforeSend);
         }
         if (method === 'delegate' && args && Object.hasOwn(args, 'harness')) {
           throw error('E_INPUT', 'Explicit OpenCode requires projectSessionId and runId.');
@@ -313,6 +331,9 @@ export async function startDelegationBridge(configFile) {
           throw error('E_SCOPE', 'The workspace does not match this session.');
         }
         return api.delegate({ ...args, workspace: 'shared-project' }, beforeLaunch, signal);
+      },
+      sendProject(args, beforeSend) {
+        return api.send(args, undefined, beforeSend);
       },
     };
     byProject.set(id, group);

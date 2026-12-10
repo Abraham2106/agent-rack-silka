@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const contract = JSON.parse(fs.readFileSync(path.join(root, 'src/silka/run-tools-v2.json'), 'utf8'));
 
-const EXPECTED_TOOL_NAMES = ['silka_run_evidence', 'silka_run_inbox', 'silka_run_send']; // sorted
+const EXPECTED_TOOL_NAMES = ['silka_run_accept_decision', 'silka_run_evidence', 'silka_run_inbox', 'silka_run_send']; // sorted
 
 function* walk(node) {
   if (Array.isArray(node)) {
@@ -111,6 +111,7 @@ test('minimal synthetic fixtures satisfy each tool outputSchema subset', () => {
   const eventId = '01234567-89ab-cdef-0123-456789abcdef';
   const fixtures = {
     silka_run_send: { eventId },
+    silka_run_accept_decision: { eventId, accepted: true, alreadyAccepted: false, queued: false },
     silka_run_evidence: { state: 'pending', eventId },
     silka_run_inbox: {
       items: [{ eventId, source: 'participant', text: 'synthetic event text' }],

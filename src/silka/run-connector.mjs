@@ -10,18 +10,26 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     ? createOpenCodeObserver(settings.openCodeUrl) : undefined;
   const destination = settings.runCompletion !== undefined
     ? completionTarget(settings.runCompletion) : undefined;
-  const runs = createPersistentRuns({
+  const followEnabled = Boolean(destination);
+  let runs;
+  runs = createPersistentRuns({
     directory: path.join(silkaConfigDir(), 'persistent-runs'),
     authorize: projects.requireProject,
     observe: (projectId, sessionId) => projects.delegation(projectId).observeRuntime({ sessionId }),
     observeOpenCode: openCode && ((id, sid, mid) => openCode(projects.requireProject(id).root, sid, mid)),
     completionTarget: destination,
     findRackSession: (id, key, followupId) => projects.delegation(id).confirmedSession(key, followupId),
-    resumeWorker: (id, sessionId, turn, text) => projects.delegation(id).send({ sessionId, text }, turn),
+    // Replying to a worker question is a run-scoped send: when a follow-up
+    // destination exists, reserve the exact next turn inside delegation.send
+    // (after its hub lookup, before dispatch). Without a destination there
+    // is no publisher to wake, so the send stays plain, as before.
+    resumeWorker: (id, sessionId, turn, text, runId) => projects.delegation(id).send({ sessionId, text }, turn,
+      followEnabled && runId
+        ? (nextTurn, sid) => runs.reserveSendTurn(runId, id, sid, nextTurn)
+        : undefined),
     actor: connectorId,
   });
   const openCodeEnabled = Boolean(openCode);
-  const followEnabled = Boolean(destination);
   const runActions = new Map();
   const contract = JSON.parse(fs.readFileSync(new URL('./run-tools-v2.json', import.meta.url), 'utf8'));
   const exposed = [...contract.tools,
@@ -52,6 +60,7 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   runActions.set('silka_run_find_setup', (args) => ({ setup: runs.findSetup(args) }));
   runActions.set('silka_run_inbox', runs.inbox);
   runActions.set('silka_run_send', runs.send);
+  runActions.set('silka_run_accept_decision', runs.acceptDecision);
   runActions.set('silka_run_reply_worker', runs.replyWorker);
   runActions.set('silka_run_evidence', runs.evidence);
   runActions.set('silka_run_observe', runs.observe);
@@ -65,5 +74,9 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
       runActions.set('silka_run_follow', runs.follow);
     }
   }
-  return { tools: exposed, actions: runActions, reserveDelegation: followEnabled ? runs.reserveDelegation : undefined };
+  return { tools: exposed, actions: runActions,
+    reserveDelegation: followEnabled ? runs.reserveDelegation : undefined,
+    reserveSendTurn: followEnabled
+      ? (runId, projectSessionId, sessionId, turn) => runs.reserveSendTurn(runId, projectSessionId, sessionId, turn)
+      : undefined };
 }

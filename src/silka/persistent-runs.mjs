@@ -8,6 +8,7 @@ import { redactSecrets } from './redact.mjs';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const token = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 const session = /^[a-zA-Z0-9_-]{8,128}$/;
+const sha256Hex = /^[0-9a-f]{64}$/;
 const terminal = new Set(['completed', 'failed', 'cancelled']);
 const unavailable = () => fail('E_NOT_FOUND', 'Run not available.');
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -159,6 +160,17 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(idempotencyKey)) throw input();
       return registerFollowup(runId, { idempotencyKey });
     },
+    // A send-turn reservation binds the exact turn the send will create.
+    // The target shape carries sessionId+turn (plus the kind marker), so its
+    // hash cannot collide with first-delegation ({idempotencyKey}) or
+    // OpenCode ({sessionId, messageId}) rows; reserving the same
+    // (run, session, turn) again returns the same row via registerFollowup.
+    reserveSendTurn(runId, projectSessionId, sessionId, turn) {
+      if (projectSessionId !== completionTarget?.projectSessionId) throw unavailable();
+      if (typeof sessionId !== 'string' || !session.test(sessionId)
+          || !integer(turn) || turn < 1) throw input();
+      return registerFollowup(runId, { kind: 'send-turn', sessionId, turn });
+    },
     follow(args) {
       fields(args, ['runId', 'sessionId', 'messageId']);
       if (!observeOpenCode) throw fail('E_POLICY', 'OpenCode observation is not configured.');
@@ -175,11 +187,11 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const rows = tx((db) => ({ value: Object.values(db.followups).filter((row) =>
         row.projectSessionId === projectSessionId && row.repo === repo && row.pr === pr
         && (!row.eventId || completionTarget.wakeOnMessages === true)) }));
-      const targets = rows.map(({ id, runId, idempotencyKey, sessionId, messageId, eventId }) => {
+      const targets = rows.map(({ id, runId, idempotencyKey, sessionId, messageId, turn, eventId }) => {
         if (eventId) return { id, runId, projectSessionId, eventId };
         const resolved = idempotencyKey ? findRackSession(projectSessionId, idempotencyKey, id) : sessionId;
         return { id, runId, projectSessionId, sessionId: resolved ?? null,
-          ...(messageId ? { messageId } : { turn: 1 }) };
+          ...(messageId ? { messageId } : { turn: turn ?? 1 }) };
       });
       return { target: completionTarget, targets };
     },
@@ -226,6 +238,52 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         });
       });
     },
+    // One-time decision gate: a coordinator decision binds to one exact
+    // runtime receipt. The intrinsic key hash([runId, eventId]) in the
+    // operations table (the replyWorker pattern) makes acceptance one-time
+    // with or without a client operation id: an identical replay returns the
+    // stored acceptance, a different payload is E_CONFLICT. Acceptance is
+    // coordinator-side, so nothing is queued for Dot (queued stays false).
+    acceptDecision(args, operation) {
+      fields(args, ['runId', 'eventId', 'commentId', 'draftSha256', 'criterion', 'rationale', 'reference', 'verification'],
+        ['runId', 'eventId', 'commentId', 'draftSha256', 'criterion']);
+      const { runId, eventId, commentId, draftSha256, criterion, rationale, reference, verification } = args;
+      assertUuid(runId);
+      assertUuid(eventId);
+      if (!integer(commentId) || commentId < 1
+          || typeof draftSha256 !== 'string' || !sha256Hex.test(draftSha256)
+          || operation !== undefined && (typeof operation !== 'string' || !token.test(operation))) throw input();
+      for (const value of [criterion, rationale, reference, verification]) {
+        if (value !== undefined && (typeof value !== 'string' || !value.trim() || value.length > 12000)) throw input();
+      }
+      const stored = {
+        criterion: redactSecrets(criterion),
+        ...(rationale !== undefined ? { rationale: redactSecrets(rationale) } : {}),
+        ...(reference !== undefined ? { reference: redactSecrets(reference) } : {}),
+        ...(verification !== undefined ? { verification: redactSecrets(verification) } : {}),
+      };
+      return tx((db) => {
+        const run = runOf(db, runId);
+        const target = recordOf(db.events, eventId);
+        if (!target || target.runId !== runId || target.view?.source !== 'runtime' || !target.receipt) throw unavailable();
+        const key = hash(['decision-accept', runId, eventId]);
+        const fingerprint = hash([commentId, draftSha256, stored.criterion,
+          stored.rationale ?? null, stored.reference ?? null, stored.verification ?? null]);
+        const old = recordOf(db.operations, key);
+        if (old) {
+          if (old.fingerprint !== fingerprint) {
+            throw fail('E_CONFLICT', 'This receipt already has a different accepted decision.');
+          }
+          return { value: { ...old.value, alreadyAccepted: true } };
+        }
+        const decision = { commentId, draftSha256, ...stored, acceptedAt: now() };
+        const acceptanceEventId = append(db, run, { source: 'participant', to: 'coordinator',
+          replyTo: eventId, text: stored.criterion, decision });
+        const value = { eventId: acceptanceEventId, accepted: true, alreadyAccepted: false, queued: false };
+        db.operations[key] = { fingerprint, value };
+        return { value, changed: true };
+      });
+    },
     async replyWorker(args) {
       fields(args, ['eventId', 'text']);
       const { eventId } = args;
@@ -251,12 +309,12 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const answer = append(db, run, { source: 'participant', text, to: 'worker', replyTo: eventId });
         const result = { eventId: answer, state: 'dispatch_unknown' };
         db.operations[key] = { fingerprint, value: result };
-        return { value: { key, projectId: run.projectId, sessionId, turn, result }, changed: true };
+        return { value: { key, projectId: run.projectId, runId: run.id, sessionId, turn, result }, changed: true };
       });
       if (!claim.key) return claim.result;
       // Never resend an ambiguous request: the hub may already have accepted it.
       try {
-        const result = await resumeWorker(claim.projectId, claim.sessionId, claim.turn, text);
+        const result = await resumeWorker(claim.projectId, claim.sessionId, claim.turn, text, claim.runId);
         if (result?.accepted !== true || result.sessionId !== claim.sessionId) return claim.result;
       } catch (err) {
         // This specific error is raised before dispatch by the existing send path.
@@ -286,9 +344,16 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         catch (err) { if (['E_NOT_FOUND', 'E_SCOPE'].includes(err.code)) return none; throw err; }
         if (!event.receipt) return none;
         const { receipt } = event;
+        // Additive only: surface a decision accepted for this exact receipt.
+        const accepted = recordOf(db.operations, hash(['decision-accept', event.runId, eventId]));
+        const acceptance = accepted?.value?.eventId && recordOf(db.events, accepted.value.eventId);
+        const decision = acceptance?.runId === event.runId && acceptance.view?.decision
+          && acceptance.view.replyTo === eventId
+          ? { state: 'accepted', eventId: acceptance.view.eventId, ...acceptance.view.decision } : undefined;
         return { value: { eventId, state: 'found',
           ...(detail !== 'verification' ? { execution: receipt } : {}),
-          ...(detail !== 'execution' ? { verification: { state: 'not_verified' } } : {}) } };
+          ...(detail !== 'execution' ? { verification: { state: 'not_verified' } } : {}),
+          ...(decision ? { decision } : {}) } };
       });
     },
     async observe(args) {
