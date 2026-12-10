@@ -63,13 +63,68 @@ function readLedger(file) {
 
 function parseResult(text) {
   const raw = typeof text === 'string' ? text.split(/\n\n### Tool Calls Executed \(\d+\):/)[0].trim().slice(0, 18000) : '';
-  const candidates = [raw, ...raw.split(/\n\n/).reverse()];
+  const stripFences = (candidate) => candidate.replace(/^```(?:json)?\s*|\s*```$/gi, '');
+  const parseCandidate = (candidate) => {
+    try { return JSON.parse(stripFences(candidate)); } catch { return undefined; }
+  };
+  const hasSummary = (value) => typeof value?.summary === 'string';
+  const qualifies = (value) => hasSummary(value)
+    && ['files', 'tests', 'blockers'].every((key) => Array.isArray(value[key]));
+  // Prose on adjacent lines around the JSON defeated whole-text and
+  // last-paragraph parsing. Scan once for top-level balanced {...} groups
+  // (string/escape aware inside a group, so braces in JSON strings do not
+  // unbalance it) and try candidates last-to-first, final answer first.
+  // Bound: raw is already capped at 18000 chars, groups are disjoint
+  // substrings of it, and at most the last 32 groups are parse-attempted.
+  const balanced = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < raw.length; index += 1) {
+    const char = raw[index];
+    if (depth === 0) {
+      if (char === '{') { start = index; depth = 1; inString = false; escaped = false; }
+      continue;
+    }
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === '{') depth += 1;
+    else if (char === '}') {
+      depth -= 1;
+      if (depth === 0) { balanced.push(raw.slice(start, index + 1)); start = -1; }
+    }
+  }
+  const balancedAttempts = balanced.slice(-32).reverse();
   let parsed;
-  for (const candidate of candidates) {
-    try {
-      const value = JSON.parse(candidate.replace(/^```(?:json)?\s*|\s*```$/gi, ''));
-      if (typeof value?.summary === 'string') { parsed = value; break; }
-    } catch { /* the final turn may have returned plain text */ }
+  // Last qualifying object wins: a later non-qualifying object never masks
+  // an earlier qualifying one, and structured below still requires the
+  // arrays, so prose or partial JSON is never upgraded.
+  for (const candidate of balancedAttempts) {
+    const value = parseCandidate(candidate);
+    if (qualifies(value)) { parsed = value; break; }
+  }
+  if (!parsed) {
+    // Legacy candidates unchanged: whole text, then last paragraph first.
+    // A summary-only object keeps supplying the summary (structured false).
+    const candidates = [raw, ...raw.split(/\n\n/).reverse()];
+    for (const candidate of candidates) {
+      const value = parseCandidate(candidate);
+      if (hasSummary(value)) { parsed = value; break; }
+    }
+  }
+  if (!parsed) {
+    // Embedded summary-only object (no legacy candidate parsed): same
+    // summary rule extended to the balanced groups, structured stays false.
+    for (const candidate of balancedAttempts) {
+      const value = parseCandidate(candidate);
+      if (hasSummary(value)) { parsed = value; break; }
+    }
   }
   const array = (value, max) => Array.isArray(value) ? value.slice(0, 12).map((item) => safeText(item, max)).filter(Boolean) : [];
   return {

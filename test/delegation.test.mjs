@@ -666,3 +666,128 @@ test('persistent project retry keeps the same host operation after losing the ac
   assert.equal(calls[0].workspace, worktree);
   assert.equal(f.calls.length, 0);
 });
+
+// --- Structured-result extraction: prose preamble / trailing prose ---
+// Rule under test (T4): the LAST QUALIFYING object wins, where qualifying
+// means a parsed JSON object with a string summary AND array files, tests
+// and blockers. A later non-qualifying object (summary only, or arrays of
+// the wrong type) never upgrades structured, and never masks an earlier
+// qualifying object. When nothing qualifies, the legacy whole-text /
+// last-paragraph summary extraction still applies (structured stays false).
+
+async function resultForSummary(t, summary) {
+  const hub = fakeHub(t, {
+    status: async () => ({ status: 'completed', sessionId, supportsFollowUp: true, turnCount: 1, summary }),
+  });
+  const api = createDelegation(hub.optionsFor('ledger.json'));
+  await api.delegate(args);
+  return (await api.status({ sessionId })).result;
+}
+
+const okResult = { summary: 'Done', files: ['src/a.mjs', '../private'], tests: ['1 passed'], blockers: [] };
+const okExtracted = { summary: 'Done', files: ['src/a.mjs'], tests: ['1 passed'], blockers: [], structured: true };
+
+test('structured extraction T1: prose preamble on adjacent line before the JSON object', async (t) => {
+  const result = await resultForSummary(t, 'Here is the result:\n' + JSON.stringify(okResult));
+  assert.deepEqual(result, okExtracted);
+});
+
+test('structured extraction T1b: prose preamble before a fenced JSON object', async (t) => {
+  const result = await resultForSummary(t, 'Result:\n```json\n' + JSON.stringify(okResult) + '\n```');
+  assert.deepEqual(result, okExtracted);
+});
+
+test('structured extraction T2: trailing prose on the line after the JSON object', async (t) => {
+  const result = await resultForSummary(t, JSON.stringify(okResult) + '\nHope this helps!');
+  assert.deepEqual(result, okExtracted);
+});
+
+test('structured extraction T3: braces and escaped quotes inside JSON strings do not break balancing', async (t) => {
+  const tricky = 'Result {not json} with "quoted" text and }} braces \\ trailing';
+  const result = await resultForSummary(t, 'Preamble:\n' + JSON.stringify(
+    { summary: tricky, files: ['src/a.mjs'], tests: ['t'], blockers: [] }));
+  assert.equal(result.structured, true);
+  assert.equal(result.summary, tricky);
+  assert.deepEqual(result.files, ['src/a.mjs']);
+});
+
+test('structured extraction T4: two JSON objects, the last qualifying one wins', async (t) => {
+  const example = { summary: 'example', files: [], tests: [], blockers: [] };
+  const input = 'Example format:\n' + JSON.stringify(example)
+    + '\nHere is the actual result:\n' + JSON.stringify(okResult);
+  const result = await resultForSummary(t, input);
+  assert.deepEqual(result, okExtracted);
+});
+
+test('structured extraction T4b: last object lacks required arrays, earlier qualifying object wins', async (t) => {
+  const input = JSON.stringify({ summary: 'earlier', files: ['a.mjs'], tests: ['t'], blockers: [] })
+    + '\n\n' + JSON.stringify({ summary: 'later-incomplete' });
+  const result = await resultForSummary(t, input);
+  assert.deepEqual(result, { summary: 'earlier', files: ['a.mjs'], tests: ['t'], blockers: [], structured: true });
+});
+
+test('structured extraction T5: malformed near-misses stay unstructured and never throw', async (t) => {
+  const missingBrace = await resultForSummary(t,
+    'Preamble:\n{"summary":"x","files":[],"tests":[],"blockers":[]');
+  assert.equal(missingBrace.structured, false);
+  assert.deepEqual(missingBrace.files, []);
+  assert.deepEqual(missingBrace.tests, []);
+  assert.deepEqual(missingBrace.blockers, []);
+  // Missing closing brace: no candidate parses, so summary falls back to the
+  // raw prose per the legacy rule (parsed?.summary ?? raw).
+  assert.ok(missingBrace.summary.startsWith('Preamble:'));
+  assert.match(missingBrace.summary, /"summary":"x"/);
+  assert.notEqual(missingBrace.summary, 'x');
+
+  const arraysAsStrings = JSON.stringify({ summary: 'near-miss', files: 'a.mjs', tests: 't', blockers: 'b' });
+  const whole = await resultForSummary(t, arraysAsStrings);
+  assert.equal(whole.structured, false);
+  assert.equal(whole.summary, 'near-miss');
+  assert.deepEqual(whole.files, []);
+  assert.deepEqual(whole.tests, []);
+  assert.deepEqual(whole.blockers, []);
+
+  const embedded = await resultForSummary(t, 'Preamble:\n' + arraysAsStrings);
+  assert.equal(embedded.structured, false);
+  assert.deepEqual(embedded.files, []);
+  assert.deepEqual(embedded.tests, []);
+  assert.deepEqual(embedded.blockers, []);
+});
+
+test('structured extraction preserved shapes: whole, fenced, last-paragraph JSON and plain prose', async (t) => {
+  const json = JSON.stringify({ summary: 'OK', files: ['src/index.mjs'], tests: ['1 passed'], blockers: [] });
+  const expected = { summary: 'OK', files: ['src/index.mjs'], tests: ['1 passed'], blockers: [], structured: true };
+  assert.deepEqual(await resultForSummary(t, json), expected);
+  assert.deepEqual(await resultForSummary(t, '```json\n' + json + '\n```'), expected);
+  assert.deepEqual(await resultForSummary(t, 'Nota previa\n\n' + json), expected);
+  const prose = await resultForSummary(t, 'Plain prose conclusion, no JSON here.');
+  assert.deepEqual(prose, { summary: 'Plain prose conclusion, no JSON here.', files: [], tests: [], blockers: [], structured: false });
+});
+
+test('structured extraction T6: secrets inside the JSON are still redacted and oversized brace noise stays bounded', async (t) => {
+  const secretResult = await resultForSummary(t, 'Preamble:\n' + JSON.stringify({
+    summary: 'done token=supersecretvalue999',
+    files: ['src/a.mjs'],
+    tests: ['Bearer abcdefghij0123456789 passed'],
+    blockers: [],
+  }));
+  assert.equal(secretResult.structured, true);
+  assert.doesNotMatch(JSON.stringify(secretResult), /supersecretvalue999|abcdefghij0123456789/);
+  assert.match(secretResult.summary, /\[redactado\]/);
+  assert.match(secretResult.tests[0], /\[redactado\]/);
+
+  const unbalancedNoise = await resultForSummary(t, '{'.repeat(20000));
+  assert.equal(unbalancedNoise.structured, false);
+  assert.equal(unbalancedNoise.summary.length, 1200);
+  assert.deepEqual(unbalancedNoise.files, []);
+
+  const emptyGroups = await resultForSummary(t, '{}'.repeat(9000));
+  assert.equal(emptyGroups.structured, false);
+  assert.equal(emptyGroups.summary.length, 1200);
+
+  // 4000 noise groups before the real object: the real object is the last
+  // candidate and still wins, without scanning blowup (single pass, capped
+  // parse attempts from the end).
+  const afterNoise = await resultForSummary(t, '{}'.repeat(4000) + JSON.stringify(okResult));
+  assert.deepEqual(afterNoise, okExtracted);
+});
