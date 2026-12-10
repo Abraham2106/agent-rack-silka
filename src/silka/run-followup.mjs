@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { publishRunMessage, watchCompletion } from './project-completion.mjs';
 import { silkaConfigDir } from './paths.mjs';
 import {
   createJsonlTelemetrySink, resolveTelemetryEmitter, resolveTelemetryFile, telemetryFileFromConfig,
 } from './telemetry.mjs';
+import {
+  FALLBACK_POLL_MS, RECONNECT_DELAY_MS, createStoreWatchWake,
+} from './watch-wake.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const repository = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i;
@@ -86,34 +88,114 @@ export async function runFollowupPass({ target, directory, call, publisher, tele
   return results;
 }
 
-export async function watchRunFollowups(profile, { once = false, telemetry: telemetryOpt, telemetryFile, now } = {}) {
+// Event-driven watcher: after the initial pass, the loop sleeps on a wake
+// gate (idle = zero passes) until the store changes or the labeled safety
+// net fires. Production wake source is fs.watch on the local runs store —
+// the watcher process holds no store instance; the bridge child it spawns
+// writes runs.json on this same filesystem (see watch-wake.mjs topology).
+// FALLBACK_POLL_MS (30s) is a safety net only, printed at startup; a fallback
+// pass that finds new rows emits watch.fallback_pickup. On error the old
+// close-and-reconnect semantics (and its 1500ms cadence) are preserved,
+// raced against the same gate. Injecting `wake` (a createCoalescingWake()
+// gate), `connect`, `timers`/`sleep`, or `signal` replaces those sources
+// for co-located/library use and tests; `runsDirectory` overrides the store
+// directory watched by default. --once mode is unchanged: one pass, errors
+// propagate, no watcher armed.
+export async function watchRunFollowups(profile, {
+  once = false, telemetry: telemetryOpt, telemetryFile, now,
+  connect, directory: deliveryDirectory, runsDirectory, wake, publisher,
+  fallbackMs = FALLBACK_POLL_MS, reconnectDelayMs = RECONNECT_DELAY_MS,
+  sleep, timers, signal, log = (line) => console.log(line), onRows, onFallbackPickup, quiet = false,
+} = {}) {
   const config = JSON.parse(fs.readFileSync(profile, 'utf8'));
   const target = completionTarget(config.runCompletion);
   const resolvedFile = telemetryFile ?? telemetryFileFromConfig(config);
   const telemetry = telemetryOpt
     ?? (resolvedFile ? createJsonlTelemetrySink(resolveTelemetryFile(profile, resolvedFile)) : undefined);
-  const directory = path.join(silkaConfigDir(), 'persistent-runs', 'delivery');
+  const directory = deliveryDirectory ?? path.join(silkaConfigDir(), 'persistent-runs', 'delivery');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const { connectProjectClient } = await import('./project-reconnect.mjs');
-  const env = Object.fromEntries(Object.entries(process.env)
-    .filter(([key]) => !/^(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN$/i.test(key)));
+  for (const value of [fallbackMs, reconnectDelayMs]) {
+    if (typeof value !== 'number' || Number.isNaN(value) || value < 0) {
+      throw error('E_INPUT', 'Watcher fallback and reconnect delays must be non-negative numbers.');
+    }
+  }
+  const emit = resolveTelemetryEmitter(telemetry, { now });
+  const connectFn = connect ?? (async () => {
+    const { connectProjectClient } = await import('./project-reconnect.mjs');
+    const env = Object.fromEntries(Object.entries(process.env)
+      .filter(([key]) => !/^(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN$/i.test(key)));
+    return connectProjectClient(profile, { env });
+  });
   let connection;
   const shown = new Map();
+  const printRows = (rows) => {
+    const changed = [];
+    for (const row of rows) {
+      const line = JSON.stringify(row);
+      if (shown.get(row.id) !== line) { shown.set(row.id, line); log(line); changed.push(row); }
+    }
+    return changed;
+  };
+  if (once) {
+    try {
+      connection = await connectFn();
+      const rows = await runFollowupPass({ target, directory, call: connection.call, publisher, telemetry, now });
+      printRows(rows);
+      onRows?.(rows);
+    } finally { await connection?.close().catch(() => {}); }
+    return;
+  }
+  if (wake !== undefined && (typeof wake?.wait !== 'function' || typeof wake?.notify !== 'function')) {
+    throw error('E_INPUT', 'Injected wake must be a coalescing wake gate.');
+  }
+  let storeWatch = null;
+  let wakeGate = wake;
+  if (!wakeGate) {
+    storeWatch = createStoreWatchWake({
+      directory: runsDirectory ?? path.join(silkaConfigDir(), 'persistent-runs'),
+      onError: (err) => {
+        if (!quiet) console.error(`[silka watch-runs] store watch unavailable (${err?.message ?? err}); safety-net poll every ${fallbackMs}ms`);
+      },
+    });
+    wakeGate = storeWatch.wake;
+    if (!quiet && !storeWatch.error) {
+      console.error(`[silka watch-runs] event-driven wake via fs.watch on runs.json; safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
+    }
+  } else if (!quiet) {
+    console.error(`[silka watch-runs] event-driven wake via injected gate; safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
+  }
+  let wakeKind = 'initial';
   try {
     do {
+      if (signal?.aborted) break;
+      // Mutations already visible to this pass's fresh reads must not
+      // schedule another pass; mutations during the pass re-arm the gate.
+      wakeGate.clearPending?.();
+      let failed = false;
       try {
-        connection ??= await connectProjectClient(profile, { env });
-        const rows = await runFollowupPass({ target, directory, call: connection.call, telemetry, now });
-        for (const row of rows) {
-          const line = JSON.stringify(row);
-          if (shown.get(row.id) !== line) { shown.set(row.id, line); console.log(line); }
+        connection ??= await connectFn();
+        const rows = await runFollowupPass({ target, directory, call: connection.call, publisher, telemetry, now });
+        const changed = printRows(rows);
+        onRows?.(rows);
+        if (wakeKind === 'fallback' && changed.length) {
+          if (emit.enabled) {
+            emit('watch.fallback_pickup', { projectSessionId: target.projectSessionId,
+              outcome: 'fallback', attributes: { via: 'fallback-poll' } });
+          }
+          if (onFallbackPickup) onFallbackPickup(rows);
+          else if (!quiet) console.error('[silka watch-runs] fallback poll picked up work the event wake missed');
         }
-      } catch (err) {
+      } catch {
+        failed = true;
         await connection?.close().catch(() => {});
         connection = undefined;
-        if (once) throw err;
       }
-      if (!once) await delay(1500);
-    } while (!once);
-  } finally { await connection?.close().catch(() => {}); }
+      if (signal?.aborted) break;
+      wakeKind = await wakeGate.wait({ timeoutMs: failed ? reconnectDelayMs : fallbackMs, sleep, timers, signal });
+    } while (wakeKind !== 'aborted');
+  } finally {
+    storeWatch?.close();
+    await connection?.close().catch(() => {});
+  }
 }
+

@@ -28,6 +28,30 @@ function assertUuid(id) {
 function recordOf(table, key) {
   return Object.hasOwn(table, key) ? table[key] : undefined;
 }
+// Process-local change registry, keyed by resolved store directory: any
+// instance in this process notifies every subscriber for the same directory.
+// This is NOT a cross-process signal (see watch-wake.mjs for the fs.watch
+// topology that covers the separate watcher/bridge processes). Listeners run
+// synchronously after the file lock is released and after writeDurableJson
+// has committed; a throwing listener never breaks the mutation.
+const changeListenersByDirectory = new Map();
+function changeListenersFor(directory) {
+  const key = path.resolve(directory);
+  let listeners = changeListenersByDirectory.get(key);
+  if (!listeners) {
+    listeners = new Set();
+    changeListenersByDirectory.set(key, listeners);
+  }
+  return listeners;
+}
+function notifyRunsChanged(directory) {
+  const listeners = changeListenersByDirectory.get(path.resolve(directory));
+  if (!listeners) return;
+  for (const listener of [...listeners]) {
+    try { listener(); } catch { /* a listener must never break a committed tx */ }
+  }
+}
+
 function position(after, id, count) {
   if (after === undefined) return 0;
   if (typeof after !== 'string' || after.length > 96) throw input();
@@ -39,14 +63,19 @@ function position(after, id, count) {
   return n;
 }
 
-export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, telemetry, now = () => new Date().toISOString() }) {
+export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, telemetry, onChange, now = () => new Date().toISOString() }) {
   // Opt-in injected sink (default shared no-op emitter: one enabled check per
   // instrumented step, no now()/I/O when unset). See telemetry.mjs.
   const emit = resolveTelemetryEmitter(telemetry, { now });
   const file = path.join(directory, 'runs.json');
+  if (onChange !== undefined) {
+    if (typeof onChange !== 'function') throw input();
+    changeListenersFor(directory).add(onChange);
+  }
   function tx(fn) {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-    return withFileLock(file + '.lock', () => {
+    let committed = false;
+    const value = withFileLock(file + '.lock', () => {
       let db;
       try { db = JSON.parse(fs.readFileSync(file, 'utf8')); }
       catch (err) {
@@ -66,9 +95,17 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         throw fail('E_STATE', 'Invalid project setup state.');
       }
       const { value, changed } = fn(db);
-      if (changed) writeDurableJson(file, db);
+      if (changed) {
+        writeDurableJson(file, db);
+        committed = true;
+      }
       return value;
     });
+    // AFTER the lock is released and the durable write committed: never on
+    // failed writes, never before commit. A listener may safely read the
+    // store re-entrantly from here.
+    if (committed) notifyRunsChanged(directory);
+    return value;
   }
   function runOf(db, id) {
     assertUuid(id);
@@ -142,6 +179,15 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     return value;
   }
   return {
+    // Process-local change subscription for this store directory (any
+    // instance in this process writing commits notifies). Returns an
+    // unsubscribe function. See watch-wake.mjs for cross-process wakeups.
+    subscribe(listener) {
+      if (typeof listener !== 'function') throw input();
+      const listeners = changeListenersFor(directory);
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
     setup(args) {
       fields(args, ['projectSessionId']);
       const { projectSessionId } = args;

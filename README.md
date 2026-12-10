@@ -163,6 +163,8 @@ Acceptance is coordinator-side only: it launches no worker and queues no Dot wak
 
 Run one mission supervisor per run with `silka project watch-mission --config <profile> [--once]`. The profile carries `runCompletion` plus `mission: {runId, checkpoints:[{task, acceptance, role?, access?, workspace?}]}`. Each pass derives the next action from durable state only (inbox receipts/decisions, follow-up rows, delivery records), so a restarted supervisor continues safely:
 
+Both watcher loops (`watch-mission` and `watch-runs`) are event-driven: after the initial pass they idle with zero passes until the run store changes. The watcher process holds no store instance — it spawns the bridge that owns the store — so the wake signal is `fs.watch` on the local `runs.json` (one watch, debounced), which covers that same-host topology. A labeled safety-net poll every 30s remains as a fallback only (its cost is printed at watcher startup); when a fallback pass finds work the event wake missed, it is marked (`watch.fallback_pickup` telemetry / a stderr line). Co-located library use can instead subscribe to store commits in-process (`createPersistentRuns(...).subscribe(...)` / `onChange`, fired after the durable write). Known residual: a hub worker finishing writes nothing to the store until an `observe` pass runs, so that transition is discovered on the next store mutation or the 30s safety net.
+
 | Derived state | Pass action | Resulting state |
 |---|---|---|
 | No delegation yet, or decision accepted | Delegate next checkpoint (deterministic idempotency key `mission:<runId>:cp:<i>`) | `waiting-worker` / `advanced` |

@@ -30,6 +30,9 @@ import { redactSecrets } from './redact.mjs';
 //   publish.unresolved       run-followup row could not be delivered (errorCode)
 //   supervisor.pass          mission-supervisor pass (attributes action/state/checkpointIndex,
 //                            outcome = derived state, or errorCode when the pass throws)
+//   watch.fallback_pickup    watcher loops (run-followup/mission-supervisor): a fallback
+//                            safety-net pass found work the event wake missed
+//                            (outcome fallback, attributes via=fallback-poll)
 //
 // Hot-path budget: the default sink is a no-op. resolveTelemetryEmitter(undefined)
 // returns one shared disabled emitter; call sites guard on `emit.enabled`
@@ -47,7 +50,7 @@ export const TELEMETRY_EVENT_NAMES = Object.freeze([
   'run.sent', 'run.reply_dispatched', 'run.observe_pending', 'run.observe_terminal',
   'run.decision_accepted', 'run.decision_replayed',
   'publish.claim_acquired', 'publish.posted', 'publish.reconcile_found',
-  'publish.stale_fallback', 'publish.unresolved', 'supervisor.pass',
+  'publish.stale_fallback', 'publish.unresolved', 'supervisor.pass', 'watch.fallback_pickup',
 ]);
 
 const TOP_LEVEL_KEYS = ['runId', 'projectSessionId', 'sessionId', 'turn', 'eventId', 'followupId', 'outcome', 'errorCode'];

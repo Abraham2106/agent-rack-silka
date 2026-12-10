@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import { completionTarget, runFollowupPass } from './run-followup.mjs';
+import {
+  FALLBACK_POLL_MS, RECONNECT_DELAY_MS, createCoalescingWake, createStoreWatchWake,
+} from './watch-wake.mjs';
 import { silkaConfigDir } from './paths.mjs';
 import {
   createJsonlTelemetrySink, resolveTelemetryEmitter, resolveTelemetryFile, telemetryFileFromConfig,
@@ -269,18 +271,54 @@ export function createMissionSupervisor(deps = {}) {
     }
   }
 
-  async function watch({ once = false, sleep = delay, intervalMs = 1500, onPass, maxPasses = Infinity } = {}) {
+  // Event-driven watch loop: between passes it waits on a wake gate (idle =
+  // zero passes) instead of sleeping a fixed interval. Wake sources, in
+  // order: an injected `wake` gate; else this supervisor's own co-located
+  // runs instance (deps.runs.subscribe, process-local — see watch-wake.mjs);
+  // else nothing. The fallback timeout (fallbackMs, or legacy intervalMs when
+  // given, else the labeled 30s safety net) is raced against the gate via
+  // injectable `sleep`/`timers`; a fallback pass whose result changed marks
+  // watch.fallback_pickup so event-coverage gaps stay visible. `signal`
+  // (AbortSignal) stops the loop between passes. Legacy sleep injection
+  // still works: a sleep that resolves immediately reads as the fallback.
+  async function watch({ once = false, sleep, intervalMs, fallbackMs, wake, timers, signal, onPass, onFallbackPickup, maxPasses = Infinity } = {}) {
+    const timeoutMs = fallbackMs ?? intervalMs ?? FALLBACK_POLL_MS;
+    if (typeof timeoutMs !== 'number' || Number.isNaN(timeoutMs) || timeoutMs < 0) throw input();
+    const wakeGate = wake ?? createCoalescingWake();
+    if (typeof wakeGate.wait !== 'function') throw input();
+    let unsubscribe;
+    if (!wake && typeof deps.runs?.subscribe === 'function') {
+      unsubscribe = deps.runs.subscribe(() => wakeGate.notify());
+    }
     let result;
     let passes = 0;
-    do {
-      result = await pass();
-      passes += 1;
-      if (onPass) await onPass(result);
-      if (once || passes >= maxPasses) break;
-      if (result.state === 'complete' || result.state === 'needs-correction') break;
-      await sleep(intervalMs);
-    } while (true);
-    return result;
+    let wakeKind = 'initial';
+    let previousJson;
+    try {
+      do {
+        if (signal?.aborted) break;
+        wakeGate.clearPending?.();
+        result = await pass();
+        passes += 1;
+        const resultJson = JSON.stringify(result);
+        if (wakeKind === 'fallback' && previousJson !== undefined && resultJson !== previousJson) {
+          if (emit.enabled) {
+            emit('watch.fallback_pickup', { runId, projectSessionId, outcome: 'fallback',
+              attributes: { via: 'fallback-poll', state: result.state } });
+          }
+          onFallbackPickup?.(result);
+        }
+        previousJson = resultJson;
+        if (onPass) await onPass(result);
+        if (once || passes >= maxPasses) break;
+        if (result.state === 'complete' || result.state === 'needs-correction') break;
+        if (signal?.aborted) break;
+        wakeKind = await wakeGate.wait({ timeoutMs, sleep, timers, signal });
+      } while (wakeKind !== 'aborted');
+      return result;
+    } finally {
+      unsubscribe?.();
+    }
   }
 
   return { pass, watch };
@@ -300,6 +338,14 @@ export function missionFromProfile(config) {
   return mission;
 }
 
+// Event-driven mission watcher, same topology as watchRunFollowups: the
+// watcher process spawns the bridge child that owns the store, so the wake
+// source is fs.watch on the local runs.json (plus the labeled 30s safety-net
+// fallback, printed at startup). opts.wake injects a gate for co-located
+// use/tests; opts.runsDirectory overrides the watched store directory;
+// opts.sleep/intervalMs keep legacy meaning as the fallback timer seam;
+// opts.signal stops the loop. Reconnect-on-error and its cadence, terminal
+// stops, dedupe logging and --once are unchanged.
 export async function watchMission(profile, opts = {}) {
   const config = JSON.parse(fs.readFileSync(profile, 'utf8'));
   const target = completionTarget(config.runCompletion);
@@ -310,11 +356,17 @@ export async function watchMission(profile, opts = {}) {
   const telemetryFile = opts.telemetryFile ?? telemetryFileFromConfig(config);
   const telemetry = opts.telemetry
     ?? (telemetryFile ? createJsonlTelemetrySink(resolveTelemetryFile(profile, telemetryFile)) : undefined);
+  const emit = resolveTelemetryEmitter(telemetry, { now: opts.now });
   const directory = opts.directory ?? path.join(silkaConfigDir(), 'persistent-runs', 'delivery');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const env = Object.fromEntries(Object.entries(process.env)
-    .filter(([key]) => !/^(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN$/i.test(key)));
+  const fallbackMs = opts.fallbackMs ?? opts.intervalMs ?? FALLBACK_POLL_MS;
+  const reconnectDelayMs = opts.reconnectDelayMs ?? opts.intervalMs ?? RECONNECT_DELAY_MS;
+  for (const value of [fallbackMs, reconnectDelayMs]) {
+    if (typeof value !== 'number' || Number.isNaN(value) || value < 0) throw input();
+  }
   const connect = opts.connect ?? (async () => {
+    const env = Object.fromEntries(Object.entries(process.env)
+      .filter(([key]) => !/^(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN$/i.test(key)));
     const { connectProjectClient } = await import('./project-reconnect.mjs');
     return connectProjectClient(profile, { env });
   });
@@ -325,34 +377,84 @@ export async function watchMission(profile, opts = {}) {
     if (shown.get(result.checkpointIndex) !== line) {
       shown.set(result.checkpointIndex, line);
       (opts.onPass ?? ((r) => console.log(JSON.stringify(r))))(result);
+      return true;
     }
+    return false;
   };
+  const runPass = async () => {
+    connection ??= await connect();
+    const supervisor = createMissionSupervisor({
+      projectSessionId: target.projectSessionId, runId, checkpoints, target, directory,
+      call: connection.call, publisher: opts.publisher, verify: opts.verify,
+      telemetry, now: opts.now,
+      delegate: (args) => connection.call('silka_delegate',
+        { projectSessionId: target.projectSessionId, runId, ...args }),
+      readStatusEvidence: opts.readStatusEvidence ?? (async ({ sessionId }) => {
+        try {
+          return await connection.call('silka_delegation_status',
+            { projectSessionId: target.projectSessionId, sessionId });
+        } catch { return undefined; }
+      }),
+    });
+    return supervisor.pass();
+  };
+  if (opts.once) {
+    try {
+      const result = await runPass();
+      await onPass(result);
+      return result;
+    } finally { await connection?.close().catch(() => {}); }
+  }
+  if (opts.wake !== undefined && (typeof opts.wake?.wait !== 'function' || typeof opts.wake?.notify !== 'function')) throw input();
+  let storeWatch = null;
+  let wakeGate = opts.wake;
+  if (!wakeGate) {
+    storeWatch = createStoreWatchWake({
+      directory: opts.runsDirectory ?? path.join(silkaConfigDir(), 'persistent-runs'),
+      onError: (err) => {
+        if (!opts.quiet) console.error(`[silka watch-mission] store watch unavailable (${err?.message ?? err}); safety-net poll every ${fallbackMs}ms`);
+      },
+    });
+    wakeGate = storeWatch.wake;
+    if (!opts.quiet && !storeWatch.error) {
+      console.error(`[silka watch-mission] event-driven wake via fs.watch on runs.json; safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
+    }
+  } else if (!opts.quiet) {
+    console.error(`[silka watch-mission] event-driven wake via injected gate; safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
+  }
+  let wakeKind = 'initial';
+  let result;
   try {
     do {
+      if (opts.signal?.aborted) break;
+      wakeGate.clearPending?.();
+      let failed = false;
       try {
-        connection ??= await connect();
-        const supervisor = createMissionSupervisor({
-          projectSessionId: target.projectSessionId, runId, checkpoints, target, directory,
-          call: connection.call, publisher: opts.publisher, verify: opts.verify,
-          telemetry, now: opts.now,
-          delegate: (args) => connection.call('silka_delegate',
-            { projectSessionId: target.projectSessionId, runId, ...args }),
-          readStatusEvidence: opts.readStatusEvidence ?? (async ({ sessionId }) => {
-            try {
-              return await connection.call('silka_delegation_status',
-                { projectSessionId: target.projectSessionId, sessionId });
-            } catch { return undefined; }
-          }),
-        });
-        const result = await supervisor.pass();
-        await onPass(result);
-        if (result.state === 'complete' || result.state === 'needs-correction' || opts.once) return result;
-      } catch (err) {
+        result = await runPass();
+        const changed = await onPass(result);
+        if (wakeKind === 'fallback' && changed) {
+          if (emit.enabled) {
+            emit('watch.fallback_pickup', { runId, projectSessionId: target.projectSessionId,
+              outcome: 'fallback', attributes: { via: 'fallback-poll', state: result.state } });
+          }
+          if (opts.onFallbackPickup) opts.onFallbackPickup(result);
+          else if (!opts.quiet) console.error('[silka watch-mission] fallback poll picked up work the event wake missed');
+        }
+        if (result.state === 'complete' || result.state === 'needs-correction') return result;
+      } catch {
+        failed = true;
         await connection?.close().catch(() => {});
         connection = undefined;
-        if (opts.once) throw err;
       }
-      if (!opts.once) await (opts.sleep ?? delay)(opts.intervalMs ?? 1500);
-    } while (!opts.once);
-  } finally { await connection?.close().catch(() => {}); }
+      if (opts.signal?.aborted) break;
+      wakeKind = await wakeGate.wait({
+        timeoutMs: failed ? reconnectDelayMs : fallbackMs,
+        sleep: opts.sleep, timers: opts.timers, signal: opts.signal,
+      });
+    } while (wakeKind !== 'aborted');
+    return result;
+  } finally {
+    storeWatch?.close();
+    await connection?.close().catch(() => {});
+  }
 }
