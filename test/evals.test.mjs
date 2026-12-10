@@ -2,14 +2,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exact } from '../evals/graders/exact.mjs';
 import { judgeWithKeywords, judge, meetsThreshold, parseOpenCodeVerdict } from '../evals/graders/rubric.mjs';
 import { loadCases, readAllCases, validateCase } from '../evals/lib/cases.mjs';
-import { runEvaluation } from '../evals/lib/runner.mjs';
+import { runEvaluation, composeCaseVerdict } from '../evals/lib/runner.mjs';
 import { getModel } from '../evals/models.mjs';
 import { parseOpenCodeOutput } from '../evals/lib/opencode.mjs';
 
@@ -196,6 +196,59 @@ test('parseOpenCodeOutput reads the text and adds the reported usage of OpenCode
   const r = parseOpenCodeOutput(salida);
   assert.equal(r.texto, 'hola mundo');
   assert.deepEqual(r.uso, { tokens_entrada: 180, tokens_salida: 11, usd: 0.5 });
+});
+
+test('runner: a judge pass cannot override a failed deterministic exact check (composeCaseVerdict)', () => {
+  // Deterministic-checks-first: judge-pass + exact-fail => case fails.
+  assert.equal(composeCaseVerdict({ exactResult: { ok: false }, judgePassed: true }), false);
+  assert.equal(composeCaseVerdict({ exactResult: { ok: true }, judgePassed: true }), true);
+  assert.equal(composeCaseVerdict({ exactResult: { ok: true }, judgePassed: false }), false);
+  assert.equal(composeCaseVerdict({ exactResult: { ok: false }, judgePassed: null }), false);
+  assert.equal(composeCaseVerdict({ exactResult: { ok: true }, judgePassed: null }), true);
+  assert.equal(composeCaseVerdict({}), false);
+});
+
+test('runner: hybrid rubric case with esperado — judge pass + exact fail => case fails', async () => {
+  const dir = createTemporaryDirectory();
+  try {
+    const base = {
+      suite: 'rubric', tipo: 'resumen',
+      entrada: { archivos: ['a.txt'], motivo: 'motivo de prueba', verify: 'npm test' },
+      rubrica: {
+        minimo: 0.8,
+        criterios: [
+          { id: 'cambios', descripcion: 'Nombra los cambios', palabras: ['Cambios'] },
+          { id: 'motivo', descripcion: 'Explica el motivo', palabras: ['Motivo'] },
+        ],
+      },
+    };
+    // The fake model output contains both keywords (judge score 1), but the
+    // deterministic exact expectation {level:'alto'} fails on a text output.
+    const hybrid = { ...base, id: 'hibrido-001', esperado: { level: 'alto' } };
+    const control = { ...base, id: 'hibrido-002', esperado: {} };
+    writeFileSync(join(dir, 'hybrid.jsonl'), `${JSON.stringify(hybrid)}\n${JSON.stringify(control)}\n`, 'utf8');
+    const r = await runEvaluation({ casosDir: dir, modelo: getModel('fake') });
+    const byCaseId = Object.fromEntries(r.suites.rubric.casos.map((c) => [c.id, c]));
+    assert.equal(byCaseId['hibrido-001'].score, 1);
+    assert.equal(byCaseId['hibrido-001'].ok, false);
+    assert.equal(byCaseId['hibrido-001'].diferencias[0].campo, 'level');
+    assert.equal(byCaseId['hibrido-002'].ok, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runner: per-case latency is measured and tokens stay null when the model reports none', async () => {
+  const r = await runEvaluation({ casosDir: CASOS, smoke: true, piso: 0, modelo: getModel('fake') });
+  for (const suite of Object.values(r.suites)) {
+    for (const c of suite.casos) {
+      assert.equal(typeof c.latencyMs, 'number');
+      assert.ok(c.latencyMs >= 0);
+      assert.equal(c.tokensEntrada, null);
+      assert.equal(c.tokensSalida, null);
+      assert.equal(c.usd, null);
+    }
+  }
 });
 
 test('parseOpenCodeOutput returns null usage (no data) if the provider does not report tokens', () => {

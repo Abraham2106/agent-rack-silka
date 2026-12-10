@@ -1,0 +1,361 @@
+{
+  "schema": 1,
+  "generatedBy": "evals/perf/compare.mjs",
+  "generatedAt": "2026-12-10T10:37:55.034Z",
+  "gitSha": "102cf07ab036ad8d173995469fa47de5d7206d45",
+  "commitShort": "102cf07",
+  "baseline": {
+    "ref": "8ce52a4",
+    "commitShort": "8ce52a4",
+    "commitFull": "8ce52a463ff4625869a4740c6ce2f79acc3b4ac5",
+    "path": "evals/perf/baseline-8ce52a4.json",
+    "generatedAt": "2026-12-10T09:05:41.527Z",
+    "machine": {
+      "platform": "win32 10.0.26300 (x64)",
+      "cpuModel": "AMD Ryzen 5 7535HS with Radeon Graphics",
+      "logicalProcessors": 12,
+      "totalMemoryBytes": 16329850880,
+      "node": "v24.22.3",
+      "commit": "8ce52a463ff4625869a4740c6ce2f79acc3b4ac5",
+      "commitShort": "8ce52a4",
+      "workingTreeDirtyAtStart": [
+        " M src/silka/delegation-bridge.mjs",
+        " M src/silka/delegation.mjs",
+        " M src/silka/persistent-runs.mjs",
+        " M src/silka/run-connector.mjs",
+        "?? test/send-reservation.test.mjs"
+      ]
+    },
+    "evalsSmoke": {
+      "status": "measured",
+      "model": "fake",
+      "judge": "simulado",
+      "durationMs": 158.75,
+      "suites": {
+        "exact": {
+          "total": 6,
+          "ok": 6,
+          "precision": 1
+        },
+        "rubric": {
+          "total": 2,
+          "ok": 2,
+          "precision": 1
+        }
+      },
+      "totalCases": 8,
+      "ok": 8,
+      "tokensPerCase": null,
+      "blocker": "provider reported no usage for the fake smoke model (coste.tokens_entrada=sin dato); never estimated"
+    },
+    "blockers": [
+      "tokensPerTask: provider reported no usage for the fake smoke model (coste.tokens_entrada=sin dato); never estimated"
+    ]
+  },
+  "current": {
+    "commitShort": "102cf07",
+    "commitFull": "102cf07ab036ad8d173995469fa47de5d7206d45",
+    "path": "evals/perf/baseline-102cf07.json",
+    "generatedAt": "2026-12-10T10:33:44.205Z",
+    "machine": {
+      "platform": "win32 10.0.26300 (x64)",
+      "cpuModel": "AMD Ryzen 5 7535HS with Radeon Graphics",
+      "logicalProcessors": 12,
+      "totalMemoryBytes": 16329850880,
+      "node": "v24.22.3",
+      "commit": "102cf07ab036ad8d173995469fa47de5d7206d45",
+      "commitShort": "102cf07",
+      "workingTreeDirtyAtStart": [
+        " M .github/workflows/evals-smoke.yml",
+        " M evals/lib/cases.mjs",
+        " M evals/lib/runner.mjs",
+        " M test/evals.test.mjs",
+        "?? test/evals-perf-compare.test.mjs"
+      ]
+    },
+    "sections": "all (default)",
+    "scriptRuntimeMs": 109831.69,
+    "evalsSmoke": {
+      "status": "measured",
+      "model": "fake",
+      "judge": "simulado",
+      "durationMs": 154.21,
+      "suites": {
+        "exact": {
+          "total": 6,
+          "ok": 6,
+          "precision": 1
+        },
+        "rubric": {
+          "total": 2,
+          "ok": 2,
+          "precision": 1
+        }
+      },
+      "totalCases": 8,
+      "ok": 8,
+      "tokensPerCase": null,
+      "blocker": "provider reported no usage for the fake smoke model (coste.tokens_entrada=sin dato); never estimated"
+    },
+    "blockers": [
+      "tokensPerTask: provider reported no usage for the fake smoke model (coste.tokens_entrada=sin dato); never estimated"
+    ]
+  },
+  "thresholds": {
+    "maxRegressionPct": 25,
+    "absFloorSmallMs": 10,
+    "absFloorLargeMs": 100,
+    "largeMetricMinMs": 100,
+    "resourceMaxRegressionPct": 25
+  },
+  "verdict": "FAIL",
+  "gatePassed": false,
+  "counts": {
+    "PASS": 11,
+    "FAIL": 1,
+    "SKIP": 1,
+    "REPORT": 2
+  },
+  "metrics": [
+    {
+      "id": "hubStartupMedian",
+      "label": "Hub startup to ready",
+      "unit": "ms",
+      "kind": "latency",
+      "gated": true,
+      "baseline": 2424.83,
+      "current": 2421.04,
+      "delta": -3.79,
+      "deltaPct": -0.16,
+      "ratio": 0.9984,
+      "verdict": "PASS",
+      "reason": "within 25% latency threshold",
+      "baselineBlocker": null,
+      "currentBlocker": null
+    },
+    {
+      "id": "bridgeStartupMedian",
+      "label": "Bridge startup (initialize + listTools)",
+      "unit": "ms",
+      "kind": "latency",
+      "gated": true,
+      "baseline": 729.87,
+      "current": 697.26,
+      "delta": -32.61,
+      "deltaPct": -4.47,
+      "ratio": 0.9553,
+      "verdict": "PASS",
+      "reason": "within 25% latency threshold",
+      "baselineBlocker": null,
+      "currentBlocker": null
+    },
+    {
+      "id": "supervisorIdleMedian",
+      "label": "Supervisor tick idle",
+      "unit": "ms",
+      "kind": "latency",
+      "gated": true,
+      "baseline": 3.77,
+      "current": 3.78,
+      "delta": 0.01,
+      "deltaPct": 0.27,
+      "ratio": 1.0027,
+      "verdict": "PASS",
+      "reason": "within 25% latency threshold",
+      "baselineBlocker": null,
+      "currentBlocker": null
+    },
+    {
+      "id": "supervisorBusyMedian",
+      "label": "Supervisor tick busy",
+      "unit": "ms",
+      "kind": "latency",
+      "gated": true,
+      "baseline": 6.29,
+      "current": 6.34,
+      "delta": 0.05,
+      "deltaPct": 0.79,
+      "ratio": 1.0079,
+      "verdict": "PASS",
+      "reason": "within 25% latency threshold",
+      "baselineBlocker": null,
+      "currentBlocker": null
+    },
+    {
+      "id": "terminalObserveRuntimeMedian",
+      "label": "Terminal observation observeRuntime",
+      "unit": "ms",
+      "kind": "latency",
+      "gated": true,
+      "baseline": 2.62,
+      "current": 2.52,
+      "delta": -0.1,
+      "deltaPct": -3.82,
+      "ratio": 0.9618,
+      "verdict": "PASS",
+      "reason": "within 25% latency threshold",
+      "baselineBlocker": null,
+      "currentBlocker": null
+    },
+    {
+      "id": "terminalStatusMedian",
+      "label": "Terminal observation full status",
+      "unit": "ms",
+      "kind": "latency",
+      "gated": true,
+      "baseline": 421.23,
+      "current": 414.76,
+      "delta": -6.47,
+      "deltaPct": -1.54,
+      "ratio": 0.9846,
+      "verdict": "PASS",
+      "reason": "within 25% latency threshold",
+      "baselineBlocker": null,
+      "currentBlocker": null
+    },
+    {
+      "id": "replayFastMedian",
+      "label": "Confirmed replay fast (readSent)",
+      "unit": "ms",
+      "kind": "latency",
+      "gated": true,
+      "baseline": 0.26,
+      "current": 0.25,
+      "delta": -0.01,
+      "deltaPct": -3.85,
+      "ratio": 0.9615,
+      "verdict": "PASS",
+      "reason": "within 25% latency threshold",
+      "baselineBlocker": null,
+      "currentBlocker": null
+    },
+    {
+      "id": "replayLockedMedian",
+      "label": "Confirmed replay locked path",
+      "unit": "ms",
+      "kind": "latency",
+      "gated": true,
+      "baseline": 2.45,
+      "current": 2.31,
+      "delta": -0.14,
+      "deltaPct": -5.71,
+      "ratio": 0.9429,
+      "verdict": "PASS",
+      "reason": "within 25% latency threshold",
+      "baselineBlocker": null,
+      "currentBlocker": null
+    },
+    {
+      "id": "hubWorkingSetIdleBytes",
+      "label": "Hub working set idle",
+      "unit": "B",
+      "kind": "resource",
+      "gated": true,
+      "baseline": 151250944,
+      "current": 151842816,
+      "delta": 591872,
+      "deltaPct": 0.39,
+      "ratio": 1.0039,
+      "verdict": "PASS",
+      "reason": "within 25% resource threshold",
+      "baselineBlocker": null,
+      "currentBlocker": null
+    },
+    {
+      "id": "hubWorkingSetLoadBytes",
+      "label": "Hub working set under load",
+      "unit": "B",
+      "kind": "resource",
+      "gated": true,
+      "baseline": 217403392,
+      "current": 219746304,
+      "delta": 2342912,
+      "deltaPct": 1.08,
+      "ratio": 1.0108,
+      "verdict": "PASS",
+      "reason": "within 25% resource threshold",
+      "baselineBlocker": null,
+      "currentBlocker": null
+    },
+    {
+      "id": "hubCpuIdlePct",
+      "label": "Hub CPU idle (% of one logical core)",
+      "unit": "%",
+      "kind": "resource",
+      "gated": true,
+      "baseline": 8.8,
+      "current": 13.25,
+      "delta": 4.45,
+      "deltaPct": 50.57,
+      "ratio": 1.5057,
+      "verdict": "FAIL",
+      "reason": "regressed 50.57% > 25% resource threshold",
+      "baselineBlocker": null,
+      "currentBlocker": null
+    },
+    {
+      "id": "hubCpuLoadPct",
+      "label": "Hub CPU under load (% of one logical core)",
+      "unit": "%",
+      "kind": "resource",
+      "gated": true,
+      "baseline": 62.32,
+      "current": 69.49,
+      "delta": 7.17,
+      "deltaPct": 11.51,
+      "ratio": 1.1151,
+      "verdict": "PASS",
+      "reason": "within 25% resource threshold",
+      "baselineBlocker": null,
+      "currentBlocker": null
+    },
+    {
+      "id": "nodeModulesBytes",
+      "label": "Install size node_modules",
+      "unit": "B",
+      "kind": "size",
+      "gated": false,
+      "baseline": 103538311,
+      "current": 103538311,
+      "delta": 0,
+      "deltaPct": 0,
+      "ratio": 1,
+      "verdict": "REPORT",
+      "reason": "reported only (install size is not gated)",
+      "baselineBlocker": null,
+      "currentBlocker": null
+    },
+    {
+      "id": "trackedBytes",
+      "label": "Tracked repo size (checked out)",
+      "unit": "B",
+      "kind": "size",
+      "gated": false,
+      "baseline": 3631822,
+      "current": 4060917,
+      "delta": 429095,
+      "deltaPct": 11.81,
+      "ratio": 1.1181,
+      "verdict": "REPORT",
+      "reason": "reported only (install size is not gated)",
+      "baselineBlocker": null,
+      "currentBlocker": null
+    },
+    {
+      "id": "tokensPerCase",
+      "label": "Tokens per eval smoke case",
+      "unit": "tok/case",
+      "kind": "tokens",
+      "gated": false,
+      "baseline": null,
+      "current": null,
+      "delta": null,
+      "deltaPct": null,
+      "ratio": null,
+      "verdict": "SKIP",
+      "reason": "N/D on both sides",
+      "baselineBlocker": "provider reported no usage for the fake smoke model (coste.tokens_entrada=sin dato); never estimated",
+      "currentBlocker": "provider reported no usage for the fake smoke model (coste.tokens_entrada=sin dato); never estimated"
+    }
+  ]
+}

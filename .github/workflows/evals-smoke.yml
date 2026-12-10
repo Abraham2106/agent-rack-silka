@@ -1,6 +1,9 @@
 # Gate a pull request if smoke evaluation accuracy drops below the floor (run.mjs exits 1).
 # Use the fake model: no network, secrets or inference cost.
 # For the full suite with a real judge, add --juez opencode and use a runner with OpenCode.
+# A second job gates perf regressions against the committed baseline-8ce52a4
+# report (evals/perf/compare.mjs exits 1 on a gated regression). The smoke job
+# above is unchanged and remains the evals gate.
 name: evals-smoke
 
 on:
@@ -19,3 +22,36 @@ jobs:
           node-version: 22
       - name: Smoke eval (puerta de merge)
         run: npm run evals:smoke
+
+  perf-compare:
+    # Reduced perf gate: hubStartup + supervisor + terminal + replay sections
+    # only. The full baseline takes ~111 s locally (win32); the excluded
+    # sections are bridgeStartup, resources (RAM/CPU sampler alone ~27 s and
+    # the noisiest/flakiest signal), installSize (platform/npm-layout
+    # dependent) and evalsSmoke (already gated by the smoke job above).
+    # The terminal section measures observeRuntime paired with full status;
+    # it cannot be split without forking baseline.mjs measurement code, so
+    # both medians are compared. Expected added runtime: ~70 s of measured
+    # sections locally (hub ~19 s, terminal ~48 s, supervisor ~3 s, replay
+    # ~1 s) plus npm ci, i.e. roughly 2-3 minutes on the PR.
+    # The committed baseline was measured on win32, so this job runs on
+    # windows-latest for a like-for-like platform (the CPU model still
+    # differs from the baseline machine; thresholds are 25% + absolute
+    # floors — see evals/perf/compare.mjs header). Tokens stay N/D (fake
+    # model reports no usage) and install sizes are reported, not gated.
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # npm ci is required here (unlike the smoke job): baseline.mjs imports
+      # @modelcontextprotocol/sdk to probe hub/bridge startup.
+      - run: npm ci
+      - name: Perf compare vs baseline-8ce52a4 (reduced sections, gated)
+        run: node evals/perf/compare.mjs --sections hubStartup,supervisor,terminal,replay
+      - name: Generate perf leaderboard
+        if: always()
+        run: node evals/perf/leaderboard.mjs

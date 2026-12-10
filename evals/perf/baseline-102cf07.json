@@ -1,0 +1,161 @@
+{
+  "schema": 1,
+  "generatedAt": "2026-12-10T10:39:02.044Z",
+  "commit": "102cf07",
+  "commitFull": "102cf07ab036ad8d173995469fa47de5d7206d45",
+  "machine": {
+    "platform": "win32 10.0.26300 (x64)",
+    "cpuModel": "AMD Ryzen 5 7535HS with Radeon Graphics",
+    "logicalProcessors": 12,
+    "totalMemoryBytes": 16329850880,
+    "node": "v24.22.3",
+    "commit": "102cf07ab036ad8d173995469fa47de5d7206d45",
+    "commitShort": "102cf07",
+    "workingTreeDirtyAtStart": [
+      " M .github/workflows/evals-smoke.yml",
+      " M evals/lib/cases.mjs",
+      " M evals/lib/runner.mjs",
+      " M test/evals.test.mjs",
+      "?? test/evals-perf-compare.test.mjs"
+    ]
+  },
+  "method": {
+    "sections": [
+      "resources"
+    ],
+    "warmupDiscarded": "hub 1 start, bridge 1 start, supervisor 25 ticks/condition, terminal 10 pairs, replay 10 pairs",
+    "pairedComparisonsAlternated": "supervisor idle/busy, terminal observeRuntime/status, replay fast/locked alternate order per pair",
+    "hubReadyPollMs": 50,
+    "p95": "nearest-rank",
+    "note": "Numbers exist only if measured by this run; N/D entries carry the exact blocker."
+  },
+  "sectionMs": {
+    "resources": 27329.04
+  },
+  "scriptRuntimeMs": 31417.86,
+  "cleanup": {
+    "tempRootRemoved": true,
+    "hubPortsChecked": 1,
+    "hubPortsVerifiedClosed": 1
+  },
+  "results": {
+    "blockers": [],
+    "hubStartup": {
+      "status": "ND",
+      "blocker": "skipped via --sections (requested: resources)"
+    },
+    "bridgeStartup": {
+      "status": "ND",
+      "blocker": "skipped via --sections (requested: resources)"
+    },
+    "resources": {
+      "method": "One PowerShell process per window runs Get-Process (WorkingSet64, CPU) every 500 ms and emits JSON lines (single spawn per window); summed over the silka hub wrapper pid and the agent-rack grandchild pid from the runtime token file. CPU% is total processor seconds delta / wall seconds x100 (% of one logical core). Load window adds sequential authenticated MCP probes (SSE connect + listTools + close) against the same hub; the hub supervisor also ticks at its normal interval in both windows.",
+      "pidsSampled": 2,
+      "wrapperPidKnown": true,
+      "grandchildPidKnown": true,
+      "idle": {
+        "durationSec": 15,
+        "samples": 29,
+        "workingSetBytes": {
+          "min": 145465344,
+          "median": 150380544,
+          "p95": 171855872,
+          "max": 172457984
+        },
+        "cpuSecondsDelta": 1.52,
+        "cpuPercentOfOneLogicalCore": 10.28,
+        "probes": 0,
+        "loadError": null,
+        "sampleError": null,
+        "rawWorkingSetBytes": [
+          170098688,
+          170225664,
+          170328064,
+          170352640,
+          170778624,
+          170950656,
+          171069440,
+          171270144,
+          171855872,
+          172457984,
+          161062912,
+          161255424,
+          145465344,
+          146104320,
+          147173376,
+          147181568,
+          147386368,
+          147550208,
+          148107264,
+          149245952,
+          149405696,
+          149479424,
+          150274048,
+          150355968,
+          149962752,
+          150360064,
+          150380544,
+          150384640,
+          150388736
+        ]
+      },
+      "load": {
+        "durationSec": 10,
+        "samples": 19,
+        "workingSetBytes": {
+          "min": 153833472,
+          "median": 214474752,
+          "p95": 253079552,
+          "max": 253079552
+        },
+        "cpuSecondsDelta": 6.58,
+        "cpuPercentOfOneLogicalCore": 68.68,
+        "probes": 1466,
+        "loadError": null,
+        "sampleError": null,
+        "rawWorkingSetBytes": [
+          153833472,
+          159277056,
+          166092800,
+          168366080,
+          176713728,
+          181551104,
+          184090624,
+          189681664,
+          201101312,
+          214474752,
+          215142400,
+          216608768,
+          216768512,
+          216846336,
+          219443200,
+          223965184,
+          245612544,
+          250982400,
+          253079552
+        ]
+      }
+    },
+    "supervisor": {
+      "status": "ND",
+      "blocker": "skipped via --sections (requested: resources)"
+    },
+    "terminal": {
+      "status": "ND",
+      "blocker": "skipped via --sections (requested: resources)"
+    },
+    "replay": {
+      "status": "ND",
+      "blocker": "skipped via --sections (requested: resources)"
+    },
+    "installSize": {
+      "status": "ND",
+      "blocker": "skipped via --sections (requested: resources)"
+    },
+    "evalsSmoke": {
+      "status": "ND",
+      "blocker": "skipped via --sections (requested: resources)"
+    }
+  },
+  "blockers": []
+}

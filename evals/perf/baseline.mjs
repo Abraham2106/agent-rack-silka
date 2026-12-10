@@ -11,6 +11,11 @@
 //   --resource-load-sec=<n>   load resource window seconds (default 10)
 //   --skip-evals-smoke        skip the evals smoke subprocess (reported N/D)
 //   --skip-resources          skip the hub RAM/CPU windows (reported N/D)
+//   --sections=<a,b,...>      run only these sections (default: all). Valid names:
+//                             hubStartup,bridgeStartup,resources,supervisor,terminal,
+//                             replay,installSize,evalsSmoke. Skipped sections are
+//                             reported as N/D with a "skipped via --sections" blocker.
+//                             Default (no flag) behavior is unchanged.
 //
 // Every number in the emitted report is measured by running this script on
 // the current machine. Anything that cannot be measured on the current
@@ -45,10 +50,13 @@ const scriptStartedAt = performance.now();
 const secrets = [];
 
 // ---- arguments -------------------------------------------------------------
+const SECTION_NAMES = ['hubStartup', 'bridgeStartup', 'resources', 'supervisor', 'terminal', 'replay', 'installSize', 'evalsSmoke'];
+
 function parseArgs(argv) {
   const o = {
     hubReps: 5, bridgeReps: 5, supervisorN: 250, terminalPairs: 100, replayPairs: 200,
     resourceIdleSec: 15, resourceLoadSec: 10, skipEvalsSmoke: false, skipResources: false,
+    sections: null,
   };
   const num = (name) => {
     const v = o[name];
@@ -72,6 +80,17 @@ function parseArgs(argv) {
     else if (arg.startsWith('--resource-load-sec')) o.resourceLoadSec = Number(take('--resource-load-sec'));
     else if (arg === '--skip-evals-smoke') o.skipEvalsSmoke = true;
     else if (arg === '--skip-resources') o.skipResources = true;
+    else if (arg.startsWith('--sections')) {
+      const raw = take('--sections');
+      const names = String(raw).split(',').map((s) => s.trim()).filter(Boolean);
+      for (const name of names) {
+        if (!SECTION_NAMES.includes(name)) {
+          throw new Error(`unknown section: ${name} (valid: ${SECTION_NAMES.join(',')})`);
+        }
+      }
+      if (!names.length) throw new Error('--sections requires at least one section name');
+      o.sections = new Set(names);
+    }
     else if (arg === '--help' || arg === '-h') o.help = true;
     else throw new Error(`unknown option: ${arg}`);
   }
@@ -82,7 +101,8 @@ const opts = parseArgs(process.argv.slice(2));
 if (opts.help) {
   console.log('Usage: node evals/perf/baseline.mjs [--hub-reps=<n>] [--bridge-reps=<n>] '
     + '[--supervisor-n=<n>] [--terminal-pairs=<n>] [--replay-pairs=<n>] '
-    + '[--resource-idle-sec=<n>] [--resource-load-sec=<n>] [--skip-evals-smoke] [--skip-resources]');
+    + '[--resource-idle-sec=<n>] [--resource-load-sec=<n>] [--skip-evals-smoke] [--skip-resources] '
+    + `[--sections=<a,b,...>] (valid: ${SECTION_NAMES.join(',')})`);
   process.exit(0);
 }
 
@@ -905,19 +925,37 @@ makeGitRepo(hubWorkspace);
 const connectorFile = path.join(tempRoot, 'connector.json');
 fs.writeFileSync(connectorFile, JSON.stringify({ workspaces: { api: hubWorkspace } }));
 
-// a) hub startup
-results.hubStartup = await section('hubStartup', () => measureHubStartup(hubWorkspace));
+// --sections filter (default: all sections, unchanged behavior). A skipped
+// section is reported N/D with an explicit blocker so consumers (compare.mjs)
+// can distinguish "not measured by request" from a measurement failure.
+const wants = (name) => !opts.sections || opts.sections.has(name);
+const skippedSection = (name) => ({
+  status: 'ND',
+  blocker: `skipped via --sections (requested: ${[...opts.sections].join(',')})`,
+});
 
-// b) + f) one dedicated hub reused for bridge reps and resource windows
+// a) hub startup
+results.hubStartup = wants('hubStartup')
+  ? await section('hubStartup', () => measureHubStartup(hubWorkspace))
+  : skippedSection('hubStartup');
+
+// b) + f) one dedicated hub reused for bridge reps and resource windows.
+// The dedicated hub is only started when at least one of its sections is wanted.
 let bridgeHub = null;
-try {
-  bridgeHub = await startHub(hubWorkspace);
-} catch (err) {
-  results.blockers.push(`bridgeHub: ${scrub(err?.message ?? String(err))}`);
+if (wants('bridgeStartup') || wants('resources')) {
+  try {
+    bridgeHub = await startHub(hubWorkspace);
+  } catch (err) {
+    results.blockers.push(`bridgeHub: ${scrub(err?.message ?? String(err))}`);
+  }
 }
 if (bridgeHub) {
-  results.bridgeStartup = await section('bridgeStartup', () => measureBridgeStartup(bridgeHub, connectorFile));
-  if (opts.skipResources) {
+  results.bridgeStartup = wants('bridgeStartup')
+    ? await section('bridgeStartup', () => measureBridgeStartup(bridgeHub, connectorFile))
+    : skippedSection('bridgeStartup');
+  if (!wants('resources')) {
+    results.resources = skippedSection('resources');
+  } else if (opts.skipResources) {
     results.resources = {
       status: 'ND', blocker: 'skipped via --skip-resources (RAM/CPU windows not sampled)',
     };
@@ -926,20 +964,27 @@ if (bridgeHub) {
   }
   await stopHub(bridgeHub);
   bridgeHub = null;
+} else if (wants('bridgeStartup') || wants('resources')) {
+  results.bridgeStartup = wants('bridgeStartup')
+    ? { status: 'ND', blocker: 'no hub available: dedicated bridge hub failed to start (see blockers)' }
+    : skippedSection('bridgeStartup');
+  results.resources = wants('resources')
+    ? { status: 'ND', blocker: 'no hub available: dedicated bridge hub failed to start (see blockers)' }
+    : skippedSection('resources');
 } else {
-  results.bridgeStartup = { status: 'ND', blocker: 'no hub available: dedicated bridge hub failed to start (see blockers)' };
-  results.resources = { status: 'ND', blocker: 'no hub available: dedicated bridge hub failed to start (see blockers)' };
+  results.bridgeStartup = skippedSection('bridgeStartup');
+  results.resources = skippedSection('resources');
 }
 
 // c) supervisor, d) terminal, e) replay (in-process fixtures)
-results.supervisor = await section('supervisor', measureSupervisor);
-results.terminal = await section('terminal', measureTerminal);
-results.replay = await section('replay', measureReplay);
+results.supervisor = wants('supervisor') ? await section('supervisor', measureSupervisor) : skippedSection('supervisor');
+results.terminal = wants('terminal') ? await section('terminal', measureTerminal) : skippedSection('terminal');
+results.replay = wants('replay') ? await section('replay', measureReplay) : skippedSection('replay');
 
 // g) sizes, h) evals smoke
-results.installSize = await section('installSize', measureSizes);
-results.evalsSmoke = await section('evalsSmoke', measureEvalsSmoke);
-if (results.evalsSmoke?.tokensPerCase == null && results.evalsSmoke?.blocker) {
+results.installSize = wants('installSize') ? await section('installSize', measureSizes) : skippedSection('installSize');
+results.evalsSmoke = wants('evalsSmoke') ? await section('evalsSmoke', measureEvalsSmoke) : skippedSection('evalsSmoke');
+if (wants('evalsSmoke') && results.evalsSmoke?.tokensPerCase == null && results.evalsSmoke?.blocker) {
   results.blockers.push(`tokensPerTask: ${results.evalsSmoke.blocker}`);
 }
 
@@ -960,6 +1005,7 @@ const report = {
   commitFull: machine.commit,
   machine,
   method: {
+    sections: opts.sections ? [...opts.sections] : 'all (default)',
     warmupDiscarded: 'hub 1 start, bridge 1 start, supervisor 25 ticks/condition, terminal 10 pairs, replay 10 pairs',
     pairedComparisonsAlternated: 'supervisor idle/busy, terminal observeRuntime/status, replay fast/locked alternate order per pair',
     hubReadyPollMs: 50,
@@ -978,7 +1024,9 @@ const fmtMs = (v) => (v == null ? 'N/D' : `${v.toFixed(2)} ms`);
 const fmtBytes = (v) => (v == null ? 'N/D' : `${v.toLocaleString('en-US')} B (${(v / 1048576).toFixed(2)} MiB)`);
 const mc = `${machine.commitShort ?? machine.commit ?? 'unknown'}`;
 function row(metric, method, m, n) {
-  if (!m || m.status === 'ND') {
+  // A skipped/failed parent section reaches here as an {status:'ND'} wrapper
+  // (or undefined), never as a stats object — report N/D, not undefined.
+  if (!m || typeof m !== 'object' || m.status === 'ND' || m.median == null) {
     return `| ${metric} | ${method} | N/D | N/D | ${n ?? 0} | ${mc} |`;
   }
   return `| ${metric} | ${method} | ${fmtMs(m.median)} | ${fmtMs(m.p95)} | ${m.n} | ${mc} |`;
@@ -1027,7 +1075,7 @@ lines.push(row('Confirmed replay locked path',
   'replay: watchCompletion on commentId=0 state file, validation fall-through to locked mutate/withFileLock (ADR-0031)',
   results.replay?.locked));
 function resRow(label, w) {
-  if (!w || w.status === 'ND') return `| ${label} | resources: ${scrub(w?.blocker ?? 'not measured')} | N/D | N/D | 0 | ${mc} |`;
+  if (!w || w.status === 'ND') return `| ${label} | resources: ${scrub(w?.blocker ?? res?.blocker ?? 'not measured')} | N/D | N/D | 0 | ${mc} |`;
   const wsM = w.workingSetBytes?.median;
   return `| ${label} | resources: PowerShell Get-Process WorkingSet64 summed wrapper+agent-rack, every 500 ms | `
     + `${wsM == null ? 'N/D' : fmtBytes(wsM)} | ${w.workingSetBytes?.p95 == null ? 'N/D' : fmtBytes(w.workingSetBytes.p95)} | ${w.samples} | ${mc} |`;

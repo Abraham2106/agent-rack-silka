@@ -3,6 +3,9 @@
 // Format of each case:
 //   suite "exact":  { id, suite, tipo, smoke?, entrada, esperado }      esperado = campos exactos
 //   suite "rubric": { id, suite, tipo, smoke?, entrada, rubrica }       rubrica = { minimo?, criterios[] }
+//   A rubric case may also declare `esperado`: then the deterministic exact
+//   check must pass too and a judge pass cannot override its failure
+//   (deterministic-checks-first, see lib/runner.mjs composeCaseVerdict).
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
