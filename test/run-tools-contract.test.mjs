@@ -10,7 +10,9 @@ import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const contract = JSON.parse(fs.readFileSync(path.join(root, 'src/silka/run-tools-v2.json'), 'utf8'));
 
-const EXPECTED_TOOL_NAMES = ['silka_run_accept_decision', 'silka_run_evidence', 'silka_run_inbox', 'silka_run_send']; // sorted
+const EXPECTED_TOOL_NAMES = ['silka_run_accept_decision', 'silka_run_evidence', 'silka_run_inbox',
+  'silka_run_mark_variant_exhausted', 'silka_run_select_variant', 'silka_run_send',
+  'silka_run_spawn_variants', 'silka_run_variants']; // sorted
 
 function* walk(node) {
   if (Array.isArray(node)) {
@@ -117,6 +119,27 @@ test('minimal synthetic fixtures satisfy each tool outputSchema subset', () => {
       items: [{ eventId, source: 'participant', text: 'synthetic event text' }],
       nextCursor: null,
       hasMore: false,
+    },
+    silka_run_spawn_variants: {
+      runId: eventId, checkpointIndex: 0, count: 2, baseKey: 'mission:x:cp:0', alreadySpawned: false,
+      variants: [{ index: 0, idempotencyKey: 'mission:x:cp:0:v0', followupId: 'a'.repeat(64),
+        created: true, budget: { maxTurns: 3 }, exhausted: false, sessionId: null }],
+    },
+    silka_run_variants: {
+      runId: eventId, checkpointIndex: 0,
+      variants: [{ index: 1, followupId: 'b'.repeat(64), idempotencyKey: 'mission:x:cp:0:v1',
+        checkpointIndex: 0, count: 2, budget: {}, spawnedAt: '2026-01-01T00:00:00.000Z',
+        exhausted: false, sessionId: 'session-1' }],
+      selection: { winnerIndex: 1, followupId: 'b'.repeat(64), checkpointIndex: 0,
+        selectedAt: '2026-01-01T00:00:00.000Z' },
+    },
+    silka_run_select_variant: {
+      winnerIndex: 1, followupId: 'b'.repeat(64), checkpointIndex: 0,
+      selectedAt: '2026-01-01T00:00:00.000Z', alreadySelected: false,
+    },
+    silka_run_mark_variant_exhausted: {
+      exhausted: true, alreadyExhausted: false, index: 0, checkpointIndex: 0,
+      exhaustReason: 'turns', turnCount: 4,
     },
   };
   const byName = Object.fromEntries(contract.tools.map((t) => [t.name, t]));

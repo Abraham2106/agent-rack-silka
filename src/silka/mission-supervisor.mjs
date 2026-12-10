@@ -9,6 +9,7 @@ import { silkaConfigDir } from './paths.mjs';
 import {
   createJsonlTelemetrySink, resolveTelemetryEmitter, resolveTelemetryFile, telemetryFileFromConfig,
 } from './telemetry.mjs';
+import { variantIdempotencyKey } from './persistent-runs.mjs';
 
 // Mission supervisor: ONE loop per run advancing a checkpoint sequence from
 // durable state alone. No in-memory mission state is carried between passes:
@@ -26,6 +27,11 @@ import {
 //   decision   inbox decision event with replyTo === receipt eventId
 //   verified   injected verify() (last checkpoint only); default requires a
 //              completed receipt plus a recorded sha256 artifact hash
+//   variants   checkpoint.variants {count 2..8, budget?}: N sibling rows keyed
+//              base+':v'+i through the same reserve/delegate path (siblings,
+//              SILKA_DEPTH unchanged); budget-exceeded variants are marked
+//              exhausted and excluded, then the first verify-passing variant
+//              in index order is claimed once as winner (see variantPass)
 //
 // Pass -> resulting state (one action per pass; noop is first-class):
 //   cp0 not launched / decision accepted -> delegate -> waiting-worker|advanced
@@ -53,11 +59,25 @@ export const missionIdempotencyKey = (runId, index) => `mission:${runId}:cp:${in
 export const expectedFollowupId = (projectSessionId, idempotencyKey) =>
   hashOf([projectSessionId, { idempotencyKey }]);
 
+function normalizeVariantBudget(budget) {
+  if (budget === undefined) return {};
+  if (!budget || typeof budget !== 'object' || Array.isArray(budget)
+      || Object.keys(budget).some((k) => !['maxTurns', 'maxWallMs'].includes(k))) throw input();
+  const normalized = {};
+  for (const key of ['maxTurns', 'maxWallMs']) {
+    if (budget[key] !== undefined) {
+      if (!Number.isSafeInteger(budget[key]) || budget[key] < 1) throw input();
+      normalized[key] = budget[key];
+    }
+  }
+  return normalized;
+}
+
 function normalizeCheckpoints(runId, checkpoints) {
   if (!Array.isArray(checkpoints) || checkpoints.length < 1 || checkpoints.length > 32) throw input();
   return checkpoints.map((cp, index) => {
     if (!cp || typeof cp !== 'object' || Array.isArray(cp)
-        || Object.keys(cp).some((k) => !['workspace', 'role', 'access', 'task', 'acceptance', 'idempotencyKey'].includes(k))) throw input();
+        || Object.keys(cp).some((k) => !['workspace', 'role', 'access', 'task', 'acceptance', 'idempotencyKey', 'variants'].includes(k))) throw input();
     const role = cp.role ?? 'implement';
     const access = cp.access ?? (role === 'review' ? 'read-only' : 'workspace-write');
     if (!['plan', 'implement', 'review'].includes(role)
@@ -68,9 +88,22 @@ function normalizeCheckpoints(runId, checkpoints) {
         || typeof cp.acceptance !== 'string' || !cp.acceptance.trim() || cp.acceptance.length > 3000) throw input();
     const idempotencyKey = cp.idempotencyKey ?? missionIdempotencyKey(runId, index);
     if (!keyPattern.test(idempotencyKey)) throw input();
+    // Best-of-N variants (§7.6 slice): the checkpoint delegate fields stay
+    // single-task; variants only multiply the idempotency key (base + ':v'+i)
+    // through the existing delegate/reserve path. Depth is unchanged:
+    // variants are siblings of the checkpoint, never a delegation level.
+    let variants;
+    if (cp.variants !== undefined) {
+      const raw = cp.variants;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)
+          || Object.keys(raw).some((k) => !['count', 'budget'].includes(k))
+          || !Number.isSafeInteger(raw.count) || raw.count < 2 || raw.count > 8
+          || variantIdempotencyKey(idempotencyKey, 7).length > 128) throw input();
+      variants = { count: raw.count, budget: normalizeVariantBudget(raw.budget) };
+    }
     const fields = { role, access, task: cp.task, acceptance: cp.acceptance, idempotencyKey,
       ...(cp.workspace ? { workspace: cp.workspace } : {}) };
-    return { ...fields, delegateFields: fields };
+    return { ...fields, ...(variants ? { variants } : {}), delegateFields: fields };
   });
 }
 
@@ -95,6 +128,10 @@ function callFromRuns(runs) {
     silka_run_observe: (args) => runs.observe(args),
     silka_run_inbox: (args) => runs.inbox(args),
     silka_run_evidence: (args) => runs.evidence(args),
+    silka_run_spawn_variants: (args) => runs.spawnVariants(args),
+    silka_run_variants: (args) => runs.listVariants(args),
+    silka_run_select_variant: (args) => runs.selectVariant(args),
+    silka_run_mark_variant_exhausted: (args) => runs.markVariantExhausted(args),
   };
   return async (name, args) => {
     const route = routes[name];
@@ -150,8 +187,25 @@ export function createMissionSupervisor(deps = {}) {
     const followupId = expectedFollowupId(projectSessionId, cp.idempotencyKey);
     const row = snap.byId.get(followupId);
     const sessionId = row?.sessionId ?? null;
+    // Ordinal fallback (session still unresolved): variant receipts belong
+    // to their own checkpoint flow, so exclude them from the pool and shift
+    // the position by the number of variant checkpoints before this one.
+    let variantSessions = null;
+    let poolIndex = index;
+    for (let j = 0; j < plan.length; j += 1) {
+      if (!plan[j].variants) continue;
+      if (j < index) poolIndex -= 1;
+      variantSessions ??= new Set();
+      for (let i = 0; i < plan[j].variants.count; i += 1) {
+        const resolved = snap.byId.get(expectedFollowupId(projectSessionId,
+          variantIdempotencyKey(plan[j].idempotencyKey, i)))?.sessionId;
+        if (resolved) variantSessions.add(resolved);
+      }
+    }
+    const pool = variantSessions
+      ? snap.receipts.filter((r) => !variantSessions.has(r.sessionId)) : snap.receipts;
     const receipt = (sessionId && snap.receipts.find((r) => r.sessionId === sessionId))
-      ?? (!sessionId ? snap.receipts[index] : undefined);
+      ?? (!sessionId ? pool[poolIndex] : undefined);
     let published = false;
     if (receipt && row) {
       if (snap.sentIds.has(row.id)) published = true;
@@ -175,12 +229,7 @@ export function createMissionSupervisor(deps = {}) {
       telemetry: deps.telemetry, now: deps.now });
   }
 
-  async function verifyLast(d) {
-    const ctx = {
-      projectSessionId, runId, checkpointIndex: d.index, checkpoint: d.cp,
-      receiptEventId: d.receipt.eventId, evidence: d.receipt.evidence,
-      sessionId: d.sessionId ?? d.receipt.sessionId,
-    };
+  async function runVerify(ctx) {
     if (readStatusEvidence) {
       try { ctx.statusEvidence = await readStatusEvidence(ctx); } catch { ctx.statusEvidence = undefined; }
     }
@@ -188,6 +237,168 @@ export function createMissionSupervisor(deps = {}) {
     const raw = await verify(ctx);
     if (typeof raw === 'boolean') return { passed: raw, reason: raw ? undefined : 'verification failed' };
     return { passed: raw?.passed === true, reason: raw?.passed === true ? undefined : raw?.reason };
+  }
+
+  async function verifyLast(d) {
+    return runVerify({
+      projectSessionId, runId, checkpointIndex: d.index, checkpoint: d.cp,
+      receiptEventId: d.receipt.eventId, evidence: d.receipt.evidence,
+      sessionId: d.sessionId ?? d.receipt.sessionId,
+    });
+  }
+
+  function isPublished(followupId, receiptEventId, sentIds) {
+    if (sentIds.has(followupId)) return true;
+    if (directory) {
+      try {
+        const record = JSON.parse(fs.readFileSync(path.join(directory, followupId + '.json'), 'utf8'));
+        return record?.phase === 'sent' && record?.eventId === receiptEventId;
+      } catch { return false; }
+    }
+    return false;
+  }
+
+  function currentMs() {
+    const value = deps.now ? deps.now() : new Date().toISOString();
+    const parsed = typeof value === 'number' ? value : Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : Date.now();
+  }
+
+  // Variant checkpoint pass (one action per pass, publish is the usual
+  // reconciliation sync): ensure the deterministic reservations exist,
+  // delegate the lowest missing variant through the existing delegate path,
+  // mark budget-exceeded variants exhausted (turns from status evidence,
+  // wall from spawnedAt), publish/observe, then — once every non-exhausted
+  // variant is terminal — verify in index order and claim the FIRST passing
+  // variant exactly once. After selection the winner receipt plays the
+  // checkpoint receipt role (decision for non-last, complete for last).
+  async function variantPass(index) {
+    const cp = plan[index];
+    const vbase = (state, action, extra = {}) => ({
+      state, action, runId, projectSessionId, checkpointIndex: index, ...extra,
+    });
+    let listing = await call('silka_run_variants', { runId, checkpointIndex: index });
+    if (!Array.isArray(listing?.variants) || listing.variants.length < cp.variants.count) {
+      await call('silka_run_spawn_variants', { runId, projectSessionId, checkpointIndex: index,
+        count: cp.variants.count, budget: cp.variants.budget, baseKey: cp.idempotencyKey });
+      listing = await call('silka_run_variants', { runId, checkpointIndex: index });
+    }
+    const variants = [...(listing?.variants ?? [])].sort((a, b) => a.index - b.index);
+    let selection = listing?.selection ?? null;
+    const summary = (extra = {}) => ({
+      variants: variants.map((v) => ({
+        index: v.index, followupId: v.followupId, sessionId: v.sessionId ?? null,
+        exhausted: Boolean(v.exhausted),
+        ...(v._receiptEventId ? { receiptEventId: v._receiptEventId } : {}),
+      })), ...extra,
+    });
+
+    const missing = variants.find((v) => !v.sessionId && !v.exhausted);
+    if (missing) {
+      const beforeLaunch = reserveDelegation
+        ? () => reserveDelegation(runId, projectSessionId, missing.idempotencyKey) : undefined;
+      const launched = await delegate(
+        { ...cp.delegateFields, idempotencyKey: missing.idempotencyKey }, beforeLaunch);
+      return { result: vbase(index === 0 ? 'waiting-worker' : 'advanced', 'delegate', {
+        variantIndex: missing.index, followupId: missing.followupId,
+        ...(launched?.sessionId ? { sessionId: launched.sessionId } : {}),
+        ...(launched?.reused ? { reused: true } : {}), ...summary() }) };
+    }
+
+    if (!selection) {
+      for (const v of variants) {
+        if (!v.sessionId || v.exhausted) continue;
+        const budget = v.budget ?? cp.variants.budget ?? {};
+        if (budget.maxTurns == null && budget.maxWallMs == null) continue;
+        let statusEvidence;
+        if (readStatusEvidence) {
+          try {
+            statusEvidence = await readStatusEvidence({ projectSessionId, runId,
+              checkpointIndex: index, variantIndex: v.index, checkpoint: cp,
+              sessionId: v.sessionId, followupId: v.followupId });
+          } catch { statusEvidence = undefined; }
+        }
+        const turnCount = statusEvidence?.turn ?? statusEvidence?.turnCount;
+        const spawnedMs = v.spawnedAt ? Date.parse(v.spawnedAt) : NaN;
+        const wallMs = Number.isFinite(spawnedMs) ? Math.max(0, currentMs() - spawnedMs) : undefined;
+        const exceeded = (budget.maxTurns != null && Number.isSafeInteger(turnCount) && turnCount > budget.maxTurns)
+          || (budget.maxWallMs != null && wallMs !== undefined && wallMs > budget.maxWallMs);
+        if (!exceeded) continue;
+        const marked = await call('silka_run_mark_variant_exhausted', { runId, projectSessionId,
+          checkpointIndex: index, index: v.index,
+          ...(Number.isSafeInteger(turnCount) ? { turnCount } : {}),
+          ...(wallMs !== undefined ? { wallMs } : {}) });
+        if (marked?.exhausted && !marked.alreadyExhausted) {
+          return { result: vbase('waiting-worker', 'noop', {
+            reason: 'variant-exhausted', variantIndex: v.index,
+            followupId: v.followupId, sessionId: v.sessionId, ...summary() }) };
+        }
+        v.exhausted = true;
+      }
+    }
+
+    const rows = await publish();
+    const sentIds = new Set((Array.isArray(rows) ? rows : [])
+      .filter((row) => row.state === 'sent').map((row) => row.id));
+    const snap2 = await snapshot(sentIds);
+    for (const v of variants) {
+      const receipt = v.sessionId ? snap2.receipts.find((r) => r.sessionId === v.sessionId) : undefined;
+      v._receipt = receipt ?? null;
+      if (receipt) v._receiptEventId = receipt.eventId;
+    }
+    if (!selection) {
+      const relisted = await call('silka_run_variants', { runId, checkpointIndex: index });
+      selection = relisted?.selection ?? null;
+    }
+
+    if (!selection) {
+      const pending = variants.filter((v) => !v.exhausted && !v._receipt);
+      if (pending.length) {
+        return { result: vbase('waiting-worker', 'noop', {
+          reason: 'worker-running', ...summary({ pendingVariants: pending.map((v) => v.index) }) }) };
+      }
+      for (const v of variants) {
+        if (v.exhausted || !v._receipt) continue;
+        const verdict = await runVerify({
+          projectSessionId, runId, checkpointIndex: index, variantIndex: v.index, checkpoint: cp,
+          receiptEventId: v._receipt.eventId, evidence: v._receipt.evidence,
+          sessionId: v.sessionId ?? v._receipt.sessionId, followupId: v.followupId,
+        });
+        if (verdict.passed) {
+          await call('silka_run_select_variant', { runId, projectSessionId,
+            checkpointIndex: index, winnerIndex: v.index });
+          return { result: vbase('selected', 'select-variant', {
+            winnerIndex: v.index, followupId: v.followupId, sessionId: v.sessionId,
+            receiptEventId: v._receipt.eventId, ...summary() }) };
+        }
+      }
+      return { result: vbase('needs-correction', 'noop', {
+        reason: 'no-variant-passed', ...summary() }) };
+    }
+
+    const winner = variants.find((v) => v.index === selection.winnerIndex);
+    if (!winner?._receipt) {
+      return { result: vbase('waiting-worker', 'noop', {
+        reason: 'worker-running', winnerIndex: selection.winnerIndex, ...summary() }) };
+    }
+    if (!isPublished(winner.followupId, winner._receipt.eventId, sentIds)) {
+      const row = (Array.isArray(rows) ? rows : []).find((r) => r.id === winner.followupId);
+      return { result: vbase('unpublished', 'noop', {
+        reason: 'publish-unresolved', winnerIndex: winner.index,
+        ...(row?.code ? { code: row.code } : {}), ...summary() }) };
+    }
+    if (index < plan.length - 1) {
+      if (!snap2.decisions.get(winner._receipt.eventId)) {
+        return { result: vbase('waiting-decision', 'noop', {
+          reason: 'decision-pending', winnerIndex: winner.index,
+          followupId: winner.followupId, sessionId: winner.sessionId,
+          receiptEventId: winner._receipt.eventId, ...summary() }) };
+      }
+      return { settled: true, winnerIndex: winner.index };
+    }
+    return { result: vbase('complete', 'noop', {
+      verified: true, winnerIndex: winner.index, followupId: winner.followupId,
+      sessionId: winner.sessionId, receiptEventId: winner._receipt.eventId, ...summary() }) };
   }
 
   const base = (d, state, action, extra = {}) => ({
@@ -200,6 +411,11 @@ export function createMissionSupervisor(deps = {}) {
   async function passInner() {
     const snap = await snapshot();
     for (let index = 0; index < plan.length; index += 1) {
+      if (plan[index].variants) {
+        const outcome = await variantPass(index);
+        if (outcome.settled) continue;
+        return outcome.result;
+      }
       const d = derive(snap, index);
       if (!d.row) {
         const beforeLaunch = reserveDelegation

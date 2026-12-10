@@ -87,7 +87,7 @@ function metadataOf(entry) {
 }
 
 export function createDelegation({ file, sharedFile = null, launchPollMs = 100, launchWaitMs = 10_000,
-  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume, ensureLaunchReady, durableLaunch }) {
+  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume, ensureLaunchReady, durableLaunch, assertVariantSendable }) {
   if (!Number.isFinite(launchPollMs) || launchPollMs <= 0) throw new RangeError('launchPollMs must be a finite positive number');
   if (!Number.isFinite(launchWaitMs) || launchWaitMs < 0) throw new RangeError('launchWaitMs must be a finite non-negative number');
   const inflight = new Map();
@@ -422,6 +422,10 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
     async send(args, expectedTurn, beforeSend) {
       const entry = sessionId(args, ['sessionId', 'text']);
       const id = entry.sessionId;
+      // Tracked-variant budget guard: threaded only for sessions whose first
+      // delegation carries a followupId; plain sends never reach a variant
+      // row and stay untouched. Throws E_BUDGET_EXHAUSTED before dispatch.
+      if (typeof assertVariantSendable === 'function') assertVariantSendable(entry.followupId);
       validateResume?.(entry);
       if (validateTask && !validateTask(entry)) throw fail('E_WORKTREE', 'Can\'t continue: worktree is no longer available.');
       const text = promptText(args.text, 12000);

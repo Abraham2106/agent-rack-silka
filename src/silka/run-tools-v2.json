@@ -502,6 +502,216 @@
           }
         ]
       }
+    },
+    {
+      "name": "silka_run_spawn_variants",
+      "description": "Reserve N sibling worker variants of one checkpoint with deterministic idempotency keys (baseKey + ':v' + index). Reservations only: launch each variant afterwards through silka_delegate with the returned keys. Replaying with the same shape returns the same rows; a different shape for an already-spawned checkpoint is rejected.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+          },
+          "projectSessionId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          },
+          "checkpointIndex": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 8
+          },
+          "budget": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "maxTurns": { "type": "integer", "minimum": 1 },
+              "maxWallMs": { "type": "integer", "minimum": 1 }
+            }
+          },
+          "baseKey": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+          }
+        },
+        "required": ["runId", "projectSessionId", "checkpointIndex", "count"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string" },
+          "checkpointIndex": { "type": "integer", "minimum": 0 },
+          "count": { "type": "integer", "minimum": 2, "maximum": 8 },
+          "baseKey": { "type": "string" },
+          "alreadySpawned": { "type": "boolean" },
+          "variants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "index": { "type": "integer", "minimum": 0 },
+                "idempotencyKey": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$" },
+                "followupId": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                "created": { "type": "boolean" },
+                "budget": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "maxTurns": { "type": "integer", "minimum": 1 },
+                    "maxWallMs": { "type": "integer", "minimum": 1 }
+                  }
+                },
+                "exhausted": { "type": "boolean" },
+                "sessionId": { "type": ["string", "null"] }
+              },
+              "required": ["index", "idempotencyKey", "followupId", "created"]
+            }
+          }
+        },
+        "required": ["runId", "checkpointIndex", "count", "variants"]
+      }
+    },
+    {
+      "name": "silka_run_variants",
+      "description": "List the spawned variants of one checkpoint (budget, exhausted state, resolved session) plus the recorded winner selection, if any. Losing variants stay listed with their receipts intact.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+          },
+          "checkpointIndex": { "type": "integer", "minimum": 0 }
+        },
+        "required": ["runId", "checkpointIndex"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "type": "string" },
+          "checkpointIndex": { "type": "integer", "minimum": 0 },
+          "variants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "index": { "type": "integer", "minimum": 0 },
+                "followupId": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                "idempotencyKey": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$" },
+                "checkpointIndex": { "type": "integer", "minimum": 0 },
+                "count": { "type": "integer" },
+                "budget": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "maxTurns": { "type": "integer", "minimum": 1 },
+                    "maxWallMs": { "type": "integer", "minimum": 1 }
+                  }
+                },
+                "spawnedAt": { "type": "string" },
+                "exhausted": { "type": "boolean" },
+                "exhaustReason": { "enum": ["turns", "wall-clock"] },
+                "exhaustedAt": { "type": "string" },
+                "sessionId": { "type": ["string", "null"] }
+              },
+              "required": ["index", "followupId", "idempotencyKey", "exhausted"]
+            }
+          },
+          "selection": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "properties": {
+              "winnerIndex": { "type": "integer", "minimum": 0 },
+              "followupId": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "checkpointIndex": { "type": "integer", "minimum": 0 },
+              "selectedAt": { "type": "string" }
+            },
+            "required": ["winnerIndex", "followupId", "checkpointIndex", "selectedAt"]
+          }
+        },
+        "required": ["runId", "checkpointIndex", "variants", "selection"]
+      }
+    },
+    {
+      "name": "silka_run_select_variant",
+      "description": "Record the winning variant of a checkpoint exactly once. An identical replay returns the same winner; a different winner is rejected. Exhausted variants can never be selected. The mission supervisor calls this only after its injected verify passes, in lowest-index order.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+          },
+          "projectSessionId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          },
+          "checkpointIndex": { "type": "integer", "minimum": 0 },
+          "winnerIndex": { "type": "integer", "minimum": 0, "maximum": 7 }
+        },
+        "required": ["runId", "projectSessionId", "checkpointIndex", "winnerIndex"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "winnerIndex": { "type": "integer", "minimum": 0 },
+          "followupId": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "checkpointIndex": { "type": "integer", "minimum": 0 },
+          "selectedAt": { "type": "string" },
+          "alreadySelected": { "type": "boolean" }
+        },
+        "required": ["winnerIndex", "followupId", "checkpointIndex", "selectedAt", "alreadySelected"]
+      }
+    },
+    {
+      "name": "silka_run_mark_variant_exhausted",
+      "description": "Record a variant as budget-exhausted when observed turns or wall time exceed its stored budget. The budget is rechecked server-side: within-budget observations record nothing. Exhausted variants receive no further sends and can never be selected.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+          },
+          "projectSessionId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          },
+          "checkpointIndex": { "type": "integer", "minimum": 0 },
+          "index": { "type": "integer", "minimum": 0, "maximum": 7 },
+          "turnCount": { "type": "integer", "minimum": 0 },
+          "wallMs": { "type": "integer", "minimum": 0 }
+        },
+        "required": ["runId", "projectSessionId", "checkpointIndex", "index"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "exhausted": { "type": "boolean" },
+          "alreadyExhausted": { "type": "boolean" },
+          "index": { "type": "integer", "minimum": 0 },
+          "checkpointIndex": { "type": "integer", "minimum": 0 },
+          "exhaustReason": { "enum": ["turns", "wall-clock"] },
+          "turnCount": { "type": "integer", "minimum": 0 },
+          "wallMs": { "type": "integer", "minimum": 0 }
+        },
+        "required": ["exhausted", "alreadyExhausted", "index", "checkpointIndex"]
+      }
     }
   ]
 }

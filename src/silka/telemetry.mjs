@@ -23,6 +23,9 @@ import { redactSecrets } from './redact.mjs';
 //                            attributes status/execution/exitCode)
 //   run.decision_accepted    persistent-runs acceptDecision (first acceptance)
 //   run.decision_replayed    persistent-runs acceptDecision (identical replay)
+//   run.variant_spawned      persistent-runs spawnVariants (per variant row; outcome created|reused)
+//   run.variant_exhausted    persistent-runs markVariantExhausted (first marking only)
+//   run.variant_selected     persistent-runs selectVariant (outcome selected|replayed)
 //   publish.claim_acquired   project-completion deliverSignal / github publisher.deliver
 //   publish.posted           publisher.publish / publisher.deliver returned a comment id
 //   publish.reconcile_found  existing comment found by exact marker (attributes.via)
@@ -49,13 +52,15 @@ export const TELEMETRY_EVENT_NAMES = Object.freeze([
   'run.delegation_reserved', 'run.send_turn_reserved', 'run.followup_registered',
   'run.sent', 'run.reply_dispatched', 'run.observe_pending', 'run.observe_terminal',
   'run.decision_accepted', 'run.decision_replayed',
+  'run.variant_spawned', 'run.variant_exhausted', 'run.variant_selected',
   'publish.claim_acquired', 'publish.posted', 'publish.reconcile_found',
   'publish.stale_fallback', 'publish.unresolved', 'supervisor.pass', 'watch.fallback_pickup',
 ]);
 
 const TOP_LEVEL_KEYS = ['runId', 'projectSessionId', 'sessionId', 'turn', 'eventId', 'followupId', 'outcome', 'errorCode'];
 const ATTRIBUTE_KEYS = ['status', 'execution', 'exitCode', 'action', 'state', 'checkpointIndex',
-  'commentId', 'created', 'via', 'messageId', 'receiptEventId', 'code'];
+  'commentId', 'created', 'via', 'messageId', 'receiptEventId', 'code',
+  'variantIndex', 'variantCount', 'winnerIndex', 'exhaustReason', 'turnCount', 'wallMs'];
 const errorCodePattern = /^E_[A-Z_]+$/;
 
 function noopEmit() { return false; }

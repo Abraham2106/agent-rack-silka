@@ -257,7 +257,11 @@ export async function startDelegationBridge(configFile) {
 
   const connectorId = createHash('sha256').update(connectorFile).digest('hex');
   const server = new Server({ name: 'silka-delegation', version: '0.1.0' }, { capabilities: { tools: {} } });
+  // Variant budget guard, bound after run tools are created below (the runs
+  // store exists only with persistentRuns); until then every send passes.
+  let variantSendGuard = () => true;
   const dependencies = {
+    assertVariantSendable: (followupId) => variantSendGuard(followupId),
     file: path.join(silkaConfigDir(), 'delegation', connectorId + '.json'),
     // Cross-client launch registry for the direct path only: two connectors
     // must not launch the same idempotency key twice. The project route
@@ -346,7 +350,12 @@ export async function startDelegationBridge(configFile) {
     runTools = createRunTools({ settings, projects, ensureReady: () => hub.connect(),
       connectorId, schema, projectSessionIdProp, sessionIdProp });
   }
-  if (runTools) runTools.openCodeWorker = openCodeWorker();
+  if (runTools) {
+    runTools.openCodeWorker = openCodeWorker();
+    if (typeof runTools.assertVariantSendable === 'function') {
+      variantSendGuard = runTools.assertVariantSendable;
+    }
+  }
   registerDelegationTools(server, delegation, projects, runTools);
   // MCP stdio does not report stdin EOF as a transport close. Once the
   // client leaves, close our SSE link instead of waiting for a forced kill.

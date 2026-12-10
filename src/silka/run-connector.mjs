@@ -70,6 +70,13 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   runActions.set('silka_run_reply_worker', runs.replyWorker);
   runActions.set('silka_run_evidence', runs.evidence);
   runActions.set('silka_run_observe', runs.observe);
+  // Variant spawning (§7.6 slice): spawn/list/select/mark are contract tools
+  // (run-tools-v2.json) bound here like acceptDecision; every method
+  // re-authorizes the project and re-checks budget server-side.
+  runActions.set('silka_run_spawn_variants', runs.spawnVariants);
+  runActions.set('silka_run_variants', runs.listVariants);
+  runActions.set('silka_run_select_variant', runs.selectVariant);
+  runActions.set('silka_run_mark_variant_exhausted', runs.markVariantExhausted);
   if (followEnabled) {
     exposed.push(schema('silka_run_followups', 'List follow-up records for the configured project.', {}));
     runActions.set('silka_run_followups', runs.followups);
@@ -84,5 +91,8 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     reserveDelegation: followEnabled ? runs.reserveDelegation : undefined,
     reserveSendTurn: followEnabled
       ? (runId, projectSessionId, sessionId, turn) => runs.reserveSendTurn(runId, projectSessionId, sessionId, turn)
-      : undefined };
+      : undefined,
+    // Threaded into delegation.send by the bridge (lazy, runs created here):
+    // refuses sends to budget-exhausted tracked variants only.
+    assertVariantSendable: (followupId) => runs.assertVariantSendable(followupId) };
 }

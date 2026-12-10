@@ -16,6 +16,30 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
 const input = () => fail('E_INPUT', 'Invalid run arguments.');
 const integer = (n) => Number.isSafeInteger(n);
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const variantKeyPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+// Variant spawning (§7.6 smallest slice): N sibling follow-up rows for one
+// checkpoint, keyed deterministically as baseKey + ':v' + index so a
+// restarted supervisor re-derives identical followup ids and the delegation
+// ledger returns the same sessions (no duplicate launches). The default
+// baseKey mirrors the mission supervisor's checkpoint key.
+export const variantBaseKey = (runId, checkpointIndex) => `mission:${runId}:cp:${checkpointIndex}`;
+export const variantIdempotencyKey = (baseKey, index) => `${baseKey}:v${index}`;
+
+function variantBudgetOf(budget) {
+  if (budget === undefined) return {};
+  if (!budget || typeof budget !== 'object' || Array.isArray(budget)
+      || Object.keys(budget).some((key) => !['maxTurns', 'maxWallMs'].includes(key))) throw input();
+  const normalized = {};
+  for (const key of ['maxTurns', 'maxWallMs']) {
+    if (budget[key] !== undefined) {
+      if (!integer(budget[key]) || budget[key] < 1) throw input();
+      normalized[key] = budget[key];
+    }
+  }
+  return normalized;
+}
+const sameVariantBudget = (a, b) => JSON.stringify(a ?? {}) === JSON.stringify(b ?? {});
 
 function fields(args, allow, required = allow) {
   if (!args || typeof args !== 'object' || Array.isArray(args)
@@ -93,6 +117,10 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (!Object.hasOwn(db, 'setups')) db.setups = {};
       if (!db.setups || typeof db.setups !== 'object' || Array.isArray(db.setups)) {
         throw fail('E_STATE', 'Invalid project setup state.');
+      }
+      if (!Object.hasOwn(db, 'variants')) db.variants = {};
+      if (!db.variants || typeof db.variants !== 'object' || Array.isArray(db.variants)) {
+        throw fail('E_STATE', 'Invalid run variant state.');
       }
       const { value, changed } = fn(db);
       if (changed) {
@@ -178,6 +206,18 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     }
     return value;
   }
+  // Variant rows live in their own table keyed by followup id; the followup
+  // row itself keeps the plain {idempotencyKey} target shape so the existing
+  // delegation/followup machinery (expectedFollowupId, ledger adoption)
+  // treats variants exactly like first delegations.
+  function variantRowsOf(db, runId, checkpointIndex) {
+    return Object.values(db.variants)
+      .filter((row) => row.runId === runId && row.checkpointIndex === checkpointIndex)
+      .sort((a, b) => a.index - b.index);
+  }
+  function variantSelectionOf(db, runId, checkpointIndex) {
+    return recordOf(db.operations, hash(['variant-select', runId, checkpointIndex]))?.value ?? null;
+  }
   return {
     // Process-local change subscription for this store directory (any
     // instance in this process writing commits notifies). Returns an
@@ -231,6 +271,215 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           || !integer(turn) || turn < 1) throw input();
       return registerFollowup(runId, { kind: 'send-turn', sessionId, turn },
         { name: 'run.send_turn_reserved', sessionId, turn });
+    },
+    // Reserve N sibling variant follow-ups for one checkpoint. Idempotent:
+    // replaying with the same shape returns the same rows (created=false);
+    // a different count/baseKey/budget for an already-spawned checkpoint is
+    // E_CONFLICT. Session creation stays with the existing delegate path,
+    // called once per variant idempotency key.
+    spawnVariants(args) {
+      fields(args, ['runId', 'projectSessionId', 'checkpointIndex', 'count', 'budget', 'baseKey'],
+        ['runId', 'projectSessionId', 'checkpointIndex', 'count']);
+      const { runId, projectSessionId, checkpointIndex, count } = args;
+      assertUuid(runId);
+      if (projectSessionId !== completionTarget?.projectSessionId) throw unavailable();
+      if (!integer(checkpointIndex) || checkpointIndex < 0
+          || !integer(count) || count < 2 || count > 8) throw input();
+      const budget = variantBudgetOf(args.budget);
+      const baseKey = args.baseKey ?? variantBaseKey(runId, checkpointIndex);
+      if (typeof baseKey !== 'string' || !variantKeyPattern.test(baseKey)
+          || variantIdempotencyKey(baseKey, 7).length > 128) throw input();
+      const { repo, pr } = completionTarget;
+      const startedAt = emit.enabled ? performance.now() : 0;
+      const value = tx((db) => {
+        const run = runOf(db, runId);
+        if (run.projectId !== projectSessionId) throw unavailable();
+        const existing = variantRowsOf(db, runId, checkpointIndex);
+        if (existing.length) {
+          const first = existing[0];
+          if (first.count !== count || first.baseKey !== baseKey
+              || !sameVariantBudget(first.budget, budget)) {
+            throw fail('E_CONFLICT', 'This checkpoint already spawned variants with a different shape.');
+          }
+        }
+        const alreadySpawned = existing.length === count;
+        const variants = [];
+        let anyCreated = false;
+        for (let index = 0; index < count; index += 1) {
+          const idempotencyKey = variantIdempotencyKey(baseKey, index);
+          const followupId = hash([projectSessionId, { idempotencyKey }]);
+          const followup = recordOf(db.followups, followupId);
+          if (followup && (followup.runId !== runId || followup.repo !== repo || followup.pr !== pr)) {
+            throw fail('E_CONFLICT', 'The variant follow-up is already bound to another run or target.');
+          }
+          let created = false;
+          if (!followup) {
+            db.followups[followupId] = { id: followupId, runId, projectSessionId, repo, pr, idempotencyKey };
+            created = true;
+          }
+          const row = recordOf(db.variants, followupId);
+          if (!row) {
+            db.variants[followupId] = { id: followupId, runId, checkpointIndex, index, count,
+              baseKey, idempotencyKey, projectSessionId, budget: { ...budget }, spawnedAt: now() };
+            created = true;
+          } else if (row.runId !== runId || row.checkpointIndex !== checkpointIndex || row.index !== index) {
+            throw fail('E_CONFLICT', 'The variant follow-up is already bound to another checkpoint or index.');
+          }
+          anyCreated ||= created;
+          variants.push({ index, idempotencyKey, followupId, created, budget: { ...budget },
+            exhausted: Boolean(row?.exhaustedAt) });
+        }
+        return { value: { runId, checkpointIndex, count, baseKey, alreadySpawned, variants },
+          changed: anyCreated };
+      });
+      const resolved = value.variants.map((variant) => ({
+        ...variant,
+        sessionId: findRackSession
+          ? findRackSession(projectSessionId, variant.idempotencyKey, variant.followupId) ?? null
+          : null,
+      }));
+      if (emit.enabled) {
+        for (const variant of resolved) {
+          emit('run.variant_spawned', { runId, projectSessionId,
+            ...(variant.sessionId ? { sessionId: variant.sessionId } : {}),
+            followupId: variant.followupId, outcome: variant.created ? 'created' : 'reused',
+            attributes: { checkpointIndex, variantIndex: variant.index, variantCount: count,
+              created: variant.created } }, startedAt);
+        }
+      }
+      return { ...value, variants: resolved };
+    },
+    listVariants(args) {
+      fields(args, ['runId', 'checkpointIndex']);
+      const { runId, checkpointIndex } = args;
+      assertUuid(runId);
+      if (!integer(checkpointIndex) || checkpointIndex < 0) throw input();
+      const { variants, selection } = tx((db) => {
+        const run = runOf(db, runId);
+        return { value: {
+          variants: variantRowsOf(db, runId, checkpointIndex).map((row) => ({ ...row, budget: { ...row.budget } })),
+          selection: variantSelectionOf(db, runId, checkpointIndex) ? { ...variantSelectionOf(db, runId, checkpointIndex) } : null,
+        }, projectSessionId: run.projectId };
+      });
+      return {
+        runId, checkpointIndex,
+        variants: variants.map((row) => ({
+          index: row.index, followupId: row.id, idempotencyKey: row.idempotencyKey,
+          checkpointIndex: row.checkpointIndex, count: row.count, baseKey: row.baseKey,
+          budget: row.budget, spawnedAt: row.spawnedAt,
+          exhausted: Boolean(row.exhaustedAt),
+          ...(row.exhaustedAt ? { exhaustedAt: row.exhaustedAt, exhaustReason: row.exhaustReason } : {}),
+          sessionId: findRackSession
+            ? findRackSession(row.projectSessionId, row.idempotencyKey, row.id) ?? null
+            : null,
+        })),
+        selection,
+      };
+    },
+    // Authoritative budget claim: recorded only when the observed counts
+    // actually exceed the stored budget (turns first, then wall-clock).
+    // Idempotent: replaying returns the stored marking; within budget is a
+    // no-op that records nothing. First marking emits run.variant_exhausted.
+    markVariantExhausted(args) {
+      fields(args, ['runId', 'projectSessionId', 'checkpointIndex', 'index', 'turnCount', 'wallMs'],
+        ['runId', 'projectSessionId', 'checkpointIndex', 'index']);
+      const { runId, projectSessionId, checkpointIndex, index, turnCount, wallMs } = args;
+      assertUuid(runId);
+      if (projectSessionId !== completionTarget?.projectSessionId) throw unavailable();
+      if (!integer(checkpointIndex) || checkpointIndex < 0
+          || !integer(index) || index < 0 || index > 7
+          || (turnCount !== undefined && (!integer(turnCount) || turnCount < 0))
+          || (wallMs !== undefined && (!integer(wallMs) || wallMs < 0))) throw input();
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let marking;
+      const value = tx((db) => {
+        const run = runOf(db, runId);
+        if (run.projectId !== projectSessionId) throw unavailable();
+        const row = variantRowsOf(db, runId, checkpointIndex).find((r) => r.index === index);
+        if (!row) throw unavailable();
+        if (row.exhaustedAt) {
+          return { value: { exhausted: true, alreadyExhausted: true, index, checkpointIndex,
+            exhaustReason: row.exhaustReason } };
+        }
+        const budget = row.budget ?? {};
+        const reason = budget.maxTurns != null && turnCount != null && turnCount > budget.maxTurns
+          ? 'turns'
+          : budget.maxWallMs != null && wallMs != null && wallMs > budget.maxWallMs ? 'wall-clock' : null;
+        if (!reason) return { value: { exhausted: false, alreadyExhausted: false, index, checkpointIndex } };
+        row.exhaustedAt = now();
+        row.exhaustReason = reason;
+        if (turnCount != null) row.exhaustedTurnCount = turnCount;
+        if (wallMs != null) row.exhaustedWallMs = wallMs;
+        marking = { followupId: row.id, reason };
+        return { value: { exhausted: true, alreadyExhausted: false, index, checkpointIndex,
+          exhaustReason: reason,
+          ...(turnCount != null ? { turnCount } : {}), ...(wallMs != null ? { wallMs } : {}) },
+          changed: true };
+      });
+      if (emit.enabled && marking) {
+        emit('run.variant_exhausted', { runId, projectSessionId, followupId: marking.followupId,
+          outcome: 'exhausted',
+          attributes: { checkpointIndex, variantIndex: index, exhaustReason: marking.reason,
+            ...(turnCount != null ? { turnCount } : {}), ...(wallMs != null ? { wallMs } : {}) } }, startedAt);
+      }
+      return value;
+    },
+    // Send guard threaded into delegation.send: only tracked variant
+    // follow-ups are checked; every other session (followupId undefined or a
+    // plain delegation/send-turn row) passes untouched.
+    assertVariantSendable(followupId) {
+      if (typeof followupId !== 'string') return true;
+      return tx((db) => {
+        const row = recordOf(db.variants, followupId);
+        if (row?.exhaustedAt) {
+          throw fail('E_BUDGET_EXHAUSTED', 'This variant exhausted its budget and cannot receive further turns.');
+        }
+        return { value: true };
+      });
+    },
+    // One-time winner claim (operations-table pattern of acceptDecision):
+    // key hash(['variant-select', runId, checkpointIndex]); identical replay
+    // returns the same winner, a different winner is E_CONFLICT, and an
+    // exhausted variant can never be selected. Emits only on first claim.
+    selectVariant(args) {
+      fields(args, ['runId', 'projectSessionId', 'checkpointIndex', 'winnerIndex']);
+      const { runId, projectSessionId, checkpointIndex, winnerIndex } = args;
+      assertUuid(runId);
+      if (projectSessionId !== completionTarget?.projectSessionId) throw unavailable();
+      if (!integer(checkpointIndex) || checkpointIndex < 0
+          || !integer(winnerIndex) || winnerIndex < 0 || winnerIndex > 7) throw input();
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let claimed;
+      const value = tx((db) => {
+        const run = runOf(db, runId);
+        if (run.projectId !== projectSessionId) throw unavailable();
+        const rows = variantRowsOf(db, runId, checkpointIndex);
+        if (!rows.length) throw unavailable();
+        const winner = rows.find((r) => r.index === winnerIndex);
+        if (!winner) throw input();
+        if (winner.exhaustedAt) {
+          throw fail('E_BUDGET_EXHAUSTED', 'An exhausted variant cannot be selected.');
+        }
+        const key = hash(['variant-select', runId, checkpointIndex]);
+        const fingerprint = hash([winnerIndex, winner.id]);
+        const old = recordOf(db.operations, key);
+        if (old) {
+          if (old.fingerprint !== fingerprint) {
+            throw fail('E_CONFLICT', 'A different variant was already selected for this checkpoint.');
+          }
+          return { value: { ...old.value, alreadySelected: true } };
+        }
+        const selection = { winnerIndex, followupId: winner.id, checkpointIndex, selectedAt: now() };
+        db.operations[key] = { fingerprint, value: selection };
+        claimed = selection;
+        return { value: { ...selection, alreadySelected: false }, changed: true };
+      });
+      if (emit.enabled && claimed) {
+        emit('run.variant_selected', { runId, projectSessionId, followupId: claimed.followupId,
+          outcome: 'selected',
+          attributes: { checkpointIndex, winnerIndex, created: true } }, startedAt);
+      }
+      return value;
     },
     follow(args) {
       fields(args, ['runId', 'sessionId', 'messageId']);
@@ -393,6 +642,13 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         if (origin?.runId !== run.id || receipt?.binding?.adapter !== 'agent-rack'
             || receipt.rackStatus !== 'completed' || receipt.exitCode !== 0 || !resumeWorker) throw unavailable();
         const { sessionId, turn } = receipt.binding;
+        // Exhausted variants receive no further turns (delegation.send has
+        // the same guard for direct sends; this covers the reply path).
+        const exhaustedVariant = Object.values(db.variants).find((row) => row.runId === run.id
+          && row.exhaustedAt && findRackSession?.(run.projectId, row.idempotencyKey, row.id) === sessionId);
+        if (exhaustedVariant) {
+          throw fail('E_BUDGET_EXHAUSTED', 'This variant exhausted its budget and cannot receive further turns.');
+        }
         if (emit.enabled) replyInfo = { runId: run.id, projectSessionId: run.projectId, sessionId, turn };
         const key = hash(['worker-reply', origin.view.eventId]);
         const fingerprint = hash([eventId, text]);
