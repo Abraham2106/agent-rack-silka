@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
   normalizeSchedulerConfig, normalizeWakeConfig, schedulerFieldError, assertRelativeSchedulerPath,
 } from './mission-scheduler-config.mjs';
@@ -22,33 +22,20 @@ import {
   parseSelfEditTarget, selfEditDefForTarget, validateSelfEditValue, validateSelfEditRationale,
   cloneSelfEditValue, readRoutingLeaf, writeRoutingLeaf, readAutomaticMemory, writeAutomaticMemory,
 } from './self-edit.mjs';
+import {
+  uuid, token, session, sha256Hex, variantKeyPattern, syncNodeIdPattern, syncNodeHolderPattern,
+  fail, input, integer, hash, assertUuid, variantBudgetOf, RUN_ROLES, variantBaseKey, variantIdempotencyKey,
+} from './runs/run-primitives.mjs';
+import { writerOf, assertWriter, seedWriter } from './runs/writer-lineage.mjs';
+import { syncConflict, syncFollowupClass, validateSyncPacket } from './runs/sync-validation.mjs';
 
-const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const token = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
-const session = /^[a-zA-Z0-9_-]{8,128}$/;
-const sha256Hex = /^[0-9a-f]{64}$/;
+// Re-exported so existing importers of persistent-runs.mjs see no change.
+export { RUN_ROLES, variantBaseKey, variantIdempotencyKey };
+
 const terminal = new Set(['completed', 'failed', 'cancelled']);
 const unavailable = () => fail('E_NOT_FOUND', 'Run not available.');
-const fail = (code, message) => Object.assign(new Error(message), { code });
-const input = () => fail('E_INPUT', 'Invalid run arguments.');
-const integer = (n) => Number.isSafeInteger(n);
-const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const variantKeyPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
-// Cross-node sync (DISTRIBUTED-RACK §7.13 smallest slice): a node id is a
-// bounded colon-free token so holder ids can embed it as
-// 'node:<nodeId>:<participant>' without ambiguity. The holder pattern is the
-// stored form; plain participant tokens stay valid for legacy rows.
-const syncNodeIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-const syncNodeHolderPattern = /^node:[A-Za-z0-9][A-Za-z0-9_-]{0,63}:[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 const sleepMs = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
-// Variant spawning (§7.6 smallest slice): N sibling follow-up rows for one
-// checkpoint, keyed deterministically as baseKey + ':v' + index so a
-// restarted supervisor re-derives identical followup ids and the delegation
-// ledger returns the same sessions (no duplicate launches). The default
-// baseKey mirrors the mission supervisor's checkpoint key.
-export const variantBaseKey = (runId, checkpointIndex) => `mission:${runId}:cp:${checkpointIndex}`;
-export const variantIdempotencyKey = (baseKey, index) => `${baseKey}:v${index}`;
 
 // Multiplayer (§7.1 smallest honest slice): several users/agents share ONE
 // rack and its runs through this single-host store — presence heartbeats, a
@@ -64,7 +51,6 @@ export const variantIdempotencyKey = (baseKey, index) => `${baseKey}:v${index}`;
 // viewers. The first grant act (legacy mode, project-authorized grantor)
 // seeds the grantor as owner, so enforced mode always starts with an owner.
 export const PRESENCE_TTL_MS = 60000;
-export const RUN_ROLES = Object.freeze(['viewer', 'editor', 'coordinator', 'owner']);
 // Sandbox-safety approvals (§7.10 smallest honest slice): one-time-use human
 // approvals for policy actions that returned approve-required. Rows live in
 // this store's additive `approvals` table under the same lock+tx; there is
@@ -82,19 +68,6 @@ export const APPROVAL_KINDS = Object.freeze([
 ]);
 const runRoleRank = { viewer: 0, editor: 1, coordinator: 2, owner: 3 };
 
-function variantBudgetOf(budget) {
-  if (budget === undefined) return {};
-  if (!budget || typeof budget !== 'object' || Array.isArray(budget)
-      || Object.keys(budget).some((key) => !['maxTurns', 'maxWallMs'].includes(key))) throw input();
-  const normalized = {};
-  for (const key of ['maxTurns', 'maxWallMs']) {
-    if (budget[key] !== undefined) {
-      if (!integer(budget[key]) || budget[key] < 1) throw input();
-      normalized[key] = budget[key];
-    }
-  }
-  return normalized;
-}
 const sameVariantBudget = (a, b) => JSON.stringify(a ?? {}) === JSON.stringify(b ?? {});
 
 // Run-scoped shared memory (SHARED-MEMORY slice): facts are NOT a second
@@ -223,9 +196,6 @@ function schedulerStateOf(run) {
     lastCronFireMinute: integer(state.lastCronFireMinute) ? state.lastCronFireMinute : null,
     lastMessageEventId: typeof state.lastMessageEventId === 'string' ? state.lastMessageEventId : null,
   };
-}
-function assertUuid(id) {
-  if (typeof id !== 'string' || !uuid.test(id)) throw input();
 }
 function recordOf(table, key) {
   return Object.hasOwn(table, key) ? table[key] : undefined;
@@ -469,32 +439,6 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     if (isHolderCaller(run, caller)) return;
     if (!holderLive(db, run, atMs)) return;
     throw heldError(run);
-  }
-  // --- Cross-node single writer (DISTRIBUTED-RACK): additive writerNodeId /
-  // writeEpoch fields on the run record (absent = unclaimed legacy writer,
-  // epoch 0). Only the current writer node may advance a run; a stale or
-  // foreign node instance fails CLOSED with E_HELD naming the writer node,
-  // mirroring the holder claim above. Failover (failoverSync) is the only
-  // writer transfer; sync import propagates a higher epoch (see
-  // importSyncPacket). Instances without a nodeId never gate (local-first
-  // legacy behavior is unchanged).
-  function writerOf(run) {
-    return {
-      writerNodeId: typeof run.writerNodeId === 'string' && run.writerNodeId ? run.writerNodeId : null,
-      writeEpoch: integer(run.writeEpoch) && run.writeEpoch >= 0 ? run.writeEpoch : 0,
-    };
-  }
-  function assertWriter(run) {
-    if (!localNodeId) return;
-    const writer = writerOf(run);
-    if (!writer.writerNodeId || writer.writerNodeId === localNodeId) return;
-    throw Object.assign(
-      new Error(`Run is held by node ${writer.writerNodeId} (write epoch ${writer.writeEpoch}); this node is ${localNodeId}.`),
-      { code: 'E_HELD', writerNodeId: writer.writerNodeId, writeEpoch: writer.writeEpoch,
-        holderId: run.holderId ?? null, holderSince: run.holderSince ?? null });
-  }
-  function seedWriter(run) {
-    if (localNodeId) { run.writerNodeId = localNodeId; run.writeEpoch = 0; }
   }
   // --- Sandbox-safety approvals (see APPROVAL_KINDS note). Expiry is lazy
   // from the injected now(): pending/approved-unconsumed rows flip to
@@ -805,7 +749,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       // Delegation/send-turn reservations are the editor-gated delegate path
       // (multiplayer matrix); OpenCode follow() passes no minRole (system).
       // A configured non-writer node cannot reserve new work (single writer).
-      if (minRole) { assertRole(db, run, callerOf(undefined), minRole); assertWriter(run); }
+      if (minRole) { assertRole(db, run, callerOf(undefined), minRole); assertWriter(run, localNodeId); }
       if (run.projectId !== projectSessionId) throw unavailable();
       const id = hash([projectSessionId, target]);
       const row = recordOf(db.followups, id);
@@ -900,228 +844,6 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       projectSessionId: marking.projectSessionId };
     auditSafetyDecision(evaluateSafetyPolicy(action), action, { emit, blocked: () => {} });
   }
-  // --- Cross-node sync packet validation (DISTRIBUTED-RACK). The packet is
-  // untrusted input (it crossed machines as a file): every record class is
-  // shape-validated closed before any claim is honored, and integrity binds
-  // twice — the canonical stateHash (the supervisor-relevant projection
-  // shared with run-snapshots.mjs) plus a full-events hash over the exact
-  // journal records, so tampering with non-canonical receipt extras also
-  // refuses. Validation runs on a JSON-normalized clone so the hashes are
-  // computed over exactly the bytes that were transported.
-  const syncConflict = (message, extra = {}) => Object.assign(fail('E_CONFLICT', message), extra);
-  const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-  const closedKeys = (obj, allow) => isPlainObject(obj) && Object.keys(obj).every((key) => allow.includes(key));
-  const isoStamp = (value) => typeof value === 'string' && value.length >= 1 && value.length <= 64
-    && Number.isFinite(Date.parse(value));
-  function validateSyncDecision(decision) {
-    if (!closedKeys(decision, ['commentId', 'draftSha256', 'criterion', 'rationale', 'reference', 'verification', 'acceptedAt'])) throw input();
-    if (!integer(decision.commentId) || decision.commentId < 1
-        || typeof decision.draftSha256 !== 'string' || !sha256Hex.test(decision.draftSha256)
-        || typeof decision.criterion !== 'string' || !decision.criterion.trim() || decision.criterion.length > 12000) throw input();
-    for (const key of ['rationale', 'reference', 'verification']) {
-      if (decision[key] !== undefined && (typeof decision[key] !== 'string' || !decision[key].trim() || decision[key].length > 12000)) throw input();
-    }
-    if (decision.acceptedAt !== undefined && !isoStamp(decision.acceptedAt)) throw input();
-  }
-  function validateSyncViewReceipt(receipt) {
-    if (!closedKeys(receipt, ['execution', 'exitCode', 'verification', 'scope'])) throw input();
-    if (!['not_observed', 'exited', 'signaled', 'blocked', 'terminal_unknown'].includes(receipt.execution)) throw input();
-    if (!(receipt.exitCode === null || integer(receipt.exitCode))) throw input();
-    if (!['not_verified', 'passed', 'failed', 'stale'].includes(receipt.verification)) throw input();
-    if (receipt.scope !== undefined && (typeof receipt.scope !== 'string' || receipt.scope.length > 256)) throw input();
-  }
-  function validateSyncReceipt(receipt) {
-    if (!isPlainObject(receipt)) throw input();
-    const binding = receipt.binding;
-    if (!closedKeys(binding, ['adapter', 'sessionId', 'turn', 'messageId'])) throw input();
-    if (typeof binding.adapter !== 'string' || !binding.adapter || binding.adapter.length > 64
-        || typeof binding.sessionId !== 'string' || !binding.sessionId || binding.sessionId.length > 128) throw input();
-    if (binding.adapter === 'opencode') {
-      if (!openCodeSessionId.test(binding.sessionId) || typeof binding.messageId !== 'string'
-          || !openCodeMessageId.test(binding.messageId) || binding.turn !== undefined) throw input();
-    } else if (binding.adapter === 'agent-rack') {
-      if (!session.test(binding.sessionId) || !integer(binding.turn) || binding.turn < 1 || binding.messageId !== undefined) throw input();
-    } else {
-      if (binding.turn !== undefined && (!integer(binding.turn) || binding.turn < 1)) throw input();
-      if (binding.messageId !== undefined && (typeof binding.messageId !== 'string' || !binding.messageId || binding.messageId.length > 128)) throw input();
-    }
-    if (receipt.receiptId !== undefined && (typeof receipt.receiptId !== 'string' || !uuid.test(receipt.receiptId))) throw input();
-    if (receipt.attemptId !== undefined && (typeof receipt.attemptId !== 'string' || !uuid.test(receipt.attemptId))) throw input();
-    for (const key of ['status', 'rackStatus', 'execution']) {
-      if (receipt[key] !== undefined && (typeof receipt[key] !== 'string' || receipt[key].length > 64)) throw input();
-    }
-    if (receipt.exitCode !== undefined && !(receipt.exitCode === null || integer(receipt.exitCode))) throw input();
-  }
-  function validateSyncEventRecord(record, runId) {
-    if (!closedKeys(record, ['runId', 'at', 'actor', 'view', 'receipt'])) throw input();
-    if (record.runId !== runId || !isoStamp(record.at)) throw input();
-    if (record.actor !== undefined && record.actor !== null
-        && (typeof record.actor !== 'string' || record.actor.length > 128)) throw input();
-    const view = record.view;
-    if (!closedKeys(view, ['eventId', 'source', 'kind', 'text', 'to', 'replyTo', 'receipt', 'decision'])) throw input();
-    if (typeof view.eventId !== 'string' || !uuid.test(view.eventId)) throw input();
-    if (!['participant', 'runtime', 'system'].includes(view.source)) throw input();
-    if (view.kind !== undefined && (typeof view.kind !== 'string' || view.kind.length > 64)) throw input();
-    if (view.text !== undefined && (typeof view.text !== 'string' || view.text.length > 12000)) throw input();
-    if (view.to !== undefined && (typeof view.to !== 'string' || !token.test(view.to))) throw input();
-    if (view.replyTo !== undefined && view.replyTo !== null
-        && (typeof view.replyTo !== 'string' || !uuid.test(view.replyTo))) throw input();
-    if (view.receipt !== undefined) validateSyncViewReceipt(view.receipt);
-    if (view.decision !== undefined) {
-      if (view.source !== 'participant') throw input();
-      validateSyncDecision(view.decision);
-    }
-    if (view.source === 'runtime') {
-      validateSyncReceipt(record.receipt);
-      if (!view.receipt) throw input();
-    } else if (record.receipt !== undefined && record.receipt !== null) throw input();
-  }
-  function syncFollowupClass(followup) {
-    if (!closedKeys(followup, ['id', 'runId', 'projectSessionId', 'repo', 'pr', 'idempotencyKey', 'kind', 'sessionId', 'turn', 'messageId', 'eventId'])) throw input();
-    if (followup.runId !== undefined && (typeof followup.runId !== 'string' || !uuid.test(followup.runId))) throw input();
-    if (followup.projectSessionId !== undefined && (typeof followup.projectSessionId !== 'string' || !uuid.test(followup.projectSessionId))) throw input();
-    if (followup.repo !== undefined && (typeof followup.repo !== 'string'
-        || !/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i.test(followup.repo))) throw input();
-    if (followup.pr !== undefined && (!integer(followup.pr) || followup.pr < 1)) throw input();
-    if (followup.kind === 'send-turn') {
-      if (typeof followup.sessionId === 'string' && session.test(followup.sessionId)
-          && integer(followup.turn) && followup.turn >= 1
-          && followup.idempotencyKey === undefined && followup.messageId === undefined && followup.eventId === undefined) return 'send-turn';
-      throw input();
-    }
-    if (followup.kind !== undefined) throw input();
-    if (followup.idempotencyKey !== undefined) {
-      if (typeof followup.idempotencyKey !== 'string' || !variantKeyPattern.test(followup.idempotencyKey)
-          || followup.sessionId !== undefined || followup.messageId !== undefined
-          || followup.turn !== undefined || followup.eventId !== undefined) throw input();
-      return 'delegation';
-    }
-    if (followup.eventId !== undefined) {
-      if (typeof followup.eventId !== 'string' || !uuid.test(followup.eventId)
-          || followup.sessionId !== undefined || followup.messageId !== undefined || followup.turn !== undefined) throw input();
-      return 'dot';
-    }
-    if (followup.sessionId !== undefined && followup.messageId !== undefined) {
-      if (!openCodeSessionId.test(followup.sessionId) || !openCodeMessageId.test(followup.messageId)
-          || followup.turn !== undefined) throw input();
-      return 'opencode';
-    }
-    throw input();
-  }
-  function validateSyncGrants(grants) {
-    if (!Array.isArray(grants) || grants.length > 1000) throw input();
-    for (const grant of grants) {
-      if (!closedKeys(grant, ['participantId', 'role', 'grantedBy', 'grantedAt'])) throw input();
-      if (typeof grant.participantId !== 'string' || !token.test(grant.participantId) || !RUN_ROLES.includes(grant.role)) throw input();
-      if (grant.grantedBy !== undefined && grant.grantedBy !== null
-          && (typeof grant.grantedBy !== 'string' || !token.test(grant.grantedBy))) throw input();
-      if (grant.grantedAt !== undefined && grant.grantedAt !== null && !isoStamp(grant.grantedAt)) throw input();
-    }
-  }
-  function validateSyncVariants(variants) {
-    if (!Array.isArray(variants) || variants.length > 64) throw input();
-    for (const variant of variants) {
-      if (!closedKeys(variant, ['checkpointIndex', 'count', 'baseKey', 'budget', 'spawnedAt', 'exhausted', 'selection'])) throw input();
-      if (!integer(variant.checkpointIndex) || variant.checkpointIndex < 0
-          || !integer(variant.count) || variant.count < 2 || variant.count > 8) throw input();
-      if (typeof variant.baseKey !== 'string' || !variantKeyPattern.test(variant.baseKey)
-          || variantIdempotencyKey(variant.baseKey, 7).length > 128) throw input();
-      variantBudgetOf(variant.budget);
-      if (variant.spawnedAt !== undefined && variant.spawnedAt !== null && !isoStamp(variant.spawnedAt)) throw input();
-      if (variant.exhausted !== undefined) {
-        if (!Array.isArray(variant.exhausted) || variant.exhausted.length > 8) throw input();
-        for (const exhausted of variant.exhausted) {
-          if (!closedKeys(exhausted, ['index', 'exhaustReason', 'exhaustedAt', 'exhaustedTurnCount', 'exhaustedWallMs'])) throw input();
-          if (!integer(exhausted.index) || exhausted.index < 0 || exhausted.index > 7
-              || typeof exhausted.exhaustReason !== 'string' || !exhausted.exhaustReason) throw input();
-          if (exhausted.exhaustedAt !== undefined && exhausted.exhaustedAt !== null && !isoStamp(exhausted.exhaustedAt)) throw input();
-          if (exhausted.exhaustedTurnCount !== undefined && (!integer(exhausted.exhaustedTurnCount) || exhausted.exhaustedTurnCount < 0)) throw input();
-          if (exhausted.exhaustedWallMs !== undefined && (!integer(exhausted.exhaustedWallMs) || exhausted.exhaustedWallMs < 0)) throw input();
-        }
-      }
-      if (variant.selection !== undefined && variant.selection !== null) {
-        if (!closedKeys(variant.selection, ['winnerIndex', 'selectedAt'])) throw input();
-        if (!integer(variant.selection.winnerIndex) || variant.selection.winnerIndex < 0 || variant.selection.winnerIndex > 7) throw input();
-        if (variant.selection.selectedAt !== undefined && variant.selection.selectedAt !== null && !isoStamp(variant.selection.selectedAt)) throw input();
-      }
-    }
-  }
-  function validateSyncPacket(raw) {
-    if (!closedKeys(raw, ['schemaVersion', 'kind', 'runId', 'projectSessionId', 'stateHash', 'atEventId',
-      'includedEventIds', 'capturedAt', 'forkedFrom', 'events', 'followups', 'grants', 'variants', 'delivery', 'runMeta', 'sync'])) throw input();
-    if (raw.schemaVersion !== 1 || raw.kind !== 'silka-run-sync') throw input();
-    assertUuid(raw.runId);
-    assertUuid(raw.projectSessionId);
-    if (typeof raw.stateHash !== 'string' || !sha256Hex.test(raw.stateHash)) throw input();
-    const sync = raw.sync;
-    if (!closedKeys(sync, ['nodeId', 'exportedAt', 'writerNodeId', 'writeEpoch', 'fromEventId', 'stateHash', 'eventsHash', 'eventCount'])) throw input();
-    if (sync.nodeId !== undefined && sync.nodeId !== null
-        && (typeof sync.nodeId !== 'string' || !syncNodeIdPattern.test(sync.nodeId))) throw input();
-    if (sync.exportedAt !== undefined && sync.exportedAt !== null && !isoStamp(sync.exportedAt)) throw input();
-    if (sync.writerNodeId !== undefined && sync.writerNodeId !== null
-        && (typeof sync.writerNodeId !== 'string' || !syncNodeIdPattern.test(sync.writerNodeId))) throw input();
-    if (!integer(sync.writeEpoch) || sync.writeEpoch < 0) throw input();
-    if (sync.writeEpoch > 0 && !sync.writerNodeId) throw input();
-    if (sync.fromEventId !== undefined && sync.fromEventId !== null
-        && (typeof sync.fromEventId !== 'string' || !uuid.test(sync.fromEventId))) throw input();
-    if (typeof sync.stateHash !== 'string' || !sha256Hex.test(sync.stateHash)
-        || typeof sync.eventsHash !== 'string' || !sha256Hex.test(sync.eventsHash)) throw input();
-    if (!Array.isArray(raw.events) || raw.events.length > 100000 || sync.eventCount !== raw.events.length) throw input();
-    let packet;
-    try { packet = JSON.parse(JSON.stringify(raw)); } catch { throw input(); }
-    const seen = new Set();
-    for (const record of packet.events) {
-      validateSyncEventRecord(record, packet.runId);
-      if (seen.has(record.view.eventId)) throw input();
-      seen.add(record.view.eventId);
-    }
-    const lastId = packet.events.length ? packet.events[packet.events.length - 1].view.eventId : null;
-    if (packet.atEventId !== undefined && packet.atEventId !== null
-        && (typeof packet.atEventId !== 'string' || !uuid.test(packet.atEventId))) throw input();
-    if (packet.atEventId !== undefined && (packet.atEventId ?? null) !== lastId) throw input();
-    if ((packet.sync.fromEventId ?? null) !== lastId && packet.sync.fromEventId !== undefined) throw input();
-    if (packet.includedEventIds !== undefined
-        && (!Array.isArray(packet.includedEventIds) || packet.includedEventIds.length !== packet.events.length
-          || packet.includedEventIds.some((id, i) => id !== packet.events[i].view.eventId))) throw input();
-    if (packet.forkedFrom !== undefined && packet.forkedFrom !== null) {
-      const forkedFrom = packet.forkedFrom;
-      if (!closedKeys(forkedFrom, ['runId', 'eventId', 'stateHash', 'at', 'eventCount'])
-          || typeof forkedFrom.runId !== 'string' || !uuid.test(forkedFrom.runId)
-          || typeof forkedFrom.eventId !== 'string' || !uuid.test(forkedFrom.eventId)
-          || typeof forkedFrom.stateHash !== 'string' || !sha256Hex.test(forkedFrom.stateHash)
-          || !isoStamp(forkedFrom.at) || !integer(forkedFrom.eventCount) || forkedFrom.eventCount < 0) throw input();
-    }
-    const recomputed = stateHashForEvents(packet.events, packet.projectSessionId);
-    if (recomputed !== packet.stateHash || recomputed !== packet.sync.stateHash) {
-      throw syncConflict('Sync packet state hash mismatch.');
-    }
-    if (hash(packet.events) !== packet.sync.eventsHash) {
-      throw syncConflict('Sync packet events hash mismatch.');
-    }
-    packet.followups ??= [];
-    packet.grants ??= [];
-    packet.variants ??= [];
-    if (!Array.isArray(packet.followups) || packet.followups.length > 10000) throw input();
-    for (const followup of packet.followups) {
-      syncFollowupClass(followup);
-      if (followup.runId !== undefined && followup.runId !== packet.runId) throw input();
-      if (followup.projectSessionId !== undefined && followup.projectSessionId !== packet.projectSessionId) throw input();
-    }
-    validateSyncGrants(packet.grants);
-    validateSyncVariants(packet.variants);
-    const meta = packet.runMeta;
-    if (!closedKeys(meta, ['createdAt', 'schedulerConfig', 'budget', 'halted'])) throw input();
-    if (meta.createdAt !== undefined && meta.createdAt !== null && !isoStamp(meta.createdAt)) throw input();
-    if (meta.schedulerConfig !== undefined && meta.schedulerConfig !== null) normalizeSchedulerConfig(meta.schedulerConfig);
-    if (meta.budget !== undefined && meta.budget !== null) normalizeBudget(meta.budget);
-    if (meta.halted !== undefined && meta.halted !== null) {
-      if (!closedKeys(meta.halted, ['at', 'by', 'reason']) || !isoStamp(meta.halted.at)
-          || typeof meta.halted.by !== 'string' || !meta.halted.by || meta.halted.by.length > 128
-          || (meta.halted.reason !== undefined && (typeof meta.halted.reason !== 'string' || meta.halted.reason.length > 256))) throw input();
-    }
-    return packet;
-  }
-
   return {
     // Process-local change subscription for this store directory (any
     // instance in this process writing commits notifies). Returns an
@@ -1145,7 +867,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         }
         const runId = randomUUID();
         const run = db.runs[runId] = { id: runId, projectId: projectSessionId, events: [], createdAt: now() };
-        seedWriter(run);
+        seedWriter(run, localNodeId);
         const eventId = append(db, run, { source: 'system', kind: 'project-ready', to: 'dot',
           text: 'Persistent Runs is configured for this project.' });
         const setup = db.setups[projectSessionId] = { runId, eventId };
@@ -1200,7 +922,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const run = runOf(db, runId);
         if (run.projectId !== projectSessionId) throw unavailable();
         assertRole(db, run, callerOf(args.participantId), 'editor');
-        assertWriter(run);
+        assertWriter(run, localNodeId);
         const existing = variantRowsOf(db, runId, checkpointIndex);
         if (existing.length) {
           const first = existing[0];
@@ -1365,7 +1087,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const caller = callerOf(args.participantId);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()));
-        assertWriter(run);
+        assertWriter(run, localNodeId);
         const rows = variantRowsOf(db, runId, checkpointIndex);
         if (!rows.length) throw unavailable();
         const winner = rows.find((r) => r.index === winnerIndex);
@@ -1446,7 +1168,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       return tx((db) => once(db, projectSessionId, 'open', operation, [], () => {
         const runId = randomUUID();
         const run = { id: runId, projectId: projectSessionId, events: [], createdAt: now() };
-        seedWriter(run);
+        seedWriter(run, localNodeId);
         if (config) run.schedulerConfig = { priority: config.priority, wake: config.wake };
         if (hasBudget(budget)) run.budget = { ...budget };
         db.runs[runId] = run;
@@ -1498,7 +1220,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const caller = callerOf(args.participantId);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()));
-        assertWriter(run);
+        assertWriter(run, localNodeId);
         const changed = JSON.stringify(run.schedulerConfig ?? null) !== JSON.stringify(stored);
         if (changed) run.schedulerConfig = stored;
         return { value: { runId: run.id, priority: stored.priority, wake: stored.wake }, changed };
@@ -1526,7 +1248,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const run = runOf(db, args.runId);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()));
-        assertWriter(run);
+        assertWriter(run, localNodeId);
         const changedBudget = JSON.stringify(run.budget ?? {}) !== JSON.stringify(budget);
         const previousReason = run.budgetPause?.reason ?? null;
         let next = changedBudget ? budget : (run.budget ?? {});
@@ -1607,7 +1329,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const run = runOf(db, args.runId);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()));
-        assertWriter(run);
+        assertWriter(run, localNodeId);
         if (Boolean(run.halted) === args.halted) {
           return { value: { ...haltViewOf(run), changed: false } };
         }
@@ -2225,7 +1947,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
               at: now(), eventCount: prefixKeys.length };
             const run = { id: newRunId, projectId: source.projectId,
               events: [...included], forkedFrom, createdAt: now() };
-            seedWriter(run);
+            seedWriter(run, localNodeId);
             if (config) run.schedulerConfig = { priority: config.priority, wake: config.wake };
             else if (source.schedulerConfig) {
               run.schedulerConfig = JSON.parse(JSON.stringify(source.schedulerConfig));
@@ -2745,7 +2467,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const run = runOf(db, runId);
         sentProjectId = run.projectId;
         assertRole(db, run, callerOf(args.participantId), 'editor');
-        assertWriter(run);
+        assertWriter(run, localNodeId);
         if (replyTo !== undefined && recordOf(db.events, replyTo)?.runId !== runId) throw unavailable();
         return once(db, runId, 'send', operation, [text, to ?? null, replyTo ?? null], () => {
           const eventId = append(db, run, { source: 'participant', text: redactSecrets(text),
@@ -2796,7 +2518,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const caller = callerOf(args.participantId);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()));
-        assertWriter(run);
+        assertWriter(run, localNodeId);
         const key = hash(['decision-accept', runId, eventId]);
         const fingerprint = hash([commentId, draftSha256, stored.criterion,
           stored.rationale ?? null, stored.reference ?? null, stored.verification ?? null]);
@@ -2845,7 +2567,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         if (question?.view.source !== 'participant' || question.view.to !== 'dot') throw unavailable();
         const run = runOf(db, question.runId);
         assertRole(db, run, callerOf(undefined), 'editor');
-        assertWriter(run);
+        assertWriter(run, localNodeId);
         const origin = recordOf(db.events, question.view.replyTo);
         const receipt = origin?.receipt;
         if (origin?.runId !== run.id || receipt?.binding?.adapter !== 'agent-rack'
@@ -3966,7 +3688,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         }
         const attempt = bound ?? { runId, attemptId: randomUUID() };
         if (!finished) {
-          if (!bound) { assertWriter(run); db.attempts[key] = attempt; }
+          if (!bound) { assertWriter(run, localNodeId); db.attempts[key] = attempt; }
           if (emit.enabled) observedOutcome = { kind: 'pending' };
           return { value: { state: 'pending' }, changed: !bound };
         }
@@ -3985,7 +3707,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           + (effective !== observed.status ? ' (reported ' + observed.status + ')' : '')
           + (exitCode === null ? '; exit code not confirmed.' : '; exit code ' + exitCode + '.');
         // Minting a new receipt is a journal write: only the writer node may.
-        assertWriter(run);
+        assertWriter(run, localNodeId);
         const eventId = append(db, run, { source: 'runtime', text,
           receipt: { execution, exitCode, verification: 'not_verified' } }, receipt);
         db.attempts[key] = { ...attempt, eventId };

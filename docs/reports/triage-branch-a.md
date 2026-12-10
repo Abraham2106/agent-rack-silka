@@ -532,3 +532,123 @@ Files changed (all uncommitted, this worktree only): `src/silka/feature-flags.mj
 `flags-trace-{hooks,register,child}.mjs`, new) and the nine opt-in test files above;
 `evals/perf/flags-startup.mjs` (new) + its two run artifacts; this report append.
 `test/setup-env.mjs` untouched; no new npm dependencies; no commits.
+
+## (f) TRIAGE-A3-SPLIT-WAVE1 — behavior-preserving leaf extraction (2026-12-10, branch triage/a-evidence @d3d5d00, uncommitted)
+
+Base at this head: `src/silka/persistent-runs.mjs` = **4009 splitlines** (unchanged from
+5026656; recount verified in this worktree before any edit). Public exports at base (8):
+`variantBaseKey`, `variantIdempotencyKey`, `PRESENCE_TTL_MS`, `RUN_ROLES`,
+`DEFAULT_APPROVAL_TTL_MS`, `APPROVAL_KINDS`, `RUN_MEMORY_SUMMARY_MAX_BYTES`,
+`createPersistentRuns`. Real external importers in `src/` (import statements only, rest are
+comments/string literals): `run-connector.mjs` (`createPersistentRuns`),
+`a2a-protocol.mjs` (`PRESENCE_TTL_MS`, `RUN_ROLES`), `mission-supervisor.mjs`
+(`variantIdempotencyKey`), `rack-view.mjs` (`PRESENCE_TTL_MS`). 27 test files import
+`createPersistentRuns` (all via the factory; `a2a-protocol.test.mjs` also `PRESENCE_TTL_MS`).
+
+### Part 1 — domain map (line ranges at d3d5d00, pre-extraction)
+
+Structure: top-level pure helpers/constants (1–266) + one factory closure
+`createPersistentRuns` (268–4009) holding per-instance helpers (289–1124) and the returned
+store object (1125–4009). The only module-level mutable state is
+`changeListenersByDirectory` (239); everything else mutable is per-instance closure state
+(`directory`, `file`, `authorize`, `actor`, `emit`, `localNodeId`, `defaultRunBudget`,
+injected callbacks).
+
+| Domain | Lines (symbols) | Internal deps on other domains | External importers | Extraction risk |
+|---|---|---|---|---|
+| Common primitives (misc-shared) | 26–43 patterns/`fail`/`input`/`integer`/`hash`/`sleepMs`; 227–229 `assertUuid`; 193–197 `fields`; 230–232 `recordOf` | imports only (`node:crypto` for `hash`) | none direct (private) | **Low** — pure; needed by sync validation and writer lineage, so they move to a shared leaf first |
+| Store & transaction core | 268–362 (`tx`, `runOf`), 239–255 change registry, 760–789 `append`/`once`/`setupOf` | closure over `directory`/`file`/`authorize`/`emit`; `notifyRunsChanged`; lock + durable write | via factory only | **High** — per-instance state + cross-table invariants; stays (storage rewrite is a later package) |
+| Multiplayer identity/roles/holder | 391–472 (`callerOf`, `grantsOf`, `roleOf`, `assertRole`, `holderParts`, `storedHolderId`, `isHolderCaller`, `holderLive`, `assertHolder`); consts 66–83 | `localNodeId` closure in `storedHolderId`/`isHolderCaller`; `actor` in `callerOf`; `presence` table in `holderLive` | `RUN_ROLES`/`PRESENCE_TTL_MS` via `a2a-protocol`, `rack-view` | **Medium** — `holderParts` pure; the `localNodeId` pair is parameterizable exactly like writer lineage (wave-2 candidate); role logic reads `db.grants` |
+| Writer lineage | 473–498 (`writerOf`, `assertWriter`, `seedWriter`) | `integer` (primitives); `localNodeId` closure-only | none direct | **Low** — one closure variable, passed explicitly; wave-1 extract |
+| Receipts: validate/canonicalize | 911–954 (`isPlainObject`, `closedKeys`, `validateSyncDecision`, `validateSyncViewReceipt`, `validateSyncReceipt`); canonical projection itself already lives in `run-snapshots.mjs` (`canonicalProjection`, `stateHashForEvents`) | primitives + `openCodeSessionId`/`openCodeMessageId` (already external modules) | none direct | **Low** once primitives are shared. **Audit correction:** `receiptCanonOf` does **not exist** at this head (0 hits); the canonicalize candidate is `validateSyncPacket`'s `stateHashForEvents` + `hash(packet.events)` checks (1094–1100), and the receipt validators above. Substitute accordingly |
+| Receipts: mint | 3895–4009 `observe()` (incl. local `statusOf`/`resultOf`/`binding` 3906–3909) | `tx`, `append`/`once`, injected `observe*`/`findRackSession`/`resumeWorker`, telemetry `emit` | none direct | **High** — deeply closure-bound method; stays |
+| Sync packet validation & export helpers | 903–1123 validation cluster (`validateSyncEventRecord`, `syncFollowupClass`, `validateSyncGrants`, `validateSyncVariants`, `validateSyncPacket`); export method `syncPacketState` 2290–2371 | validation: primitives, `variantBudgetOf`/`variantIdempotencyKey`/`RUN_ROLES`, external `stateHashForEvents`/`normalizeBudget`/`normalizeSchedulerConfig`. Export method: `tx`, `writerOf`, `hash` | `syncConflict`/`syncFollowupClass` also used inside `importSyncPacket` (2405+, 2550) — same file only | Validation **Low** (wave-1 extract); export method **Medium** (tx-bound, wave 2) |
+| Send, turn reservation & decision gate | `reserveDelegation` 1163–1172, `reserveSendTurn` 1173–1184, `send` 2735–2770, `acceptDecision` 2771–2826, `replyWorker` 2827–2899 | `tx`, `registerFollowup`, `callerOf`/`assertRole`/`assertWriter`, telemetry | none direct | **High** — method-shaped, tx + identity closure; stays |
+| Inbox & messages | `inbox` 2099–2128; `append` 760–765; follow/register 790–831, 1397–1430 | `tx`, `runOf`/`authorize`, `position` (257–266) | none direct | **High** (methods); `position` alone is pure but tiny |
+| Memory hooks | top-level text helpers 113–191 (`oneLine`, `truncateBytes`, `lexicalTokens`, `memorySource`/`parseMemorySource`, `cleanActorScope`, `deriveRunSummary`); methods 2900–3268 | helpers: `redactSecrets` (external), `RUN_MEMORY_SUMMARY_MAX_BYTES`. Methods: `memoryWorkspaceFor` closure (372–379 `resolveMemoryWorkspace`), `tx`, memory store | none direct | Helpers **Low** (wave-2); methods **High** (workspace closure + cross-store tx) |
+| Snapshot hooks | `runSnapshot` 2129–2174, `forkRun` 2175–2269 | `tx`, `canonicalProjection`/`stateHashForEvents` (external), `seedWriter`/`append`/`registerFollowup` | none direct | **Medium-High** — tx-bound methods; stays this wave |
+| Spend marking (budget) | 832–902 (`budgetStateOf`, `markBudgetPausedInTx`, `emitBudgetMarking`); methods `budgetState`/`setBudget`/`markBudgetPaused` 1513–1587, `assertBudgetSpendable` 1641–1677 | `deriveSpend`/`evaluateBudget` (external `budget.mjs`), telemetry + safety audit in `emitBudgetMarking`, `tx` | none direct | **Medium** — `emit` would need explicit passing; wave 2 at earliest |
+| Scheduler run listing | top-level 206–226 (`defaultSchedulerState`, `schedulerConfigOf`/`schedulerStateOf`); methods 1460–1512, `updateSchedulerState` 1760–1822 | external `mission-scheduler-config.mjs`; methods close over `tx`/`authorizeProjectOrNull` | none direct | Top-level pair **Low-Medium** (wave 2); methods stay |
+| Variants | consts 45–51, `variantBudgetOf` 85–98; helpers 832–846; methods 1185–1396 | `hash`/`input`/`integer`; methods close over `tx`/`registerFollowup` | `variantIdempotencyKey` via `mission-supervisor` | Keys/`variantBudgetOf` **Low** (move with primitives); methods High |
+| Approvals / self-edit & evals / semantic cache / presence-grant methods (misc) | helpers 499–759, 1678–1759; methods 1823–2098, 3269–3869 | heavy closure (`selfEditWorkspaceFor`, injected `runSelfEvals`, `tx`, `emit`) | none direct | **High**, except pure fragments (`approvalTargetHash` needs only `hash`/`input`) — wave 2+ |
+
+Wave-1 gate (all must hold): no import back into `persistent-runs.mjs`; no per-instance
+closure unless passed as a parameter; no cycle partner. On that test the extractable leaves
+are: writer lineage (473–498, `localNodeId` → parameter), the sync/receipt validation
+cluster (903–1123, needs the shared primitives + variant keys/`RUN_ROLES` moved first),
+and those primitives themselves (26–42, 45–51, 67, 85–97, 227–229). Everything tx- or
+callback-bound stays put.
+
+### Part 2 — wave-1 extraction (this session, uncommitted)
+
+Extracted (verbatim bodies; only dedent, `export` prefixes, and the two `localNodeId`
+parameters below differ — verified line-for-line against HEAD modulo those transforms:
+sync cluster 213/213 lines equal, writer trio 18/18 equal):
+
+| New module | Lines | Moved from (d3d5d00) | Gate |
+|---|---|---|---|
+| `src/silka/runs/run-primitives.mjs` (50) | patterns/errors/`hash` 7–15; sync-node patterns 21–22; variant keys 29–30; `RUN_ROLES` 32; `variantBudgetOf` 34–46; `assertUuid` 48–50 | 26–36, 37–42, 45–51, 67, 85–97, 227–229 | imports only `node:crypto`; no state |
+| `src/silka/runs/writer-lineage.mjs` (31) | `writerOf` 14–19; `assertWriter` 20–28; `seedWriter` 29–31 | 473–498 (comment + trio) | closure var `localNodeId` → explicit parameter; 11 `assertWriter(run)` and 3 `seedWriter(run)` call sites updated to pass it; error code/message/fields unchanged |
+| `src/silka/runs/sync-validation.mjs` (234) | `syncConflict` 22; `validateSyncDecision` 27–36; `validateSyncViewReceipt` 37–43; `validateSyncReceipt` 44–65; `validateSyncEventRecord` 66–89; `syncFollowupClass` 90–121; `validateSyncGrants` 122–131; `validateSyncVariants` 132–159; `validateSyncPacket` 160–233 (`isPlainObject`/`closedKeys`/`isoStamp` stay module-private) | 903–1123 | pure over inputs; deps are primitives + pre-existing separate modules (`run-snapshots`, `opencode-observer`, `mission-scheduler-config`, `budget`) |
+
+`persistent-runs.mjs` imports all three (one-way: new modules never import it — grep for
+`persistent-runs` over `src/silka/runs/` returns **no matches**) and re-exports
+`RUN_ROLES`, `variantBaseKey`, `variantIdempotencyKey`, so its public export list is
+byte-identical in names (8, verified by import smoke). The now-unused `createHash` import
+was dropped from `persistent-runs.mjs` (`hash` moved with the primitives).
+
+Blocked / left in place, with the blocking dependency:
+
+- **Store/tx core, journal `append`/`once`, all returned store methods** (inbox, send,
+  reservations, decision gate, memory/snapshot/fork methods, sync export/import/failover,
+  scheduler/presence/grant methods, observe/receipt mint): close over `tx`, `directory`,
+  `authorize`, injected callbacks and the telemetry emitter — extraction would need a
+  store-core carve-out, which is the later storage package, out of scope here.
+- **Spend marking** (`emitBudgetMarking`): closes over the instance `emit` + safety audit;
+  parameterizable but coupled to `budgetStateOf`/`tx` — wave 2 at earliest.
+- **Holder helpers** (`storedHolderId`, `isHolderCaller`): same `localNodeId` closure as
+  writer lineage, so parameterizable — deliberately not bundled this wave (different
+  domain per the map); first wave-2 candidate.
+- **Memory text helpers / scheduler top-level helpers / approval pure helpers**: pure but
+  not needed by the wave-1 leaves; queued for wave 2 (below) rather than extracted for
+  line count.
+
+Wave-2 order recommendation: (1) holder identity helpers with `localNodeId` parameter;
+(2) memory text helpers (113–191 at base) into `runs/memory-text.mjs`; (3) scheduler
+config/state top-level helpers (206–226); (4) approval pure helpers
+(`approvalView`/`expireApprovalRow`/`approvalTargetHash`/`approvalRequestKey`, needing
+only primitives at 499–529); (5) spend-marking views with explicit `emit`; only then
+method-bound domains, and only alongside the store-core/storage package.
+
+Accounting (splitlines, this worktree): `persistent-runs.mjs` **4009 → 3731 (−278)**;
+new modules: `run-primitives.mjs` 50, `writer-lineage.mjs` 31, `sync-validation.mjs` 234
+(315 total). Whole `src/`: **36776 → 36813 splitlines, net +37** (181 tracked files, HEAD
+vs working tree incl. the 3 new files). Honest framing: this wave is a boundary proof, not
+a line saving — import blocks, module headers and the re-export list cost more lines than
+the dedent/blank-line savings return, and no comments were deleted to pad the delta.
+Public exports whose defining module changed: `variantBaseKey`, `variantIdempotencyKey`,
+`RUN_ROLES` (all `persistent-runs.mjs` → `runs/run-primitives.mjs`, re-exported unchanged);
+internal-only symbols moved: `writerOf`, `assertWriter`, `seedWriter`,
+`validateSync*` (×7), `syncConflict`, `syncFollowupClass`, plus the primitives.
+
+Verification (this session, this worktree):
+
+- `node --check` clean on all 4 touched/new files.
+- Import smokes (standalone per new module, then the entry):
+  `primitives OK RUN_ROLES,assertUuid,fail,hash,input,integer,session,sha256Hex,syncNodeHolderPattern,syncNodeIdPattern,token,uuid,variantBaseKey,variantBudgetOf,variantIdempotencyKey,variantKeyPattern`;
+  `writer OK assertWriter,seedWriter,writerOf`;
+  `sync-validation OK syncConflict,syncFollowupClass,validateSyncDecision,validateSyncEventRecord,validateSyncGrants,validateSyncPacket,validateSyncReceipt,validateSyncVariants,validateSyncViewReceipt`;
+  `persistent OK APPROVAL_KINDS,DEFAULT_APPROVAL_TTL_MS,PRESENCE_TTL_MS,RUN_MEMORY_SUMMARY_MAX_BYTES,RUN_ROLES,createPersistentRuns,variantBaseKey,variantIdempotencyKey`
+  (same 8 names as base).
+- Targeted: run-tools-contract + opencode-observer (upstream visibility) + run-invariants
+  + feature-flags + persistent-runs + multiplayer + a2a-protocol + swarm-variants + budget
+  = **69/69 pass**; run-sync family (5 suites) = **41/41 pass**.
+- Full `npm test`: **759 tests · 758 pass · 1 skipped · 0 fail** — exactly the 759 base
+  from §(e)/(d) (same single POSIX-symlink skip); no tests added, no expectations changed.
+- No failure was attributed to base, so no clean-checkout isolation rerun was needed.
+
+Files changed (uncommitted, this worktree only): `src/silka/persistent-runs.mjs`;
+new `src/silka/runs/run-primitives.mjs`, `src/silka/runs/writer-lineage.mjs`,
+`src/silka/runs/sync-validation.mjs`; this report append. No new npm dependencies;
+no commits; `main` untouched.
+
