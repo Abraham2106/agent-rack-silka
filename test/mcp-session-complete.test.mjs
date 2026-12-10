@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  INCOMPLETE_NO_FINAL_RESULT,
   capResult,
   finishCursor,
   finishOpencode,
@@ -24,7 +25,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import {
   BRIDGE_INSTRUCTIONS,
+  SYNC_RESULT_CEILING_CHARS,
   WAIT_TOOL,
+  applySyncResultCeiling,
   createBridgeServer,
   newSessionIds,
   parseWaitArgs,
@@ -198,6 +201,50 @@ test('P1 async status: silka_delegation_status returns the complete final text b
   assert.equal(status.finalTextComplete, true);
 });
 
+async function delegationStatusForSummary(t, summary, key) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-fix2-add2-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const root = path.join(dir, 'repo');
+  fs.mkdirSync(root);
+  const api = createDelegation({
+    file: path.join(dir, 'ledger.json'),
+    launchPollMs: 10,
+    launchWaitMs: 250,
+    resolveWorkspace: () => root,
+    selectAgent: () => ({ agent: 'codex' }),
+    stamp: (prompt) => stampPrompt(prompt, 1, 'claude', SECRET),
+    async callHub(name) {
+      if (name === 'agent_session_create') return { sessionId: 'fix2-add2-session', agentId: 'codex', status: 'running' };
+      if (name === 'agent_session_status') {
+        return {
+          sessionId: 'fix2-add2-session', agentId: 'codex', status: 'completed', turnCount: 1,
+          supportsFollowUp: true, workspace: root, summary,
+        };
+      }
+      throw new Error(`unexpected hub tool ${name}`);
+    },
+  });
+  await api.delegate({
+    workspace: 'demo', role: 'implement', task: 'Write the fixture.', acceptance: 'Fixture exists.',
+    access: 'read-only', idempotencyKey: key,
+  });
+  return api.status({ sessionId: 'fix2-add2-session' });
+}
+
+test('MCP-FIX2-ADD2 finalText: redaction changes the text so completeness is false with finalTextRedacted flag', async (t) => {
+  const status = await delegationStatusForSummary(t, 'done sk-1234567890abcdef end', 'fix2-add2-secret-1');
+  assert.equal(status.finalText, 'done [redactado] end');
+  assert.equal(status.finalTextComplete, false);
+  assert.equal(status.finalTextRedacted, true);
+});
+
+test('MCP-FIX2-ADD2 finalText: clean summary is byte-identical with finalTextComplete true and no redaction flag', async (t) => {
+  const status = await delegationStatusForSummary(t, 'plain final answer', 'fix2-add2-clean-1');
+  assert.equal(status.finalText, 'plain final answer');
+  assert.equal(status.finalTextComplete, true);
+  assert.equal(status.finalTextRedacted, undefined);
+});
+
 test('audit: followUpMode is a static transport capability, not a running/finished state (fake session transitions)', async (t) => {
   // Evidence, external engine (read-only import, no deliverable change):
   // - adapters/pty.js:15 followUp 'live' (pty_interactive only)
@@ -281,9 +328,14 @@ test('P0-instructions: the bridge initialize handshake carries the client contra
   t.after(async () => { await client.close(); await server.close(); });
   const instructions = client.getInstructions();
   assert.equal(typeof instructions, 'string');
-  // Rule 1: synchronous results are the complete answer; ceilings stated exactly.
-  assert.match(instructions, /result text IS the complete final answer/);
-  assert.match(instructions, /uncapped/);
+  // Rule 1: synchronous results are complete below the stated bridge ceiling;
+  // above it the pointer, flag and original length are stated exactly.
+  assert.match(instructions, /complete final answer up to a 40,000-character ceiling/);
+  assert.match(instructions, /byte-for-byte/);
+  assert.match(instructions, /agent_session_logs\(\{sessionId:"<id>"\}\)/);
+  assert.match(instructions, /original length/);
+  assert.match(instructions, /truncated:true/);
+  assert.doesNotMatch(instructions, /uncapped/);
   assert.match(instructions, /5,000,000/);
   assert.match(instructions, /20,000-char/);
   // Rule 2: no async completion notification; coarse status checks only.
@@ -295,8 +347,10 @@ test('P0-instructions: the bridge initialize handshake carries the client contra
   assert.match(instructions, /'live' \(pty agents\) accepts agent_session_send only while running/);
   assert.match(instructions, /'resume' \(claude\/codex\/shim-opencode\/cursor\) accepts it only after the turn finished/);
   assert.match(instructions, /'none' cannot continue/);
-  // Rule 4: progress-only final -> one follow-up, not status polling.
-  assert.match(instructions, /progress narration/);
+  // Rule 4: incomplete final (progress preserved, count stated) -> one
+  // follow-up, not status polling.
+  assert.match(instructions, /marked incomplete/);
+  assert.match(instructions, /preserved last progress text and tool-call count/);
   assert.match(instructions, /one follow-up asking for the complete final report instead of polling/);
 });
 
@@ -321,16 +375,28 @@ test('P0-A opencode sequence (text, tools, text): final answer is the post-tool 
   assert.equal(out.result, 'the final answer');
 });
 
-test('P0-A opencode sequence (text, tools): no post-tool text is a typed incomplete, never silent success', () => {
+test('MCP-FIX2 opencode sequence (text, tools): incomplete preserves progress verbatim with marker and count, not a hard error', () => {
   const state = shimState();
   state.session_id = 'oc-session-1';
   onOpencodeEvent(ocText('let me check that file'), state);
   onOpencodeEvent(ocTool('c1'), state);
+  onOpencodeEvent(ocTool('c2'), state);
   const out = finishOpencode(state, '');
-  assert.equal(out.is_error, true);
-  assert.match(out.result, /without a final answer after its last tool call/);
-  assert.equal(out.result.includes('let me check that file'), false);
+  // Tools ran: work may exist in the worktree, so incomplete is not a hard error.
+  assert.equal(out.is_error, false);
+  assert.ok(out.result.startsWith(`${INCOMPLETE_NO_FINAL_RESULT} Tool calls run: 2.`), out.result);
+  // The worker's last progress text survives verbatim after the marker line.
+  assert.ok(out.result.endsWith('let me check that file'), out.result);
   assert.equal(out.session_id, 'oc-session-1');
+});
+
+test('MCP-FIX2 opencode sequence (tools, no text at all): incomplete with count and no fabricated prose', () => {
+  const state = shimState();
+  onOpencodeEvent(ocTool('c1'), state);
+  const out = finishOpencode(state, '');
+  assert.equal(out.is_error, false);
+  assert.equal(out.result, `${INCOMPLETE_NO_FINAL_RESULT} Tool calls run: 1.`);
+  assert.equal(out.result.includes('did not return text'), false);
 });
 
 test('P0-A opencode sequence (tools, text) and (text only): normal paths unchanged', () => {
@@ -345,13 +411,14 @@ test('P0-A opencode sequence (tools, text) and (text only): normal paths unchang
   assert.equal(outB.result, 'plain answer');
 });
 
-test('P0-A cursor sequences: post-tool text and explicit result events stay final; pre-tool only is typed incomplete', () => {
+test('MCP-FIX2 cursor sequences: post-tool text and explicit result events stay final; pre-tool only is typed incomplete with preserved progress', () => {
   const progressOnly = shimState();
   onCursorEvent({ type: 'assistant', text: 'checking now' }, progressOnly);
   onCursorEvent({ type: 'tool_call', call_id: 'k1', name: 'read', input: { path: 'a.txt' } }, progressOnly);
   const incomplete = finishCursor(progressOnly, '', '', '');
-  assert.equal(incomplete.is_error, true);
-  assert.match(incomplete.result, /without a final answer after its last tool call/);
+  assert.equal(incomplete.is_error, false);
+  assert.ok(incomplete.result.startsWith(`${INCOMPLETE_NO_FINAL_RESULT} Tool calls run: 1.`), incomplete.result);
+  assert.ok(incomplete.result.endsWith('checking now'), incomplete.result);
 
   const afterTool = shimState();
   onCursorEvent({ type: 'tool_call', call_id: 'k2', name: 'read', input: { path: 'a.txt' } }, afterTool);
@@ -365,6 +432,81 @@ test('P0-A cursor sequences: post-tool text and explicit result events stay fina
   onCursorEvent({ type: 'tool_call', call_id: 'k3', name: 'read', input: { path: 'a.txt' } }, explicit);
   onCursorEvent({ type: 'result', result: 'explicit final' }, explicit);
   assert.equal(finishCursor(explicit, '', '', '').result, 'explicit final');
+});
+
+test('MCP-FIX2 cursor sequence (tools, no text at all): incomplete with count and no fabricated prose', () => {
+  const state = shimState();
+  onCursorEvent({ type: 'tool_call', call_id: 'k1', name: 'read', input: { path: 'a.txt' } }, state);
+  const out = finishCursor(state, '', '', '');
+  assert.equal(out.is_error, false);
+  assert.equal(out.result, `${INCOMPLETE_NO_FINAL_RESULT} Tool calls run: 1.`);
+  assert.equal(out.result.includes('did not return JSON'), false);
+});
+
+test('MCP-FIX2 cursor sequence (progress text, zero counted tool calls): error with marker, count and preserved progress', () => {
+  // A tool event with no id and no activity line still ends the final-answer
+  // window (sequencing), but no tool call is counted: nothing demonstrably ran.
+  const state = shimState();
+  onCursorEvent({ type: 'assistant', text: 'about to look' }, state);
+  onCursorEvent({ type: 'tool_call', name: 'tool', input: {} }, state);
+  const out = finishCursor(state, '', '', '');
+  assert.equal(out.is_error, true);
+  assert.ok(out.result.startsWith(`${INCOMPLETE_NO_FINAL_RESULT} Tool calls run: 0.`), out.result);
+  assert.ok(out.result.endsWith('about to look'), out.result);
+});
+
+test('MCP-FIX2 opencode sequence (tools, text): success path stays byte-identical, no marker appended', () => {
+  const state = shimState();
+  onOpencodeEvent(ocText('working'), state);
+  onOpencodeEvent(ocTool('c1'), state);
+  onOpencodeEvent(ocText('the final answer'), state);
+  const out = finishOpencode(state, '');
+  assert.equal(out.is_error, false);
+  assert.equal(out.result, 'the final answer');
+});
+
+// ---- MCP-FIX2 Addition 1: disjoint multi-part finals join plainly -------------
+
+test('MCP-FIX2-ADD1 opencode multi-part post-tool final: plain concatenation of post-tool texts, pre-tool narration excluded', () => {
+  const state = shimState();
+  onOpencodeEvent(ocText('working narration '), state);
+  onOpencodeEvent(ocTool('c1'), state);
+  onOpencodeEvent(ocText('Part one of final. '), state);
+  onOpencodeEvent(ocText('Part two of final.'), state);
+  const out = finishOpencode(state, '');
+  assert.equal(out.is_error, false);
+  assert.equal(out.result, 'Part one of final. Part two of final.');
+});
+
+test('MCP-FIX2-ADD1 opencode multi-part text-only final: all parts joined plainly, single-part unchanged', () => {
+  const state = shimState();
+  onOpencodeEvent(ocText('Part one. '), state);
+  onOpencodeEvent(ocText('Part two.'), state);
+  const out = finishOpencode(state, '');
+  assert.equal(out.is_error, false);
+  assert.equal(out.result, 'Part one. Part two.');
+});
+
+test('MCP-FIX2-ADD1 cursor accumulated multi-part post-tool final: post-tool segment only, plainly joined', () => {
+  const state = shimState();
+  onCursorEvent({ type: 'assistant', text: 'checking ' }, state);
+  onCursorEvent({ type: 'tool_call', call_id: 'k1', name: 'read', input: { path: 'a.txt' } }, state);
+  onCursorEvent({ type: 'assistant', text: 'checking Part one of final. ' }, state);
+  onCursorEvent({ type: 'assistant', text: 'checking Part one of final. Part two of final.' }, state);
+  const out = finishCursor(state, '', '', '');
+  assert.equal(out.is_error, false);
+  assert.equal(out.result, 'Part one of final. Part two of final.');
+});
+
+test('MCP-FIX2-ADD1 opencode incomplete: preserved progress is the joined pre-tool texts', () => {
+  const state = shimState();
+  onOpencodeEvent(ocText('first progress. '), state);
+  onOpencodeEvent(ocText('second progress.'), state);
+  onOpencodeEvent(ocTool('c1'), state);
+  const out = finishOpencode(state, '');
+  assert.equal(out.is_error, false);
+  assert.ok(out.result.startsWith(`${INCOMPLETE_NO_FINAL_RESULT} Tool calls run: 1.`), out.result);
+  assert.ok(out.result.endsWith('first progress. second progress.'), out.result);
 });
 
 // ---- P0-B: truncation pointer + sync sessionId surfacing --------------------
@@ -383,6 +525,48 @@ test('P0-B sync bridge results surface the hub sessionId additively, text untouc
   const enriched = withSessionIdResult(hubResult, '0388e003-1234-5678-abcd-000000000001');
   assert.equal(enriched.content[0].text, 'the complete answer');
   assert.equal(enriched.structuredContent.sessionId, '0388e003-1234-5678-abcd-000000000001');
+});
+
+// ---- MCP-FIX2 Item 1: honest sync-result ceiling at the bridge seam ----------
+
+const CEILING_SESSION_ID = '0388e003-1234-5678-abcd-000000000001';
+
+test('MCP-FIX2 ceiling: result above the ceiling is truncated with pointer, flag, sessionId and original length; prefix is a true prefix', () => {
+  const full = `${'final-answer-line\n'.repeat(3000)}TAIL-MARKER`;
+  assert.ok(full.length > SYNC_RESULT_CEILING_CHARS, `fixture ${full.length} must exceed ceiling ${SYNC_RESULT_CEILING_CHARS}`);
+  const hubResult = withSessionIdResult({ content: [{ type: 'text', text: full }] }, CEILING_SESSION_ID);
+  const out = applySyncResultCeiling(hubResult, CEILING_SESSION_ID);
+  const text = out.content.find((item) => item.type === 'text')?.text ?? '';
+  assert.ok(text.length <= SYNC_RESULT_CEILING_CHARS, `truncated text ${text.length} fits the ceiling`);
+  assert.match(text, /truncated at the \d+-character ceiling/);
+  assert.ok(text.includes(`agent_session_logs({sessionId:"${CEILING_SESSION_ID}"})`), text.slice(-300));
+  assert.ok(text.includes(`original length ${full.length} characters`), text.slice(-300));
+  assert.equal(out.structuredContent.truncated, true);
+  assert.equal(out.structuredContent.originalLength, full.length);
+  assert.equal(out.structuredContent.sessionId, CEILING_SESSION_ID);
+  const prefix = text.split('\n\n[')[0];
+  assert.ok(prefix.length > 0 && prefix.length < full.length);
+  assert.ok(full.startsWith(prefix), 'truncated prefix is a true prefix of the full text');
+  assert.equal(text.includes('TAIL-MARKER'), false);
+});
+
+test('MCP-FIX2 ceiling: result exactly at the ceiling is complete with no pointer', () => {
+  const full = 'y'.repeat(SYNC_RESULT_CEILING_CHARS);
+  const hubResult = withSessionIdResult({ content: [{ type: 'text', text: full }] }, CEILING_SESSION_ID);
+  const out = applySyncResultCeiling(hubResult, CEILING_SESSION_ID);
+  assert.deepEqual(out, hubResult);
+  assert.equal(out.content[0].text, full);
+  assert.equal(out.structuredContent?.truncated, undefined);
+});
+
+test('MCP-FIX2 ceiling: result below the ceiling is byte-for-byte unchanged', () => {
+  const hubResult = withSessionIdResult({ content: [{ type: 'text', text: 'a short complete answer' }] }, CEILING_SESSION_ID);
+  assert.deepEqual(applySyncResultCeiling(hubResult, CEILING_SESSION_ID), hubResult);
+});
+
+test('MCP-FIX2 ceiling: error results are unchanged even above the ceiling', () => {
+  const hubResult = { content: [{ type: 'text', text: 'e'.repeat(SYNC_RESULT_CEILING_CHARS + 5_000) }], isError: true };
+  assert.deepEqual(applySyncResultCeiling(hubResult, CEILING_SESSION_ID), hubResult);
 });
 
 // ---- P1-A: agent_session_wait ----------------------------------------------

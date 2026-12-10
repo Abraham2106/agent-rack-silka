@@ -57,10 +57,13 @@ const RESULT_LIMIT = 2000;
 // The shim does not know the hub session id, so the note names the real
 // retrieval tool without inventing an id; bridge surfaces sessionId on sync.
 const RESULT_NOTE = '…(recortado; ver agent_session_logs)';
-// Typed incomplete (P0-A): no text after the last tool call means the turn
-// produced no deliverable. Auto-continuing here would need a second spawn
-// with resume plumbing duplicating the engine's own resume turn, so the
-// shim instead fails machine-distinguishably (is_error) with this result.
+// Typed incomplete: no text after the last tool call means the turn produced
+// no deliverable text. The finish preserves the worker's last progress text
+// verbatim after this marker with the tool-call count, so evidence survives
+// (the engine drops extra shim fields from the sync summary, so the durable
+// signal rides in the result text plus is_error). is_error is set only when
+// no tool call is counted — nothing demonstrably ran; with tools run, a
+// deliverable may exist in the worktree and the caller decides.
 export const INCOMPLETE_NO_FINAL_RESULT = 'Worker ended without a final answer after its last tool call.';
 
 // ---- parseo de args estilo Claude Code --------------------------------------
@@ -324,6 +327,8 @@ function cursorToolLine(toolCall) {
 function freshState() {
   return {
     calls: new Set(),
+    seenCallIds: new Set(),
+    toolCallCount: 0,
     texts: [],
     errors: [],
     session_id: undefined,
@@ -346,11 +351,46 @@ function noteTextSeq(state) {
 function noteToolSeq(state) {
   state.seq = (state.seq || 0) + 1;
   state.lastToolSeq = state.seq;
+  // Segment boundaries: text blocks after this point are the post-tool
+  // segment (opencode texts index / cursor accumulated-text length).
+  if (Array.isArray(state.texts)) state.finalTextFrom = state.texts.length;
+  if (typeof state.acc === 'string') state.finalAccFrom = state.acc.length;
 }
 
 function noFinalAfterTools(state) {
   const tool = state.lastToolSeq || 0;
   return tool > 0 && tool > (state.lastTextSeq || 0);
+}
+
+/** Distinct counted tool calls; falls back to remembered activity lines for hand-built states. */
+function toolCallCountOf(state) {
+  if (Number.isFinite(state.toolCallCount)) return state.toolCallCount;
+  if (state.calls instanceof Set) return state.calls.size;
+  if (Array.isArray(state.calls)) return state.calls.length;
+  return 0;
+}
+
+/**
+ * Disjoint opencode text blocks split at the last tool call. Both segments
+ * join by plain concatenation (the evals parser at evals/lib/opencode.mjs
+ * does `text += part.text`); hand-built states without a recorded boundary
+ * fall back to last-block-only after a tool, all blocks without one.
+ */
+function textSplit(state) {
+  const texts = Array.isArray(state.texts) ? state.texts : [];
+  if (Number.isInteger(state.finalTextFrom)) {
+    const from = Math.max(0, Math.min(state.finalTextFrom, texts.length));
+    return { pre: texts.slice(0, from), post: texts.slice(from) };
+  }
+  if (state.lastToolSeq) return { pre: texts.slice(0, -1), post: texts.slice(-1) };
+  return { pre: [], post: texts };
+}
+
+/** Marker line plus the preserved progress text, verbatim (outer trim as on success paths). */
+function incompleteResult(toolCalls, progress) {
+  const head = `${INCOMPLETE_NO_FINAL_RESULT} Tool calls run: ${toolCalls}.`;
+  const body = String(progress ?? '').trim();
+  return body ? `${head}\n${body}` : head;
 }
 
 function pencilLine(text) {
@@ -382,9 +422,19 @@ function flushText(state) {
 }
 
 function rememberCall(state, id, line) {
+  const key = String(id || '');
+  if (key) {
+    if (!(state.seenCallIds instanceof Set)) state.seenCallIds = new Set();
+    if (!state.seenCallIds.has(key)) {
+      state.seenCallIds.add(key);
+      state.toolCallCount = (state.toolCallCount || 0) + 1;
+    }
+  } else if (line) {
+    state.toolCallCount = (state.toolCallCount || 0) + 1;
+  }
   if (!line) return [];
-  if (id && state.calls.has(id)) return [];
-  if (id) state.calls.add(id);
+  if (key && state.calls.has(key)) return [];
+  if (key) state.calls.add(key);
   return [line];
 }
 
@@ -512,17 +562,29 @@ export function capResult(text) {
 }
 
 export function finishCursor(state, stdout, err, model = '') {
-  const acc = String(state.acc || '').replace(/\s+/g, ' ').trim();
+  // Accumulated text splits at the last tool call (finalAccFrom): the
+  // post-tool segment is the final candidate, the pre-tool segment is the
+  // progress an incomplete finish preserves. No recorded boundary (hand-built
+  // states) keeps the whole accumulation on both sides, as before.
+  const accRaw = String(state.acc || '');
+  const accFrom = Number.isInteger(state.finalAccFrom)
+    ? Math.max(0, Math.min(state.finalAccFrom, accRaw.length))
+    : null;
+  const accPost = (accFrom == null ? accRaw : accRaw.slice(accFrom)).replace(/\s+/g, ' ').trim();
+  const accPre = (accFrom == null ? accRaw : accRaw.slice(0, accFrom)).replace(/\s+/g, ' ').trim();
   const explicitResult = typeof state.result === 'string' && state.result.trim() ? state.result : '';
   const scanned = explicitResult ? '' : scanCursorResult(stdout);
-  const result = explicitResult || scanned || acc;
-  // P0-A: an explicit result event (or a scanned result line) is the final
-  // answer by definition; accumulated text only counts when it was emitted
-  // after the last tool call. Pre-tool narration alone is typed incomplete.
-  if (result && !state.is_error && !explicitResult && !scanned && noFinalAfterTools(state)) {
+  const result = explicitResult || scanned || accPost;
+  // An explicit result event (or a scanned result line) is the final answer
+  // by definition; accumulated text only counts when it was emitted after
+  // the last tool call. Otherwise the finish is typed incomplete: the
+  // accumulated progress text is preserved after the marker with the
+  // tool-call count, and is_error is set only when no call is counted.
+  if (!state.is_error && !explicitResult && !scanned && noFinalAfterTools(state)) {
+    const toolCalls = toolCallCountOf(state);
     return {
-      is_error: true,
-      result: INCOMPLETE_NO_FINAL_RESULT,
+      is_error: toolCalls === 0,
+      result: incompleteResult(toolCalls, accPre),
       session_id: state.session_id,
     };
   }
@@ -545,19 +607,34 @@ export function finishCursor(state, stdout, err, model = '') {
 }
 
 export function finishOpencode(state, model = '') {
-  const raw = state.errors.length ? state.errors.at(-1) : (state.texts.at(-1) ?? '').trim();
-  const text = state.errors.length
+  // OpenCode text blocks are disjoint fragments: the final answer is the
+  // plain concatenation of every post-last-tool block (as the evals parser
+  // joins them); earlier blocks are progress narration.
+  const { pre, post } = textSplit(state);
+  const finalText = post.join('').trim();
+  // Only text emitted after the last tool call is the final answer; earlier
+  // text is progress narration and must never finish as success. The
+  // incomplete finish preserves the joined pre-tool progress after the
+  // marker with the tool-call count; is_error only when no call is counted.
+  if (!state.errors?.length && noFinalAfterTools(state)) {
+    const toolCalls = toolCallCountOf(state);
+    return {
+      is_error: toolCalls === 0,
+      result: incompleteResult(toolCalls, pre.join('')),
+      session_id: state.session_id,
+    };
+  }
+  const raw = state.errors?.length ? state.errors.at(-1) : finalText;
+  const text = state.errors?.length
     ? clarifyErrorText('opencode', model, raw)
     : (raw || 'OpenCode did not return text.');
-  const failed = state.errors.length > 0 || !raw;
-  // P0-A: only text emitted after the last tool call is the final answer;
-  // earlier text is progress narration and must never finish as success.
-  const incomplete = !failed && noFinalAfterTools(state);
+  const failed = Boolean(state.errors?.length) || !raw;
   return {
-    is_error: failed || incomplete,
-    // Happy path: a successful final result is returned complete (no cap);
-    // only error diagnostics stay bounded by capResult.
-    result: incomplete ? INCOMPLETE_NO_FINAL_RESULT : failed ? capResult(text) : text,
+    is_error: failed,
+    // Happy path: a successful final result is returned complete at the shim
+    // (the bridge owns the sync ceiling); only error diagnostics stay
+    // bounded by capResult.
+    result: failed ? capResult(text) : text,
     session_id: state.session_id,
   };
 }

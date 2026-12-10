@@ -28,7 +28,7 @@ const READ_ONLY_AT_MAX = new Set(['silka_state', 'silka_changes', 'silka_decisio
 
 // Client contract surfaced in the MCP initialize handshake (server instructions).
 // Keep concise: this text lands in the client model context every session.
-export const BRIDGE_INSTRUCTIONS = 'Silka agent-rack bridge. Synchronous run tools (agent_run, opencode_run, *_run) wait for the worker and their result text IS the complete final answer: successful final results are returned uncapped on the opencode/cursor shim path and by the other adapters; only error diagnostics are length-bounded. The only remaining ceilings are the hub session output buffer (default 5,000,000 bytes; if a status shows droppedEventCount>0 the oldest events were dropped — read agent_session_logs for the retained tail) and agent_review\'s 20,000-char raw fallback on parse failure. Async agent_session_create returns a sessionId and pushes NO completion notification: prefer agent_session_wait to block server-side until the session is terminal; otherwise check agent_session_status at coarse intervals (tens of seconds), never tight polling loops. followUpMode is fixed per transport, not per state: \'live\' (pty agents) accepts agent_session_send only while running; \'resume\' (claude/codex/shim-opencode/cursor) accepts it only after the turn finished — not while running and not if cancelled; \'none\' cannot continue, start a new session. Trust the session\'s own followUpMode. If a worker\'s final message is only progress narration with no deliverable, send one follow-up asking for the complete final report instead of polling status.';
+export const BRIDGE_INSTRUCTIONS = 'Silka agent-rack bridge. Synchronous run tools (agent_run, opencode_run, *_run) wait for the worker and their result text is the complete final answer up to a 40,000-character ceiling enforced by this bridge: below it the text is complete byte-for-byte; above it the text is truncated with a tail note naming agent_session_logs({sessionId:"<id>"}) and the original length, and structuredContent carries truncated:true, originalLength and sessionId. Only error diagnostics are length-bounded below that. The other ceilings are the hub session output buffer (default 5,000,000 bytes; if a status shows droppedEventCount>0 the oldest events were dropped — read agent_session_logs for the retained tail) and agent_review\'s 20,000-char raw fallback on parse failure. Async agent_session_create returns a sessionId and pushes NO completion notification: prefer agent_session_wait to block server-side until the session is terminal; otherwise check agent_session_status at coarse intervals (tens of seconds), never tight polling loops. followUpMode is fixed per transport, not per state: \'live\' (pty agents) accepts agent_session_send only while running; \'resume\' (claude/codex/shim-opencode/cursor) accepts it only after the turn finished — not while running and not if cancelled; \'none\' cannot continue, start a new session. Trust the session\'s own followUpMode. If a worker\'s result is marked incomplete (no final answer after its last tool call), the preserved last progress text and tool-call count ride in its result: send one follow-up asking for the complete final report instead of polling status, and check the worktree before assuming nothing was done.';
 
 /** The stdio MCP server for this bridge; instructions ride the initialize handshake. */
 export function createBridgeServer() {
@@ -345,6 +345,58 @@ export function withSessionIdResult(result, sessionId) {
   const prior = result.structuredContent && typeof result.structuredContent === 'object' && !Array.isArray(result.structuredContent)
     ? result.structuredContent : {};
   return { ...result, structuredContent: { ...prior, sessionId } };
+}
+
+// Honest sync ceiling. Clients (Claude Code, operator-reported) silently
+// truncate very large MCP tool responses at ~25k tokens, so an uncapped
+// "complete answer" promise breaks for huge outputs. At ~4 chars/token
+// (typical English/code) 25k tokens is ~100k chars; even at a pessimistic
+// 2 chars/token it is ~50k. 40,000 chars stays under the client limit with
+// margin across that range (~10k tokens typical, ~20k pessimistic) while
+// ordinary final reports remain complete byte-for-byte.
+export const SYNC_RESULT_CEILING_CHARS = 40_000;
+
+/**
+ * Enforce the sync-result ceiling at the bridge seam (the one place that
+ * knows the real hub sessionId). At or below the ceiling the result is
+ * returned unchanged; above it the joined text is cut to a true prefix
+ * (total text still fits the ceiling) plus a tail note naming the exact
+ * retrieval call and the original length, and structuredContent gains
+ * truncated:true and originalLength. Error results are never touched.
+ */
+export function applySyncResultCeiling(result, sessionId) {
+  if (!result || typeof result !== 'object' || result.isError) return result;
+  const content = Array.isArray(result.content) ? result.content : [];
+  const isText = (item) => item && item.type === 'text' && typeof item.text === 'string';
+  if (!content.some(isText)) return result;
+  const full = content.filter(isText).map((item) => item.text).join('\n');
+  if (full.length <= SYNC_RESULT_CEILING_CHARS) return result;
+  const via = sessionId
+    ? `agent_session_logs({sessionId:"${sessionId}"})`
+    : 'agent_session_logs for this session';
+  const note = `\n\n[truncated at the ${SYNC_RESULT_CEILING_CHARS}-character ceiling; original length ${full.length} characters — full result via ${via}; structuredContent.truncated=true]`;
+  const text = `${full.slice(0, Math.max(0, SYNC_RESULT_CEILING_CHARS - note.length))}${note}`;
+  let replaced = false;
+  const nextContent = [];
+  for (const item of content) {
+    if (isText(item)) {
+      if (!replaced) { nextContent.push({ ...item, text }); replaced = true; }
+    } else {
+      nextContent.push(item);
+    }
+  }
+  const prior = result.structuredContent && typeof result.structuredContent === 'object' && !Array.isArray(result.structuredContent)
+    ? result.structuredContent : {};
+  return {
+    ...result,
+    content: nextContent,
+    structuredContent: {
+      ...prior,
+      ...(sessionId ? { sessionId } : {}),
+      truncated: true,
+      originalLength: full.length,
+    },
+  };
 }
 
 export function depthBlockMessage(depth = currentDepth()) {
@@ -695,9 +747,15 @@ export async function startBridge() {
         rememberNewSessions(before, after, text, from, lineage.depth, lineage.parentSessionId, afterList);
         // P0-B: sync run results carry no sessionId from the hub; surface the
         // one new session additively (structuredContent, text untouched).
+        // The same seam owns the sync-result ceiling: above it the text is
+        // truncated with a pointer carrying that real sessionId.
         const isSyncRun = name === 'agent_run' || /_run$/.test(name);
         const freshIds = newSessionIds(before, afterList);
-        if (isSyncRun && freshIds.length === 1) result = withSessionIdResult(result, freshIds[0]);
+        if (isSyncRun) {
+          const syncSessionId = freshIds.length === 1 ? freshIds[0] : null;
+          if (syncSessionId) result = withSessionIdResult(result, syncSessionId);
+          result = applySyncResultCeiling(result, syncSessionId);
+        }
       } catch {
         rememberNewSessions(before, before, text, from, lineage.depth, lineage.parentSessionId, sessions);
       }

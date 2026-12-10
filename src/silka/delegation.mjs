@@ -532,9 +532,13 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         : parseResult(info.summary);
       const changes = taskChanges?.(entry);
       // Additive complete surface: result.summary above stays bounded for
-      // compatibility, finalText carries the full stored final text.
-      const finalText = typeof info.summary === 'string' ? redactSecrets(info.summary) : undefined;
-      return { ...receipt, result, ...(finalText !== undefined ? { finalText, finalTextComplete: true } : {}),
+      // compatibility, finalText carries the full stored final text after
+      // secret redaction. Completeness is claimed only when redaction left
+      // the text byte-identical; otherwise finalTextRedacted flags it.
+      const storedSummary = typeof info.summary === 'string' ? info.summary : undefined;
+      const finalText = storedSummary !== undefined ? redactSecrets(storedSummary) : undefined;
+      const finalTextRedacted = finalText !== undefined && finalText !== storedSummary;
+      return { ...receipt, result, ...(finalText !== undefined ? { finalText, finalTextComplete: !finalTextRedacted, ...(finalTextRedacted ? { finalTextRedacted: true } : {}) } : {}),
         ...(changes ? { changes } : {}),
         evidence: delegationEvidence({ info, entry, result, changes, readVerification, artifactIdentity }) };
     },
