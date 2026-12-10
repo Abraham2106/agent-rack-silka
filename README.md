@@ -304,13 +304,15 @@ In Code Mode, use `silka.workspace.run(taskId, name)`, `.stop(taskId, name?)`, `
 A template is a declarative `silka-template.json` (`schema`, `name`, `version`, `description`, optional `recipe` in the `silka.json` shape, `routing` in the `.silka/routing.json` shape, `skills` refs under `.silka/skills/<role>/`, `requires`) — installation writes files and never executes template content. Publish stamps sha256 hashes (canonical JSON for the template, raw bytes per skill) into a directory registry; install verifies all hashes before writing, refuses differing files without `--force`, and is idempotent (latest numeric version when none is given).
 
 ```bash
-silka template publish <dir> --registry <dir> [--actor <name>]
-silka template install <name>[@<version>] --registry <dir> --target <dir> [--force]
+silka template publish <dir> --registry <dir> [--actor <name>] [--key <priv.pem>] [--keyring <ring.json>]
+silka template install <name>[@<version>] --registry <dir> --target <dir> [--force] [--keyring <ring.json>] [--require-signature]
 silka template list --registry <dir>
+silka template keygen --out <keydir>   # signing-private.pem (0600) + signing-public.pem; Windows modes are best-effort (NTFS ACLs not tightened)
+silka template sign <registry>/<name>/<version> --key <priv.pem> [--keyring <ring.json>]
 npm run pack:check   # packs twice, asserts identical file list + per-file sha256, runs packaged --help
 ```
 
-Signatures require operator keys (future work; no key store ships today): manifest sha256 integrity is enforced on every install, and library callers can inject a `verifySignature(manifest, signature)` hook that install refuses without when required.
+Signing: Ed25519 over the canonical manifest without its signature block; a key's fingerprint is sha256 of its DER SPKI public key, and trust is exactly the keys in your `--keyring` JSON file. Install verifies the signature before hashes/writes whenever `--require-signature`/`--keyring` is given or the manifest is signed; unsigned manifests keep hash-only installs (still the default today). Revocation: set `"revoked": true` on a keyring entry — revoked keys never verify. Passphrase-protected keys are not supported yet.
 
 ## Shared state
 

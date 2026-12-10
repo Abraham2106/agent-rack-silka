@@ -9,15 +9,27 @@
 //
 // Hash canonicalization: sha256 over canonical JSON (object keys sorted
 // recursively, arrays in authored order, UTF-8) for the template, and over
-// raw bytes for each skill file. The manifest is the integrity authority;
-// signatures are a hook (see installTemplate `verifySignature`) because no
-// operator key material exists in this slice.
+// raw bytes for each skill file. The manifest is the integrity authority.
+// Operator Ed25519 signatures over that same canonical manifest (without its
+// signature block) live in release-signing.mjs: publish can attach one, and
+// install verifies it before hash checks whenever a signature is required or
+// present. Unsigned manifests keep the hash-only behavior exactly as before.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { validateRecipe } from './tasks/recipe.mjs';
 import { parseRouting } from './routing.mjs';
 import { SKILL_ROLES, validateSkill } from './skills.mjs';
+import {
+  addKey,
+  fingerprintOfPublicKey,
+  generateKeypair,
+  loadKeyring,
+  publicKeyFromPrivate,
+  signManifest,
+  verifyManifestSignature,
+} from './release-signing.mjs';
+import { writeAtomic } from './lock.mjs';
 
 export const TEMPLATE_FILE = 'silka-template.json';
 export const MAX_TEMPLATE_BYTES = 64 * 1024;
@@ -265,9 +277,11 @@ function checkSkillContent(refPath, bytes) {
  * result, different content under the same name+version is E_CONFLICT.
  * `options.actor` is the publisher recorded in the manifest (injected dep,
  * no identity system is invented; default null). `options.now` is injectable
- * for deterministic tests.
+ * for deterministic tests. `options.signingKey` ({privateKeyPem, fingerprint?})
+ * attaches an Ed25519 signature block to the manifest; an invalid or
+ * mismatched key refuses before anything is written.
  */
-export function publishTemplate(dir, registryDir, { actor = null, now } = {}) {
+export function publishTemplate(dir, registryDir, { actor = null, now, signingKey = null } = {}) {
   if (typeof dir !== 'string' || !dir || typeof registryDir !== 'string' || !registryDir) {
     throw input('publishTemplate requires a template directory and a registry directory.');
   }
@@ -306,6 +320,13 @@ export function publishTemplate(dir, registryDir, { actor = null, now } = {}) {
     publishedAt: nowIso(now),
     publisher: actor ? actor.trim() : null,
   };
+  let manifestForWrite = manifest;
+  if (signingKey !== null && signingKey !== undefined) {
+    if (!signingKey || typeof signingKey !== 'object' || Array.isArray(signingKey)) {
+      throw input('publishTemplate signingKey must be an object {privateKeyPem, fingerprint?}.');
+    }
+    manifestForWrite = { ...manifest, signature: signManifest(manifest, signingKey.privateKeyPem, signingKey.fingerprint) };
+  }
 
   const destDir = insideRoot(path.resolve(registryDir), `${template.name}/${template.version}`);
   if (fs.existsSync(destDir)) {
@@ -313,6 +334,11 @@ export function publishTemplate(dir, registryDir, { actor = null, now } = {}) {
     try { existing = JSON.parse(fs.readFileSync(path.join(destDir, 'manifest.json'), 'utf8')); } catch { existing = null; }
     const sameSkills = existing && canonicalJson(existing.skills ?? {}) === canonicalJson(manifest.skills);
     if (existing?.templateSha256 === templateSha256 && sameSkills) {
+      if (signingKey && !existing.signature) {
+        const signed = { ...existing, signature: signManifest(existing, signingKey.privateKeyPem, signingKey.fingerprint) };
+        writeAtomic(path.join(destDir, 'manifest.json'), `${JSON.stringify(signed, null, 2)}\n`);
+        return { name: template.name, version: template.version, dir: destDir, templateSha256, manifest: signed, alreadyPublished: true };
+      }
       return { name: template.name, version: template.version, dir: destDir, templateSha256, manifest: existing, alreadyPublished: true };
     }
     throw fail('E_CONFLICT', `Template ${template.name}@${template.version} is already published with different content.`);
@@ -323,7 +349,7 @@ export function publishTemplate(dir, registryDir, { actor = null, now } = {}) {
   const staging = fs.mkdtempSync(path.join(registryRoot, '.publish-'));
   try {
     fs.writeFileSync(path.join(staging, 'template.json'), `${JSON.stringify(stamped, null, 2)}\n`);
-    fs.writeFileSync(path.join(staging, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+    fs.writeFileSync(path.join(staging, 'manifest.json'), `${JSON.stringify(manifestForWrite, null, 2)}\n`);
     for (const skill of skills) {
       const { role, fileName } = parseSkillPath(skill.path);
       const target = path.join(staging, 'skills', role, fileName);
@@ -336,7 +362,27 @@ export function publishTemplate(dir, registryDir, { actor = null, now } = {}) {
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }
-  return { name: template.name, version: template.version, dir: destDir, templateSha256, manifest, alreadyPublished: false };
+  return { name: template.name, version: template.version, dir: destDir, templateSha256, manifest: manifestForWrite, alreadyPublished: false };
+}
+
+/**
+ * Attach (or replace) the Ed25519 signature block on an already-published
+ * entry's manifest.json, written atomically (lock.mjs writeAtomic). With
+ * `keyringPath`, the signer's public key is enrolled into that keyring file
+ * first. Returns the updated manifest object.
+ */
+export function signPublishedTemplate(entryDir, privateKeyPem, { keyringPath = null } = {}) {
+  if (typeof entryDir !== 'string' || !entryDir) throw input('signPublishedTemplate requires a published entry directory.');
+  const dir = path.resolve(entryDir);
+  const manifestFile = path.join(dir, 'manifest.json');
+  if (!fs.existsSync(manifestFile)) throw fail('E_NOT_FOUND', `Published template entry not found: ${dir}`);
+  const manifest = readJsonFile(manifestFile);
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw input('Registry manifest must be a JSON object.');
+  const signature = signManifest(manifest, privateKeyPem);
+  if (keyringPath) addKey(path.resolve(keyringPath), publicKeyFromPrivate(privateKeyPem));
+  const updated = { ...manifest, signature };
+  writeAtomic(manifestFile, `${JSON.stringify(updated, null, 2)}\n`);
+  return updated;
 }
 
 function registryVersions(registryDir, name) {
@@ -354,17 +400,23 @@ function registryVersions(registryDir, name) {
 /**
  * Install a published template into `targetDir`: recipe -> silka.json,
  * routing -> .silka/routing.json, skills -> their .silka/skills paths.
- * All manifest/template/skill hashes (and the optional signature hook) are
- * verified before any write; byte-identical files are skipped, differing
- * files refuse E_CONFLICT unless `force`. Signing hook: pass
- * `verifySignature(manifest, signature)` and optionally `signature` /
- * `requireSignature`; a verifier that is required but absent, a missing
- * signature when required, or a false verdict refuses with E_SIGNATURE.
- * No default verifier exists — hash integrity is enforced today, signatures
- * require operator keys (future work, no key store is invented here).
+ * Everything is verified before any write; byte-identical files are skipped,
+ * differing files refuse E_CONFLICT unless `force`.
+ *
+ * Signature precedence: when a verifier is supplied the manifest signature
+ * is authenticated BEFORE the template/skill hash checks (a tampered
+ * manifest field therefore refuses E_SIGNATURE, while tampered template
+ * bytes under an intact manifest pass the signature and refuse
+ * E_HASH_MISMATCH). Verifiers: pass a `keyring` object (the default Ed25519
+ * verification from release-signing.mjs; the CLI loads it from a file) or a
+ * legacy `verifySignature(manifest, signature)` hook — not both. Verification
+ * runs when `requireSignature` is set, a keyring/hook is supplied, or the
+ * manifest carries a signature block; an unsigned manifest with none of
+ * those keeps today's hash-only behavior byte-identically. Every signature
+ * refusal is E_SIGNATURE before any write.
  */
 export async function installTemplate(registryDir, name, version, targetDir, {
-  force = false, verifySignature = null, signature = null, requireSignature = false,
+  force = false, verifySignature = null, signature = null, requireSignature = false, keyring = null,
 } = {}) {
   assertName(name, 'name');
   if (typeof targetDir !== 'string' || !targetDir) throw input('installTemplate requires a target directory.');
@@ -385,6 +437,42 @@ export async function installTemplate(registryDir, name, version, targetDir, {
     || typeof manifest.templateSha256 !== 'string' || !SHA256_RE.test(manifest.templateSha256)
     || !manifest.skills || typeof manifest.skills !== 'object' || Array.isArray(manifest.skills)) {
     throw hashMismatch(`Registry manifest for ${name}@${chosen} is malformed or does not match its path.`);
+  }
+
+  // Signature authentication comes before hash checks (see doc comment):
+  // the manifest's own hashes are only trusted once its signature verifies.
+  let signatureKeyFingerprint = null;
+  const manifestSignature = manifest.signature ?? null;
+  const effectiveSignature = signature ?? manifestSignature;
+  const hasKeyring = keyring !== null && keyring !== undefined;
+  const hasHook = verifySignature !== null && verifySignature !== undefined;
+  if (hasKeyring && hasHook) throw input('installTemplate accepts either a keyring or a verifySignature hook, not both.');
+  if (hasKeyring) {
+    if (effectiveSignature === null || effectiveSignature === undefined) {
+      throw fail('E_SIGNATURE', 'A signature is required but none was found on the manifest.');
+    }
+    try {
+      signatureKeyFingerprint = verifyManifestSignature(manifest, effectiveSignature, keyring).keyFingerprint;
+    } catch (err) {
+      if (err?.code === 'E_SIGNATURE') throw err;
+      throw fail('E_SIGNATURE', `Signature verification failed: ${err?.message ?? String(err)}`);
+    }
+  } else if (hasHook) {
+    if (typeof verifySignature !== 'function') throw input('verifySignature must be a function.');
+    if (requireSignature && (effectiveSignature === null || effectiveSignature === undefined)) {
+      throw fail('E_SIGNATURE', 'A signature is required but none was supplied.');
+    }
+    let verdict;
+    try {
+      verdict = await verifySignature(manifest, effectiveSignature ?? null);
+    } catch (err) {
+      throw fail('E_SIGNATURE', `Signature verification failed: ${err?.message ?? String(err)}`);
+    }
+    if (!verdict) throw fail('E_SIGNATURE', 'Signature verification refused this template.');
+  } else if (requireSignature || manifestSignature !== null) {
+    throw fail('E_SIGNATURE', requireSignature
+      ? 'A signature is required but no keyring or verifySignature hook was supplied.'
+      : 'Manifest carries a signature but no keyring was supplied to verify it.');
   }
 
   const template = validateTemplate(readJsonFile(path.join(entryDir, 'template.json'), { code: 'E_HASH_MISMATCH' }));
@@ -419,23 +507,6 @@ export async function installTemplate(registryDir, name, version, targetDir, {
     if (!templateSkillPaths.has(key)) throw hashMismatch(`Registry manifest lists a skill the template does not declare: ${key}`);
   }
 
-  if (requireSignature && typeof verifySignature !== 'function') {
-    throw fail('E_SIGNATURE', 'A signature is required but no verifySignature hook was supplied.');
-  }
-  if (requireSignature && signature == null) {
-    throw fail('E_SIGNATURE', 'A signature is required but none was supplied.');
-  }
-  if (verifySignature !== null && verifySignature !== undefined) {
-    if (typeof verifySignature !== 'function') throw input('verifySignature must be a function.');
-    let verdict;
-    try {
-      verdict = await verifySignature(manifest, signature);
-    } catch (err) {
-      throw fail('E_SIGNATURE', `Signature verification failed: ${err?.message ?? String(err)}`);
-    }
-    if (!verdict) throw fail('E_SIGNATURE', 'Signature verification refused this template.');
-  }
-
   const targetRoot = path.resolve(targetDir);
   const writes = [];
   const skipped = [];
@@ -459,6 +530,7 @@ export async function installTemplate(registryDir, name, version, targetDir, {
     installed: written.length > 0,
     alreadyInstalled: written.length === 0,
     written, skipped,
+    signatureKeyFingerprint,
   };
 }
 
@@ -484,6 +556,7 @@ export function listTemplates(registryDir) {
         publishedAt: manifest.publishedAt ?? null,
         templateSha256: manifest.templateSha256 ?? null,
         skills: manifest.skills ?? {},
+        signedBy: manifest.signature?.keyFingerprint ?? null,
       });
     }
   }
@@ -497,7 +570,8 @@ function parseTemplateArgs(argv) {
     const arg = argv[i];
     if (arg === '--force') flags.force = true;
     else if (arg === '--json') flags.json = true;
-    else if (arg === '--registry' || arg === '--target' || arg === '--actor') {
+    else if (arg === '--require-signature') flags['require-signature'] = true;
+    else if (arg === '--registry' || arg === '--target' || arg === '--actor' || arg === '--out' || arg === '--key' || arg === '--keyring') {
       const value = argv[i + 1];
       if (!value) throw new Error(`Missing value for ${arg}.`);
       flags[arg.slice(2)] = value;
@@ -508,16 +582,59 @@ function parseTemplateArgs(argv) {
   return { positional, flags };
 }
 
-const TEMPLATE_USAGE = 'Usage: silka template publish <dir> --registry <dir> [--actor <name>] | silka template install <name>[@<version>] --registry <dir> --target <dir> [--force] | silka template list --registry <dir> [--json]';
+const TEMPLATE_USAGE = 'Usage: silka template publish <dir> --registry <dir> [--actor <name>] [--key <priv.pem>] [--keyring <ring.json>] | silka template install <name>[@<version>] --registry <dir> --target <dir> [--force] [--keyring <ring.json>] [--require-signature] | silka template list --registry <dir> [--json] | silka template keygen --out <dir> | silka template sign <registryDir>/<name>/<version> --key <priv.pem> [--keyring <ring.json>]';
 
-/** `silka template publish|install|list` — thin CLI over the library above. */
+/** `silka template publish|install|list|keygen|sign` — thin CLI over the library above. Key material enters only as file paths here; the library takes strings/objects. */
 export async function templateCommand(argv, cwd = process.cwd()) {
   const [sub, ...rest] = argv;
   const { positional, flags } = parseTemplateArgs(rest);
   const resolveFromCwd = (value) => path.resolve(cwd, value);
+  const readKeyFile = (file) => {
+    try {
+      return fs.readFileSync(file, 'utf8');
+    } catch (err) {
+      if (err?.code === 'ENOENT') throw fail('E_NOT_FOUND', `Signing key file not found: ${file}`);
+      throw err;
+    }
+  };
+  if (sub === 'keygen') {
+    if (positional.length || !flags.out) throw new Error(TEMPLATE_USAGE);
+    const outDir = resolveFromCwd(flags.out);
+    fs.mkdirSync(outDir, { recursive: true });
+    const privatePath = path.join(outDir, 'signing-private.pem');
+    const publicPath = path.join(outDir, 'signing-public.pem');
+    if (fs.existsSync(privatePath) || fs.existsSync(publicPath)) {
+      throw new Error(`Refusing to overwrite existing key material in ${outDir}.`);
+    }
+    const keypair = generateKeypair();
+    fs.writeFileSync(privatePath, keypair.privateKeyPem, { flag: 'wx', mode: 0o600 });
+    try {
+      fs.writeFileSync(publicPath, keypair.publicKeyPem, { flag: 'wx', mode: 0o644 });
+    } catch (err) {
+      fs.rmSync(privatePath, { force: true });
+      throw err;
+    }
+    const result = { out: outDir, privateKey: privatePath, publicKey: publicPath, fingerprint: fingerprintOfPublicKey(keypair.publicKeyPem) };
+    console.log(JSON.stringify(result, null, 2));
+    return result;
+  }
+  if (sub === 'sign') {
+    if (positional.length !== 1 || !flags.key) throw new Error(TEMPLATE_USAGE);
+    const entryDir = resolveFromCwd(positional[0]);
+    const privateKeyPem = readKeyFile(resolveFromCwd(flags.key));
+    const manifest = signPublishedTemplate(entryDir, privateKeyPem, {
+      keyringPath: flags.keyring ? resolveFromCwd(flags.keyring) : null,
+    });
+    const result = { dir: entryDir, manifest };
+    console.log(JSON.stringify(result, null, 2));
+    return result;
+  }
   if (sub === 'publish') {
     if (positional.length !== 1 || !flags.registry) throw new Error(TEMPLATE_USAGE);
-    const result = publishTemplate(resolveFromCwd(positional[0]), resolveFromCwd(flags.registry), { actor: flags.actor ?? null });
+    if (flags.keyring && !flags.key) throw new Error(`--keyring requires --key.\n${TEMPLATE_USAGE}`);
+    const signingKey = flags.key ? { privateKeyPem: readKeyFile(resolveFromCwd(flags.key)) } : null;
+    const result = publishTemplate(resolveFromCwd(positional[0]), resolveFromCwd(flags.registry), { actor: flags.actor ?? null, signingKey });
+    if (flags.keyring) addKey(resolveFromCwd(flags.keyring), publicKeyFromPrivate(signingKey.privateKeyPem));
     console.log(JSON.stringify(result, null, 2));
     return result;
   }
@@ -526,7 +643,12 @@ export async function templateCommand(argv, cwd = process.cwd()) {
     const name = at > 0 ? positional[0].slice(0, at) : positional[0];
     const version = at > 0 ? positional[0].slice(at + 1) : undefined;
     if (positional.length !== 1 || !name || !flags.registry || !flags.target) throw new Error(TEMPLATE_USAGE);
-    const result = await installTemplate(resolveFromCwd(flags.registry), name, version, resolveFromCwd(flags.target), { force: Boolean(flags.force) });
+    const keyring = flags.keyring ? loadKeyring(resolveFromCwd(flags.keyring)) : null;
+    const result = await installTemplate(resolveFromCwd(flags.registry), name, version, resolveFromCwd(flags.target), {
+      force: Boolean(flags.force),
+      requireSignature: Boolean(flags['require-signature']),
+      ...(keyring ? { keyring } : {}),
+    });
     console.log(JSON.stringify(result, null, 2));
     return result;
   }

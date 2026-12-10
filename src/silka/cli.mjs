@@ -15,9 +15,11 @@ function printHelp() {
   silka ui
   silka memory add|ls|confirm|expire|replace  (project memory; see memory --help)
   silka skills ls [--json] [--workspace dir]  (role skills in .silka/skills/)
-  silka template publish <dir> --registry <dir> [--actor <name>]   (publish a silka-template.json into a local directory registry)
-  silka template install <name>[@<version>] --registry <dir> --target <dir> [--force]   (hash-verified install; latest version when omitted)
+  silka template publish <dir> --registry <dir> [--actor <name>] [--key <priv.pem>] [--keyring <ring.json>]   (publish a silka-template.json into a local directory registry)
+  silka template install <name>[@<version>] --registry <dir> --target <dir> [--force] [--keyring <ring.json>] [--require-signature]   (hash-verified install; latest version when omitted)
   silka template list --registry <dir> [--json]
+  silka template keygen --out <dir>   (Ed25519 signing keypair: signing-private.pem + signing-public.pem)
+  silka template sign <registryDir>/<name>/<version> --key <priv.pem> [--keyring <ring.json>]   (attach signature to a published manifest)
   silka routing show [--workspace dir]   (effective model table by role and size, from .silka/routing.json)
   silka models [agent] [--refresh] [--json]
   silka models default <agent> <model>
