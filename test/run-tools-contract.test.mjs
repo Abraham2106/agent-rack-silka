@@ -10,11 +10,11 @@ import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const contract = JSON.parse(fs.readFileSync(path.join(root, 'src/silka/run-tools-v2.json'), 'utf8'));
 
-const EXPECTED_TOOL_NAMES = ['silka_run_accept_decision', 'silka_run_diff', 'silka_run_evidence',
+const EXPECTED_TOOL_NAMES = ['silka_run_accept_decision', 'silka_run_decide_approval', 'silka_run_diff', 'silka_run_evidence',
   'silka_run_fork', 'silka_run_grant',
-  'silka_run_heartbeat_presence', 'silka_run_inbox', 'silka_run_list_grants', 'silka_run_list_presence',
+  'silka_run_heartbeat_presence', 'silka_run_inbox', 'silka_run_list_approvals', 'silka_run_list_grants', 'silka_run_list_presence',
   'silka_run_list_scheduler_runs', 'silka_run_mark_variant_exhausted', 'silka_run_memory_search',
-  'silka_run_memory_state', 'silka_run_memory_write', 'silka_run_replay', 'silka_run_revoke_grant',
+  'silka_run_memory_state', 'silka_run_memory_write', 'silka_run_replay', 'silka_run_request_approval', 'silka_run_revoke_grant',
   'silka_run_select_variant', 'silka_run_self_edit_apply', 'silka_run_self_edit_propose',
   'silka_run_self_edit_rollback', 'silka_run_self_edits',
   'silka_run_send', 'silka_run_set_scheduler_config', 'silka_run_snapshot', 'silka_run_spawn_variants',
@@ -280,6 +280,27 @@ test('minimal synthetic fixtures satisfy each tool outputSchema subset', () => {
       proposalId: eventId, runId: eventId, projectSessionId: eventId, kind: 'prompt',
       target: 'prompt.resultFormat', state: 'rolled-back', rolledBack: true,
       alreadyRolledBack: false, rolledBackAt: '2026-01-01T00:00:00.000Z',
+    },
+    silka_run_request_approval: {
+      approvalId: eventId, projectSessionId: eventId, runId: eventId, actionKind: 'spend',
+      targetKeyHash: 'a'.repeat(64), requestedBy: 'alice', requestedAt: '2026-01-01T00:00:00.000Z',
+      state: 'pending', decidedBy: null, decidedAt: null, ttlMs: 900000,
+      expiresAt: '2026-01-01T00:15:00.000Z', consumedAt: null, created: true,
+    },
+    silka_run_decide_approval: {
+      approvalId: eventId, projectSessionId: eventId, runId: null, actionKind: 'merge',
+      targetKeyHash: 'b'.repeat(64), requestedBy: 'alice', requestedAt: '2026-01-01T00:00:00.000Z',
+      state: 'approved', decidedBy: 'dave', decidedAt: '2026-01-01T00:01:00.000Z', ttlMs: 900000,
+      expiresAt: '2026-01-01T00:15:00.000Z', consumedAt: null, alreadyDecided: false,
+    },
+    silka_run_list_approvals: {
+      projectSessionId: eventId, runId: null,
+      approvals: [{
+        approvalId: eventId, projectSessionId: eventId, runId: eventId, actionKind: 'delegate',
+        targetKeyHash: 'c'.repeat(64), requestedBy: 'alice', requestedAt: '2026-01-01T00:00:00.000Z',
+        state: 'approved', decidedBy: 'dave', decidedAt: '2026-01-01T00:01:00.000Z', ttlMs: 60000,
+        expiresAt: '2026-01-01T00:01:00.000Z', consumedAt: '2026-01-01T00:02:00.000Z',
+      }],
     },
     silka_run_diff: {
       stateHashA: 'a'.repeat(64), stateHashB: 'b'.repeat(64), commonPrefixLength: 1,

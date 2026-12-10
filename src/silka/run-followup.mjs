@@ -110,6 +110,11 @@ export async function runFollowupPass({ target, directory, call, publisher, conn
     }
     if (eventId) {
       if (!target.wakeOnMessages || !uuid.test(eventId)) throw error('E_SCOPE', 'Message notification is not authorized.');
+      // Safety policy (§7.10): this publish carries only an opaque marker
+      // (a notification, not content), so kind 'publish' + markerOnly
+      // allows it without approval in safety-policy.mjs. Content publishes
+      // would be kind 'publish' without markerOnly and stay gated there;
+      // they do not flow through this pass.
       try {
         const result = await publishRunMessage({ ...target, runId, eventId, stateFile: path.join(directory, id + '.json'), telemetry, now }, resolvedPublisher);
         results.push({ id, state: 'sent', eventId, commentId: result.commentId, ...connectorField });

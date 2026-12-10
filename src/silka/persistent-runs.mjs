@@ -54,6 +54,21 @@ export const variantIdempotencyKey = (baseKey, index) => `${baseKey}:v${index}`;
 // seeds the grantor as owner, so enforced mode always starts with an owner.
 export const PRESENCE_TTL_MS = 60000;
 export const RUN_ROLES = Object.freeze(['viewer', 'editor', 'coordinator', 'owner']);
+// Sandbox-safety approvals (§7.10 smallest honest slice): one-time-use human
+// approvals for policy actions that returned approve-required. Rows live in
+// this store's additive `approvals` table under the same lock+tx; there is
+// no standing-approval issuance in this slice. Semantics: an approval is
+// per-action-use — consumeApproval marks consumedAt inside its tx and the
+// same request can never authorize a second dispatch (state stays
+// 'approved' with consumedAt set, so the audit history stays readable).
+// Identity: requestKey = hash([projectSessionId, actionKind, targetKeyHash,
+// requester]) — targetKey is hashed at rest (ids/codes only, never raw
+// target text) and a runId-scoped approval only consumes for that run
+// (resolved from an explicit runId or a followupId at consume time).
+export const DEFAULT_APPROVAL_TTL_MS = 15 * 60 * 1000;
+export const APPROVAL_KINDS = Object.freeze([
+  'delegate', 'send', 'publish', 'merge', 'spend', 'shell', 'file-write',
+]);
 const runRoleRank = { viewer: 0, editor: 1, coordinator: 2, owner: 3 };
 
 function variantBudgetOf(budget) {
@@ -297,6 +312,10 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (!db.selfEditConfig || typeof db.selfEditConfig !== 'object' || Array.isArray(db.selfEditConfig)) {
         throw fail('E_STATE', 'Invalid self-edit config state.');
       }
+      if (!Object.hasOwn(db, 'approvals')) db.approvals = {};
+      if (!db.approvals || typeof db.approvals !== 'object' || Array.isArray(db.approvals)) {
+        throw fail('E_STATE', 'Invalid approval state.');
+      }
       const { value, changed } = fn(db);
       if (changed) {
         writeDurableJson(file, db);
@@ -405,6 +424,46 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     if (caller.id && caller.id === run.holderId) return;
     if (!holderLive(db, run, atMs)) return;
     throw heldError(run);
+  }
+  // --- Sandbox-safety approvals (see APPROVAL_KINDS note). Expiry is lazy
+  // from the injected now(): pending/approved-unconsumed rows flip to
+  // 'expired' inside whichever tx touches them first. Consumed approvals
+  // are history and never flip. Blocked consume/decide outcomes return a
+  // marker value out of the tx (persisting any expiry flip) and the caller
+  // throws the typed error after commit — throwing inside tx would lose
+  // the flip because tx only writes on a returned changed:true.
+  function approvalView(row) {
+    return {
+      approvalId: row.id, projectSessionId: row.projectSessionId, runId: row.runId ?? null,
+      actionKind: row.actionKind, targetKeyHash: row.targetKeyHash,
+      requestedBy: row.requestedBy, requestedAt: row.requestedAt, state: row.state,
+      decidedBy: row.decidedBy ?? null, decidedAt: row.decidedAt ?? null,
+      ttlMs: row.ttlMs, expiresAt: row.expiresAt, consumedAt: row.consumedAt ?? null,
+    };
+  }
+  function expireApprovalRow(row, atMs) {
+    if (row.consumedAt || !['pending', 'approved'].includes(row.state)) return false;
+    if (!Number.isFinite(atMs) || atMs <= Date.parse(row.expiresAt ?? '')) return false;
+    row.state = 'expired';
+    return true;
+  }
+  function approvalTargetHash(targetKey) {
+    if (typeof targetKey !== 'string' || !targetKey.trim() || targetKey.length > 256
+        || /[\u0000-\u001f\u007f]/.test(targetKey)) throw input();
+    return hash(['approval-target', targetKey]);
+  }
+  function approvalRequestKey(projectSessionId, actionKind, targetKeyHash, requester) {
+    return hash(['approval', projectSessionId, actionKind, targetKeyHash, requester]);
+  }
+  const approvalBlocked = (reason) => ({ blocked: reason });
+  function throwApprovalBlocked(reason) {
+    const code = reason === 'denied' ? 'E_APPROVAL_DENIED'
+      : reason === 'expired' ? 'E_APPROVAL_EXPIRED' : 'E_APPROVAL_REQUIRED';
+    const err = fail(code, reason === 'denied' ? 'The approval was denied; the action cannot proceed.'
+      : reason === 'expired' ? 'The approval expired; the action cannot proceed.'
+        : 'A one-time approval is required (or was already consumed); the action cannot proceed.');
+    err.safetyReasons = [`approval-${reason}`];
+    throw err;
   }
   // --- Self-improving slice (§7.5 smallest honest slice): proposals to patch
   // OWN prompts/tools/harness CONFIG only (allowlist in self-edit.mjs), gated
@@ -2509,6 +2568,212 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       })();
       inflightReevals.set(proposalId, promise);
       try { return await promise; } finally { inflightReevals.delete(proposalId); }
+    },
+    // Idempotent per requestKey while a live (pending or approved-unconsumed,
+    // unexpired) row exists: replay returns that row with created:false.
+    // After denied/expired/consumed, a fresh request is a new row (a new
+    // human-review cycle), never a resurrection of the terminal row.
+    requestApproval(args) {
+      fields(args, ['projectSessionId', 'runId', 'actionKind', 'targetKey', 'ttlMs', 'participantId'],
+        ['projectSessionId', 'actionKind', 'targetKey']);
+      const { projectSessionId, actionKind } = args;
+      assertUuid(projectSessionId);
+      if (args.runId != null) assertUuid(args.runId);
+      if (!APPROVAL_KINDS.includes(actionKind)) throw input();
+      const ttlMs = args.ttlMs ?? DEFAULT_APPROVAL_TTL_MS;
+      if (!integer(ttlMs) || ttlMs < 1 || ttlMs > 24 * 60 * 60 * 1000) throw input();
+      const targetKeyHash = approvalTargetHash(args.targetKey);
+      const caller = callerOf(args.participantId);
+      const requester = effectiveOf(caller);
+      if (!requester) throw fail('E_POLICY', 'An approval request requires an identified requester.');
+      authorize(projectSessionId);
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let created = false;
+      const value = tx((db) => {
+        let run = null;
+        if (args.runId != null) {
+          run = runOf(db, args.runId);
+          if (run.projectId !== projectSessionId) throw unavailable();
+          assertRole(db, run, caller, 'editor');
+        }
+        const at = now();
+        const atMs = Date.parse(at);
+        const key = approvalRequestKey(projectSessionId, actionKind, targetKeyHash, requester);
+        let changed = false;
+        for (const row of Object.values(db.approvals)) {
+          if (row.requestKey === key && expireApprovalRow(row, atMs)) changed = true;
+        }
+        const live = Object.values(db.approvals)
+          .filter((row) => row.requestKey === key && !row.consumedAt
+            && ['pending', 'approved'].includes(row.state))
+          .sort((a, b) => String(b.requestedAt).localeCompare(String(a.requestedAt)))[0];
+        if (live) return { value: { ...approvalView(live), created: false }, changed };
+        const expiresAt = new Date(atMs + ttlMs).toISOString();
+        const row = {
+          id: randomUUID(), requestKey: key, projectSessionId, runId: args.runId ?? null,
+          actionKind, targetKeyHash, requestedBy: requester, requestedByClaimed: caller.claimed ?? null,
+          requestedAt: at, state: 'pending', decidedBy: null, decidedAt: null,
+          ttlMs, expiresAt, consumedAt: null,
+        };
+        db.approvals[row.id] = row;
+        created = true;
+        return { value: { ...approvalView(row), created: true }, changed: true };
+      });
+      if (emit.enabled) {
+        emit('safety.approval_requested', {
+          ...(args.runId ? { runId: args.runId } : {}), projectSessionId, outcome: created ? 'created' : 'replayed',
+          attributes: { approvalId: value.approvalId, actionKind, created },
+        }, startedAt);
+      }
+      return value;
+    },
+    // Coordinator+ decides (multiplayer matrix; legacy mode passes like every
+    // coordinator action). An identical replay returns the same row; a
+    // different decision on a decided row is E_CONFLICT. Expired rows flip
+    // to 'expired' (persisted via the marker return) and fail typed.
+    decideApproval(args) {
+      fields(args, ['approvalId', 'decision', 'participantId'], ['approvalId', 'decision']);
+      assertUuid(args.approvalId);
+      if (!['approved', 'denied'].includes(args.decision)) throw input();
+      const caller = callerOf(args.participantId);
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let decidedNow = null;
+      const value = tx((db) => {
+        const row = recordOf(db.approvals, args.approvalId);
+        if (!row) throw unavailable();
+        authorize(row.projectSessionId);
+        let run = null;
+        if (row.runId) {
+          run = runOf(db, row.runId);
+          assertRole(db, run, caller, 'coordinator');
+        } else if (!effectiveOf(caller)) {
+          throw fail('E_POLICY', 'Deciding a project approval requires an identified coordinator.');
+        }
+        const at = now();
+        if (expireApprovalRow(row, Date.parse(at))) {
+          return { value: { ...approvalBlocked('expired') }, changed: true };
+        }
+        if (row.state === 'expired') return { value: { ...approvalBlocked('expired') } };
+        if (row.state === 'pending') {
+          row.state = args.decision;
+          row.decidedBy = effectiveOf(caller);
+          row.decidedAt = at;
+          decidedNow = { ...approvalView(row) };
+          return { value: { ...approvalView(row), alreadyDecided: false }, changed: true };
+        }
+        if (row.state !== args.decision) {
+          throw fail('E_CONFLICT', 'This approval was already decided differently.');
+        }
+        return { value: { ...approvalView(row), alreadyDecided: true } };
+      });
+      if (value.blocked) throwApprovalBlocked(value.blocked);
+      if (emit.enabled && decidedNow) {
+        emit('safety.approval_decided', {
+          ...(decidedNow.runId ? { runId: decidedNow.runId } : {}),
+          projectSessionId: decidedNow.projectSessionId, outcome: decidedNow.state,
+          attributes: { approvalId: decidedNow.approvalId, actionKind: decidedNow.actionKind },
+        }, startedAt);
+      }
+      return value;
+    },
+    listApprovals(args) {
+      fields(args, ['projectSessionId', 'runId', 'state'], ['projectSessionId']);
+      const { projectSessionId, runId } = args;
+      assertUuid(projectSessionId);
+      if (runId !== undefined) assertUuid(runId);
+      if (args.state !== undefined && !['pending', 'approved', 'denied', 'expired'].includes(args.state)) throw input();
+      const none = { projectSessionId, runId: runId ?? null, approvals: [] };
+      if (!authorizeProjectOrNull(projectSessionId)) return none;
+      if (runId !== undefined) {
+        let run;
+        try { run = tx((db) => ({ value: runOf(db, runId) })); }
+        catch (err) {
+          if (['E_NOT_FOUND', 'E_SCOPE'].includes(err?.code)) return none;
+          throw err;
+        }
+        if (run.projectId !== projectSessionId) return none;
+      }
+      return tx((db) => {
+        const atMs = Date.parse(now());
+        let changed = false;
+        for (const row of Object.values(db.approvals)) {
+          if (row.projectSessionId === projectSessionId && expireApprovalRow(row, atMs)) changed = true;
+        }
+        const approvals = Object.values(db.approvals)
+          .filter((row) => row.projectSessionId === projectSessionId
+            && (runId === undefined || row.runId === runId || row.runId === null)
+            && (args.state === undefined || row.state === args.state))
+          .sort((a, b) => String(a.requestedAt).localeCompare(String(b.requestedAt))
+            || String(a.id).localeCompare(String(b.id)))
+          .map(approvalView);
+        return { value: { projectSessionId, runId: runId ?? null, approvals }, changed };
+      });
+    },
+    // One-time consumption, checked-and-marked inside this tx (the host
+    // calls it immediately before dispatch; a crash between consume and
+    // dispatch loses the approval fail-closed, never replays it).
+    consumeApproval(args) {
+      fields(args, ['projectSessionId', 'runId', 'followupId', 'actionKind', 'targetKey', 'participantId'],
+        ['projectSessionId', 'actionKind', 'targetKey']);
+      const { projectSessionId, actionKind } = args;
+      assertUuid(projectSessionId);
+      if (args.runId != null) assertUuid(args.runId);
+      if (args.followupId != null && (typeof args.followupId !== 'string' || !args.followupId)) throw input();
+      if (!APPROVAL_KINDS.includes(actionKind)) throw input();
+      const targetKeyHash = approvalTargetHash(args.targetKey);
+      const caller = callerOf(args.participantId);
+      const requester = effectiveOf(caller);
+      if (!requester) throw fail('E_POLICY', 'Consuming an approval requires an identified requester.');
+      authorize(projectSessionId);
+      const startedAt = emit.enabled ? performance.now() : 0;
+      let consumedNow = null;
+      const value = tx((db) => {
+        let resolvedRunId = args.runId ?? null;
+        if (args.followupId != null) {
+          const followup = recordOf(db.followups, args.followupId);
+          if (followup?.projectSessionId === projectSessionId && followup.runId) {
+            resolvedRunId ??= followup.runId;
+          }
+        }
+        if (resolvedRunId) {
+          const run = runOf(db, resolvedRunId);
+          if (run.projectId !== projectSessionId) return { value: { ...approvalBlocked('required') } };
+          assertRole(db, run, caller, 'editor');
+        }
+        const at = now();
+        const atMs = Date.parse(at);
+        const key = approvalRequestKey(projectSessionId, actionKind, targetKeyHash, requester);
+        let changed = false;
+        const candidates = Object.values(db.approvals)
+          .filter((row) => row.requestKey === key)
+          .sort((a, b) => String(b.requestedAt).localeCompare(String(a.requestedAt)));
+        for (const row of candidates) {
+          if (expireApprovalRow(row, atMs)) changed = true;
+        }
+        const row = candidates.find((candidate) => !candidate.consumedAt
+          && ['pending', 'approved'].includes(candidate.state)) ?? candidates[0];
+        if (!row) return { value: { ...approvalBlocked('required') }, changed };
+        if (row.runId && resolvedRunId && row.runId !== resolvedRunId) {
+          return { value: { ...approvalBlocked('required') }, changed };
+        }
+        if (row.state === 'denied') return { value: { ...approvalBlocked('denied') }, changed };
+        if (row.state === 'expired') return { value: { ...approvalBlocked('expired') }, changed };
+        if (row.state !== 'approved' || row.consumedAt) {
+          return { value: { ...approvalBlocked('required') }, changed };
+        }
+        row.consumedAt = at;
+        consumedNow = { ...approvalView(row) };
+        return { value: { ...approvalView(row) }, changed: true };
+      });
+      if (value.blocked) throwApprovalBlocked(value.blocked);
+      if (emit.enabled && consumedNow) {
+        emit('safety.approval_consumed', {
+          ...(consumedNow.runId ? { runId: consumedNow.runId } : {}),
+          projectSessionId: consumedNow.projectSessionId, outcome: 'consumed',
+          attributes: { approvalId: consumedNow.approvalId, actionKind: consumedNow.actionKind },
+        }, startedAt);
+      }
+      return value;
     },
     evidence(args) {
       fields(args, ['eventId', 'detail'], ['eventId']);

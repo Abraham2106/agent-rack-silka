@@ -5,7 +5,7 @@ import { completionTarget } from './run-followup.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 import { diffRunStates, replayRun, replaySummary } from './run-snapshots.mjs';
 import { silkaConfigDir } from './paths.mjs';
-import { createJsonlTelemetrySink, telemetryFileFromConfig } from './telemetry.mjs';
+import { createJsonlTelemetrySink, resolveTelemetryEmitter, telemetryFileFromConfig } from './telemetry.mjs';
 
 export function createRunTools({ settings, projects, ensureReady, connectorId, schema, projectSessionIdProp, sessionIdProp }) {
   const openCode = settings.openCodeUrl !== undefined
@@ -17,9 +17,11 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   // explicit settings.telemetryFile (or telemetry:{file}) enables the JSONL
   // sink in this bridge process; unset keeps the default no-op sink.
   const telemetryFile = telemetryFileFromConfig(settings);
+  const telemetrySink = telemetryFile ? createJsonlTelemetrySink(telemetryFile) : undefined;
+  const telemetryEmit = resolveTelemetryEmitter(telemetrySink);
   let runs;
   runs = createPersistentRuns({
-    telemetry: telemetryFile ? createJsonlTelemetrySink(telemetryFile) : undefined,
+    telemetry: telemetrySink,
     directory: path.join(silkaConfigDir(), 'persistent-runs'),
     authorize: projects.requireProject,
     observe: (projectId, sessionId) => projects.delegation(projectId).observeRuntime({ sessionId }),
@@ -147,6 +149,13 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   // store methods; replay/diff snapshot server-side and derive here, so
   // event texts never round-trip merely to be re-derived. Replay drops the
   // event records (ids/hashes only); diff is ids/hashes by construction.
+  // Sandbox-safety approvals (§7.10 contract tools): request/decide/list
+  // bound straight to the store; decide enforces coordinator+ server-side.
+  // Policy evaluation itself stays internal (agents receive typed
+  // deny/approve-required errors from delegation dispatch, never a tool).
+  runActions.set('silka_run_request_approval', runs.requestApproval);
+  runActions.set('silka_run_decide_approval', runs.decideApproval);
+  runActions.set('silka_run_list_approvals', runs.listApprovals);
   runActions.set('silka_run_snapshot', runs.runSnapshot);
   runActions.set('silka_run_fork', runs.forkRun);
   runActions.set('silka_run_replay', async (args) => replaySummary(await replayRun(
@@ -166,6 +175,15 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     }
   }
   return { tools: exposed, actions: runActions,
+    // Approvals adapter + shared telemetry emitter for the bridge's safety
+    // guard (late-bound there, mirroring assertVariantSendable): the guard
+    // consumes one-time approvals from this same store and emits
+    // safety.policy_decision into the same sink.
+    approvals: {
+      requestApproval: runs.requestApproval, decideApproval: runs.decideApproval,
+      listApprovals: runs.listApprovals, consumeApproval: runs.consumeApproval,
+    },
+    telemetryEmit,
     reserveDelegation: followEnabled ? runs.reserveDelegation : undefined,
     reserveSendTurn: followEnabled
       ? (runId, projectSessionId, sessionId, turn) => runs.reserveSendTurn(runId, projectSessionId, sessionId, turn)

@@ -1815,6 +1815,125 @@
         },
         "required": ["proposalId", "runId", "projectSessionId", "kind", "target", "state", "rolledBack", "alreadyRolledBack", "rolledBackAt"]
       }
+    },
+    {
+      "name": "silka_run_request_approval",
+      "description": "Request a one-time human approval for a safety-policy approve-required action. Idempotent per (project, actionKind, hashed targetKey, requester): replaying a live request returns the same row. The target is hashed at rest (ids/codes only). Requesting requires editor role or above on the run when run-scoped.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "projectSessionId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "runId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "actionKind": { "enum": ["delegate", "send", "publish", "merge", "spend", "shell", "file-write"] },
+          "targetKey": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "ttlMs": { "type": "integer", "minimum": 1, "maximum": 86400000 },
+          "participantId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" }
+        },
+        "required": ["projectSessionId", "actionKind", "targetKey"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "approvalId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "projectSessionId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "runId": { "type": ["string", "null"], "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "actionKind": { "type": "string" },
+          "targetKeyHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "requestedBy": { "type": "string" },
+          "requestedAt": { "type": "string" },
+          "state": { "enum": ["pending", "approved", "denied", "expired"] },
+          "decidedBy": { "type": ["string", "null"] },
+          "decidedAt": { "type": ["string", "null"] },
+          "ttlMs": { "type": "integer", "minimum": 1 },
+          "expiresAt": { "type": "string" },
+          "consumedAt": { "type": ["string", "null"] },
+          "created": { "type": "boolean" }
+        },
+        "required": ["approvalId", "projectSessionId", "runId", "actionKind", "targetKeyHash", "requestedBy", "requestedAt", "state", "decidedBy", "decidedAt", "ttlMs", "expiresAt", "consumedAt", "created"]
+      }
+    },
+    {
+      "name": "silka_run_decide_approval",
+      "description": "Decide a pending safety approval (coordinator role or above on its run; editors cannot approve spend-class actions). An identical replay returns the same decision; a different decision is rejected. Expired approvals fail typed and authorize nothing.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "approvalId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "decision": { "enum": ["approved", "denied"] },
+          "participantId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" }
+        },
+        "required": ["approvalId", "decision"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "approvalId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "projectSessionId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "runId": { "type": ["string", "null"], "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "actionKind": { "type": "string" },
+          "targetKeyHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "requestedBy": { "type": "string" },
+          "requestedAt": { "type": "string" },
+          "state": { "enum": ["pending", "approved", "denied", "expired"] },
+          "decidedBy": { "type": ["string", "null"] },
+          "decidedAt": { "type": ["string", "null"] },
+          "ttlMs": { "type": "integer", "minimum": 1 },
+          "expiresAt": { "type": "string" },
+          "consumedAt": { "type": ["string", "null"] },
+          "alreadyDecided": { "type": "boolean" }
+        },
+        "required": ["approvalId", "projectSessionId", "runId", "actionKind", "targetKeyHash", "requestedBy", "requestedAt", "state", "decidedBy", "decidedAt", "ttlMs", "expiresAt", "consumedAt", "alreadyDecided"]
+      }
+    },
+    {
+      "name": "silka_run_list_approvals",
+      "description": "List safety approvals for an authorized project (optionally one run, plus project-scoped rows). Expired approvals are lazily marked expired on read. Foreign projects/runs report an empty list.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "projectSessionId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "runId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+          "state": { "enum": ["pending", "approved", "denied", "expired"] }
+        },
+        "required": ["projectSessionId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "projectSessionId": { "type": "string" },
+          "runId": { "type": ["string", "null"] },
+          "approvals": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "approvalId": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+                "projectSessionId": { "type": "string" },
+                "runId": { "type": ["string", "null"] },
+                "actionKind": { "type": "string" },
+                "targetKeyHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                "requestedBy": { "type": "string" },
+                "requestedAt": { "type": "string" },
+                "state": { "enum": ["pending", "approved", "denied", "expired"] },
+                "decidedBy": { "type": ["string", "null"] },
+                "decidedAt": { "type": ["string", "null"] },
+                "ttlMs": { "type": "integer", "minimum": 1 },
+                "expiresAt": { "type": "string" },
+                "consumedAt": { "type": ["string", "null"] }
+              },
+              "required": ["approvalId", "projectSessionId", "runId", "actionKind", "targetKeyHash", "requestedBy", "requestedAt", "state", "decidedBy", "decidedAt", "ttlMs", "expiresAt", "consumedAt"]
+            }
+          }
+        },
+        "required": ["projectSessionId", "runId", "approvals"]
+      }
     }
   ]
 }

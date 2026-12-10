@@ -87,7 +87,16 @@ function metadataOf(entry) {
 }
 
 export function createDelegation({ file, sharedFile = null, launchPollMs = 100, launchWaitMs = 10_000,
-  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume, ensureLaunchReady, durableLaunch, assertVariantSendable, resultFormatFor }) {
+  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume, ensureLaunchReady, durableLaunch, assertVariantSendable, resultFormatFor, assertSafetyAllowed }) {
+  // Sandbox-safety guard (§7.10): optional host hook (safety-policy.mjs via
+  // the bridge) consulted at the last responsible moment — inside dispatch,
+  // immediately before agent_session_create/durableLaunch and, for sends,
+  // immediately before agent_session_send. Absent (every existing host/test)
+  // changes nothing; present, a typed throw aborts before the hub call and
+  // clears the launch reservation so the same key stays retryable.
+  if (assertSafetyAllowed !== undefined && typeof assertSafetyAllowed !== 'function') {
+    throw new RangeError('assertSafetyAllowed must be a function');
+  }
   // Self-edit prompt surface (§7.5): an optional host resolver returning the
   // effective result-format override for a workspace root (usually the
   // persistent-runs applied value). Absent/empty keeps the default contract.
@@ -175,6 +184,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       if (entries[key]) return { value: { entry: entries[key], created: false } };
       const selected = selectAgent(root, roles[spec.role], spec.access, spec.harness);
       const entry = { fingerprint, workspace: spec.workspace, root, agent: selected.agent, model: selected.model,
+        access: spec.access,
         status: 'launch-unknown', criterionDigest: criterionDigest(spec.acceptance),
         ...(durableLaunch && followupId ? { launchOperation: randomUUID() } : {}),
         ...(followupId ? { followupId } : {}) };
@@ -249,7 +259,15 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       }
     };
 
-    const dispatch = (entry, metadata) => {
+    const dispatch = async (entry, metadata) => {
+      if (typeof assertSafetyAllowed === 'function') {
+        await assertSafetyAllowed({
+          kind: 'delegate', agent: entry.agent, access: spec.access, workspace: spec.workspace,
+          root: entry.root ?? root, targetKey: spec.idempotencyKey,
+          ...(followupId ? { followupId } : {}),
+          ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+        });
+      }
       const payload = { agent: entry.agent, model: entry.model, mode: spec.access,
         workspace: metadata.worktreePath ?? root, prompt: stamp(taskEnvelope(spec, envelopeOptionsFor(root))) };
       return entry.launchOperation
@@ -282,6 +300,12 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       try {
         info = await dispatch(ownEntry, metadata);
       } catch (err) {
+        if (Array.isArray(err?.safetyReasons)) {
+          // Denied/approval-blocked before dispatch: clear the reservation
+          // and surface the typed safety error untouched (never launch-unknown).
+          clearReservations();
+          throw err;
+        }
         if (err?.code === 'E_NOT_SENT') {
           clearReservations();
           throw fail('E_NOT_SENT', 'The local hub did not confirm delivery; no task was sent. It can be retried with the same key.');
@@ -313,6 +337,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         const sharedReserved = sharedLedger((entries) => {
           if (entries[sharedKey]) return { value: { entry: entries[sharedKey], created: false } };
           const entry = { fingerprint: sharedFingerprint, root, agent: ownEntry.agent, model: ownEntry.model,
+            access: spec.access,
             status: 'launch-unknown', criterionDigest: ownEntry.criterionDigest };
           entries[sharedKey] = entry;
           return { value: { entry, created: true }, write: true };
@@ -469,6 +494,18 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         if (!reserved || typeof reserved.followupId !== 'string' || !reserved.followupId) {
           throw fail('E_POLICY', 'The follow-up reservation could not be established. No message was sent.');
         }
+      }
+      // Safety guard at the last responsible moment (after the send-turn
+      // reservation, immediately before dispatch) — same pattern as the
+      // variant budget guard above, evaluated against the session's
+      // recorded access (entries written before this field existed read
+      // as read-only continuations).
+      if (typeof assertSafetyAllowed === 'function') {
+        await assertSafetyAllowed({
+          kind: 'send', agent: entry.agent, access: entry.access ?? 'read-only',
+          workspace: entry.workspace, root: entry.root, targetKey: id, sessionId: id,
+          ...(entry.followupId ? { followupId: entry.followupId } : {}),
+        });
       }
       await callHub('agent_session_send', { sessionId: id, message: stamp(followUpEnvelope(text, envelopeOptionsFor(resolveWorkspace(entry.workspace)))) });
       return { sessionId: id, accepted: true };

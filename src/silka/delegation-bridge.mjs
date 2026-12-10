@@ -17,6 +17,8 @@ import { pathsEqual, silkaConfigDir } from './paths.mjs';
 import { stampPrompt } from './mark.mjs';
 import { redactSecrets } from './redact.mjs';
 import { readTrustedVerification } from './evidence.mjs';
+import { createSafetyAssertion } from './safety-policy.mjs';
+import { silkaSecretDenylist } from './tasks/denylist.mjs';
 
 const schema = (name, description, properties, required = Object.keys(properties)) => ({ name, description, inputSchema: {
   type: 'object', properties, required, additionalProperties: false,
@@ -281,8 +283,36 @@ export async function startDelegationBridge(configFile) {
   // Variant budget guard, bound after run tools are created below (the runs
   // store exists only with persistentRuns); until then every send passes.
   let variantSendGuard = () => true;
+  // Sandbox-safety guard (§7.10): same late-bound pattern. The profile is
+  // built from the reviewed hub config (per-agent template + shipped shim),
+  // the SEC-17 denylist, the verified-plan-launcher check, and the local
+  // connector's explicit risk acceptance
+  // (settings.safety.acceptUnsandboxedAgentWorkspaceWriteRisk === true).
+  // Approval consumption binds after run tools exist; without a store (or
+  // without a project on the direct path) approve-required fails closed —
+  // selectAgent above already rejects ineligible Codex templates and
+  // non-read-only OpenCode launches, so the guard is defense in depth plus
+  // the audit/telemetry record, never a loosening.
+  const secretDenylist = silkaSecretDenylist();
+  const safetyProfileFor = (descriptor) => ({
+    template: hubConfig.config.agents?.[descriptor.agent] ?? undefined,
+    shim,
+    secretDenylist,
+    planLauncherVerified: descriptor.agent === 'opencode' ? openCodeWorker() : undefined,
+    acceptUnsandboxedAgentWorkspaceWriteRisk: settings.safety?.acceptUnsandboxedAgentWorkspaceWriteRisk === true,
+  });
+  let approvalsAdapter = null;
+  let safetyEmit;
+  const safetyAssertionForProject = (projectSessionId) => createSafetyAssertion({
+    projectSessionId: projectSessionId ?? undefined,
+    profileFn: safetyProfileFor,
+    consumeApproval: projectSessionId && approvalsAdapter
+      ? (args) => approvalsAdapter.consumeApproval(args) : null,
+    emit: safetyEmit,
+  });
   const dependencies = {
     assertVariantSendable: (followupId) => variantSendGuard(followupId),
+    assertSafetyAllowed: (descriptor) => safetyAssertionForProject(null)(descriptor),
     file: path.join(silkaConfigDir(), 'delegation', connectorId + '.json'),
     // Cross-client launch registry for the direct path only: two connectors
     // must not launch the same idempotency key twice. The project route
@@ -332,6 +362,9 @@ export async function startDelegationBridge(configFile) {
     if (byProject.has(id)) return byProject.get(id);
     const api = createDelegation({
       ...dependencies,
+      // Per-project safety guard: consumption is bound to this project, so
+      // an approval issued for another project can never authorize here.
+      assertSafetyAllowed: (descriptor) => safetyAssertionForProject(project.id)(descriptor),
       sharedFile: null,
       ...(process.env.SILKA_DURABLE_LAUNCH === '1' ? { async durableLaunch(operation, payload) {
         if (payload.agent === 'opencode' && !openCodeWorker()) throw error('E_NOT_SENT', 'The OpenCode launcher changed before launch.');
@@ -376,6 +409,8 @@ export async function startDelegationBridge(configFile) {
     if (typeof runTools.assertVariantSendable === 'function') {
       variantSendGuard = runTools.assertVariantSendable;
     }
+    approvalsAdapter = runTools.approvals ?? null;
+    safetyEmit = runTools.telemetryEmit;
   }
   registerDelegationTools(server, delegation, projects, runTools);
   // MCP stdio does not report stdin EOF as a transport close. Once the

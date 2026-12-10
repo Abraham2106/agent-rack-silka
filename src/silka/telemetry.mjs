@@ -69,6 +69,12 @@ import { redactSecrets } from './redact.mjs';
 //   selfedit.applied         persistent-runs applySelfEdit (first apply only)
 //   selfedit.rolled_back     persistent-runs rollbackSelfEdit / auto-rollback
 //                            in reevaluateSelfEdit (first rollback only)
+//   safety.policy_decision   safety-policy guard (SANDBOX-SAFETY): outcome is
+//                            the decision (allow|deny|approve-required), attributes carry
+//                            actionKind/decision/backend/enforcement/reason codes only
+//   safety.approval_requested persistent-runs requestApproval (created|replayed)
+//   safety.approval_decided  persistent-runs decideApproval (approved|denied)
+//   safety.approval_consumed persistent-runs consumeApproval (one-time use)
 //
 // Hot-path budget: the default sink is a no-op. resolveTelemetryEmitter(undefined)
 // returns one shared disabled emitter; call sites guard on `emit.enabled`
@@ -95,6 +101,8 @@ export const TELEMETRY_EVENT_NAMES = Object.freeze([
   'run.takeover_claimed', 'run.takeover_denied', 'run.forked',
   'selfedit.proposed', 'selfedit.evaluated', 'selfedit.accepted',
   'selfedit.rejected', 'selfedit.applied', 'selfedit.rolled_back',
+  'safety.policy_decision', 'safety.approval_requested', 'safety.approval_decided',
+  'safety.approval_consumed',
 ]);
 
 const TOP_LEVEL_KEYS = ['runId', 'projectSessionId', 'sessionId', 'turn', 'eventId', 'followupId', 'outcome', 'errorCode'];
@@ -104,7 +112,8 @@ const ATTRIBUTE_KEYS = ['status', 'execution', 'exitCode', 'action', 'state', 'c
   'priority', 'effectivePriority', 'waitMs', 'trigger', 'kind', 'reason',
   'maxConcurrent', 'activeCount', 'blockedRunId', 'holderRunId', 'checked', 'statCalls',
   'participantId', 'effectiveParticipantId', 'role', 'grantedBy', 'holderId', 'previousHolderId',
-  'proposalId', 'score', 'target', 'connector'];
+  'proposalId', 'score', 'target', 'connector',
+  'actionKind', 'decision', 'backend', 'enforcement', 'approvalId'];
 const errorCodePattern = /^E_[A-Z_]+$/;
 
 function noopEmit() { return false; }
