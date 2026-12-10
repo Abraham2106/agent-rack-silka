@@ -521,10 +521,15 @@ function opencodeSpec() {
   const turned = attachTurn('opencode', prompt);
   // OpenCode resolves relative paths against the git repo root, not against the cwd.
   const text = `[Directorio de trabajo: ${process.cwd()} (las rutas relativas son relativas a este directorio)]\n\n${turned.prompt}`;
-  args.push(text);
+  // Prompt hygiene: the prompt travels on stdin (runTranslated pipes
+  // spec.stdinText), never in argv where any local process could read it
+  // from the process list. Same pattern as evals/lib/opencode.mjs, which
+  // already runs `opencode run` with the prompt on stdin and no message
+  // positional.
   return {
     cmd: l.cmd,
     args: [...l.pre, ...args],
+    stdinText: text,
     kind: 'opencode',
     env: silkaChildEnv('opencode', prompt),
     turnId: turned.turnId,
@@ -580,6 +585,11 @@ function cursorSpec() {
     policy: executionPolicy(),
   });
   const turned = attachTurn('cursor', prompt);
+  // Residual (argv-only by interface): cursor-agent takes the prompt as a
+  // positional argv argument; `cursor-agent --help` (captured 2026-12-10)
+  // shows "Usage: agent [options] [command] [prompt...]" and no stdin or
+  // prompt-file option anywhere, unlike codex/opencode above. The prompt
+  // therefore stays in argv for cursor until Cursor ships such an option.
   args.push(turned.prompt);
   return {
     cmd: l.cmd,
@@ -657,12 +667,21 @@ function runCodex(argv) {
   const turned = attachTurn('codex', rawPrompt);
   turnLog = openTurnLog('codex', turned);
   const gate = createToolGate();
-  if (args.length) args[args.length - 1] = turned.prompt;
+  // Prompt hygiene: the prompt goes to codex on stdin with "-" in the
+  // prompt slot, never in argv where any local process could read it
+  // from the process list. `codex exec --help` (captured 2026-12-10):
+  // "If not provided as an argument (or if `-` is used), instructions
+  // are read from stdin"; `codex exec resume --help` says the same for
+  // its PROMPT. (Last-arg-is-the-prompt is the pre-existing passthrough
+  // assumption of this function, unchanged.)
+  if (args.length) args[args.length - 1] = '-';
   const child = spawn(l.cmd, [...l.pre, ...codexSubagentArgs(process.env, Number(silkaChildEnv('codex', rawPrompt).SILKA_DEPTH)), ...args], {
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
     env: { ...harnessFreeEnv(process.env), ...silkaChildEnv('codex', rawPrompt) },
   });
+  child.stdin.on('error', () => {});
+  child.stdin.end(turned.prompt);
   const held = { final: '', text: '' };
   let out = '';
   let err = '';
@@ -898,9 +917,15 @@ function runTranslated(spec) {
   const child = spawn(spec.cmd, spec.args, {
     cwd: process.cwd(),
     env: { ...harnessFreeEnv(process.env), ...(spec.env || {}) },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    // Prompt hygiene: a spec with stdinText (opencode) gets a piped stdin
+    // carrying the prompt; cursor stays argv (see cursorSpec residual).
+    stdio: [spec.stdinText !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
+  if (spec.stdinText !== undefined) {
+    child.stdin.on('error', () => {});
+    child.stdin.end(spec.stdinText);
+  }
   const state = freshState();
   state.model = spec.model || '';
   let out = '';

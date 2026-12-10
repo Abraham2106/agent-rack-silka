@@ -285,9 +285,9 @@ export function failoverRun(runs, runId, opts = {}) {
 export const RUN_SYNC_USAGE = 'Usage: silka runs sync export <runId> --config <file> --file <packet.json> [--node <id>] [--cursor <eventId>] [--delivery-dir <dir>]'
   + ' | silka runs sync import --config <file> --file <packet.json> [--node <id>] [--participant <id>] [--delivery-dir <dir>]'
   + ' | silka runs sync failover <runId> --config <file> --node <newWriterNodeId> --epoch <expectedEpoch> [--participant <id>] [--expected-writer <nodeId>]'
-  + ' | silka runs sync serve --config <file> [--port <n>] [--host <host>] [--node <id>] [--delivery-dir <dir>] [--tls-cert <pemFile> --tls-key <pemFile> [--tls-ca <pemFile>]] (sync server; plaintext binds loopback only, a non-loopback --host requires --tls-cert/--tls-key; token from SILKA_SYNC_TOKEN env, refused when unset; runs until SIGINT)'
-  + ' | silka runs sync pull --url <baseUrl> --run <runId> --config <file> [--failover] [--node <id>] [--participant <id>] [--delivery-dir <dir>] [--tls-ca <pemFile>] [--tls-cert <pemFile> --tls-key <pemFile>] [--insecure] (fetch a packet and import it locally; http is loopback-only, non-loopback https requires the tls flags (or --insecure, warned loudly); --failover reads the expected epoch from the local writerState)'
-  + ' | silka runs sync watch --config <file> --url <baseUrl> [--run <runId>]... [--node <id>] [--participant <id>] [--delivery-dir <dir>] [--tls-ca <pemFile>] [--tls-cert <pemFile> --tls-key <pemFile>] [--insecure] (auto-sync loop until SIGINT: push-then-fetch per tracked run on store wake/fs.watch with the labeled 30s fallback safety net; divergence fails closed and surfaces, never merges; token from SILKA_SYNC_TOKEN env only, refused when unset; without --run, runs are discovered for the profile project)';
+  + ' | silka runs sync serve --config <file> [--port <n>] [--host <host>] [--node <id>] [--delivery-dir <dir>] [--token-ring <ring.json>] [--tls-cert <pemFile> --tls-key <pemFile> [--tls-ca <pemFile>]] (sync server; plaintext binds loopback only, a non-loopback --host requires --tls-cert/--tls-key; auth from SILKA_SYNC_TOKEN env or a --token-ring file of per-client token hashes (revoked entries refused, re-read per request); runs until SIGINT)'
+  + ' | silka runs sync pull --url <baseUrl> --run <runId> --config <file> [--failover] [--node <id>] [--participant <id>] [--delivery-dir <dir>] [--tls-ca <pemFile>] [--tls-cert <pemFile> --tls-key <pemFile>] [--insecure] (fetch a packet and import it locally; http is loopback-only, non-loopback https requires the tls flags (--insecure requires SILKA_SYNC_TLS_INSECURE=1 and a loopback url and warns per connection; refused otherwise); --failover reads the expected epoch from the local writerState)'
+  + ' | silka runs sync watch --config <file> --url <baseUrl> [--run <runId>]... [--node <id>] [--participant <id>] [--delivery-dir <dir>] [--tls-ca <pemFile>] [--tls-cert <pemFile> --tls-key <pemFile>] [--insecure] (auto-sync loop until SIGINT: push-then-fetch per tracked run on store wake/fs.watch with the labeled 30s fallback safety net; divergence fails closed and surfaces, never merges; token from SILKA_SYNC_TOKEN env only, refused when unset; --insecure requires SILKA_SYNC_TLS_INSECURE=1 and a loopback url; without --run, runs are discovered for the profile project)';
 
 export function parseSyncArgs(argv = []) {
   if (!Array.isArray(argv)) throw input(RUN_SYNC_USAGE);
@@ -310,6 +310,7 @@ export function parseSyncArgs(argv = []) {
   let tlsCert;
   let tlsKey;
   let tlsCa;
+  let tokenRingFile;
   let insecure = false;
   let failover = false;
   const positional = [];
@@ -338,13 +339,14 @@ export function parseSyncArgs(argv = []) {
     else if (arg === '--tls-cert') { tlsCert = valueOf(i); i += 1; }
     else if (arg === '--tls-key') { tlsKey = valueOf(i); i += 1; }
     else if (arg === '--tls-ca') { tlsCa = valueOf(i); i += 1; }
+    else if (arg === '--token-ring') { tokenRingFile = valueOf(i); i += 1; }
     else if (arg === '--insecure') { insecure = true; }
     else if (arg === '--failover') { failover = true; }
     else if (typeof arg === 'string' && arg.startsWith('--')) throw input(RUN_SYNC_USAGE);
     else positional.push(arg);
   }
   const networkOnly = host !== undefined || tlsCert !== undefined || tlsKey !== undefined
-    || tlsCa !== undefined || insecure;
+    || tlsCa !== undefined || tokenRingFile !== undefined || insecure;
   if (verb === 'import') {
     if (positional.length || !file || expectedEpoch !== undefined || cursor !== undefined) throw input(RUN_SYNC_USAGE);
     if (port !== undefined || url !== undefined || run !== undefined || failover || networkOnly) throw input(RUN_SYNC_USAGE);
@@ -357,14 +359,15 @@ export function parseSyncArgs(argv = []) {
     runId = run ?? null;
     if (positional.length || runId === null || !uuidPattern.test(runId) || !url
         || file !== null || cursor !== undefined || expectedEpoch !== undefined
-        || expectedWriterNodeId !== undefined || port !== undefined || host !== undefined) {
+        || expectedWriterNodeId !== undefined || port !== undefined || host !== undefined
+        || tokenRingFile !== undefined) {
       throw input(RUN_SYNC_USAGE);
     }
   } else if (verb === 'watch') {
     if (positional.length || !url
         || file !== null || cursor !== undefined || expectedEpoch !== undefined
         || expectedWriterNodeId !== undefined || port !== undefined || host !== undefined
-        || failover) {
+        || tokenRingFile !== undefined || failover) {
       throw input(RUN_SYNC_USAGE);
     }
     if (runIds.some((id) => !uuidPattern.test(id))) throw input(RUN_SYNC_USAGE);
@@ -380,7 +383,7 @@ export function parseSyncArgs(argv = []) {
   return {
     verb, runId, runIds, config, file, nodeId, cursor, participantId, deliveryDirectory,
     expectedWriterNodeId, expectedEpoch, port, url, failover,
-    host, tlsCert, tlsKey, tlsCa, insecure,
+    host, tlsCert, tlsKey, tlsCa, tokenRingFile, insecure,
   };
 }
 
@@ -421,8 +424,11 @@ function resolveServeTls(args) {
   };
 }
 
-// --insecure is client-side only (pull/watch) and maps to
-// rejectUnauthorized:false with a loud stderr warning (deps.warn in tests).
+// --insecure is client-side only (pull/watch) and maps onto the library
+// TLS rule: it requests rejectUnauthorized:false, which the client refuses
+// unless SILKA_SYNC_TLS_INSECURE=1 AND the target is loopback (non-loopback
+// insecure is refused even then). A loud stderr warning fires here and the
+// library warns again per connection via onWarning (wired to warn below).
 // Without any tls material and without --insecure, undefined is returned
 // and the client's URL policy refuses non-loopback targets (plaintext or
 // bare https alike).
@@ -438,7 +444,7 @@ function resolveClientTls(args, warn, verb) {
   const hasMaterial = args.tlsCert !== undefined || args.tlsKey !== undefined || args.tlsCa !== undefined;
   if (!hasMaterial && !args.insecure) return undefined;
   if (args.insecure) {
-    warn('WARNING: silka runs sync ' + verb + ' --insecure disables TLS certificate verification (rejectUnauthorized=false): traffic stays encrypted but the server identity is NOT authenticated. Prefer --tls-ca wherever possible.');
+    warn('WARNING: silka runs sync ' + verb + ' --insecure requests disabled TLS certificate verification (rejectUnauthorized=false): refused unless SILKA_SYNC_TLS_INSECURE=1 and the target is loopback; the server identity is NOT authenticated. Prefer --tls-ca wherever possible.');
   }
   return {
     ...(args.tlsCa !== undefined ? { ca: readSyncPemFile(args.tlsCa, 'ca') } : {}),
@@ -471,10 +477,39 @@ export async function runSyncCommand(argv, deps = {}) {
   if (profilePath && !config) config = requireRunsProfile(profilePath);
 
   if (args.verb === 'serve') {
-    const token = resolveSyncToken(deps);
     if (args.insecure) {
       throw input('Sync serve --insecure is a client-side (pull) option only; refusing it on serve rather than silently ignoring it.');
     }
+    // Auth: --token-ring (or deps.tokenRing) switches to per-client ring
+    // auth and makes the legacy env token optional; without a ring the
+    // env token is required exactly as before.
+    const ringFile = args.tokenRingFile ?? deps.tokenRingFile;
+    let tokenRingOption = deps.tokenRing;
+    if (ringFile) {
+      const { loadTokenRingFile } = await import('./run-sync-server.mjs');
+      // Loaded and validated once at startup (fail fast on a bad file);
+      // per request the getter stats the file (small operator file — one
+      // stat per request) and re-reads/re-validates only on mtime/size
+      // change. A reload failure fails closed (empty ring, so 401s)
+      // instead of falling back to the legacy env token.
+      let cache = { mtimeMs: null, size: null, ring: loadTokenRingFile(ringFile) };
+      const initialStat = fs.statSync(ringFile);
+      cache.mtimeMs = initialStat.mtimeMs;
+      cache.size = initialStat.size;
+      tokenRingOption = () => {
+        try {
+          const stat = fs.statSync(ringFile);
+          if (stat.mtimeMs === cache.mtimeMs && stat.size === cache.size) return cache.ring;
+          const ring = loadTokenRingFile(ringFile);
+          cache = { mtimeMs: stat.mtimeMs, size: stat.size, ring };
+          return ring;
+        } catch { return {}; }
+      };
+    }
+    const token = (tokenRingOption !== undefined)
+      ? ((typeof deps.token === 'string' && deps.token) ? deps.token
+        : (process.env.SILKA_SYNC_TOKEN || undefined))
+      : resolveSyncToken(deps);
     const serveTls = resolveServeTls(args);
     const serveHost = args.host ?? '127.0.0.1';
     const { createSyncServer } = await import('./run-sync-server.mjs');
@@ -487,6 +522,7 @@ export async function runSyncCommand(argv, deps = {}) {
       if (deps.runs) {
         server = createSyncServer({
           runs: deps.runs, token, host: serveHost, port: args.port ?? 0,
+          ...(tokenRingOption !== undefined ? { tokenRing: tokenRingOption } : {}),
           ...(serveTls !== undefined ? { tls: serveTls } : {}),
           ...(serverNodeId !== undefined ? { nodeId: serverNodeId } : {}),
           ...(deliveryDirectory !== undefined ? { deliveryDirectory } : {}),
@@ -523,6 +559,7 @@ export async function runSyncCommand(argv, deps = {}) {
         };
         server = createSyncServer({
           handlers, token, host: serveHost, port: args.port ?? 0,
+          ...(tokenRingOption !== undefined ? { tokenRing: tokenRingOption } : {}),
           ...(serveTls !== undefined ? { tls: serveTls } : {}),
           ...(serverNodeId !== undefined ? { nodeId: serverNodeId } : {}),
         });
@@ -548,6 +585,7 @@ export async function runSyncCommand(argv, deps = {}) {
     const fetchPacket = deps.fetchSyncPacket ?? networkFetchSyncPacket;
     const packet = await fetchPacket({
       baseUrl: args.url, token, runId: args.runId,
+      onWarning: deps.onWarning ?? ((line) => warn(line)),
       ...(clientTls !== undefined ? { tls: clientTls } : {}),
       ...(deps.fetch !== undefined ? { fetch: deps.fetch } : {}),
       ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
@@ -653,6 +691,7 @@ export async function runSyncCommand(argv, deps = {}) {
       ...(deps.timers !== undefined ? { timers: deps.timers } : {}),
       remote: {
         baseUrl: args.url, token,
+        onWarning: deps.onWarning ?? ((line) => warn(line)),
         ...(clientTls !== undefined ? { tls: clientTls } : {}),
         ...(deps.fetchSyncPacket !== undefined ? { fetchSyncPacket: deps.fetchSyncPacket } : {}),
         ...(deps.pushSyncPacket !== undefined ? { pushSyncPacket: deps.pushSyncPacket } : {}),

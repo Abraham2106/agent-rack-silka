@@ -56,7 +56,11 @@ test('T1: registry github adapter delegates to the real publisher semantics', as
     calls.push([file, ...args]);
     if (args.at(-1) === 'user') return { stdout: '{"login":"owner"}' };
     if (args.includes('POST')) {
-      postedBody = args.at(-1).slice('body='.length);
+      // Body travels via -F body=@<tempfile> (never argv); read it like gh.
+      const spec = args.at(-1);
+      postedBody = spec.startsWith('body=@')
+        ? fs.readFileSync(spec.slice('body=@'.length), 'utf8')
+        : spec.slice('body='.length);
       return { stdout: '{"id":37}' };
     }
     if (args.join(' ').includes('pulls/')) {

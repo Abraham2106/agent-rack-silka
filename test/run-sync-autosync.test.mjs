@@ -675,18 +675,28 @@ test('CLI watch: refuses without SILKA_SYNC_TOKEN; with env token converges B->A
   }
   assert.equal(summary.verb, 'watch');
 
-  // --insecure: loud stderr warning, client-side only; loop starts, abort stops.
+  // --insecure on loopback: loud stderr warning, client-side only; loop
+  // starts, abort stops. Changed expectation under the fail-closed TLS
+  // rule: insecure now also requires SILKA_SYNC_TLS_INSECURE=1 (exact
+  // value) on top of the loopback target; without it startup refuses.
   const warnings = [];
   const warn = (line) => warnings.push(String(line));
+  const previousInsecure = process.env.SILKA_SYNC_TLS_INSECURE;
+  process.env.SILKA_SYNC_TLS_INSECURE = '1';
   const controller2 = new AbortController();
-  const insecurePromise = runSyncCommand(
-    ['watch', '--config', profile, '--url', 'https://127.0.0.1:9', '--run', runId, '--insecure'],
-    { runs: b.runs, print, warn, token: TOKEN, abortSignal: controller2.signal },
-  );
-  await waitFor(() => warnings.some((w) => /WARNING/.test(w) && /insecure/i.test(w)), 'insecure warning');
-  assert.ok(printed.some((line) => line.includes('"verb":"watch"')), 'insecure watch still prints its startup line');
-  controller2.abort();
-  await insecurePromise;
+  try {
+    const insecurePromise = runSyncCommand(
+      ['watch', '--config', profile, '--url', 'https://127.0.0.1:9', '--run', runId, '--insecure'],
+      { runs: b.runs, print, warn, token: TOKEN, abortSignal: controller2.signal },
+    );
+    await waitFor(() => warnings.some((w) => /WARNING/.test(w) && /insecure/i.test(w)), 'insecure warning');
+    assert.ok(printed.some((line) => line.includes('"verb":"watch"')), 'insecure watch still prints its startup line');
+    controller2.abort();
+    await insecurePromise;
+  } finally {
+    if (previousInsecure === undefined) delete process.env.SILKA_SYNC_TLS_INSECURE;
+    else process.env.SILKA_SYNC_TLS_INSECURE = previousInsecure;
+  }
 });
 
 test('pushSyncPacket sanity (loop transport reuse): converged pair stays idempotent over the wire', async (t) => {

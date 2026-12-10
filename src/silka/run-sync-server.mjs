@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -29,10 +30,37 @@ import { redactSecrets } from './redact.mjs';
 // Auth secret: the token is read by CALLERS from the SILKA_SYNC_TOKEN
 // environment variable and passed in as a string. It is never stored in a
 // profile, the run store, packets, logs or telemetry, and tool arguments
-// never carry it (see the silka_run_sync_fetch MCP extra). Token rotation
-// is out of this slice (restart the server with a new env value).
+// never carry it (see the silka_run_sync_fetch MCP extra).
+//
+// Token ring (per-client revocable tokens): createSyncServer also accepts
+// `tokenRing` — an object mapping clientId -> {tokenHash (sha256 hex),
+// revoked} or a getter function returning the current ring, consulted per
+// request so revocation applies without a restart. Backward-compat rule:
+// with NO ring configured, the legacy single env token works exactly as
+// before (clientId legacy). WITH a ring configured, a token must match a
+// non-revoked ring entry (constant-time compare of sha256 digests; raw
+// tokens never enter the ring); the legacy env token is accepted only if
+// a matching entry exists. hashTokenForRing/loadTokenRingFile build and
+// validate ring files (hashes only, closed shape).
+//
+// Failed-auth rate limiting: per-client-IP in-process memory (residual:
+// a restart clears it and limits are per server process). Failed
+// authentications increment a counter; reaching maxFailures inside the
+// window locks the IP until now + backoff (lockoutMs floor, exponential
+// from baseBackoffMs, capped at maxBackoffMs, doubling per consecutive
+// lockout cycle). During lockout EVERY attempt from that IP gets 429
+// with Retry-After — including a correct token; that is deliberate, so a
+// lockout cannot be probed for validity. A successful auth outside
+// lockout resets the counter and the cycle. Windows expire lazily.
+//
+// Insecure TLS fails closed: client tls.rejectUnauthorized === false is
+// refused (E_POLICY, before any dial) unless SYNC_TLS_INSECURE_ENV is
+// exactly "1" AND the host is loopback; non-loopback insecure is refused
+// even with the opt-in. Every connection attempt under the opt-in warns
+// via the injectable onWarning hook (default: stderr).
 
 export const SYNC_TOKEN_ENV = 'SILKA_SYNC_TOKEN';
+export const SYNC_TLS_INSECURE_ENV = 'SILKA_SYNC_TLS_INSECURE';
 // Bridge env carrying the PATH of a TLS CA PEM file for
 // silka_run_sync_fetch (read by run-connector.mjs at fetch time; TLS
 // material never travels as a tool argument).
@@ -102,8 +130,9 @@ function normalizeServerTls(tls, host) {
 
 // Client side: {ca?, cert?, key?, rejectUnauthorized?}. cert+key are an
 // mTLS identity and must be paired. rejectUnauthorized defaults to true
-// (Node's verification); false is honored ONLY when the caller passes it
-// explicitly — this module never defaults to insecure.
+// (Node's verification). false fails closed: validateSyncBaseUrl refuses
+// it unless the SILKA_SYNC_TLS_INSECURE=1 opt-in AND a loopback host
+// both hold (see the header), and syncRequest warns per connection.
 function normalizeClientTls(tls) {
   if (tls === undefined) return undefined;
   if (!tls || typeof tls !== 'object' || Array.isArray(tls)) {
@@ -139,6 +168,7 @@ function normalizeClientTls(tls) {
 // stripped for route joins.
 export function validateSyncBaseUrl(baseUrl, opts = {}) {
   const tls = opts?.tls;
+  const env = opts?.env ?? process.env;
   if (typeof baseUrl !== 'string' || !baseUrl.trim()) throw input('A sync base URL is required.');
   let url;
   try { url = new URL(baseUrl); } catch { throw input('Invalid sync base URL.'); }
@@ -148,6 +178,17 @@ export function validateSyncBaseUrl(baseUrl, opts = {}) {
   if (url.username || url.password) throw policy('Sync base URLs must not embed credentials.');
   // Shape-validate TLS options eagerly so a bad combo refuses pre-network.
   if (tls !== undefined) normalizeClientTls(tls);
+  // Insecure TLS fails closed: rejectUnauthorized=false is refused before
+  // any dial unless the loudly named env opt-in is exactly "1" AND the
+  // target is loopback. Non-loopback insecure refuses even with opt-in.
+  if (tls?.rejectUnauthorized === false) {
+    if (!isLoopbackHost(url.hostname)) {
+      throw policy('Sync client refused insecure TLS (rejectUnauthorized=false) for a non-loopback host; insecure sync TLS is loopback-only even with ' + SYNC_TLS_INSECURE_ENV + '=1.');
+    }
+    if (env?.[SYNC_TLS_INSECURE_ENV] !== '1') {
+      throw policy('Sync client refused insecure TLS (rejectUnauthorized=false); set ' + SYNC_TLS_INSECURE_ENV + '=1 for loopback-only insecure sync connections.');
+    }
+  }
   if (url.protocol === 'http:') {
     if (!isLoopbackHost(url.hostname)) {
       throw policy('Sync client targets loopback only over plaintext HTTP (127.0.0.1, ::1 or localhost); a non-loopback target requires https with TLS options.');
@@ -187,6 +228,158 @@ function tokenMatches(provided, expected) {
   return timingSafeEqual(sha256Digest(provided), sha256Digest(expected));
 }
 
+// --- Token ring (per-client revocable tokens) -------------------------------
+// Ring shape: { clientId: { tokenHash (sha256 hex), revoked (bool) } }.
+// Raw tokens never enter a ring: operators store hashTokenForRing(token).
+const TOKEN_HASH_PATTERN = /^[0-9a-f]{64}$/;
+const TOKEN_RING_CLIENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+export function hashTokenForRing(token) {
+  if (typeof token !== 'string' || !token) throw input('A sync token is required to compute its ring hash.');
+  return createHash('sha256').update(token).digest('hex');
+}
+
+function normalizeRingEntry(clientId, entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    throw input('Invalid sync token ring entry for client "' + clientId + '".');
+  }
+  for (const key of Object.keys(entry)) {
+    if (key !== 'tokenHash' && key !== 'revoked') {
+      throw input('Sync token ring entry for client "' + clientId + '" has an unsupported field.');
+    }
+  }
+  if (typeof entry.tokenHash !== 'string' || !TOKEN_HASH_PATTERN.test(entry.tokenHash)) {
+    throw input('Sync token ring entry for client "' + clientId + '" must carry a sha256 hex tokenHash.');
+  }
+  if (entry.revoked !== undefined && typeof entry.revoked !== 'boolean') {
+    throw input('Sync token ring entry for client "' + clientId + '" revoked must be a boolean.');
+  }
+  return { hashBuf: Buffer.from(entry.tokenHash, 'hex'), revoked: entry.revoked === true };
+}
+
+function normalizeTokenRing(ring) {
+  if (!ring || typeof ring !== 'object' || Array.isArray(ring)) {
+    throw input('Sync token ring must be an object mapping clientId to {tokenHash, revoked}.');
+  }
+  const map = new Map();
+  for (const [clientId, entry] of Object.entries(ring)) {
+    if (!TOKEN_RING_CLIENT_ID_PATTERN.test(clientId)) throw input('Invalid sync token ring clientId.');
+    map.set(clientId, normalizeRingEntry(clientId, entry));
+  }
+  return map;
+}
+
+// Ring file format: a JSON array of closed {clientId, tokenHash, revoked?}
+// entries (array form makes duplicate clientIds detectable, unlike a JSON
+// object whose duplicates would silently collapse). Closed validation:
+// malformed JSON, non-array top level, unknown fields, bad clientId, bad
+// hash format, non-boolean revoked, and duplicate clientIds all refuse
+// typed E_INPUT. Error text names clientIds only — never token material.
+export function loadTokenRingFile(filePath) {
+  if (typeof filePath !== 'string' || !filePath) throw input('A sync token ring file path is required.');
+  let text;
+  try { text = fs.readFileSync(filePath, 'utf8'); }
+  catch { throw input('Sync token ring file cannot be read.'); }
+  let parsed;
+  try { parsed = JSON.parse(text); }
+  catch { throw input('Sync token ring file is not valid JSON.'); }
+  if (!Array.isArray(parsed)) {
+    throw input('Sync token ring file must be a JSON array of {clientId, tokenHash, revoked} entries.');
+  }
+  const ring = {};
+  for (const entry of parsed) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw input('Invalid sync token ring file entry.');
+    }
+    for (const key of Object.keys(entry)) {
+      if (!['clientId', 'tokenHash', 'revoked'].includes(key)) {
+        throw input('Sync token ring file entry has an unsupported field.');
+      }
+    }
+    const { clientId, ...rest } = entry;
+    if (typeof clientId !== 'string' || !TOKEN_RING_CLIENT_ID_PATTERN.test(clientId)) {
+      throw input('Invalid sync token ring clientId.');
+    }
+    if (Object.hasOwn(ring, clientId)) {
+      throw input('Sync token ring file repeats client "' + clientId + '".');
+    }
+    const normalized = normalizeRingEntry(clientId, rest);
+    ring[clientId] = { tokenHash: rest.tokenHash, revoked: normalized.revoked };
+  }
+  return ring;
+}
+
+// --- Failed-authentication rate limiting (per client IP, per process) ------
+// Semantics (stated in the module header): failures increment a counter in
+// a fixed window; reaching maxFailures locks the IP for a backoff duration
+// (lockoutMs floor, exponential from baseBackoffMs doubling per consecutive
+// lockout cycle, capped at maxBackoffMs). During lockout check() refuses
+// every attempt — the server answers 429 even for a correct token, so a
+// lockout cannot be probed for validity. recordSuccess clears counter AND
+// cycle. Expired windows reset the count lazily on the next failure;
+// attempts during lockout do not extend it. State is process memory only.
+export function createAuthRateLimiter(opts = {}) {
+  const {
+    maxFailures = 5, windowMs = 60000, baseBackoffMs = 1000,
+    maxBackoffMs = 30000, lockoutMs = 60000, now = Date.now,
+  } = opts ?? {};
+  const bad = (v, min) => !Number.isSafeInteger(v) || v < min;
+  if (bad(maxFailures, 1) || bad(windowMs, 1) || bad(baseBackoffMs, 1)
+      || bad(maxBackoffMs, 1) || bad(lockoutMs, 0) || typeof now !== 'function') {
+    throw input('Invalid sync auth rate limit options.');
+  }
+  if (maxBackoffMs < baseBackoffMs) {
+    throw input('Invalid sync auth rate limit options: maxBackoffMs must be >= baseBackoffMs.');
+  }
+  const entries = new Map();
+  const clockMs = () => {
+    const value = Number(now());
+    return Number.isFinite(value) ? value : Date.now();
+  };
+  return {
+    check(ip) {
+      const entry = entries.get(String(ip));
+      const t = clockMs();
+      if (entry && entry.lockedUntil > t) {
+        return { allowed: false, retryAfterMs: entry.lockedUntil - t };
+      }
+      return { allowed: true, retryAfterMs: 0 };
+    },
+    recordFailure(ip) {
+      const key = String(ip);
+      const t = clockMs();
+      let entry = entries.get(key);
+      if (!entry) {
+        entry = { count: 0, windowStart: t, lockedUntil: 0, cycle: 0 };
+        entries.set(key, entry);
+      }
+      if (entry.lockedUntil > t) {
+        return { locked: true, retryAfterMs: entry.lockedUntil - t };
+      }
+      if (t - entry.windowStart >= windowMs) {
+        entry.count = 0;
+        entry.windowStart = t;
+      }
+      entry.count += 1;
+      if (entry.count >= maxFailures) {
+        entry.cycle += 1;
+        const backoff = Math.min(
+          maxBackoffMs,
+          Math.max(lockoutMs, baseBackoffMs * 2 ** (entry.cycle - 1)),
+        );
+        entry.lockedUntil = t + backoff;
+        entry.count = 0;
+        entry.windowStart = t;
+        return { locked: true, retryAfterMs: backoff };
+      }
+      return { locked: false, retryAfterMs: 0 };
+    },
+    recordSuccess(ip) {
+      entries.delete(String(ip));
+    },
+  };
+}
+
 // Domain error -> HTTP status, mirroring the codes persistent-runs and
 // run-sync already carry on .code. Conflict and held are both 409 (the
 // wire-visible split-brain/stale-writer refusals).
@@ -199,6 +392,7 @@ export const SYNC_ERROR_STATUS = Object.freeze({
   E_CONFLICT: 409,
   E_HELD: 409,
   E_TOO_LARGE: 413,
+  E_RATE_LIMITED: 429,
 });
 
 // Safe scalar extras a domain error may carry onto the wire (ids/epochs/
@@ -220,8 +414,11 @@ function codeOf(err, fallback = 'E_INTERNAL') {
   return typeof err?.code === 'string' && /^E_[A-Z_]+$/.test(err.code) ? err.code : fallback;
 }
 
-// createSyncServer({runs, token, host='127.0.0.1', port=0, now, telemetry,
-//   nodeId, deliveryDirectory, maxBodyBytes, tls?, handlers?})
+// createSyncServer({runs, token, tokenRing?, authRateLimit?, host='127.0.0.1',
+//   port=0, now, telemetry, nodeId, deliveryDirectory, maxBodyBytes, tls?, handlers?})
+// `tokenRing` (object map or per-request getter) switches auth to ring mode
+// (see header); with it the legacy token becomes optional. `authRateLimit`
+// tunes createAuthRateLimiter (pass false to disable it).
 // `runs` is a persistent-runs store instance (the library/test path).
 // `handlers` is the CLI-serve bridge adapter ({exportPacket, importPacket,
 // failoverPacket} async fns over the MCP bridge tools) — exactly one of
@@ -232,7 +429,7 @@ function codeOf(err, fallback = 'E_INTERNAL') {
 // listen() and url carries the https scheme exactly when tls was supplied.
 export function createSyncServer(opts = {}) {
   const {
-    runs, handlers, token, host = '127.0.0.1', port = 0, now, telemetry,
+    runs, handlers, token, tokenRing, authRateLimit, host = '127.0.0.1', port = 0, now, telemetry,
     nodeId, deliveryDirectory, maxBodyBytes = DEFAULT_MAX_BODY_BYTES, tls,
   } = opts ?? {};
   const serverTls = normalizeServerTls(tls, host);
@@ -240,7 +437,48 @@ export function createSyncServer(opts = {}) {
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1) throw input('Invalid sync body size cap.');
   if (nodeId !== undefined && nodeId !== null
       && (typeof nodeId !== 'string' || !NODE_ID_PATTERN.test(nodeId))) throw input('Invalid sync server nodeId.');
-  const expectedToken = resolveTokenParam(token);
+  // Auth mode: a configured ring (object or getter) switches to ring mode,
+  // where the legacy token is only a fallback candidate and may be absent.
+  // Without a ring the legacy token is required exactly as before.
+  const ringConfigured = tokenRing !== undefined;
+  const staticRingMap = ringConfigured && typeof tokenRing !== 'function'
+    ? normalizeTokenRing(tokenRing) : null;
+  const expectedToken = ringConfigured
+    ? ((typeof token === 'string' && token) ? token
+      : (typeof process.env[SYNC_TOKEN_ENV] === 'string' && process.env[SYNC_TOKEN_ENV]
+        ? process.env[SYNC_TOKEN_ENV] : null))
+    : resolveTokenParam(token);
+  const rateLimiter = authRateLimit === false
+    ? null : createAuthRateLimiter(authRateLimit ?? {});
+  const RING_DENY = Symbol('sync-token-ring-deny');
+  const EMPTY_RING = new Map();
+  function currentRingMap() {
+    if (!ringConfigured) return null;
+    if (staticRingMap) return staticRingMap;
+    let raw;
+    try { raw = tokenRing(); } catch { return RING_DENY; }
+    // A getter returning null/undefined is an empty ring (fail closed):
+    // a transient ring outage must not fall back to the legacy token.
+    if (raw == null) return EMPTY_RING;
+    try { return normalizeTokenRing(raw); } catch { return RING_DENY; }
+  }
+  function authenticate(provided) {
+    const ring = currentRingMap();
+    if (ring === RING_DENY) return { ok: false };
+    if (ring) {
+      if (typeof provided !== 'string' || !provided) return { ok: false };
+      const digest = sha256Digest(provided);
+      let match = null;
+      // No early exit: every entry is compared so position/revocation of
+      // the matching entry does not leak through timing.
+      for (const [clientId, entry] of ring) {
+        if (timingSafeEqual(digest, entry.hashBuf) && !entry.revoked) match = clientId;
+      }
+      return match ? { ok: true, clientId: match } : { ok: false };
+    }
+    return tokenMatches(provided, expectedToken)
+      ? { ok: true, clientId: 'legacy' } : { ok: false };
+  }
   const hasRuns = Boolean(runs);
   const hasHandlers = Boolean(handlers);
   if (hasRuns === hasHandlers) {
@@ -318,10 +556,17 @@ export function createSyncServer(opts = {}) {
     res.end(payload);
   }
 
-  function sendError(res, status, code, message, extras = {}) {
-    sendJson(res, status, {
+  function sendError(res, status, code, message, extras = {}, headers = {}) {
+    const payload = JSON.stringify({
       error: { code, message: redactForLog(message, expectedToken), ...extras },
     });
+    res.writeHead(status, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'content-length': Buffer.byteLength(payload),
+      ...headers,
+    });
+    res.end(payload);
   }
 
   function sendDomainError(res, err) {
@@ -400,11 +645,24 @@ export function createSyncServer(opts = {}) {
       const header = req.headers.authorization;
       const provided = typeof header === 'string' && /^Bearer\s+(.+)$/i.test(header)
         ? header.replace(/^Bearer\s+/i, '').trim() : null;
-      if (!tokenMatches(provided, expectedToken)) {
+      // Rate limit precedes auth: during lockout every attempt from this
+      // IP is 429, including a correct token (see createAuthRateLimiter).
+      const clientIp = req.socket?.remoteAddress ?? 'unknown';
+      const gate = rateLimiter?.check(clientIp);
+      if (gate && !gate.allowed) {
+        sendError(res, 429, 'E_RATE_LIMITED', 'too many failed authentication attempts', {}, {
+          'retry-after': String(Math.max(1, Math.ceil(gate.retryAfterMs / 1000))),
+        });
+        req.resume();
+        return;
+      }
+      if (!authenticate(provided).ok) {
+        rateLimiter?.recordFailure(clientIp);
         sendError(res, 401, 'E_UNAUTHORIZED', 'unauthorized');
         req.resume();
         return;
       }
+      rateLimiter?.recordSuccess(clientIp);
       const route = routes.find((r) => r.method === req.method && r.pattern.test(pathname));
       if (!route) {
         sendError(res, 404, 'E_NOT_FOUND', 'Sync route not found.');
@@ -556,9 +814,19 @@ function httpsSyncRequest({ url, bodyText, token, tls, signal }) {
   });
 }
 
-async function syncRequest({ baseUrl, token, route, body, fetchImpl, timeoutMs, signal, tls }) {
+const TLS_INSECURE_WARNING = 'WARNING: silka sync TLS certificate verification is disabled (rejectUnauthorized=false) under ' + SYNC_TLS_INSECURE_ENV + '=1 for a loopback host; the server identity is NOT authenticated.';
+
+async function syncRequest({ baseUrl, token, route, body, fetchImpl, timeoutMs, signal, tls, onWarning }) {
   const base = validateSyncBaseUrl(baseUrl, { tls });
   const clientTls = normalizeClientTls(tls);
+  // Opt-in insecure connections warn once per connection attempt (each
+  // syncRequest dials once). validateSyncBaseUrl has already refused
+  // every non-opted-in or non-loopback case before this point.
+  if (clientTls?.rejectUnauthorized === false) {
+    const warnFn = typeof onWarning === 'function'
+      ? onWarning : (line) => process.stderr.write(String(line) + '\n');
+    try { warnFn(TLS_INSECURE_WARNING); } catch { /* a warning hook must not break the request */ }
+  }
   const resolvedToken = resolveTokenParam(token);
   const fetchFn = fetchImpl ?? globalThis.fetch;
   if (clientTls === undefined && typeof fetchFn !== 'function') {
@@ -628,13 +896,13 @@ const uuidSegment = (runId, field = 'runId') => {
   return encodeURIComponent(runId);
 };
 
-// fetchSyncPacket({baseUrl, token, runId, cursor?, nodeId?, fetch?, tls?, timeoutMs?, signal?})
+// fetchSyncPacket({baseUrl, token, runId, cursor?, nodeId?, fetch?, tls?, onWarning?, timeoutMs?, signal?})
 // -> the exportRun packet from the remote sync server (loopback http, or
 // https on any host when tls options are supplied).
 export async function fetchSyncPacket(opts = {}) {
-  const { baseUrl, token, runId, cursor, nodeId, fetch: fetchImpl, tls, timeoutMs, signal } = opts ?? {};
+  const { baseUrl, token, runId, cursor, nodeId, fetch: fetchImpl, tls, onWarning, timeoutMs, signal } = opts ?? {};
   return syncRequest({
-    baseUrl, token, fetchImpl, tls, timeoutMs, signal,
+    baseUrl, token, fetchImpl, tls, onWarning, timeoutMs, signal,
     route: '/runs/' + uuidSegment(runId) + '/packet',
     body: {
       ...(cursor !== undefined ? { cursor } : {}),
@@ -643,13 +911,13 @@ export async function fetchSyncPacket(opts = {}) {
   });
 }
 
-// pushSyncPacket({baseUrl, token, packet, participantId?, nodeId?, fetch?, tls?, timeoutMs?, signal?})
+// pushSyncPacket({baseUrl, token, packet, participantId?, nodeId?, fetch?, tls?, onWarning?, timeoutMs?, signal?})
 // -> the import result from the remote sync server.
 export async function pushSyncPacket(opts = {}) {
-  const { baseUrl, token, packet, participantId, nodeId, fetch: fetchImpl, tls, timeoutMs, signal } = opts ?? {};
+  const { baseUrl, token, packet, participantId, nodeId, fetch: fetchImpl, tls, onWarning, timeoutMs, signal } = opts ?? {};
   if (!packet || typeof packet !== 'object' || Array.isArray(packet)) throw input('A sync packet is required.');
   return syncRequest({
-    baseUrl, token, fetchImpl, tls, timeoutMs, signal,
+    baseUrl, token, fetchImpl, tls, onWarning, timeoutMs, signal,
     route: '/runs/import',
     body: {
       packet,
@@ -659,17 +927,17 @@ export async function pushSyncPacket(opts = {}) {
   });
 }
 
-// remoteFailover({baseUrl, token, runId, toNodeId?, expectedEpoch, expectedWriterNodeId?, participantId?, fetch?, tls?, timeoutMs?, signal?})
+// remoteFailover({baseUrl, token, runId, toNodeId?, expectedEpoch, expectedWriterNodeId?, participantId?, fetch?, tls?, onWarning?, timeoutMs?, signal?})
 // -> the failover result. Without toNodeId the remote node takes writer
 // itself (the server's configured node identity).
 export async function remoteFailover(opts = {}) {
   const {
     baseUrl, token, runId, toNodeId, expectedEpoch, expectedWriterNodeId,
-    participantId, fetch: fetchImpl, tls, timeoutMs, signal,
+    participantId, fetch: fetchImpl, tls, onWarning, timeoutMs, signal,
   } = opts ?? {};
   if (!Number.isSafeInteger(expectedEpoch) || expectedEpoch < 0) throw input('Remote failover requires a non-negative expectedEpoch.');
   return syncRequest({
-    baseUrl, token, fetchImpl, tls, timeoutMs, signal,
+    baseUrl, token, fetchImpl, tls, onWarning, timeoutMs, signal,
     route: '/runs/' + uuidSegment(runId) + '/failover',
     body: {
       ...(toNodeId !== undefined ? { toNodeId } : {}),

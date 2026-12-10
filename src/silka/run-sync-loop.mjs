@@ -87,6 +87,10 @@ import { redactSecrets } from './redact.mjs';
 // (`remote.tls`: ca/cert/key PEM strings/Buffers in library use; the CLI
 // reads files) pass through to the client helpers unchanged, so the loop
 // works over loopback HTTPS and the shipped non-loopback TLS path alike.
+// Insecure TLS (remote.tls.rejectUnauthorized === false) is refused by
+// the client helpers unless SILKA_SYNC_TLS_INSECURE=1 and the remote is
+// loopback; `remote.onWarning` receives the per-connection warning then
+// (the CLI wires it to stderr).
 // `remote.fetchImpl` (alias `remote.fetch`) is the injectable low-level
 // fetch forwarded to the client helpers for tests (ignored when `tls`
 // selects the node:https transport, exactly as in run-sync-server).
@@ -323,6 +327,10 @@ export function createRunSyncLoop(opts = {}) {
   const baseUrl = remote.baseUrl ?? opts.baseUrl ?? opts.url;
   if (typeof baseUrl !== 'string' || !baseUrl.trim()) throw input('Run sync loop requires a remote baseUrl.');
   const tls = remote.tls ?? opts.tls;
+  const onWarning = remote.onWarning ?? opts.onWarning;
+  if (onWarning !== undefined && typeof onWarning !== 'function') {
+    throw input('Run sync loop remote onWarning must be a function when supplied.');
+  }
   validateSyncBaseUrl(baseUrl, { tls });
   const remoteToken = remote.token ?? opts.token;
   const fetchFn = remote.fetchSyncPacket ?? opts.fetchSyncPacket ?? defaultFetchSyncPacket;
@@ -430,6 +438,7 @@ export function createRunSyncLoop(opts = {}) {
       pushResult = await pushFn({
         baseUrl, token, packet: localPacket,
         ...(tls !== undefined ? { tls } : {}),
+        ...(onWarning !== undefined ? { onWarning } : {}),
         ...(fetchImpl !== undefined ? { fetch: fetchImpl } : {}),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         ...(signal ? { signal } : {}),
@@ -445,6 +454,7 @@ export function createRunSyncLoop(opts = {}) {
     const remotePacket = await fetchFn({
       baseUrl, token, runId,
       ...(tls !== undefined ? { tls } : {}),
+      ...(onWarning !== undefined ? { onWarning } : {}),
       ...(fetchImpl !== undefined ? { fetch: fetchImpl } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(signal ? { signal } : {}),

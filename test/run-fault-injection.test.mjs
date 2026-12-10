@@ -145,7 +145,11 @@ function ghStub({ postDelayMs = 70 } = {}) {
     }
     if (args.at(-1) === 'user') return { stdout: '{"login":"fixture"}' };
     if (args.includes('POST')) {
-      const body = args.at(-1).slice('body='.length);
+      // Body travels via -F body=@<tempfile> (never argv); read it like gh.
+      const spec = args.at(-1);
+      const body = spec.startsWith('body=@')
+        ? fs.readFileSync(spec.slice('body=@'.length), 'utf8')
+        : spec.slice('body='.length);
       posts.push(body);
       enteredResolve(body);
       await delay(postDelayMs);

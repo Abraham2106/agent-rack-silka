@@ -26,6 +26,7 @@ import {
   mutateTaskStore,
   newTaskId,
   readTaskStore,
+  tasksRoot,
   withTaskStore,
   writeTaskStore,
 } from './store.mjs';
@@ -56,6 +57,23 @@ function recordTransition(task, to, cause) {
   task.transitions = task.transitions || [];
   task.transitions.push({ at: nowIso(), from, to, cause: cause || '' });
   return task;
+}
+
+// readTaskStore normalizes the in-memory store (numeric version /
+// maxConcurrentTasks, plans default, unknown top-level keys dropped). The
+// no-op write guards in setSessionAlive/schedule compare against that
+// normalized view, so without this check a legacy or hand-edited
+// tasks.json would never be persisted back to canonical form by those
+// hot paths. Returns true when the on-disk bytes differ from the
+// canonical serialization writeTaskStore would produce (one-time write;
+// canonical stores stay write-free).
+function storeFileNeedsNormalization(repoRoot, store) {
+  try {
+    const raw = fs.readFileSync(path.join(tasksRoot(repoRoot), 'tasks.json'), 'utf8');
+    return raw !== `${JSON.stringify(store, null, 2)}\n`;
+  } catch {
+    return true;
+  }
 }
 
 function depsMerged(store, task) {
@@ -491,7 +509,8 @@ export class TaskManager {
       const task = store.tasks.find((t) => t.id === taskId);
       if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
       const next = Boolean(alive);
-      if (task.sessionAlive === next) return;
+      if (task.sessionAlive === next
+          && !storeFileNeedsNormalization(this.repoRoot, store)) return;
       task.sessionAlive = next;
       writeTaskStore(this.repoRoot, store);
     });
@@ -546,7 +565,9 @@ export class TaskManager {
         if ((task.dependsOn || []).length && !depsMerged(store, task)) continue;
         pickList.push({ id: task.id, ports: task.ports, manual: task.startMode ? task.startMode === 'manual' : manual });
       }
-      if (changed) writeTaskStore(this.repoRoot, store);
+      if (changed || storeFileNeedsNormalization(this.repoRoot, store)) {
+        writeTaskStore(this.repoRoot, store);
+      }
     });
 
     for (const pick of pickList) {

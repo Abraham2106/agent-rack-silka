@@ -50,6 +50,14 @@ function runCommands(cwd, commands, options, record) {
   const blocks = [], items = [];
   let ok = true;
   for (const cmd of commands || []) {
+    // A command is a shell string: reject non-strings and NUL bytes typed
+    // here instead of letting spawnSync throw a raw ERR_INVALID_ARG_VALUE.
+    if (typeof cmd !== 'string') {
+      throw silkaError('E_TASK_INVALID', 'Verify command must be a string.');
+    }
+    if (cmd.includes('\0')) {
+      throw silkaError('E_TASK_INVALID', 'Verify command must not contain null bytes.');
+    }
     const started = record ? Date.now() : 0;
     const r = spawnShellCommand(cwd, cmd, options);
     const durationMs = record ? Date.now() - started : 0;

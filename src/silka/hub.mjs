@@ -341,7 +341,7 @@ export async function startHub() {
     hubLog(`the adopted agent-rack (pid ${pid}) is finished; the hub is closed`);
   } else {
     const bin = path.join(status.root, 'node_modules', 'agent-rack', 'bin', 'agent-rack.js');
-    console.log(`Arrancando hub en http://127.0.0.1:${status.port}/sse`);
+    console.log(`Starting hub at http://127.0.0.1:${status.port}/sse`);
     const agentRackConfig = writeEffectiveAgentRackConfig(status.config, status.port);
     hubLog(`agent-rack with worktrees allowed in ${silkaWorktreesRoot()}`);
     const rackArgs = process.env.SILKA_DURABLE_LAUNCH === '1'
