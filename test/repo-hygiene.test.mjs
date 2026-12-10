@@ -60,6 +60,7 @@ const PLACEHOLDER_USERNAMES = new Set(['x', 'usuario', 'user', 'username', 'your
 // hits are the two fake values in test/hub-ready.test.mjs, allowlisted below.
 const CREDENTIAL_ALLOWLIST = [
   { file: 'test/hub-ready.test.mjs', valuePrefix: 'test-', reason: 'redaction fixtures using an obviously fake token' },
+  { file: 'test/a2a-protocol.test.mjs', valuePrefix: 'sk-abcdefgh', reason: 'secret-shaped redaction fixture; value appears only inside an assertion that it never reaches the journal' },
 ];
 const PLACEHOLDER_VALUE = /^(test[-_]|fake|example|placeholder|redacted|your[-_]|xxx)/i;
 

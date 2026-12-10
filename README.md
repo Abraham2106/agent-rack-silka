@@ -294,6 +294,19 @@ silka workspace archive <task>      # stop runs, execute the archive hook, and r
 
 In Code Mode, use `silka.workspace.run(taskId, name)`, `.stop(taskId, name?)`, `.runs(taskId)`, and `.archive(taskId)`. A task can call these only for itself (SEC-16).
 
+## Agent templates (local registry)
+
+A template is a declarative `silka-template.json` (`schema`, `name`, `version`, `description`, optional `recipe` in the `silka.json` shape, `routing` in the `.silka/routing.json` shape, `skills` refs under `.silka/skills/<role>/`, `requires`) — installation writes files and never executes template content. Publish stamps sha256 hashes (canonical JSON for the template, raw bytes per skill) into a directory registry; install verifies all hashes before writing, refuses differing files without `--force`, and is idempotent (latest numeric version when none is given).
+
+```bash
+silka template publish <dir> --registry <dir> [--actor <name>]
+silka template install <name>[@<version>] --registry <dir> --target <dir> [--force]
+silka template list --registry <dir>
+npm run pack:check   # packs twice, asserts identical file list + per-file sha256, runs packaged --help
+```
+
+Signatures require operator keys (future work; no key store ships today): manifest sha256 integrity is enforced on every install, and library callers can inject a `verifySignature(manifest, signature)` hook that install refuses without when required.
+
 ## Shared state
 
 For each turn that passes through the shim, Silka records which agent worked, its starting commit, and which files it touched in `<workspace>/.silka/`. `tasks.json` stores the session, origin, branch, base commit, start and end times, status, and a one-line summary. The file list comes from comparing `git status --porcelain` and file hashes at the start and end. If another agent was working in the same tree, affected files are marked as ambiguous. `decisions.jsonl` stores decisions with their author, date, session, and text.

@@ -15,6 +15,9 @@ function printHelp() {
   silka ui
   silka memory add|ls|confirm|expire|replace  (project memory; see memory --help)
   silka skills ls [--json] [--workspace dir]  (role skills in .silka/skills/)
+  silka template publish <dir> --registry <dir> [--actor <name>]   (publish a silka-template.json into a local directory registry)
+  silka template install <name>[@<version>] --registry <dir> --target <dir> [--force]   (hash-verified install; latest version when omitted)
+  silka template list --registry <dir> [--json]
   silka routing show [--workspace dir]   (effective model table by role and size, from .silka/routing.json)
   silka models [agent] [--refresh] [--json]
   silka models default <agent> <model>
@@ -375,6 +378,11 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` of ${cat.tota
     // role-skills: `silka skills ls [--json]` lists role skills with their scope and size.
     const { skillsCommand } = await import('./skills.mjs');
     skillsCommand(argv.slice(1), process.cwd());
+    return;
+  }
+  if (cmd === 'template') {
+    const { templateCommand } = await import('./templates.mjs');
+    await templateCommand(argv.slice(1), process.cwd());
     return;
   }
   if (cmd === 'doctor') {
