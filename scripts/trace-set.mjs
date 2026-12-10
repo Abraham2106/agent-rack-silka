@@ -1,4 +1,4 @@
-// It updates the status of docs/architecture/traceability.md and the checkpoint in README.
+// It updates the status of archive/historical/architecture/traceability.md and the checkpoint in README.
 //   Node scripts/trace-set.mjs "<prefijo de fila> = <estado>..." [--checkpoint '<ID> & <estado>]
 // Changes only the last column (state) of the first row starting with "| <prefix>".
 import fs from 'node:fs';
@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tracePath = path.join(root, 'docs/architecture/traceability.md');
+const tracePath = path.join(root, 'archive/historical/architecture/traceability.md');
 const readmePath = path.join(root, 'docs/architecture/README.md');
 
 function setLast(lines, prefix, status) {

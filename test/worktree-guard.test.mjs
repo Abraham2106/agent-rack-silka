@@ -1,4 +1,4 @@
-// BUG-06 and setup when creating worktree (docs/bugs/2026-11-21-registry-and-supervisor.md).
+// BUG-06 and setup when creating worktree (archive/historical/bugs/2026-11-21-registry-and-supervisor.md).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

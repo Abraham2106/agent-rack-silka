@@ -3,18 +3,16 @@
 - Status: Accepted
 - Date: 2026-11-21
 
-## Context
-Today the agents are handled with agent-rack 0.12.1 more own adapters (`agent-shim`). They are fragile: patches for Windows, paths that change with each update, and cannot resume a cancelled session. ACP (Agent Client Protocol, Apache 2.0) is a standard adopted by Claude Code, Codex and Gemini CLI, among others, that could replace them.
-
 ## Decision
-v1 keeps the existing transport. F1-F5 functionalities are built on their own interfaces (`SessionPort`: create, send, interrupt, state, events) that agent-rack is now implementing plus the shim. Migrating to ACP will be a future ADR, when:
-- the current adapters break again, or
-- something that only ACP gives (live sessions, interactive permissions) is needed.
 
-## Alternatives
-- **Migrate to ACP now**: reduces long-term dependencies, but it is a base change that would delay v1 without improving the productivity of the builder immediately.
+v1 keeps agent-rack (plus the agent shim) as transport. Features build on
+Silka's own session interfaces (create, send, interrupt, state, events) so a
+later migration to ACP is a replacement, not surgery. Migrate only when the
+adapters break again or ACP-only capability (live sessions, interactive
+permissions) is needed — by a future ADR.
 
-## Consequences
-- (+) v1 can ship without a transport rewrite.
-- (+) The `SessionPort` interface makes future migration a replacement and not a surgery.
-- (−) The debt of the adapters is carried away, which is recorded as R-07 risk in the ATAM.
+Rejected: migrating to ACP now (base change delays v1 with no immediate
+builder benefit).
+
+Consequence accepted: adapter fragility remains risk R-07. See
+`docs/architecture/atam.md`.

@@ -210,7 +210,7 @@ No arranqués un worker ni me pidás copiar IDs.
 
 Para el agente de setup: habilitá Persistent Runs en el perfil privado y abrí o encontrá el proyecto autorizado. Si hay PR, configurá el mismo proyecto y PR en `runCompletion` con `wakeOnMessages: true`, reconectá el MCP y asegurate de que corra un solo `silka project watch-runs --config <profile>`. Llamá a `silka_run_setup({projectSessionId})`. Silka guarda la corrida y pone el aviso en cola; no redactés un mensaje ni publiques por tu cuenta.
 
-Después decile a **Dot**: «Usá Silka para trabajar en este proyecto». Dot puede encontrar el proyecto y la corrida sin repetir el aviso, si tiene acceso al conector autorizado del equipo. El comentario en el PR puede despertarlo, pero no concede acceso ni arranca trabajo. El chat de setup no es una sesión de worker. [Configuración y recuperación](docs/adr/ADR-07-recoverable-run-followup.md#setup).
+Después decile a **Dot**: «Usá Silka para trabajar en este proyecto». Dot puede encontrar el proyecto y la corrida sin repetir el aviso, si tiene acceso al conector autorizado del equipo. El comentario en el PR puede despertarlo, pero no concede acceso ni arranca trabajo. El chat de setup no es una sesión de worker. [Configuración y recuperación](docs/adr/0017-recoverable-run-followup.md#setup).
 
 ## Tres modos
 

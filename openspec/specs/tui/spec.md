@@ -24,15 +24,15 @@ The system SHALL read workspace Git state in a worker (`workspace-worker`, `scan
 - **THEN** el hilo principal sigue respondiendo al teclado
 
 ### Requirement: FR-UI-03 Instant load
-The system SHALL show load splash immediately while Ink/React and connection to the hub load in parallel; first on-screen content < 1 s under measured conditions (scripts/tui-timing.mjs).
+The system SHALL show the load splash immediately while Ink/React and hub connection load in parallel; first content within the `scripts/tui-timing.mjs` budget.
 
 #### Scenario: Update and repainted (TP-03)
 - **WHEN** the scanner returns results
 - **THEN** the TUI warns to repaint with board data
 
 ### Requirement: FR-UI-04 Animaciones opcionales
-The system SHALL animates logo, spinners and session completion only when there is movement; respect `NO_COLOR` and `SILKA_NO_ANIM`; increase maxFps to 30 when active animations.
+The system SHALL animate logo/spinners/completion only with movement; respect `NO_COLOR`/`SILKA_NO_ANIM`; raise maxFps (UI code) only while animating.
 
 #### Scenario: Mediana de tecla (scripts/tui-timing.mjs)
 - **WHEN** is measured key echo in real pty
-- **THEN** the median remains below 200 ms after optimisations (target ~ 65 ms in Windows reference)
+- **THEN** median key echo stays within the `scripts/tui-timing.mjs` budget

@@ -13,20 +13,23 @@ flowchart LR
   A1 & A2 & A3 -->|model APIs| P[LLM providers]
 ```
 
-The **builder** is the human, the **manager** is a harness that delegates, and the **agents** are worker CLIs. Silka does not call models directly. It orchestrates agent processes and operates on the repository.
+Builder = human; manager = delegating harness; agents = worker CLIs. Silka
+orchestrates agent processes; it does not call models directly.
 
 ## 2. Containers (C4 level 2)
 
-| Container | Process | Responsibility | State it owns |
-|---|---|---|---|
-| **Hub** (`silka hub`) | Node, one per machine and port | Sessions via Agent Rack, message dispatch, and merge queue (F4) | Agent Rack's in-memory sessions |
-| **Bridge** (`silka bridge`) | Node, one per MCP client | MCP proxy to the hub, Code Mode (F1), permissions, and depth limit | None persisted |
-| **Code Mode sandbox** | Ephemeral Node process with `--permission` | Run the manager's program against the `silka` API over IPC | None |
-| **Shim** (`shims/agent-shim.mjs`) | Node, one per agent turn | Adapt each CLI, capture events and state, track history and interrupts | Writes `.silka/` and history files |
-| **TUI** (`silka ui`) | Node and Ink | Human view and controls | Read-only view of stored state |
-| **File store** | Disk | `~/.config/silka/*` (global) and `<workspace>/.silka/*` (per repository) | Queue, notes, origins, histories, tasks, decisions, metrics |
+File pointers only; behavior lives in the named modules/specs.
 
-## 3. V1 components (C4 level 3, inside the hub and bridge)
+| Container | Implementation |
+|---|---|
+| Hub (`silka hub`) | `src/silka/hub.mjs` — sessions via Agent Rack, dispatch, merge queue |
+| Bridge (`silka bridge`) | `src/silka/bridge.mjs` — MCP proxy, Code Mode, policy/depth |
+| Code Mode sandbox | `src/silka/codemode/` — ephemeral Node `--permission` process, IPC only |
+| Shim | `shims/agent-shim.mjs` — per agent turn; writes `.silka/` |
+| TUI (`silka ui`) | `src/silka/ui.mjs` — read-only human view/controls |
+| File store | `~/.config/silka/*`, `<workspace>/.silka/*` — ADR-0007 |
+
+## 3. Components (C4 level 3, inside hub and bridge)
 
 ```mermaid
 flowchart TB
@@ -49,27 +52,7 @@ flowchart TB
   MQ -->|returns failures| SES
 ```
 
-## 4. Main workflows
-
-**Batch delegation (F1 + F2):**
-1. The manager calls `silka_execute(code)`.
-2. The bridge starts the sandbox, and the program calls `silka.launch(plan)`.
-3. Each task gets a worktree and a session. `waitAll` waits on the hub without blocking the sandbox.
-4. When each task finishes, Silka runs `verify` and creates a review card.
-5. The program filters the cards and returns only the relevant ones.
-
-**Review and merge (F3 + F4):**
-1. The builder opens the inbox and approves or rejects the result.
-2. Approved tasks enter the single-writer merge queue.
-3. The queue rebases, verifies again, and merges. If a step fails, it returns the task to its session with the error.
-
-## 5. Quality priorities
-
-See [atam.md](atam.md) for details.
-
-1. **Token efficiency by design** without a loss of quality.
-2. **Security:** sandboxing, clear trust boundaries, and execution within permitted scope.
-3. **Correctness under concurrency:** no duplicate or missing deliveries, and no corrupted merges.
-4. **Builder productivity:** time to delegate and review.
-5. **Maintainability:** a small core and few dependencies.
-6. **Portability:** first-class Windows support, plus macOS and Linux.
+Workflows: batch delegate (`silka_execute` → launch → hub `waitAll` → verify →
+cards); review/merge (approve → queue rebases, re-verifies, merges). Quality
+priorities: token efficiency, security, concurrency correctness, productivity,
+small core, Windows-first portability. See [atam.md](atam.md).

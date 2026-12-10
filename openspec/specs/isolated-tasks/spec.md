@@ -53,7 +53,7 @@ The system SHALL include in the card what changed (agent), touched files (`git d
 - **THEN** only reflects files and diff of that task
 
 ### Requirement: FR-TK-06 Risk calculation
-The system SHALL mark high risk if you fail to verify, there are changes outside `scope`, touch sensitive files or diff exceeds 400 lines; mean if it exceeds 120 lines; low in another case.
+The system SHALL mark high risk on verify failure, out-of-`scope` changes, sensitive/denylisted files, or a diff over the high threshold; medium above the medium threshold (thresholds: `assessRisk`, `tasks/risk.mjs`); low otherwise.
 
 #### Scenario: Sensitive CI (T-TK-03)
 - **WHEN** the task plays `.github/workflows`
@@ -141,9 +141,7 @@ The system SHALL mark sensitive files as high risk and prevents approval of the 
 - **THEN** the manager receives `E_POLICY` when trying to approve
 
 ### Requirement: FR-TK-12 Workspace recipe
-The system SHALL leer, si existe, `silka.json` at the root of the repo with `setup`, `run` (named commands),
-`archive`, `copy`, `ports`, `runMode` y `shell`, aceptando variantes por sistema (`win` y `posix`). Without the file,
-the SHALL behavior be the current (set inferred by lockfile).
+The system SHALL leer, si existe, `silka.json` at the root, with fields/variants as defined in `tasks/recipe.mjs` (`KEYS`). Without the file, behavior is the current lockfile-inferred set.
 
 #### Scenario: Recipe with a Windows variant (WR-01)
 - **WHEN** `silka.json` define `setup` con variantes `win` y `posix`
@@ -163,11 +161,11 @@ SHALL win over the `.env*` pattern of the secret denial list, except in hard sec
 - **THEN** the worktree does not receive any `.env*`
 
 #### Scenario: Secretos duros nunca se copian (WR-02)
-- **WHEN** `copy` declara `.env.production`, `.env.eu.production`, `server.pem`, `api.key`, `id_rsa` o `../fuera.txt`
+- **WHEN** `copy` declara un hard secret de la lista en `src/silka/tasks/denylist.mjs` (`DEFAULT_SECRET_DENYLIST`, SEC-17) o una ruta fuera del repo
 - **THEN** none is copied and each is left in `skipped` with the reason
 
 #### Scenario: Hard secret exclusions always take precedence (WR-02)
-- **WHEN** an explicit entry points to `.env.production`, `.env.*.production`, `*.pem`, `*.key`, `id_*`, `~/.ssh` or other pattern of the list other than `.env*`
+- **WHEN** an explicit entry points to a pattern in `DEFAULT_SECRET_DENYLIST` (`denylist.mjs`, SEC-17) other than the plain `.env*` pattern
 - **THEN** not copied
 
 #### Scenario: A large coffin does not open secrets (WR-02)

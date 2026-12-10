@@ -16,7 +16,7 @@ context: |
   information. Keep dependencies few, use secure defaults
   (docs/architecture/security.md), and treat Windows as a first-class platform.
   Decision rationale: docs/adr/. Concurrency: docs/architecture/concurrency.md.
-  Requirement-to-ADR-to-code-to-test traceability: docs/architecture/traceability.md.
+  Requirement-to-ADR-to-code-to-test traceability (archived): archive/historical/architecture/traceability.md.
 
 rules:
   specs:

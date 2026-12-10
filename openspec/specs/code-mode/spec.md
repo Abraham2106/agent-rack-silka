@@ -3,14 +3,16 @@
 ## Purpose
 Batch delegation via Code Mode: the manager launches, waits for and filters the work of N agents in a single call and through `silka_search` and `silka_execute`, with typed API, isolated sandbox and outputs by reference.
 
+Limits, API surface, error codes, and version live in code (`codemode/limits.mjs`, `silka.d.ts`, `errors.mjs`, `version.mjs`), not enumerated here.
+
 ## Requirements
 
 ### Requirement: FR-CM-01 Bounded API discovery
-The system SHALL only returns the relevant `silka.d.ts` fragments (signatures and JSDoc) for consultation, with a maximum of 4 KB.
+The system SHALL return only relevant `silka.d.ts` fragments, bounded by `SEARCH_MAX_BYTES` in `limits.mjs`.
 
 #### Scenario: Fragments and version (T-CM-01)
-- **WHEN** el manager invoca `silka_search(query)`
-- **THEN** the answer includes the half version of the API and fragments attached to 4 KB
+- **WHEN** the manager invokes `silka_search(query)`
+- **THEN** the answer includes the API half version and fragments within the search bound
 
 ### Requirement: FR-CM-02 Sandbox execution
 The system SHALL run the manager program on the sandbox (ADR-0004) and returns its serialized return value to JSON.
@@ -20,21 +22,21 @@ The system SHALL run the manager program on the sandbox (ADR-0004) and returns i
 - **THEN** each task is recorded and the result JSON reflects the dumped cards or errors
 
 ### Requirement: FR-CM-03 Output by reference
-The system SHALL store the full output when it exceeds 8 KB and return `{ ref: "out:<id>", bytes, preview }`. It SHALL NOT truncate an output without returning a reference.
+The system SHALL store full output above `OUTPUT_INLINE_MAX_BYTES` (`limits.mjs`) and return `{ref:"out:<id>",bytes,preview}`; it SHALL NOT truncate without a reference.
 
 #### Scenario: identical recovery (T-CM-03)
-- **WHEN** output exceeds 8 KB
+- **WHEN** output exceeds the inline bound in `limits.mjs`
 - **THEN** `silka.get(ref)` recovers the complete output identical to the stored content
 
 ### Requirement: FR-CM-04 API surface
-The system SHALL exponer la superficie de silka-v1 §3.1: `plan`, `launch`, `wait`, `waitAll`, `status`, `card`, `get`, `send`, `cancel`, `review.*`, `merge.*`, `state.*`, `agents.*`.
+The system SHALL expose exactly the typed surface in `codemode/silka.d.ts`.
 
 #### Scenario: Cola expuesta (merge.queue en lote)
 - **WHEN** program in Code Mode `merge.queue` query
 - **THEN** gets the queue and state without additional MCP tools
 
 ### Requirement: FR-CM-05 Full and tipped errors
-The system SHALL return errors with message, manager code line and typed code (`E_SCOPE`, `E_POLICY`, `E_LIMIT`, `E_NOT_FOUND`, `E_CONFLICT`, `E_SYNTAX`, `E_HUB`) cuando aplique.
+The system SHALL return errors with message, code line, and a typed code (`SilkaErrorCode`, `errors.mjs`) when applicable.
 
 #### Scenario: Module denied (T-SEC-04)
 - **WHEN** code imports `net` into the sandbox
@@ -55,17 +57,17 @@ The system SHALL keep current MCP tools without behavior changes for existing cu
 - **THEN** tests on bridge and Code Mode pass along with the rest of the suite
 
 ### Requirement: FR-CM-08 silka.d.ts version
-The system SHALL version `silka.d.ts` using SemVer and report the version in each `silka_search` response.
+The system SHALL version `silka.d.ts` by SemVer (`version.mjs`) and report it in each `silka_search` response.
 
 #### Scenario: Search version
-- **WHEN** se invoca `silka_search`
-- **THEN** response includes current truncated version of the typada API
+- **WHEN** `silka_search` is invoked
+- **THEN** response includes the current version of the typed API
 
 ### Requirement: FR-CM-09 Audit of executions
 The system SHALL audit each execution (ID, author, duration, IPC calls, and bytes returned), redacting any secrets in the code.
 
 #### Scenario: IPC limit (T-SEC-07)
-- **WHEN** the IPC call limit is exceeded
+- **WHEN** the IPC call limit in `limits.mjs` is exceeded
 - **THEN** execution fails with `E_LIMIT` and is traceable in audit
 
 ### Requirement: FR-CM-10 Result of wait with last message of the turn
@@ -134,7 +136,7 @@ The system SHALL deny network and execution modules by resolution hook and remov
 - **THEN** execution fails with policy error
 
 ### Requirement: SEC-03 Limits by execution
-The system SHALL apply wall time limits (60 s per default, configurable up to 60 min when only IPC waits remain), heap 128 MB, 200 IPC calls and 1 MB message IPC.
+The system SHALL apply the `limits.mjs` execution limits; exceeding one SHALL fail with `E_LIMIT`.
 
 #### Scenario: Heap and IPC calls (T-SEC-07)
 - **WHEN** is exceeded by the heap or call count IPC

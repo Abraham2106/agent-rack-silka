@@ -50,8 +50,8 @@ function textLines() {
 const PATH_ALLOWLIST = [
   { file: 'test/hub.test.mjs', username: 'x', reason: 'single-letter fixture home directory' },
   { file: 'test/hub-allowed-workspaces.test.mjs', username: 'x', reason: 'single-letter fixture workspace root' },
-  { file: 'docs/reports/qa.md', username: '<usuario>', reason: 'angle-bracket placeholder quoted from a log line' },
-  { file: 'docs/reports/qa.md', username: '<user>', reason: 'angle-bracket placeholder for a user folder' },
+  { file: 'archive/historical/reports/qa.md', username: '<usuario>', reason: 'angle-bracket placeholder quoted from a log line' },
+  { file: 'archive/historical/reports/qa.md', username: '<user>', reason: 'angle-bracket placeholder for a user folder' },
 ];
 const PLACEHOLDER_USERNAMES = new Set(['x', 'usuario', 'user', 'username', 'yourname', 'example']);
 

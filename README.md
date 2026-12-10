@@ -171,7 +171,7 @@ Don't start a worker yet or ask me to copy IDs.
 
 For the setup agent: enable Persistent Runs in the private connector profile and open or find the authorized project. If a PR was supplied, configure the same project and PR in `runCompletion` with `wakeOnMessages: true`, reconnect the MCP client, and ensure one `silka project watch-runs --config <profile>` is running. Call `silka_run_setup({projectSessionId})`. Silka saves the setup run and queues the ready notice; don't draft a message or post a comment yourself.
 
-After setup, tell **Dot**: "Use Silka to work on this project." Dot can use `silka_project_find` and `silka_run_find_setup` without replaying the notice. Dot needs access to the host's authorized Silka connector. A PR comment wakes Dot if listening; it doesn't provide host access, check which worker is installed, or authorize any work. The setup chat isn't a worker session. [Advanced setup and recovery](docs/adr/ADR-07-recoverable-run-followup.md#setup).
+After setup, tell **Dot**: "Use Silka to work on this project." Dot can use `silka_project_find` and `silka_run_find_setup` without replaying the notice. Dot needs access to the host's authorized Silka connector. A PR comment wakes Dot if listening; it doesn't provide host access, check which worker is installed, or authorize any work. The setup chat isn't a worker session. [Advanced setup and recovery](docs/adr/0017-recoverable-run-followup.md#setup).
 
 ## Three ways to use Silka
 
