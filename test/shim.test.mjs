@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readSilkaMark, stampPrompt } from '../src/silka/mark.mjs';
+import { FINISH_IN_TURN_INSTRUCTION, readSilkaMark, stampPrompt } from '../src/silka/mark.mjs';
 import {
   capResult,
   clarifyErrorText,
@@ -45,7 +45,7 @@ test('the nonce mark of the hub does not go up the depth', () => {
   const trusted = readSilkaMark(stamped, secret);
   assert.equal(trusted.depth, 1);
   assert.equal(trusted.from, 'codex');
-  assert.equal(trusted.prompt, 'hola');
+  assert.equal(trusted.prompt, `hola\n\n${FINISH_IN_TURN_INSTRUCTION}`);
   assert.equal(trusted.from.includes('\n'), false);
 });
 
@@ -68,7 +68,7 @@ test('cursor uses --force only with danger-full-access and plan wins', () => {
 test('the result is cut and does not stick the stream', () => {
   const long = 'x'.repeat(2500);
   assert.equal(capResult(long).length, 2000);
-  assert.equal(capResult(long).endsWith('…(recortado; ver silka logs)'), true);
+  assert.equal(capResult(long).endsWith('…(recortado; ver agent_session_logs)'), true);
 
   const stream = `${JSON.stringify({ type: 'tool_call', result: 'contenido del archivo' })}\n`.repeat(30);
   const missing = finishCursor({ is_error: true, session_id: 's' }, stream, 'error', 'modelo-que-no-existe-e2e');

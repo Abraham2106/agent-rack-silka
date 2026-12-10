@@ -26,6 +26,31 @@ import { auditBlocked, callerTaskId } from './containment.mjs';
 
 const READ_ONLY_AT_MAX = new Set(['silka_state', 'silka_changes', 'silka_decisions']);
 
+// Client contract surfaced in the MCP initialize handshake (server instructions).
+// Keep concise: this text lands in the client model context every session.
+export const BRIDGE_INSTRUCTIONS = 'Silka agent-rack bridge. Synchronous run tools (agent_run, opencode_run, *_run) wait for the worker and their result text IS the complete final answer: successful final results are returned uncapped on the opencode/cursor shim path and by the other adapters; only error diagnostics are length-bounded. The only remaining ceilings are the hub session output buffer (default 5,000,000 bytes; if a status shows droppedEventCount>0 the oldest events were dropped — read agent_session_logs for the retained tail) and agent_review\'s 20,000-char raw fallback on parse failure. Async agent_session_create returns a sessionId and pushes NO completion notification: prefer agent_session_wait to block server-side until the session is terminal; otherwise check agent_session_status at coarse intervals (tens of seconds), never tight polling loops. followUpMode is fixed per transport, not per state: \'live\' (pty agents) accepts agent_session_send only while running; \'resume\' (claude/codex/shim-opencode/cursor) accepts it only after the turn finished — not while running and not if cancelled; \'none\' cannot continue, start a new session. Trust the session\'s own followUpMode. If a worker\'s final message is only progress narration with no deliverable, send one follow-up asking for the complete final report instead of polling status.';
+
+/** The stdio MCP server for this bridge; instructions ride the initialize handshake. */
+export function createBridgeServer() {
+  return new Server(
+    { name: 'agent-rack', version: '0.1.0' },
+    { capabilities: { tools: {} }, instructions: BRIDGE_INSTRUCTIONS },
+  );
+}
+
+export const WAIT_TOOL = {
+  name: 'agent_session_wait',
+  description: 'Block until a background session reaches a terminal state (completed, failed, cancelled) or timeoutSeconds elapses (default 60, clamped 0-600), then return its status payload (terminal status, or still-running with elapsedMs and waitTimedOut:true). Prefer this over polling agent_session_status. An unknown sessionId returns E_NOT_FOUND quickly.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      sessionId: { type: 'string', description: 'Full session ID to wait for.' },
+      timeoutSeconds: { type: 'number', description: 'Maximum seconds to block (default 60, clamped 0-600).' },
+    },
+    required: ['sessionId'],
+  },
+};
+
 const SEND_TOOL = {
   name: 'silka_send',
   description: 'Queue a message for a session. Set now:true to interrupt and deliver it in the same conversation. The caller is recorded as the author.',
@@ -169,11 +194,32 @@ export function canSilkaSend({ from, manager, session, origins = {} }) {
   return Boolean(origin && originLabel(origin.from) === caller);
 }
 
+/** Stored creation origin for a session id (exact, or unique prefix as clients may send). */
+export function originEntryFor(sessionId, origins = {}) {
+  if (!sessionId) return null;
+  if (origins[sessionId]) return origins[sessionId];
+  const hits = Object.entries(origins).filter(([id]) => id.startsWith(String(sessionId)));
+  return hits.length === 1 ? hits[0][1] : null;
+}
+
+/**
+ * Author for a follow-up turn: when this caller fell back to the anonymous
+ * 'tú' label, the session's stored creation author wins so both turns
+ * record the same `from`. A known caller is never rewritten.
+ */
+export function resolveSendAuthor({ from, sessionId, origins = {} }) {
+  const caller = originLabel(from);
+  if (caller !== 'tú') return caller;
+  const stored = originLabel(originEntryFor(sessionId, origins)?.from);
+  return stored !== 'tú' ? stored : caller;
+}
+
 export function performSilkaSend({ from, manager, session, origins, text, now }) {
   if (!canSilkaSend({ from, manager, session, origins })) {
     throw new Error('silka_send cannot be used on other people\'s sessions.');
   }
-  return sendToSession(session, { text, author: originLabel(from), now: now === true });
+  const author = resolveSendAuthor({ from, sessionId: session.sessionId, origins });
+  return sendToSession(session, { text, author, now: now === true });
 }
 
 export function isManager(from) {
@@ -206,6 +252,99 @@ export function assertWorkspace(workspace, allowedWorkspaces) {
   } catch (err) {
     throw new Error(err instanceof Error ? err.message : String(err));
   }
+}
+
+/** Closed-shape validation for agent_session_wait: sessionId required, timeout clamped 0-600 (default 60). */
+export function parseWaitArgs(args) {
+  const fail = (message) => Object.assign(new Error(message), { code: 'E_INPUT' });
+  if (!args || typeof args !== 'object' || Array.isArray(args)) throw fail('agent_session_wait requires an arguments object.');
+  if (Object.keys(args).some((key) => key !== 'sessionId' && key !== 'timeoutSeconds')) {
+    throw fail('agent_session_wait accepts only sessionId and timeoutSeconds.');
+  }
+  const sessionId = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
+  if (!sessionId || sessionId.length > 128) throw fail('agent_session_wait requires a sessionId.');
+  const raw = Number(args.timeoutSeconds);
+  const timeoutSeconds = Number.isFinite(raw) ? Math.min(600, Math.max(0, raw)) : 60;
+  return { sessionId, timeoutSeconds };
+}
+
+const TERMINAL_SESSION_STATUSES = new Set(['completed', 'failed', 'cancelled']);
+const WAIT_POLL_MS = 250;
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Block (server-side) until fetchStatus reports a terminal status or the
+ * timeout elapses. Unknown sessions fail fast with a typed E_NOT_FOUND.
+ * Stateless: concurrent waits on the same session each poll independently.
+ */
+export async function waitForSessionTerminal({ sessionId, timeoutSeconds = 60, fetchStatus, pollMs = WAIT_POLL_MS, now = Date.now } = {}) {
+  if (typeof fetchStatus !== 'function') {
+    throw Object.assign(new Error('waitForSessionTerminal requires fetchStatus.'), { code: 'E_INPUT' });
+  }
+  const rawTimeout = Number(timeoutSeconds) * 1000;
+  const timeoutMs = Number.isFinite(rawTimeout) ? Math.max(0, rawTimeout) : 60_000;
+  const started = now();
+  for (;;) {
+    let info;
+    try {
+      info = await fetchStatus(sessionId);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (/not found/i.test(message)) {
+        throw Object.assign(new Error(`Session '${sessionId}' not found.`), { code: 'E_NOT_FOUND' });
+      }
+      throw err;
+    }
+    const elapsedMs = now() - started;
+    if (info && TERMINAL_SESSION_STATUSES.has(info.status)) return { outcome: 'terminal', info, elapsedMs };
+    if (elapsedMs >= timeoutMs) return { outcome: 'timeout', info, elapsedMs };
+    await sleepMs(Math.min(Math.max(0, pollMs), timeoutMs - elapsedMs));
+  }
+}
+
+/**
+ * Corrected agent_session_send guidance for tools/list. followUpMode is a
+ * static per-transport capability in the engine (pty_interactive is the
+ * only 'live' transport; claude_stream_json — the Silka shim path for
+ * opencode/cursor — and codex_exec_json are 'resume'). Agent names are
+ * generated from the resolved Silka config when readable, with a static
+ * fallback naming the transports.
+ */
+export function sendToolDescription() {
+  let live = [];
+  let resume = [];
+  try {
+    const agents = loadSilkaConfig().config.agents ?? {};
+    for (const [name, agent] of Object.entries(agents)) {
+      if (agent?.transport === 'pty_interactive') live.push(name);
+      else if (agent?.transport) resume.push(name);
+    }
+  } catch { /* static fallback below */ }
+  const liveText = live.length ? live.join(', ') : 'pty_interactive agents';
+  const resumeText = resume.length ? resume.join(', ') : 'claude/codex/shim-opencode/cursor';
+  return 'Sends a follow-up turn to a background session, continuing the same conversation. '
+    + `followUpMode is fixed per transport, not per state: 'live' (${liveText}) accepts delivery only while the session process is running; `
+    + `'resume' (${resumeText}) accepts delivery only after the turn finished — not while running and not if cancelled — by starting a new process that resumes the conversation; `
+    + "'none' cannot continue, start a new session instead. "
+    + 'opencode via the Silka shim (claude_stream_json) is resume-delivered. '
+    + 'Trust the session\'s own followUpMode value over any tool description.';
+}
+
+/** Session ids present in `sessions` but not in the `before` set. */
+export function newSessionIds(before, sessions = []) {
+  const seen = before instanceof Set ? before : new Set(before || []);
+  return (sessions || []).map((session) => session?.sessionId).filter((id) => id && !seen.has(id));
+}
+
+/** Additive sync-result enrichment: surface the hub sessionId without touching content text. */
+export function withSessionIdResult(result, sessionId) {
+  if (!result || typeof result !== 'object' || !sessionId) return result;
+  const prior = result.structuredContent && typeof result.structuredContent === 'object' && !Array.isArray(result.structuredContent)
+    ? result.structuredContent : {};
+  return { ...result, structuredContent: { ...prior, sessionId } };
 }
 
 export function depthBlockMessage(depth = currentDepth()) {
@@ -331,6 +470,7 @@ export async function startBridge() {
     ...hubTools.filter((tool) => tool.name !== 'silka_notes' && !tool.name.startsWith('silka_')),
     NOTES_TOOL,
     SEND_TOOL,
+    WAIT_TOOL,
     ...STATE_TOOLS,
     ...CODE_MODE_TOOLS,
   ];
@@ -339,7 +479,7 @@ export async function startBridge() {
     console.error(`[silka] NFR-TOK-01 estimate: definitions ${tokenMetrics.toolDefinitionSavingsPercent}% · batch ${tokenMetrics.batchScenarioSavingsPercent}%`);
   }
 
-  const server = new Server({ name: 'agent-rack', version: '0.1.0' }, { capabilities: { tools: {} } });
+  const server = createBridgeServer();
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     const manager = isManager(callerFrom(server.getClientVersion()));
     const allowed = new Set(visibleToolNames(tools.map((tool) => tool.name), {
@@ -351,7 +491,9 @@ export async function startBridge() {
         .filter((tool) => allowed.has(tool.name))
         .map((tool) => ({
           name: tool.name,
-          description: tool.description,
+          // P1-B: the hub's agent_session_send text claims shim-opencode is
+          // 'live'; the bridge rewrites it to the verified transport truth.
+          description: tool.name === 'agent_session_send' ? sendToolDescription() : tool.description,
           inputSchema: tool.inputSchema,
         })),
     };
@@ -461,6 +603,47 @@ export async function startBridge() {
         return textResult(err instanceof Error ? err.message : String(err), true);
       }
     }
+    if (name === 'agent_session_wait') {
+      let waitArgs;
+      try {
+        waitArgs = parseWaitArgs(args);
+      } catch (err) {
+        return textResult(JSON.stringify({
+          code: typeof err?.code === 'string' ? err.code : 'E_INPUT',
+          message: err instanceof Error ? err.message : String(err),
+        }), true);
+      }
+      try {
+        const waited = await waitForSessionTerminal({
+          sessionId: waitArgs.sessionId,
+          timeoutSeconds: waitArgs.timeoutSeconds,
+          pollMs: WAIT_POLL_MS,
+          fetchStatus: async (id) => {
+            const statusResult = await hub.callTool(
+              { name: 'agent_session_status', arguments: { sessionId: id } },
+              undefined,
+              { timeout: 20_000 },
+            );
+            const text = statusResult.content?.find((item) => item.type === 'text')?.text ?? '';
+            if (statusResult.isError) throw new Error(text || 'agent_session_status failed.');
+            const parsed = parseJson(text);
+            if (!parsed || typeof parsed !== 'object') throw new Error('Unexpected agent_session_status response.');
+            return parsed;
+          },
+        });
+        const body = {
+          ...waited.info,
+          elapsedMs: waited.elapsedMs,
+          ...(waited.outcome === 'timeout' ? { waitTimedOut: true } : {}),
+        };
+        return textResult(JSON.stringify(body));
+      } catch (err) {
+        return textResult(JSON.stringify({
+          code: err?.code === 'E_NOT_FOUND' ? 'E_NOT_FOUND' : 'E_HUB',
+          message: err instanceof Error ? err.message : String(err),
+        }), true);
+      }
+    }
     if ((name.startsWith('silka_') || isDelegatingTool(name)) && !listed) {
       try {
         sessions = await hubSessions(hub);
@@ -490,15 +673,31 @@ export async function startBridge() {
         return { content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }], isError: true };
       }
     }
-    const stamped = stampArgs(name, args, lineage.depth, from);
+    let stamped = stampArgs(name, args, lineage.depth, from);
+    if (name === 'agent_session_send' && typeof args.message === 'string') {
+      // P1-D: stamp follow-ups with the session's stored creation author so
+      // the turn records the same `from` as creation, not the 'tú' fallback.
+      const originsNow = readOrigins();
+      const sendAuthor = resolveSendAuthor({ from, sessionId: String(args.sessionId || ''), origins: originsNow });
+      const storedDepth = Number(originEntryFor(String(args.sessionId || ''), originsNow)?.depth);
+      stamped = {
+        ...stamped,
+        message: stampPrompt(args.message, Number.isFinite(storedDepth) ? storedDepth : lineage.depth, sendAuthor),
+      };
+    }
     const before = new Set(sessions.map((session) => session.sessionId));
-    const result = await hub.callTool({ name, arguments: stamped }, undefined, { timeout: callTimeout(stamped) });
+    let result = await hub.callTool({ name, arguments: stamped }, undefined, { timeout: callTimeout(stamped) });
     if (isDelegatingTool(name) && listed && !result.isError) {
       const text = result.content?.map((item) => item.text || '').join('\n') ?? '';
       try {
         const afterList = await hubSessions(hub);
         const after = afterList.map((session) => session.sessionId);
         rememberNewSessions(before, after, text, from, lineage.depth, lineage.parentSessionId, afterList);
+        // P0-B: sync run results carry no sessionId from the hub; surface the
+        // one new session additively (structuredContent, text untouched).
+        const isSyncRun = name === 'agent_run' || /_run$/.test(name);
+        const freshIds = newSessionIds(before, afterList);
+        if (isSyncRun && freshIds.length === 1) result = withSessionIdResult(result, freshIds[0]);
       } catch {
         rememberNewSessions(before, before, text, from, lineage.depth, lineage.parentSessionId, sessions);
       }

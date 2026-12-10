@@ -51,8 +51,18 @@ export function stripSilkaMark(text) {
   return String(text ?? '').replace(ANY_MARK, '');
 }
 
+export const FINISH_IN_TURN_INSTRUCTION = 'Finish the complete deliverable within this turn and end with the final report as the last message; never end a turn with a progress-only message, because synchronous callers receive that text as the final result.';
+
+/** Append the finish-in-turn rule once. Empty text stays empty (callers validate emptiness themselves). */
+export function withFinishInTurnInstruction(prompt) {
+  const text = String(prompt ?? '');
+  if (!text.trim()) return text;
+  if (text.includes(FINISH_IN_TURN_INSTRUCTION)) return text;
+  return `${text}\n\n${FINISH_IN_TURN_INSTRUCTION}`;
+}
+
 export function stampPrompt(prompt, depth, from, secret = readMarkSecret()) {
-  const clean = stripSilkaMark(prompt);
+  const clean = withFinishInTurnInstruction(stripSilkaMark(prompt));
   const n = Number.isFinite(Number(depth)) ? Math.max(0, Math.floor(Number(depth))) : 0;
   return `[silka depth=${n} from=${sanitizeFrom(from)} nonce=${secret}] ${clean}`;
 }

@@ -531,7 +531,11 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         ? { summary: safeText(info.summary, 1200), files: [], tests: [], blockers: [], structured: false }
         : parseResult(info.summary);
       const changes = taskChanges?.(entry);
-      return { ...receipt, result, ...(changes ? { changes } : {}),
+      // Additive complete surface: result.summary above stays bounded for
+      // compatibility, finalText carries the full stored final text.
+      const finalText = typeof info.summary === 'string' ? redactSecrets(info.summary) : undefined;
+      return { ...receipt, result, ...(finalText !== undefined ? { finalText, finalTextComplete: true } : {}),
+        ...(changes ? { changes } : {}),
         evidence: delegationEvidence({ info, entry, result, changes, readVerification, artifactIdentity }) };
     },
     async send(args, expectedTurn, beforeSend) {

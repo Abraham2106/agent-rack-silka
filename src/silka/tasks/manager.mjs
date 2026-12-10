@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { silkaError } from '../codemode/errors.mjs';
+import { withFinishInTurnInstruction } from '../mark.mjs';
 import { isSessionLimitError, noteSessionCapacity, noteSessionLimit, sessionLimitActive } from './session-capacity.mjs';
 import { registerTaskRepo } from './repo-registry.mjs';
 import { warnLiveWorktreeBudget } from './disk.mjs';
@@ -106,13 +107,14 @@ function launchPayload(task) {
   };
 }
 
-function agentPrompt(task) {
-  return [
+export function agentPrompt(task) {
+  const body = [
     task.title,
     task.deliver ? `Entregar: ${task.deliver}` : '',
     task.scope?.length ? `Scope: ${task.scope.join(', ')}` : '',
     task.prompt || '',
   ].filter(Boolean).join('\n');
+  return body ? withFinishInTurnInstruction(body) : body;
 }
 
 function parseHubJson(result) {

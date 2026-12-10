@@ -399,9 +399,9 @@ test('MCP client never receives hub secrets verbatim in error messages (F1)', as
 
 test('stampForServer stamps with the MCP client name, falling back to dot (F5)', () => {
   const stamped = stampForServer({ getClientVersion: () => ({ name: 'opencode' }) }, 'hola', 1);
-  assert.match(stamped, /^\[silka depth=1 from=opencode nonce=[a-f0-9]{32}\] hola$/);
+  assert.match(stamped, /^\[silka depth=1 from=opencode nonce=[a-f0-9]{32}\] hola\n\nFinish the complete deliverable within this turn/);
   const anonymous = stampForServer({ getClientVersion: () => undefined }, 'hola', 2);
-  assert.match(anonymous, /^\[silka depth=2 from=dot nonce=[a-f0-9]{32}\] hola$/);
+  assert.match(anonymous, /^\[silka depth=2 from=dot nonce=[a-f0-9]{32}\] hola\n\nFinish the complete deliverable within this turn/);
   const noVersion = stampForServer({}, 'hola', 1);
   assert.match(noVersion, /from=dot/);
 });

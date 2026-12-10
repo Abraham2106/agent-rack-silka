@@ -1,3 +1,10 @@
+import { withFinishInTurnInstruction } from '../mark.mjs';
+
+/** The finish-in-turn rule for string prompts; non-strings pass through untouched. */
+function completePrompt(prompt) {
+  return typeof prompt === 'string' ? withFinishInTurnInstruction(prompt) : prompt;
+}
+
 /** Adapts the hub client to Code Mode callHub contract. */
 export function createHubCallAdapter(client) {
   return async function callHub(name, args = {}) {
@@ -5,7 +12,7 @@ export function createHubCallAdapter(client) {
       // review-guardrails: the reviewer asks for read-only mode; the hub applies it per agent.
       const text = await client.callTool('agent_session_create', {
         agent: args.agent,
-        prompt: args.prompt,
+        prompt: completePrompt(args.prompt),
         workspace: args.workspace,
         ...(args.model ? { model: args.model } : {}),
         mode: args.mode,
@@ -15,7 +22,7 @@ export function createHubCallAdapter(client) {
     if (name === 'agent_session_create') {
       const created = await client.createSession(
         args.agent,
-        args.prompt,
+        completePrompt(args.prompt),
         args.workspace,
         args.model || undefined,
       );

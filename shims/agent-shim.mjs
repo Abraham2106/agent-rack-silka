@@ -52,8 +52,16 @@ export { redactSecrets };
 export { readSilkaMark };
 
 const IS_WIN = process.platform === 'win32';
+// Bounds error diagnostics only; successful final results are returned complete.
 const RESULT_LIMIT = 2000;
-const RESULT_NOTE = '…(recortado; ver silka logs)';
+// The shim does not know the hub session id, so the note names the real
+// retrieval tool without inventing an id; bridge surfaces sessionId on sync.
+const RESULT_NOTE = '…(recortado; ver agent_session_logs)';
+// Typed incomplete (P0-A): no text after the last tool call means the turn
+// produced no deliverable. Auto-continuing here would need a second spawn
+// with resume plumbing duplicating the engine's own resume turn, so the
+// shim instead fails machine-distinguishably (is_error) with this result.
+export const INCOMPLETE_NO_FINAL_RESULT = 'Worker ended without a final answer after its last tool call.';
 
 // ---- parseo de args estilo Claude Code --------------------------------------
 const VALUE_FLAGS = new Set(['--model', '--resume', '--permission-mode', '--output-format']);
@@ -324,7 +332,25 @@ function freshState() {
     acc: '',
     at: 0,
     last: '',
+    seq: 0,
+    lastTextSeq: 0,
+    lastToolSeq: 0,
   };
+}
+
+function noteTextSeq(state) {
+  state.seq = (state.seq || 0) + 1;
+  state.lastTextSeq = state.seq;
+}
+
+function noteToolSeq(state) {
+  state.seq = (state.seq || 0) + 1;
+  state.lastToolSeq = state.seq;
+}
+
+function noFinalAfterTools(state) {
+  const tool = state.lastToolSeq || 0;
+  return tool > 0 && tool > (state.lastTextSeq || 0);
 }
 
 function pencilLine(text) {
@@ -370,12 +396,14 @@ export function onCursorEvent(ev, state) {
   const type = String(ev.type || '');
   if (type === 'result' || type === 'summary') {
     const lines = flushText(state);
+    noteTextSeq(state);
     if (typeof ev.result === 'string') state.result = ev.result;
     else if (typeof ev.text === 'string' && state.result === undefined) state.result = ev.text;
     state.is_error = Boolean(ev.is_error) || ev.subtype === 'error';
     return lines;
   }
   if (type === 'tool_call') {
+    noteToolSeq(state);
     const lines = flushText(state);
     const id = String(ev.call_id || ev.callId || ev.tool_call_id || '');
     const line = cursorToolLine(ev.tool_call) || stepFromTool(ev.name || '', ev.input || ev.args || {});
@@ -389,16 +417,21 @@ export function onCursorEvent(ev, state) {
       for (const block of content) {
         if (!block || typeof block !== 'object') continue;
         if (block.type === 'tool_use' || block.type === 'tool_call') {
+          noteToolSeq(state);
           lines.push(...flushText(state));
           const id = String(block.id || '');
           lines.push(...rememberCall(state, id, stepFromTool(block.name || block.tool || '', block.input || block.args || {})));
         } else if (block.type === 'text' || typeof block.text === 'string') {
+          if (String(block.text || '').trim()) noteTextSeq(state);
           lines.push(...takeText(state, block.text || ''));
         }
       }
       return lines;
     }
-    if (typeof content === 'string') return takeText(state, content);
+    if (typeof content === 'string') {
+      if (content.trim()) noteTextSeq(state);
+      return takeText(state, content);
+    }
   }
   return [];
 }
@@ -408,6 +441,7 @@ export function onOpencodeEvent(ev, state) {
   if (!ev || typeof ev !== 'object') return [];
   state.session_id ||= ev.sessionID || ev.session_id;
   if (ev.type === 'text' && ev.part?.text) {
+    if (String(ev.part.text).trim()) noteTextSeq(state);
     state.texts.push(ev.part.text);
     return takeText(state, ev.part.text);
   }
@@ -415,6 +449,7 @@ export function onOpencodeEvent(ev, state) {
     const part = ev.part || ev;
     const status = part.state?.status;
     if (status === 'pending') return [];
+    noteToolSeq(state);
     const id = String(part.id || part.callID || part.callId || '');
     const args = part.state?.input || part.input || {};
     const line = stepFromTool(part.tool || part.name || 'tool', args);
@@ -478,9 +513,19 @@ export function capResult(text) {
 
 export function finishCursor(state, stdout, err, model = '') {
   const acc = String(state.acc || '').replace(/\s+/g, ' ').trim();
-  const result = typeof state.result === 'string' && state.result.trim()
-    ? state.result
-    : (scanCursorResult(stdout) || acc);
+  const explicitResult = typeof state.result === 'string' && state.result.trim() ? state.result : '';
+  const scanned = explicitResult ? '' : scanCursorResult(stdout);
+  const result = explicitResult || scanned || acc;
+  // P0-A: an explicit result event (or a scanned result line) is the final
+  // answer by definition; accumulated text only counts when it was emitted
+  // after the last tool call. Pre-tool narration alone is typed incomplete.
+  if (result && !state.is_error && !explicitResult && !scanned && noFinalAfterTools(state)) {
+    return {
+      is_error: true,
+      result: INCOMPLETE_NO_FINAL_RESULT,
+      session_id: state.session_id,
+    };
+  }
   if (!result) {
     const last = String(err || '').split(/\n/).map((line) => line.trim()).filter(Boolean).at(-1) || '';
     return {
@@ -492,7 +537,9 @@ export function finishCursor(state, stdout, err, model = '') {
   const text = state.is_error ? clarifyErrorText('cursor', model, result) : result;
   return {
     is_error: Boolean(state.is_error),
-    result: capResult(text),
+    // Happy path: a successful final result is returned complete (no cap);
+    // only error diagnostics stay bounded by capResult.
+    result: state.is_error ? capResult(text) : String(text).trim(),
     session_id: state.session_id,
   };
 }
@@ -502,9 +549,15 @@ export function finishOpencode(state, model = '') {
   const text = state.errors.length
     ? clarifyErrorText('opencode', model, raw)
     : (raw || 'OpenCode did not return text.');
+  const failed = state.errors.length > 0 || !raw;
+  // P0-A: only text emitted after the last tool call is the final answer;
+  // earlier text is progress narration and must never finish as success.
+  const incomplete = !failed && noFinalAfterTools(state);
   return {
-    is_error: state.errors.length > 0 || !raw,
-    result: capResult(text),
+    is_error: failed || incomplete,
+    // Happy path: a successful final result is returned complete (no cap);
+    // only error diagnostics stay bounded by capResult.
+    result: incomplete ? INCOMPLETE_NO_FINAL_RESULT : failed ? capResult(text) : text,
     session_id: state.session_id,
   };
 }

@@ -21,6 +21,38 @@ function tasksFile(workspace) {
   return path.join(silkaDir(workspace), 'tasks.json');
 }
 
+const excludedWorkspaces = new Set();
+
+/**
+ * Keep workspace-local Silka state out of `git status`: ensure the repo's
+ * local exclude file (resolved via --git-common-dir, so linked worktrees
+ * share the main repo's exclude) contains a `.silka/` line, once per
+ * process per workspace. Mirrors tasks/worktree.mjs excludeSilkaDir.
+ * Best-effort and silent: never fail a task write because this failed.
+ */
+export function ensureSilkaExcluded(workspace) {
+  try {
+    const resolved = path.resolve(String(workspace ?? ''));
+    if (!resolved || excludedWorkspaces.has(resolved)) return excludedWorkspaces.has(resolved);
+    const common = git(resolved, ['rev-parse', '--git-common-dir']);
+    if (!common.ok || !common.out.trim()) return false;
+    const gitDir = path.resolve(resolved, common.out.trim());
+    const file = path.join(gitDir, 'info', 'exclude');
+    const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    if (/^\/?\.silka\/?\s*$/m.test(current)) {
+      excludedWorkspaces.add(resolved);
+      return true;
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const sep = current && !current.endsWith('\n') ? '\n' : '';
+    fs.appendFileSync(file, `${sep}# Silka: internal state, never part of a deliverable\n.silka/\n`);
+    excludedWorkspaces.add(resolved);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function decisionsFile(workspace) {
   return path.join(silkaDir(workspace), 'decisions.jsonl');
 }
@@ -28,6 +60,9 @@ function decisionsFile(workspace) {
 function withLock(workspace, fn) {
   const dir = silkaDir(workspace);
   fs.mkdirSync(dir, { recursive: true });
+  // Write chokepoint for workspace-local Silka state (tasks, decisions):
+  // keep .silka/ out of the user's git status (best-effort, silent).
+  ensureSilkaExcluded(workspace);
   return withFileLock(path.join(dir, '.lock'), fn);
 }
 

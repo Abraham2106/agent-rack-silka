@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Avoid heavy imports here so `silka ui` can show its splash before loading
 // the hub client (MCP SDK, zod, ajv) and Ink (~900 modules total).
+// startup-hint is dependency-free, so it is safe to load statically here.
+import { missingDepsHint } from './startup-hint.mjs';
 
 function printHelp() {
   console.log(`silka — hub and terminal UI for agent-rack sessions
@@ -498,5 +500,7 @@ main()
   })
   .catch((err) => {
     console.error(err instanceof Error ? err.message : String(err));
+    const hint = missingDepsHint(err);
+    if (hint) console.error(hint);
     process.exit(1);
   });

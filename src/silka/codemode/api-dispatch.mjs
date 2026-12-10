@@ -11,6 +11,7 @@ import { addMemory, confirmMemory, expireMemory, listMemory, replaceMemory } fro
 import { planFromFile, planFromList } from '../tasks/plan.mjs';
 import { readTaskLogRef } from '../tasks/log-store.mjs';
 import { validateApiArgs } from './api-schema.mjs';
+import { withFinishInTurnInstruction } from '../mark.mjs';
 import { silkaError } from './errors.mjs';
 import { getStoredRef } from './output-store.mjs';
 import { getContextRef } from '../context/ref-store.mjs';
@@ -135,7 +136,7 @@ export function createApiDispatcher(ctx) {
         if (!prompt) throw silkaError('E_POLICY', 'Each task requires a title or prompt.');
         const payload = {
           agent: task.agent || opts.agent || 'codex',
-          prompt,
+          prompt: withFinishInTurnInstruction(prompt),
           workspace: task.workspace || opts.workspace || ctx.workspace,
           mode: opts.mode,
           model: task.model || opts.model,
