@@ -7,17 +7,46 @@ import { readConversation } from '../transcript.mjs';
 import { segLine } from './paint.mjs';
 import { palette } from './theme.mjs';
 
+/**
+ * @typedef {{ severity: string, file: string, motivo: string }} ReviewFinding
+ */
+/**
+ * @typedef {{ status?: string, sinRevision?: boolean, reviewer?: string | null, model?: string | null, reason?: string, findings: ReviewFinding[], worktreeAlterado?: boolean }} ReviewSummary
+ */
+/**
+ * @typedef {{ id: string, title?: string, state?: string, version: number, risk?: string, gates?: string | number, declared?: unknown, agentSaid?: { notes?: string, from?: string, openQuestions?: string[] }, evidence?: Array<{ kind: string, ok?: boolean, cmd?: string }>, files?: string[], outOfScope?: string[], diffStats?: { added: number, removed: number }, verifyRef?: string | null, review?: ReviewSummary | null, sessionId?: string | null }} InboxItem
+ */
+/**
+ * @typedef {{ text: string, color: string, refresh: boolean, staleCard?: InboxItem }} ReviewBanner
+ */
+
+/**
+ * @param {import('./workspace-worker.mjs').UiSession | null | undefined} session
+ * @param {{ cwd?: string } & Record<string, unknown> | null | undefined} board
+ * @returns {string}
+ */
 export function reviewWorkspace(session, board) {
   if (session?.workspace) return session.workspace;
   if (board?.cwd) return board.cwd;
   return process.cwd();
 }
 
+/**
+ * @param {string} workspace
+ * @returns {{ svc: ReturnType<typeof import('../review/service.mjs').createReviewService>, items: InboxItem[] }}
+ */
 export function loadReviewInbox(workspace) {
   const svc = createReviewService(workspace, { actor: 'human' });
-  return { svc, items: svc.inbox() };
+  return { svc, items: /** @type {InboxItem[]} */ (svc.inbox()) };
 }
 
+/**
+ * @template T
+ * @param {T[]} items
+ * @param {number} index
+ * @param {number} visibleRows
+ * @returns {{ start: number, at: number, rows: T[] }}
+ */
 export function inboxWindow(items, index, visibleRows) {
   const total = items.length;
   const vis = Math.max(1, visibleRows);
@@ -26,6 +55,11 @@ export function inboxWindow(items, index, visibleRows) {
   return { start, at, rows: items.slice(start, start + vis) };
 }
 
+/**
+ * @param {InboxItem} item
+ * @param {{ selected?: boolean, width?: number }} [opts]
+ * @returns {string}
+ */
 export function formatInboxRow(item, { selected = false, width = 96 } = {}) {
   const risk = String(item.risk || '?');
   const gates = String(item.gates || '?');
@@ -37,9 +71,16 @@ export function formatInboxRow(item, { selected = false, width = 96 } = {}) {
   return head + title;
 }
 
+/**
+ * @param {InboxItem[]} items
+ * @param {number} index
+ * @param {number} height
+ * @returns {{ lines: string[], at: number }}
+ */
 export function inboxListLines(items, index, height) {
   const vis = Math.max(1, height - 4);
   const { start, at, rows } = inboxWindow(items, index, vis);
+  /** @type {string[]} */
   const lines = [];
   if (!items.length) {
     lines.push('Review inbox is empty.');
@@ -47,14 +88,21 @@ export function inboxListLines(items, index, height) {
   }
   for (let i = 0; i < rows.length; i += 1) {
     const sel = start + i === at;
-    lines.push(formatInboxRow(rows[i], { selected: sel }));
+    lines.push(formatInboxRow(/** @type {InboxItem} */ (rows[i]), { selected: sel }));
   }
   if (items.length > vis) lines.push(`  (${at + 1}/${items.length})`);
   return { lines, at };
 }
 
-/** Load diff stats and log references on demand; list cards omit the full diff (FR-RV-05). */
+/**
+ * Load diff stats and log references on demand; list cards omit the full diff (FR-RV-05).
+ * @param {string} workspace
+ * @param {InboxItem} item
+ * @param {{ logMax?: number, transcriptMax?: number }} [opts]
+ * @returns {string[]}
+ */
 export function reviewDetailLines(workspace, item, { logMax = 14, transcriptMax = 5 } = {}) {
+  /** @type {string[]} */
   const lines = [];
   lines.push(`${item.id}  ·  ${item.title || ''}`);
   lines.push(`risk ${item.risk}  gates ${item.gates}  v${item.version}  ${item.state || ''}`);
@@ -85,7 +133,7 @@ export function reviewDetailLines(workspace, item, { logMax = 14, transcriptMax 
 
   if (item.id && !String(item.id).startsWith('wave:')) {
     const task = getTask(workspace, item.id);
-    const summary = task?.card?.diff?.summary;
+    const summary = (/** @type {{ diff?: { summary?: unknown } } | undefined} */ (task?.card))?.diff?.summary;
     if (summary) {
       lines.push('git stat:');
       for (const line of String(summary).split('\n').slice(0, 10)) {
@@ -128,22 +176,37 @@ export function reviewDetailLines(workspace, item, { logMax = 14, transcriptMax 
   return lines;
 }
 
+/**
+ * @param {unknown} err
+ * @returns {ReviewBanner}
+ */
 export function reviewBannerFromError(err) {
   if (!isSilkaError(err)) {
     return { text: err instanceof Error ? err.message : String(err), color: 'red', refresh: false };
   }
-  if (err.code === 'E_STALE') {
-    return { text: 'The card changed; the inbox was refreshed.', color: 'yellow', refresh: true, staleCard: err.card };
+  const silkaErr = /** @type {{ code?: string, message?: string, card?: InboxItem }} */ (err);
+  if (silkaErr.code === 'E_STALE') {
+    return { text: 'The card changed; the inbox was refreshed.', color: 'yellow', refresh: true, staleCard: silkaErr.card };
   }
-  return { text: `${err.code}: ${err.message}`, color: 'red', refresh: false };
+  return { text: `${silkaErr.code}: ${silkaErr.message}`, color: 'red', refresh: false };
 }
 
+/**
+ * @param {string} action
+ * @param {{ noop?: boolean } | null | undefined} res
+ * @returns {ReviewBanner}
+ */
 export function reviewBannerFromResult(action, res) {
   if (res?.noop) return { text: `${action}: no changes (already applied).`, color: 'yellow', refresh: false };
   return { text: `${action}: applied.`, color: 'green', refresh: true };
 }
 
+/**
+ * @param {number} width
+ * @returns {import('./paint.mjs').Seg[]}
+ */
 export function reviewFooterKeys(width) {
+  /** @type {Array<[string, string]>} */
   const keys = [
     ['↑↓', 'select'],
     ['a', 'approve'],
@@ -153,6 +216,7 @@ export function reviewFooterKeys(width) {
     ['r', 'refresh'],
     ['esc', 'back'],
   ];
+  /** @type {import('./paint.mjs').Seg[]} */
   const segs = [];
   let used = 0;
   for (const [key, label] of keys) {
@@ -164,6 +228,13 @@ export function reviewFooterKeys(width) {
   return segs;
 }
 
+/**
+ * @param {import('./paint.mjs').InkH} h
+ * @param {import('./paint.mjs').InkComponent} Box
+ * @param {import('./paint.mjs').InkComponent} Text
+ * @param {{ height: number, columns: number, items: InboxItem[], index: number }} opts
+ * @returns {unknown}
+ */
 export function renderReviewInbox(h, Box, Text, { height, columns, items, index }) {
   const { lines } = inboxListLines(items, index, height);
   return h(
@@ -183,6 +254,13 @@ export function renderReviewInbox(h, Box, Text, { height, columns, items, index 
   );
 }
 
+/**
+ * @param {import('./paint.mjs').InkH} h
+ * @param {import('./paint.mjs').InkComponent} Box
+ * @param {import('./paint.mjs').InkComponent} Text
+ * @param {{ height: number, columns: number, lines: string[] }} opts
+ * @returns {unknown}
+ */
 export function renderReviewDetail(h, Box, Text, { height, columns, lines }) {
   const shown = (lines || []).slice(0, Math.max(1, height - 3));
   return h(
@@ -197,7 +275,15 @@ export function renderReviewDetail(h, Box, Text, { height, columns, lines }) {
   );
 }
 
+/**
+ * @param {import('./paint.mjs').InkH} h
+ * @param {import('./paint.mjs').InkComponent} Text
+ * @param {string} mode
+ * @param {number} width
+ * @returns {unknown}
+ */
 export function reviewComposerLine(h, Text, mode, width) {
+  /** @type {Record<string, string>} */
   const hints = {
     review: 'Review · ↑↓ select · a approve · x reject with note · d discard · enter details · r refresh · esc back',
     'review-detail': 'Details · enter or esc returns to the inbox',
