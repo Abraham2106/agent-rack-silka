@@ -5,6 +5,8 @@ import { formatRuntimeError, isSilkaError, silkaError } from './errors.mjs';
 import { HEAP_MB, MAX_IPC_CALLS, wallMs } from './limits.mjs';
 import { validateIpcPayload } from './api-schema.mjs';
 
+/** @typedef {{type?: string, value?: unknown, error?: unknown, id: number, path: string[], args: unknown[], [key: string]: unknown}} ChildMessage */
+
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const CHILD = path.join(DIR, 'sandbox-child.mjs');
 const PRELOAD = path.join(DIR, 'sandbox-preload.mjs');
@@ -27,6 +29,9 @@ export class SandboxRunner {
     this.cancelled = false;
   }
 
+  /**
+   * @returns {void}
+   */
   cancel() {
     this.cancelled = true;
     if (this.child && !this.child.killed) {
@@ -34,6 +39,10 @@ export class SandboxRunner {
     }
   }
 
+  /**
+   * @param {string} code
+   * @returns {Promise<unknown>}
+   */
   async run(code) {
     const deadline = Date.now() + wallMs(this.timeoutSeconds);
     return new Promise((resolve, reject) => {
@@ -50,12 +59,17 @@ export class SandboxRunner {
       });
       this.child = child;
       let settled = false;
-      const finish = (fn, value) => {
+      /**
+       * @param {(value: unknown) => void} fn
+       * @param {unknown} value
+       * @returns {void}
+       */
+      function finish(fn, value) {
         if (settled) return;
         settled = true;
         clearInterval(watch);
         fn(value);
-      };
+      }
 
       const watch = setInterval(() => {
         if (Date.now() > deadline) {
@@ -64,7 +78,10 @@ export class SandboxRunner {
         }
       }, 250);
 
-      child.on('message', async (msg) => {
+      /**
+       * @type {(msg: ChildMessage) => Promise<void>}
+       */
+      const onMessage = async (msg) => {
         if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'done') {
           child.kill();
@@ -94,7 +111,8 @@ export class SandboxRunner {
             child.send({ type: 'api-result', id: msg.id, ok: false, error });
           }
         }
-      });
+      };
+      child.on('message', onMessage);
 
       child.on('error', (err) => {
         finish(reject, formatRuntimeError(err));
@@ -121,6 +139,11 @@ export class SandboxRunner {
 }
 
 /** Run a safety test snippet on the sandbox (without API). */
+/**
+ * @param {string} code
+ * @param {{timeoutSeconds?: number, heapMb?: number, ipcCallLimit?: number}} [opts]
+ * @returns {Promise<unknown>}
+ */
 export async function runSandboxSnippet(code, { timeoutSeconds = 15, heapMb = HEAP_MB, ipcCallLimit = 5 } = {}) {
   const runner = new SandboxRunner({
     timeoutSeconds,

@@ -9,18 +9,38 @@ import { automaticMemoryEnabled } from './tasks/recipe.mjs';
 import { recentInsertions } from './notes.mjs';
 import { originLabel } from './origin.mjs';
 
+/** @typedef {{code: string, hash?: string | null}} FileRow */
+/** @typedef {Record<string, FileRow>} FileMap */
+/** @typedef {{branch: string, head: string}} RepoInfo */
+/** @typedef {{files: FileMap}} TaskStart */
+/** @typedef {{id: string, agent: string, from?: string, branch?: string, base?: string, startedAt: string, finishedAt?: string | null, status: string, pid?: number, files: string[], ambiguous: string[], summary?: string, workspace?: string, start?: TaskStart | null, sessionId?: string, conversation?: {kind: string, id: string}, [key: string]: unknown}} TaskRecord */
+/** @typedef {{key: string, file: string, taskIds: string[], at: string, resolved: boolean, resolvedAt?: string}} ConflictRow */
+/** @typedef {{tasks: TaskRecord[], conflicts: ConflictRow[]}} TaskStore */
+/** @typedef {{ok: boolean, out: string}} GitResult */
+/** @typedef {{sessionId: string, workspace?: string, agentId?: string, createdAt?: string, [key: string]: unknown}} SessionLike */
+/** @typedef {{at: string, author: string, sessionId: string, text: string}} DecisionRow */
+
 const TWO_HOURS = 2 * 60 * 60 * 1000;
 export const HEADER = 'Project status (Silka)';
 const LEGACY_HEADER = 'Estado del proyecto (silka)';
 
+/**
+ * @param {string} workspace
+ * @returns {string}
+ */
 export function silkaDir(workspace) {
   return path.join(path.resolve(workspace), '.silka');
 }
 
+/**
+ * @param {string} workspace
+ * @returns {string}
+ */
 function tasksFile(workspace) {
   return path.join(silkaDir(workspace), 'tasks.json');
 }
 
+/** @type {Set<string>} */
 const excludedWorkspaces = new Set();
 
 /**
@@ -29,6 +49,8 @@ const excludedWorkspaces = new Set();
  * share the main repo's exclude) contains a `.silka/` line, once per
  * process per workspace. Mirrors tasks/worktree.mjs excludeSilkaDir.
  * Best-effort and silent: never fail a task write because this failed.
+ * @param {string} workspace
+ * @returns {boolean}
  */
 export function ensureSilkaExcluded(workspace) {
   try {
@@ -53,10 +75,20 @@ export function ensureSilkaExcluded(workspace) {
   }
 }
 
+/**
+ * @param {string} workspace
+ * @returns {string}
+ */
 function decisionsFile(workspace) {
   return path.join(silkaDir(workspace), 'decisions.jsonl');
 }
 
+/**
+ * @template T
+ * @param {string} workspace
+ * @param {() => T} fn
+ * @returns {T}
+ */
 function withLock(workspace, fn) {
   const dir = silkaDir(workspace);
   fs.mkdirSync(dir, { recursive: true });
@@ -66,17 +98,29 @@ function withLock(workspace, fn) {
   return withFileLock(path.join(dir, '.lock'), fn);
 }
 
+/**
+ * @returns {TaskStore}
+ */
 function emptyStore() {
   return { tasks: [], conflicts: [] };
 }
 
+/**
+ * @param {unknown} pid
+ * @returns {boolean}
+ */
 function pidAlive(pid) {
   const id = Number(pid);
   if (!Number.isInteger(id) || id <= 0) return true; // old tasks without pid: do not touch
-  try { process.kill(id, 0); return true; } catch (err) { return err?.code === 'EPERM'; }
+  try { process.kill(id, 0); return true; } catch (err) { return (/** @type {{code?: unknown} | null | undefined} */ (err))?.code === 'EPERM'; }
 }
 
 /** A 'running' task whose shim no longer exists (cancelled or dead) is closed as' cancelled '. */
+/**
+ * @param {TaskRecord[]} tasks
+ * @param {(pid: number | undefined) => boolean} [alive]
+ * @returns {TaskRecord[]}
+ */
 export function reapDeadTasks(tasks, alive = pidAlive) {
   for (const task of tasks) {
     if (task?.status === 'running' && !alive(task.pid)) {
@@ -87,6 +131,10 @@ export function reapDeadTasks(tasks, alive = pidAlive) {
   return tasks;
 }
 
+/**
+ * @param {string} workspace
+ * @returns {TaskStore}
+ */
 export function readStore(workspace) {
   try {
     const parsed = JSON.parse(fs.readFileSync(tasksFile(workspace), 'utf8'));
@@ -100,31 +148,60 @@ export function readStore(workspace) {
   }
 }
 
+/**
+ * @param {string} workspace
+ * @param {TaskStore} store
+ * @returns {void}
+ */
 function writeStore(workspace, store) {
   writeAtomic(tasksFile(workspace), `${JSON.stringify(store, null, 2)}\n`);
 }
 
 // Only existing decisions (agent-memory): pending ones — expired or replaced — do not enter the state.
+/**
+ * @param {string} workspace
+ * @returns {import('./memory.mjs').MemoryEntry[]}
+ */
 export function readDecisions(workspace) {
   return readVigentDecisions(workspace);
 }
 
+/**
+ * @param {unknown} value
+ * @param {number} [max]
+ * @returns {string}
+ */
 export function oneLine(value, max = 88) {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim();
   if (text.length <= max) return text;
   return `${text.slice(0, Math.max(0, max - 1))}…`;
 }
 
+/**
+ * @param {unknown} a
+ * @param {unknown} b
+ * @returns {boolean}
+ */
 export function samePath(a, b) {
   if (!a || !b) return false;
-  const norm = (value) => path.resolve(String(value)).replaceAll('\\', '/').replace(/\/$/, '').toLowerCase();
+  /**
+   * @param {unknown} value
+   * @returns {string}
+   */
+  function norm(value) { return path.resolve(String(value)).replaceAll('\\', '/').replace(/\/$/, '').toLowerCase(); }
   return norm(a) === norm(b);
 }
 
 // Cache Git reads only within withGitCache(): the TUI reviews several things from
 // same workspace in a cycle and each git process costs ~ 100 ms in Windows.
+/** @type {Map<string, GitResult> | null} */
 let gitCache = null;
 
+/**
+ * @template T
+ * @param {() => T} fn
+ * @returns {T}
+ */
 export function withGitCache(fn) {
   const outer = gitCache;
   gitCache = outer || new Map();
@@ -135,15 +212,25 @@ export function withGitCache(fn) {
   }
 }
 
+/**
+ * @param {string} cwd
+ * @param {string[]} args
+ * @returns {GitResult}
+ */
 function git(cwd, args) {
   const key = gitCache ? `${path.resolve(String(cwd))}\0${args.join('\0')}` : '';
-  if (gitCache?.has(key)) return gitCache.get(key);
+  const cached = gitCache?.get(key);
+  if (cached) return cached;
   const result = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 20_000 });
   const out = { ok: result.status === 0, out: String(result.stdout || '').replace(/\r/g, '') };
   if (gitCache) gitCache.set(key, out);
   return out;
 }
 
+/**
+ * @param {string} workspace
+ * @returns {RepoInfo | null}
+ */
 export function repoInfo(workspace) {
   // A single process for the usual; the fallback remains for repos with no commits.
   // Order matters: --abbrev-ref affects the arguments that follow it.
@@ -162,6 +249,10 @@ export function repoInfo(workspace) {
   };
 }
 
+/**
+ * @param {string} file
+ * @returns {string | null}
+ */
 function hashFile(file) {
   try {
     const stat = fs.statSync(file);
@@ -174,7 +265,12 @@ function hashFile(file) {
   }
 }
 
+/**
+ * @param {string | null | undefined} text
+ * @returns {FileMap}
+ */
 function parsePorcelain(text) {
+  /** @type {FileMap} */
   const files = {};
   for (const line of String(text || '').split('\n')) {
     if (line.length < 4) continue;
@@ -189,6 +285,10 @@ function parsePorcelain(text) {
   return files;
 }
 
+/**
+ * @param {string} workspace
+ * @returns {(RepoInfo & {files: FileMap}) | null}
+ */
 export function captureFiles(workspace) {
   const info = repoInfo(workspace);
   if (!info) return null;
@@ -200,8 +300,14 @@ export function captureFiles(workspace) {
   return { ...info, files };
 }
 
+/**
+ * @param {FileMap | null | undefined} before
+ * @param {FileMap | null | undefined} after
+ * @returns {string[]}
+ */
 export function changedPaths(before, after) {
   const keys = new Set([...Object.keys(before || {}), ...Object.keys(after || {})]);
+  /** @type {string[]} */
   const out = [];
   for (const key of keys) {
     const left = before?.[key];
@@ -211,6 +317,11 @@ export function changedPaths(before, after) {
   return out.sort();
 }
 
+/**
+ * @param {TaskRecord} a
+ * @param {TaskRecord} b
+ * @returns {boolean}
+ */
 function overlaps(a, b) {
   const startA = Date.parse(a.startedAt);
   const endA = Date.parse(a.finishedAt || '') || Date.now();
@@ -220,12 +331,21 @@ function overlaps(a, b) {
   return startA <= endB && startB <= endA;
 }
 
+/**
+ * @param {TaskRecord} self
+ * @param {TaskRecord[]} peers
+ * @param {string[]} changed
+ * @param {FileMap | undefined} [endFiles]
+ * @returns {{files: string[], ambiguous: string[]}}
+ */
 export function attributeChanges(self, peers, changed, endFiles) {
   const already = new Set(Object.keys(self.start?.files || {}));
   const fresh = (changed || []).filter((file) => !already.has(file));
   const active = (peers || []).some((peer) => peer.status === 'running' && overlaps(self, peer));
   if (active) return { files: [], ambiguous: fresh };
+  /** @type {string[]} */
   const files = [];
+  /** @type {string[]} */
   const ambiguous = [];
   for (const file of fresh) {
     const hit = (peers || []).filter((peer) => {
@@ -244,6 +364,11 @@ export function attributeChanges(self, peers, changed, endFiles) {
   return { files, ambiguous };
 }
 
+/**
+ * @param {string[] | null | undefined} files
+ * @param {number} [max]
+ * @returns {string}
+ */
 function fileList(files, max = 3) {
   const list = (files || []).filter(Boolean).map((file) => oneLine(file, 40));
   if (!list.length) return '';
@@ -252,11 +377,20 @@ function fileList(files, max = 3) {
   return extra > 0 ? `${shown} +${extra}` : shown;
 }
 
+/**
+ * @param {TaskRecord} task
+ * @returns {string[]}
+ */
 function taskFiles(task) {
   return [...new Set([...(task.files || []), ...(task.ambiguous || [])])]
     .filter((file) => !String(file).startsWith('.silka/') && !String(file).startsWith('.git/') && !String(file).startsWith('graphify-out/'));
 }
 
+/**
+ * @param {string} workspace
+ * @param {{excludeId?: string, excludeTasks?: boolean}} [opts]
+ * @returns {string}
+ */
 export function formatBlock(workspace, { excludeId, excludeTasks = false } = {}) {
   const store = readStore(workspace);
   const repo = repoInfo(workspace);
@@ -272,10 +406,12 @@ export function formatBlock(workspace, { excludeId, excludeTasks = false } = {})
     .slice(-3).reverse();
   const inserts = recentInsertions(workspace).slice(-3);
   const graph = graphHint(workspace);
+  /** @type {string[]} */
   const lines = [HEADER];
   lines.push(repo
     ? `${repo.branch} @ ${repo.head ? repo.head.slice(0, 7) : 'no commits'}`
     : 'not a Git repository');
+  /** @type {string[]} */
   const tail = [];
   for (const task of active.slice(0, 4)) {
     const files = fileList(taskFiles(task));
@@ -300,10 +436,15 @@ export function formatBlock(workspace, { excludeId, excludeTasks = false } = {})
   return lines.slice(0, 15).join('\n');
 }
 
+/**
+ * @param {{workspace: string, agent?: unknown, from?: unknown, prompt?: unknown}} opts
+ * @returns {{id: string, block: string, prompt: string}}
+ */
 export function beginTurn({ workspace, agent, from, prompt }) {
   const dir = path.resolve(workspace);
   const snap = captureFiles(dir);
   const id = crypto.randomUUID();
+  /** @type {TaskRecord} */
   const task = {
     id,
     agent: originLabel(agent),
@@ -332,10 +473,20 @@ export function beginTurn({ workspace, agent, from, prompt }) {
   return { id, block, prompt: `${block}\n\n${body}` };
 }
 
+/**
+ * @param {string} file
+ * @param {string[]} taskIds
+ * @returns {string}
+ */
 function conflictKey(file, taskIds) {
   return `${file}|${[...taskIds].sort().join(',')}`;
 }
 
+/**
+ * @param {TaskRecord} task
+ * @param {SessionLike[]} sessions
+ * @returns {SessionLike | null}
+ */
 export function matchTaskSession(task, sessions) {
   const pool = (sessions || []).filter((session) => samePath(session.workspace, task.workspace || ''));
   const sameAgent = pool.filter((session) => originLabel(session.agentId) === originLabel(task.agent));
@@ -343,15 +494,18 @@ export function matchTaskSession(task, sessions) {
   if (!list.length) return null;
   const target = Date.parse(task.startedAt);
   return [...list].sort((a, b) => {
-    const da = Math.abs(Date.parse(a.createdAt) - target);
-    const db = Math.abs(Date.parse(b.createdAt) - target);
+    const da = Math.abs(Date.parse(a.createdAt || '') - target);
+    const db = Math.abs(Date.parse(b.createdAt || '') - target);
     return (Number.isFinite(da) ? da : 0) - (Number.isFinite(db) ? db : 0);
-  })[0];
+  })[0] ?? null;
 }
 
 /**
  * A conflict is the state of the task (FR-SN-04): one row per pair of tasks and
  * If it was already solved and it's reopened.
+ * @param {TaskStore} store
+ * @param {Array<{file: string, taskIds: string[]}>} found
+ * @returns {boolean}
  */
 function rememberConflicts(store, found) {
   let wrote = false;
@@ -371,12 +525,17 @@ function rememberConflicts(store, found) {
   return wrote;
 }
 
+/**
+ * @param {string} workspace
+ * @returns {ConflictRow[]}
+ */
 export function refreshConflicts(workspace) {
   const dir = path.resolve(workspace);
   return withLock(dir, () => {
     const store = readStore(dir);
     const snap = captureFiles(dir);
     const live = snap ? liveConflicts(store.tasks, snap.files) : [];
+    /** @type {Array<{file: string, taskIds: string[]}>} */
     const found = [...live];
     for (const task of store.tasks) {
       for (const file of task.ambiguous || []) {
@@ -400,13 +559,24 @@ export function refreshConflicts(workspace) {
   });
 }
 
+/**
+ * @param {TaskRecord[]} tasks
+ * @param {FileMap} endFiles
+ * @returns {Array<{file: string, taskIds: string[]}>}
+ */
 export function liveConflicts(tasks, endFiles) {
   const running = (tasks || []).filter((task) => task.status === 'running' && task.start?.files);
+  /** @type {Map<string, string[]>} */
   const map = new Map();
   for (const task of running) {
+    if (!task.start?.files) continue;
     for (const file of changedPaths(task.start.files, endFiles)) {
-      if (!map.has(file)) map.set(file, []);
-      map.get(file).push(task.id);
+      let ids = map.get(file);
+      if (!ids) {
+        ids = [];
+        map.set(file, ids);
+      }
+      ids.push(task.id);
     }
   }
   return [...map.entries()]
@@ -414,10 +584,15 @@ export function liveConflicts(tasks, endFiles) {
     .map(([file, taskIds]) => ({ file, taskIds }));
 }
 
+/**
+ * @param {{workspace: string, id: string, status?: string, summary?: unknown}} opts
+ * @returns {TaskRecord | null}
+ */
 export function finishTurn({ workspace, id, status, summary }) {
   if (!id) return null;
   const dir = path.resolve(workspace);
   const end = captureFiles(dir);
+  /** @type {TaskRecord | null} */
   let finished = null;
   withLock(dir, () => {
     const store = readStore(dir);
@@ -437,6 +612,7 @@ export function finishTurn({ workspace, id, status, summary }) {
     task.finishedAt = new Date().toISOString();
     if (summary) task.summary = oneLine(summary, 80);
     delete task.start;
+    /** @type {Array<{file: string, taskIds: string[]}>} */
     const found = [];
     for (const file of task.ambiguous) {
       const peersHit = peers.filter((other) => overlaps(task, other)
@@ -454,6 +630,8 @@ export function finishTurn({ workspace, id, status, summary }) {
  * Save the sessionId agent-rack and the id of conversation of the
  * Codex, Cursor chat, meeting of OpenCode).
  * call when you could already associate the turn; see associateTurn.
+ * @param {{workspace: string, id: string, sessionId?: unknown, conversation?: {kind?: unknown, id?: unknown} | null}} opts
+ * @returns {TaskRecord | null}
  */
 export function rememberTurnLink({ workspace, id, sessionId, conversation }) {
   if (!id) return null;
@@ -474,7 +652,12 @@ export function rememberTurnLink({ workspace, id, sessionId, conversation }) {
   });
 }
 
+/**
+ * @param {{workspace: string, text?: unknown, author?: unknown, sessionId?: unknown}} opts
+ * @returns {DecisionRow}
+ */
 export function appendDecision({ workspace, text, author, sessionId }) {
+  /** @type {DecisionRow} */
   const row = {
     at: new Date().toISOString(),
     author: originLabel(author || 'tú'),
@@ -491,6 +674,11 @@ export function appendDecision({ workspace, text, author, sessionId }) {
   return row;
 }
 
+/**
+ * @param {string} workspace
+ * @param {string} [since]
+ * @returns {TaskRecord[]}
+ */
 export function changesSince(workspace, since) {
   const when = since ? new Date(since) : new Date(Date.now() - TWO_HOURS);
   if (Number.isNaN(when.getTime())) throw new Error('since must be an ISO date.');
@@ -504,9 +692,15 @@ export function changesSince(workspace, since) {
     .sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
 }
 
+/**
+ * @param {string} workspace
+ * @param {string} [since]
+ * @returns {string}
+ */
 export function formatChanges(workspace, since) {
   const when = since ? new Date(since) : new Date(Date.now() - TWO_HOURS);
   const tasks = changesSince(workspace, since);
+  /** @type {string[]} */
   const lines = [`changes from ${when.toISOString()}`];
   if (!tasks.length) lines.push('no agent changes in that window');
   for (const task of tasks.slice(-12)) {
@@ -517,6 +711,11 @@ export function formatChanges(workspace, since) {
   return lines.join('\n');
 }
 
+/**
+ * @param {string} workspace
+ * @param {number} [limit]
+ * @returns {string}
+ */
 export function formatDecisions(workspace, limit = 10) {
   const count = Number.isFinite(Number(limit)) ? Math.max(1, Math.min(50, Number(limit))) : 10;
   const rows = readDecisions(workspace).slice(-count);
@@ -524,6 +723,10 @@ export function formatDecisions(workspace, limit = 10) {
   return rows.map((row) => `${row.at} ${row.author}${row.sessionId ? ` ${String(row.sessionId).slice(0, 8)}` : ''}: ${oneLine(row.text, 120)}`).join('\n');
 }
 
+/**
+ * @param {string} workspace
+ * @returns {{workspace: string, repo: RepoInfo | null, tasks: TaskRecord[], conflicts: ConflictRow[], decisions: import('./memory.mjs').MemoryEntry[], graph: string, block: string}}
+ */
 export function workspaceReport(workspace) {
   const dir = path.resolve(workspace);
   const repo = repoInfo(dir);
