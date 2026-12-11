@@ -24,6 +24,10 @@ const RUN_HOST = fileURLToPath(new URL('./run-host.mjs', import.meta.url));
 // Copia (FR-TK-13)
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * @param {string} repoRoot
+ * @returns {string[]}
+ */
 function readWorktreeInclude(repoRoot) {
   const file = path.join(path.resolve(repoRoot), '.worktreeinclude');
   if (!fs.existsSync(file)) return [];
@@ -33,7 +37,10 @@ function readWorktreeInclude(repoRoot) {
     .filter((line) => line && !line.startsWith('#'));
 }
 
-/** Files that git does not version (ignored or not added), without entering into ignored directories. */
+/** Files that git does not version (ignored or not added), without entering into ignored directories.
+ * @param {string} repoRoot
+ * @returns {string[]}
+ */
 function unversionedFiles(repoRoot) {
   const files = new Set();
   for (const args of [
@@ -66,18 +73,31 @@ function unversionedFiles(repoRoot) {
  */
 export const HARD_DENY = Object.freeze(['.env.production', '.env.*.production', '*.pem', '*.key', 'id_*', '~/.ssh/**']);
 
-/** The denial applicable to an explicit entry: the list without its wide pattern `.env*` and its `!`. */
+/** The denial applicable to an explicit entry: the list without its wide pattern `.env*` and its `!`.
+ * @param {readonly string[] | null | undefined} denylist
+ * @returns {string[]}
+ */
 function denylistForExplicit(denylist) {
   return (denylist || []).filter((p) => p.replace(/^!/, '') !== '.env*');
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {string} wt
+ * @param {{ copy?: readonly string[] } | null | undefined} recipe
+ * @param {{ denylist?: readonly string[], homeDir?: string }} [options]
+ * @returns {{ copied: string[], skipped: Array<{ file: string, reason: string }> }}
+ */
 export function copyWorkspaceFiles(repoRoot, wt, recipe, { denylist = silkaSecretDenylist(), homeDir } = {}) {
   const patterns = [...(recipe?.copy || []), ...readWorktreeInclude(repoRoot)];
+  /** @type {string[]} */
   const copied = [];
+  /** @type {Array<{ file: string, reason: string }>} */
   const skipped = [];
   if (!patterns.length) return { copied, skipped };
   const root = path.resolve(repoRoot);
   const target = path.resolve(wt);
+  /** @type {string[] | null} */
   let candidatesCache = null;
   const seen = new Set();
 
@@ -128,10 +148,25 @@ export function copyWorkspaceFiles(repoRoot, wt, recipe, { denylist = silkaSecre
 // Procesos de `run` (FR-TK-15)
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * Persisted state of one `run` process (`.silka/runs/<name>.json`).
+ * @typedef {{ name: string, pid: number, command: string, shell: string | null, startedAt: string, log: string }} RunState
+ */
+
+/**
+ * @param {string} wt
+ * @param {string} name
+ * @returns {string}
+ */
 function runFile(wt, name) {
   return path.join(path.resolve(wt), RUNS_DIR, `${name}.json`);
 }
 
+/**
+ * @param {string} wt
+ * @param {string} name
+ * @returns {RunState | null}
+ */
 function readRunState(wt, name) {
   try {
     return JSON.parse(fs.readFileSync(runFile(wt, name), 'utf8'));
@@ -140,21 +175,32 @@ function readRunState(wt, name) {
   }
 }
 
+/**
+ * @param {number} pid
+ * @returns {boolean}
+ */
 export function isPidAlive(pid) {
   if (!Number(pid)) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    return err.code === 'EPERM';
+    return typeof err === 'object' && err !== null && 'code' in err && err.code === 'EPERM';
   }
 }
 
+/**
+ * @param {number} ms
+ * @returns {void}
+ */
 function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-/** `run` processes recorded in a worktree, with its living state. */
+/** `run` processes recorded in a worktree, with its living state.
+ * @param {string} wt
+ * @returns {Array<RunState & { alive: boolean }>}
+ */
 export function listWorkspaceRuns(wt) {
   const dir = path.join(path.resolve(wt), RUNS_DIR);
   if (!fs.existsSync(dir)) return [];
@@ -164,10 +210,13 @@ export function listWorkspaceRuns(wt) {
       const state = readRunState(wt, f.slice(0, -5));
       return state ? { ...state, alive: isPidAlive(state.pid) } : null;
     })
-    .filter(Boolean);
+    .filter((run) => run !== null);
 }
 
-/** Live runs of all the tasks of a repo (for runMode exclusive). */
+/** Live runs of all the tasks of a repo (for runMode exclusive).
+ * @param {string} repoRoot
+ * @returns {Array<RunState & { alive: boolean, taskId: string }>}
+ */
 export function liveRunsInRepo(repoRoot) {
   const base = worktreesBase(repoRoot);
   if (!fs.existsSync(base)) return [];
@@ -181,7 +230,10 @@ export function liveRunsInRepo(repoRoot) {
   return live;
 }
 
-/** Windows: taskkill / T / F; posix: process group. */
+/** Windows: taskkill / T / F; posix: process group.
+ * @param {number} pid
+ * @returns {void}
+ */
 function killTree(pid) {
   if (process.platform === 'win32') {
     spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 15_000 });
@@ -196,6 +248,10 @@ function killTree(pid) {
  * Launch a `run` command from the recipe in the worktree. With `runMode: exclusive` rejects the boot
  * if there is already a live `run` in any repo task (checked under lock, FR-TK-15 / WR-05).
  */
+/**
+ * @param {{ repoRoot: string, wt: string, name: string, command: string, shell?: string | null, env?: Record<string, string>, runMode?: string }} options
+ * @returns {RunState}
+ */
 export function startWorkspaceRun({ repoRoot, wt, name, command, shell = null, env = {}, runMode = 'concurrent' }) {
   const lockDir = worktreesBase(repoRoot);
   fs.mkdirSync(lockDir, { recursive: true });
@@ -203,7 +259,7 @@ export function startWorkspaceRun({ repoRoot, wt, name, command, shell = null, e
     if (runMode === 'exclusive') {
       const live = liveRunsInRepo(repoRoot);
       if (live.length) {
-        const first = live[0];
+        const first = /** @type {RunState & { alive: boolean, taskId: string }} */ (live[0]);
         throw new Error(`runMode exclusive: ${first.name} is already running from the ${first.taskId} task (pid ${first.pid})`);
       }
     }
@@ -241,6 +297,16 @@ export function startWorkspaceRun({ repoRoot, wt, name, command, shell = null, e
  * Stop a `run` and its process tree. Check that the pid no longer lives and, if the run declares
  * ports, which have been released (so there is no orphan server taking the port).
  */
+/**
+ * @typedef {{ name: string, stopped: boolean, reason?: string, pid?: number, portsFree?: boolean }} StopRunResult
+ */
+
+/**
+ * @param {string} wt
+ * @param {string} name
+ * @param {{ ports?: readonly number[] }} [options]
+ * @returns {StopRunResult}
+ */
 export function stopWorkspaceRun(wt, name, { ports = [] } = {}) {
   const state = readRunState(wt, name);
   if (!state) return { name, stopped: false, reason: 'no_corre' };
@@ -252,7 +318,11 @@ export function stopWorkspaceRun(wt, name, { ports = [] } = {}) {
   return { name, stopped: true, pid: state.pid, portsFree };
 }
 
-/** It stops all living `run` of a worktree. */
+/** It stops all living `run` of a worktree.
+ * @param {string} wt
+ * @param {{ ports?: readonly number[] }} [opts]
+ * @returns {StopRunResult[]}
+ */
 export function stopAllWorkspaceRuns(wt, opts = {}) {
   return listWorkspaceRuns(wt).map((run) => stopWorkspaceRun(wt, run.name, opts));
 }
@@ -260,6 +330,12 @@ export function stopAllWorkspaceRuns(wt, opts = {}) {
 /**
  * Run the commands `archive` of the recipe in the worktreewith the shell and the environment of the
  * task. It runs before removing the worktree; a failure is returned, does not stop the closure.
+ */
+/**
+ * @param {string} wt
+ * @param {readonly string[]} commands
+ * @param {{ shell?: string | null, env?: Record<string, string>, timeoutMs?: number }} [options]
+ * @returns {Array<{ cmd: string, ok: boolean, exitCode: number | null }>}
  */
 export function runArchiveCommands(wt, commands, { shell = null, env = {}, timeoutMs = 120_000 } = {}) {
   return commands.map((cmd) => {

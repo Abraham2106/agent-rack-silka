@@ -7,27 +7,43 @@ import path from 'node:path';
 import { withFileLock, writeAtomic } from '../lock.mjs';
 import { silkaConfigDir } from '../paths.mjs';
 
+/**
+ * @returns {string}
+ */
 function registryPath() {
   return path.join(silkaConfigDir(), 'task-repos.json');
 }
 
+/**
+ * @returns {string[]}
+ */
 function readRaw() {
   try {
     const parsed = JSON.parse(fs.readFileSync(registryPath(), 'utf8'));
-    return Array.isArray(parsed?.repos) ? parsed.repos.filter((r) => typeof r === 'string') : [];
+    return Array.isArray(parsed?.repos) ? /** @type {string[]} */ (parsed.repos.filter((/** @type {unknown} */ r) => typeof r === 'string')) : [];
   } catch {
     return [];
   }
 }
 
+/**
+ * @type {(p: string) => string}
+ */
 const norm = (p) => path.resolve(p).replaceAll('\\', '/').replace(/\/$/, '').toLowerCase();
 
-/** Repos under the system's time folder: only recorded if the configuration is also temporary (tests). */
+/** Repos under the system's time folder: only recorded if the configuration is also temporary (tests).
+ * @param {string} repoRoot
+ * @returns {boolean}
+ */
 function isTempRepo(repoRoot) {
   const tmp = norm(os.tmpdir());
   return norm(repoRoot).startsWith(`${tmp}/`) && !norm(silkaConfigDir()).startsWith(`${tmp}/`);
 }
 
+/**
+ * @param {string} repoRoot
+ * @returns {void}
+ */
 export function registerTaskRepo(repoRoot) {
   if (!repoRoot) return;
   // Second barrier (BUG-01): a test process without isolated config does not dirty the real registry.
@@ -42,7 +58,9 @@ export function registerTaskRepo(repoRoot) {
   });
 }
 
-/** Registered reviews that continue to exist (erased, e.g. test time, are omitted). */
+/** Registered reviews that continue to exist (erased, e.g. test time, are omitted).
+ * @returns {string[]}
+ */
 export function listTaskRepos() {
   return readRaw().filter((repo) => {
     if (isTempRepo(repo)) return false;

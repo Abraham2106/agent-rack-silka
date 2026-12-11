@@ -3,7 +3,11 @@ import path from 'node:path';
 
 const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock'];
 
-/** Compare Node files between two roots. */
+/** Compare Node files between two roots.
+ * @param {string} repoRoot
+ * @param {string} worktreePath
+ * @returns {boolean}
+ */
 export function nodeLockfilesMatch(repoRoot, worktreePath) {
   const a = path.resolve(repoRoot);
   const b = path.resolve(worktreePath);
@@ -12,6 +16,10 @@ export function nodeLockfilesMatch(repoRoot, worktreePath) {
     const pb = path.join(b, name);
     if (fs.existsSync(pa) || fs.existsSync(pb)) {
       if (!fs.existsSync(pa) || !fs.existsSync(pb)) return false;
+      /**
+       * @param {string} p
+       * @returns {string}
+       */
       const norm = (p) => fs.readFileSync(p).toString('utf8').replace(/\r\n/g, '\n');
       return norm(pa) === norm(pb);
     }
@@ -19,14 +27,17 @@ export function nodeLockfilesMatch(repoRoot, worktreePath) {
   return false;
 }
 
-/** node_modules is link or junction (not a material directory). */
+/** node_modules is link or junction (not a material directory).
+ * @param {string} nmPath
+ * @returns {boolean}
+ */
 export function isNodeModulesLink(nmPath) {
   let st;
   try {
     // lstat examines the entry even when a symbolic link's target is gone.
     st = fs.lstatSync(nmPath);
   } catch (err) {
-    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false;
+    if (typeof err === 'object' && err !== null && 'code' in err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return false;
     throw err;
   }
   if (st.isSymbolicLink()) return true;
@@ -41,7 +52,10 @@ export function isNodeModulesLink(nmPath) {
   return false;
 }
 
-/** Remove only the link; never erase the tree from the destination. */
+/** Remove only the link; never erase the tree from the destination.
+ * @param {string} worktreePath
+ * @returns {{ removed: boolean, path?: string, error?: string }}
+ */
 export function removeLinkedNodeModules(worktreePath) {
   const nm = path.join(path.resolve(worktreePath), 'node_modules');
   if (!isNodeModulesLink(nm)) return { removed: false };
@@ -60,7 +74,11 @@ export function removeLinkedNodeModules(worktreePath) {
   }
 }
 
-/** Before git worktree remove / rmSync from worktree: unhook node_modules linked. */
+/** Before git worktree remove / rmSync from worktree: unhook node_modules linked.
+ * @param {string} repoRoot
+ * @param {string} worktreePath
+ * @returns {{ removed: boolean, path?: string, error?: string, mainNodeModulesIntact: boolean }}
+ */
 export function prepareWorktreeRemoval(repoRoot, worktreePath) {
   const wt = path.resolve(worktreePath);
   const mainNm = path.join(path.resolve(repoRoot), 'node_modules');
@@ -72,6 +90,10 @@ export function prepareWorktreeRemoval(repoRoot, worktreePath) {
   return { ...unlink, mainNodeModulesIntact: mainOk };
 }
 
+/**
+ * @param {string} dir
+ * @returns {string[]}
+ */
 function safeReaddir(dir) {
   try { return fs.readdirSync(dir); } catch { return []; }
 }

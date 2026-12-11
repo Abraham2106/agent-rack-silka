@@ -26,7 +26,10 @@ function repoRootsToWatch() {
   return [...roots];
 }
 
-/** Final status of a agent-rack session: completed, failed, cancelled (or what you report). */
+/** Final status of a agent-rack session: completed, failed, cancelled (or what you report).
+ * @param {import('./hub-call.mjs').HubSession | null | undefined} session
+ * @returns {string}
+ */
 export function sessionOutcomeOf(session) {
   const status = String(session?.status || '').trim();
   return status || 'desaparecida';
@@ -36,6 +39,11 @@ export function sessionOutcomeOf(session) {
  * How the session really ended. agent-rack marks `completed` even if the agent ends with
  * error (e.g. "Model unavailable": the latest `result` event carries `is_error: true`);
  * agent-rack real. You look at the log tail only once, at the end of the session.
+ */
+/**
+ * @param {import('./hub-call.mjs').HubClient} client
+ * @param {import('./hub-call.mjs').HubSession | null | undefined} session
+ * @returns {Promise<{ outcome: string, detail: string }>}
  */
 export async function sessionOutcomeFor(client, session) {
   if (!session) return { outcome: 'desaparecida', detail: 'the session is no longer in the hub' };
@@ -56,8 +64,16 @@ export async function sessionOutcomeFor(client, session) {
  * A cycle of the supervisor. With `jobs` (the hub), setup and verify are launched in a separate process and
  * the cycle does not wait (BUG-11); without `jobs` (tests, CLI) run online as before.
  */
+/**
+ * @param {import('./hub-call.mjs').HubClient} client
+ * @param {{ repoRoots?: string[], defaultAgent?: string, defaultModel?: string, log?: (msg: string) => void, jobs?: import('./jobs.mjs').JobRunner }} [options]
+ * @returns {Promise<number>}
+ */
 export async function superviseTasksOnce(client, { repoRoots, defaultAgent = 'codex', defaultModel = '', log = () => {}, jobs } = {}) {
   const callHub = createHubCallAdapter(client);
+  // The manager's inferred log signature is `() => void` (from its default);
+  // the value passed is the same function either way.
+  const mgrLog = /** @type {() => void} */ (log);
   let byId = new Map((await client.listSessions()).map((s) => [s.sessionId, s]));
   let n = 0;
   for (const repoRoot of repoRoots?.length ? repoRoots : repoRootsToWatch()) {
@@ -68,7 +84,8 @@ export async function superviseTasksOnce(client, { repoRoots, defaultAgent = 'co
       // The task that was being reviewed was to release the quota and no one took advantage of it.
       // if there is no quota or no tasks on hold.
       mgr.schedule({ manual: false });
-      const started = await mgr.startPendingSessions({ callHub, defaultAgent, defaultModel, log, jobs });
+      const startOptions = { callHub, defaultAgent, defaultModel, log: mgrLog, jobs };
+      const started = await mgr.startPendingSessions(startOptions);
       n += started.length;
       if (started.length) {
         log(`[silka] ${repoRoot} started sessions: ${started.join(", ")}`);
@@ -104,9 +121,11 @@ export async function superviseTasksOnce(client, { repoRoots, defaultAgent = 'co
         if (mgr.tryFinishAfterSession(task.id, { jobs })) n += 1;
       }
     }
-    n += await mgr.dispatchPendingRepairs({ callHub, log });
+    const repairOptions = { callHub, log: mgrLog };
+    n += await mgr.dispatchPendingRepairs(repairOptions);
     // review-guardrails: automatic review of the files in review (does not block or launch).
-    n += await runAutoReviews({ repoRoot, callHub, byId, defaultAgent, defaultModel, log });
+    const reviewOptions = { repoRoot, callHub, byId, defaultAgent, defaultModel, log: mgrLog };
+    n += await runAutoReviews(reviewOptions);
   }
   return n;
 }
@@ -114,7 +133,19 @@ export async function superviseTasksOnce(client, { repoRoots, defaultAgent = 'co
 /** A cycle that does not end at this time is given by hanging (e.g. a response of the hub that does not arrive). */
 const TICK_HANG_MS = 120_000;
 
+/**
+ * @typedef {{ token?: string }} SupervisorRuntime
+ */
+/**
+ * @typedef {{ readRuntime?: () => SupervisorRuntime | null | undefined, connect?: (runtime: SupervisorRuntime) => Promise<import('./hub-call.mjs').HubClient | null>, intervalMs?: number, defaultAgent?: string, defaultModel?: string, repoRoots?: string[], log?: (msg: string) => void, jobs?: import('./jobs.mjs').JobRunner }} TaskSupervisorOptions
+ */
+
+/**
+ * @param {TaskSupervisorOptions} [options]
+ * @returns {(() => Promise<void>) & { jobs: import('./jobs.mjs').JobRunner }}
+ */
 export function startTaskSupervisor({ readRuntime, connect, intervalMs = 400, defaultAgent, defaultModel, repoRoots, log = (m) => console.error(m), jobs = createJobRunner({ log }) } = {}) {
+  /** @type {import('./hub-call.mjs').HubClient | null} */
   let client = null;
   let token = '';
   let running = false;
@@ -139,7 +170,7 @@ export function startTaskSupervisor({ readRuntime, connect, intervalMs = 400, de
       if (!client || token !== runtime.token) {
         if (client) await client.close().catch(() => {});
         token = runtime.token;
-        client = await connect(runtime);
+        client = await (/** @type {(runtime: SupervisorRuntime) => Promise<import('./hub-call.mjs').HubClient | null>} */ (connect))(runtime);
       }
       if (!client) log('[silka] task supervisor: connecting with the hub');
       if (client) await superviseTasksOnce(client, { repoRoots, defaultAgent, defaultModel, log, jobs });

@@ -15,7 +15,8 @@ export const STATES = {
   BLOCKED: 'bloqueada',
 };
 
-/** Valid transitions: from → Set (towards). Only the hub runs them (I-6). */
+/** Valid transitions: from → Set (towards). Only the hub runs them (I-6).
+ * @type {Record<string, Set<string>>} */
 export const TRANSITIONS = {
   // VERIFICATION_FAILED from the start: the setup when creating the worktree failed and the agent did not start.
   [STATES.PLANNED]: new Set([STATES.WAITING_FOR_DEPENDENCIES, STATES.WORKING, STATES.BLOCKED, STATES.DISCARDED, STATES.VERIFICATION_FAILED]),
@@ -34,10 +35,18 @@ export const TRANSITIONS = {
   [STATES.BLOCKED]: new Set([STATES.DISCARDED]),
 };
 
+/**
+ * @param {string} from
+ * @param {string} to
+ * @returns {boolean}
+ */
 export function canTransition(from, to) {
   return Boolean(TRANSITIONS[from]?.has(to));
 }
 
+/**
+ * @returns {Set<string>}
+ */
 export function activeWorkStates() {
   return new Set([
     STATES.WORKING,

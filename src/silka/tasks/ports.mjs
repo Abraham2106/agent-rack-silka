@@ -2,21 +2,40 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { readJsonRetry, withFileLock, writeAtomic } from '../lock.mjs';
 
+/**
+ * @typedef {{ allocated: Record<string, number[]>, next: number }} PortsData
+ */
+
+/**
+ * @param {string} repoRoot
+ * @returns {string}
+ */
 function portsFile(repoRoot) {
   return path.join(repoRoot, '.silka', 'ports.json');
 }
 
+/**
+ * @param {string} repoRoot
+ * @returns {string}
+ */
 function portsLock(repoRoot) {
   return `${portsFile(repoRoot)}.lock`;
 }
 
+/**
+ * @param {string} repoRoot
+ * @returns {PortsData}
+ */
 function readPorts(repoRoot) {
-  return readJsonRetry(portsFile(repoRoot), {
-    retries: 1,
-    fallback: { allocated: {}, next: 19000 },
-  });
+  const data = readJsonRetry(portsFile(repoRoot), { retries: 1 });
+  return data ?? { allocated: {}, next: 19000 };
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {PortsData} data
+ * @returns {void}
+ */
 function writePorts(repoRoot, data) {
   writeAtomic(portsFile(repoRoot), `${JSON.stringify(data, null, 2)}\n`);
 }
@@ -30,6 +49,10 @@ const MAX_PROBE_ROUNDS = 40;
  * process aside (synchronous, like the rest of the assignment). A port occupied by a server
  * This matters: on Windows, listening on all
  * interfaces does not detect a server listening only on 127.0.0.1 (and vice versa).
+ */
+/**
+ * @param {readonly number[]} ports
+ * @returns {boolean}
  */
 export function portsAreFree(ports) {
   if (!ports.length) return true;
@@ -59,9 +82,17 @@ export function portsAreFree(ports) {
  * If any port in the block is occupied outside Silka, the block will be
  * is released and the next one is sought.
  */
+/**
+ * @param {string} repoRoot
+ * @param {string} taskId
+ * @param {number} count
+ * @param {{ probe?: (ports: number[]) => boolean }} [options]
+ * @returns {number[]}
+ */
 export function allocatePorts(repoRoot, taskId, count, { probe = portsAreFree } = {}) {
   if (!count) return [];
   for (let round = 0; round < MAX_PROBE_ROUNDS; round += 1) {
+    /** @type {number[]} */
     const block = withFileLock(portsLock(repoRoot), () => {
       const data = readPorts(repoRoot);
       data.allocated = data.allocated || {};
@@ -81,7 +112,7 @@ export function allocatePorts(repoRoot, taskId, count, { probe = portsAreFree } 
       }
       if (!found) throw new Error('Could not assign the requested ports');
       data.allocated[taskId] = found;
-      data.next = found[found.length - 1] + 1;
+      data.next = (found[found.length - 1] ?? FIRST_PORT) + 1;
       writePorts(repoRoot, data);
       return found;
     });
@@ -90,13 +121,18 @@ export function allocatePorts(repoRoot, taskId, count, { probe = portsAreFree } 
     withFileLock(portsLock(repoRoot), () => {
       const data = readPorts(repoRoot);
       if (data.allocated?.[taskId]) delete data.allocated[taskId];
-      data.next = block[block.length - 1] + 1;
+      data.next = (block[block.length - 1] ?? FIRST_PORT) + 1;
       writePorts(repoRoot, data);
     });
   }
   throw new Error(`I did not find a free range of ${count} ports after ${MAX_PROBE_ROUNDS} attempts`);
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {string} taskId
+ * @returns {void}
+ */
 export function releasePorts(repoRoot, taskId) {
   withFileLock(portsLock(repoRoot), () => {
     const data = readPorts(repoRoot);
@@ -106,7 +142,12 @@ export function releasePorts(repoRoot, taskId) {
   });
 }
 
+/**
+ * @param {readonly number[] | null | undefined} ports
+ * @returns {Record<string, string>}
+ */
 export function portsEnv(ports) {
+  /** @type {Record<string, string>} */
   const env = {};
   (ports || []).forEach((p, i) => {
     env[`SILKA_PORT_${i + 1}`] = String(p);
