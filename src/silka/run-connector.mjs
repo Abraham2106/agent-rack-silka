@@ -189,6 +189,11 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     rackStatus: { type: 'string', maxLength: 64 }, execution: { type: 'string', maxLength: 64 },
     exitCode: { type: ['integer', 'null'] },
     tokensReported: { type: ['integer', 'null'], minimum: 0 },
+    hub: { type: 'object', additionalProperties: false, properties: {
+      version: { type: ['string', 'null'], maxLength: 128 },
+      revision: { type: ['string', 'null'], maxLength: 128 },
+      nodeId: { type: ['string', 'null'], maxLength: 128 },
+    } },
   } };
   const syncEventRecordProp = { type: 'object', additionalProperties: false, properties: {
     runId: projectSessionIdProp,

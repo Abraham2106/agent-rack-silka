@@ -878,7 +878,8 @@ test('MCP-FIX3 codex two distinct commands after progress count both in the inco
 
 function runFakeCodex(t, lines) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-f34-codex-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // Windows: the fake child may still hold its cwd for a moment after the shim exits.
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
   const fake = path.join(dir, 'fake-codex.mjs');
   const body = lines.map((line) => `console.log(${JSON.stringify(JSON.stringify(line))});`).join('\n');
   fs.writeFileSync(fake, `${body}\nprocess.stdin.resume();\n`);

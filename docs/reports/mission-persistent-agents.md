@@ -10,6 +10,18 @@
   179422 ms. (At the original `03022b1` stage: 668 tests, 667 pass, 1 skipped; `evals:smoke` exact 6/6,
   rubric 2/2; `spec:validate` 19/19; `pack:check` OK — not re-run in this update.) No commits/pushes by this stage.
 
+## 0. Beta scope (2026-12-10 update)
+
+Postponed items are now tracked in `FUTURE.md` and no longer count against the beta. Rows below whose only
+gap is postponed work read `FULL (beta) · FUTURE` with the postponed part named. Completion over the beta
+scope (5 core §6 rows + 15 §7 rows = 20):
+
+- Implemented with tests: 20/20 (100%). §6.4 moved PARTIAL → FULL (`test/receipt-hub-identity.test.mjs`).
+- Of those, the five §7 rows marked FULL without measured value (7.5, 7.6, 7.7, 7.11, 7.14) are under P2
+  review; their verdicts (KEEP / FLAG-OFF experimental) are recorded in §7 of this report when taken.
+- Implementation status is not evidence of value: the per-feature evidence table in
+  `docs/reports/triage-branch-a.md` (rule: no number and no test ⇒ UNPROVEN) still governs what the README promises.
+
 ## 1. Achieved
 
 Core (§1/§6): persistent runs with launch receipts, idempotent delegation and shared publisher claim were
@@ -20,28 +32,28 @@ already on the base and are retained. Added and shipped:
 | §6.1 mission supervisor (stateless, journal-derived) | FULL | `src/silka/mission-supervisor.mjs`, `test/mission-supervisor.test.mjs`, live demo §4 |
 | §6.2 one-time decision gate | FULL | `persistent-runs.mjs acceptDecision`, `test/decision-gate.test.mjs` |
 | §6.3 send-turn reservation | FULL | `test/send-reservation.test.mjs`, `run-connector.mjs reserveSendTurn` |
-| §6.4 hub-revision on receipts | PARTIAL | No `hubRevision`/`silkaSha` field on receipts (grep `src/`: 0 hits). Receipt shape (`persistent-runs.mjs` minting + closed-key binding) binds project/run/session/turn/messageId, status/execution/exitCode, `observedAt` — no serving-hub identity/revision. Writer identity IS persisted on the run record (`writerNodeId`/`writeEpoch`) and in packet `sync.writerNodeId/writeEpoch` (`run-sync.mjs`), but not copied onto receipts; post-hoc diagnosis from a receipt alone is incomplete. `silka doctor` reports live hub health. |
+| §6.4 hub-revision on receipts | FULL | 2026-12-10: every newly minted receipt carries `hub: { version, revision, nodeId? }` (`src/silka/silka-build.mjs`, `persistent-runs.mjs` minting, `runs/sync-validation.mjs`), `test/receipt-hub-identity.test.mjs` (3). Earlier state: No `hubRevision`/`silkaSha` field on receipts (grep `src/`: 0 hits). Receipt shape (`persistent-runs.mjs` minting + closed-key binding) binds project/run/session/turn/messageId, status/execution/exitCode, `observedAt` — no serving-hub identity/revision. Writer identity IS persisted on the run record (`writerNodeId`/`writeEpoch`) and in packet `sync.writerNodeId/writeEpoch` (`run-sync.mjs`), but not copied onto receipts; post-hoc diagnosis from a receipt alone is incomplete. `silka doctor` reports live hub health. |
 | §6.5 event-driven wake | FULL | `src/silka/watch-wake.mjs` (fs.watch on runs store, labeled 30 s safety-net fallback), `test/event-driven-wake.test.mjs` |
 
 Features (§7, dependency order):
 
 | § | Status | Shipped piece / gap |
 |---|---|---|
-| 7.1 multiplayer | PARTIAL | Presence, roles/grants, holder claim + takeover (`persistent-runs.mjs`, `test/multiplayer.test.mjs`). CRDT sync NOT-DONE: single-writer claims, no conflict-free merge. |
-| 7.2 telemetry/traces | PARTIAL | Shipped scope FULL: structured telemetry per run step (`telemetry.mjs`, `test/telemetry.test.mjs`) + static self-contained HTML trace viewer (`trace.mjs`, `evals/perf/trace-view.mjs`, `test/trace-view.test.mjs`). Gap: not a live-streaming viewer (NOT-DONE). |
-| 7.3 evals | PARTIAL | Eval gate vs baseline + committed leaderboard (`evals/perf/compare.mjs`, `88dc476`). Real judge wired (`evals/lib/judge-real.mjs`, deterministic-first composition in `test/evals-judge.test.mjs`, fake exec only): real judge wired, manual/credentialed runs only; CI smoke stays simulated; unexercised with real credentials by design. Tokens stay N/D with the fake model. |
-| 7.4 time-travel | PARTIAL | Snapshot/fork/replay/diff over the journal (`run-snapshots.mjs`). No in-place edit of state/prompt before re-run. |
+| 7.1 multiplayer | FULL (beta) · FUTURE: CRDT (see FUTURE.md §1) | Presence, roles/grants, holder claim + takeover (`persistent-runs.mjs`, `test/multiplayer.test.mjs`). CRDT sync NOT-DONE: single-writer claims, no conflict-free merge. |
+| 7.2 telemetry/traces | FULL (beta) · FUTURE: live viewer (see FUTURE.md §3) | Shipped scope FULL: structured telemetry per run step (`telemetry.mjs`, `test/telemetry.test.mjs`) + static self-contained HTML trace viewer (`trace.mjs`, `evals/perf/trace-view.mjs`, `test/trace-view.test.mjs`). Gap: not a live-streaming viewer (NOT-DONE). |
+| 7.3 evals | FULL (beta) · FUTURE: exercised real judge (see FUTURE.md §10) | Eval gate vs baseline + committed leaderboard (`evals/perf/compare.mjs`, `88dc476`). Real judge wired (`evals/lib/judge-real.mjs`, deterministic-first composition in `test/evals-judge.test.mjs`, fake exec only): real judge wired, manual/credentialed runs only; CI smoke stays simulated; unexercised with real credentials by design. Tokens stay N/D with the fake model. |
+| 7.4 time-travel | FULL (beta) · FUTURE: in-place edit (see FUTURE.md §4) | Snapshot/fork/replay/diff over the journal (`run-snapshots.mjs`). No in-place edit of state/prompt before re-run. |
 | 7.5 self-improving | FULL | Propose → eval-gated apply → rollback; edits touching evals/gates/promotion refused (`self-edit.mjs`; evaluate runner is injected library-side, bridge exposes propose/apply/rollback). |
 | 7.6 spawning/swarms | FULL | Budgeted best-of-N variants with deterministic first-passing selection (`mission-supervisor.mjs` variantPass, `test/swarm-variants.test.mjs`); `SILKA_MAX_DEPTH` ceiling unchanged. |
 | 7.7 shared memory | FULL | Run/project/shared facts with provenance (source run/event/hash), supersession, <1 KB run summary handoff (`memory.mjs`, `test/run-memory.test.mjs`). |
-| 7.8 scheduler/triggers | PARTIAL | Fair multi-mission scheduler with cron/file-change/message triggers and backpressure (`mission-scheduler.mjs`, `test/mission-scheduler.test.mjs`). Inbound webhook HTTP listener NOT-DONE: `run-sync-server.mjs` routes are sync-only (`/runs/:id/packet`, `/runs/import`, `/runs/:id/failover`, `/healthz`) — no generic webhook route. |
-| 7.9 connectors | PARTIAL | Registry with capability gates; built-ins are `github`, `webhook`, `chat`, `voice` (`connectors.mjs` `BUILTIN_CONNECTOR_IDS`). Chat+voice shipped behind injected `send`/`transcribe` interfaces (chat token from env `SILKA_CHAT_TOKEN`); real provider HTTP clients/speech engines remain operator-injected NOT-DONE. Email/calendar NOT-DONE. |
-| 7.10 safety | PARTIAL | Policy gate + one-time approvals + audit telemetry (`safety-policy.mjs`). Isolation floor remains worktree + verified plan launcher; no microVM/container/WASM sandbox is claimed. |
+| 7.8 scheduler/triggers | FULL (beta) · FUTURE: webhook listener (see FUTURE.md §5) | Fair multi-mission scheduler with cron/file-change/message triggers and backpressure (`mission-scheduler.mjs`, `test/mission-scheduler.test.mjs`). Inbound webhook HTTP listener NOT-DONE: `run-sync-server.mjs` routes are sync-only (`/runs/:id/packet`, `/runs/import`, `/runs/:id/failover`, `/healthz`) — no generic webhook route. |
+| 7.9 connectors | FULL (beta) · FUTURE: email/calendar, real chat/voice clients (see FUTURE.md §6–§7) | Registry with capability gates; built-ins are `github`, `webhook`, `chat`, `voice` (`connectors.mjs` `BUILTIN_CONNECTOR_IDS`). Chat+voice shipped behind injected `send`/`transcribe` interfaces (chat token from env `SILKA_CHAT_TOKEN`); real provider HTTP clients/speech engines remain operator-injected NOT-DONE. Email/calendar NOT-DONE. |
+| 7.10 safety | FULL (beta) · FUTURE: microVM/container/WASM sandbox (see FUTURE.md §9) | Policy gate + one-time approvals + audit telemetry (`safety-policy.mjs`). Isolation floor remains worktree + verified plan launcher; no microVM/container/WASM sandbox is claimed. |
 | 7.11 budgets/routing/cache | FULL | Per-run budgets with durable pause, cheap-first routing escalation on verify failure, exact-hash semantic cache (`budget.mjs`, `routing.mjs`). |
-| 7.12 dashboard/CLI | PARTIAL | CLI rack snapshot/halt/resume/talk (`rack-view.mjs`, `silka rack …`) + static read-only web dashboard with loopback-only `silka rack serve` regenerating per request (`rack-dashboard.mjs`, `test/rack-dashboard.test.mjs`) — read-only dashboard scope FULL. Hands-free voice UI NOT-DONE (voice connector is transport plumbing only, §7.9). |
-| 7.13 distributed rack | PARTIAL | Packet sync export/import/failover, single-writer epoch CAS (`run-sync.mjs`), over authenticated HTTP: loopback plaintext, non-loopback TLS (`run-sync-server.mjs`, `test/run-sync-network.test.mjs`, `test/run-sync-tls.test.mjs`); continuous autosync loop (`run-sync-loop.mjs`, `test/run-sync-autosync.test.mjs`, `test/run-sync-autosync-net.test.mjs`). Remaining: CRDT/multi-writer merge NOT-DONE, automatic placement NOT-DONE, no remote wake channel — remote-only changes surface at next local wake/fallback tick (`run-sync-loop.mjs` topology note). |
+| 7.12 dashboard/CLI | FULL (beta) · FUTURE: hands-free voice UI (see FUTURE.md §7) | CLI rack snapshot/halt/resume/talk (`rack-view.mjs`, `silka rack …`) + static read-only web dashboard with loopback-only `silka rack serve` regenerating per request (`rack-dashboard.mjs`, `test/rack-dashboard.test.mjs`) — read-only dashboard scope FULL. Hands-free voice UI NOT-DONE (voice connector is transport plumbing only, §7.9). |
+| 7.13 distributed rack | FULL (beta) · FUTURE: CRDT, placement, remote wake (see FUTURE.md §1–§2) | Packet sync export/import/failover, single-writer epoch CAS (`run-sync.mjs`), over authenticated HTTP: loopback plaintext, non-loopback TLS (`run-sync-server.mjs`, `test/run-sync-network.test.mjs`, `test/run-sync-tls.test.mjs`); continuous autosync loop (`run-sync-loop.mjs`, `test/run-sync-autosync.test.mjs`, `test/run-sync-autosync-net.test.mjs`). Remaining: CRDT/multi-writer merge NOT-DONE, automatic placement NOT-DONE, no remote wake channel — remote-only changes surface at next local wake/fallback tick (`run-sync-loop.mjs` topology note). |
 | 7.14 A2A protocol | FULL | Versioned `silka-a2a` v1 envelope over the run journal with at-least-once delivery + idempotency (`a2a-protocol.mjs`); negotiation execution is library-only. |
-| 7.15 packaging | PARTIAL | Declarative templates + local hash-verified registry publish/install/list with Ed25519 signing (`templates.mjs`, `release-signing.mjs` wired into publish/install/sign, `silka template …`, `test/release-signing.test.mjs`) — local scope FULL. Hosted registry NOT-DONE; signed tarballs NOT-DONE. |
+| 7.15 packaging | FULL (beta) · FUTURE: hosted registry, signed tarballs (see FUTURE.md §8) | Declarative templates + local hash-verified registry publish/install/list with Ed25519 signing (`templates.mjs`, `release-signing.mjs` wired into publish/install/sign, `silka template …`, `test/release-signing.test.mjs`) — local scope FULL. Hosted registry NOT-DONE; signed tarballs NOT-DONE. |
 
 ## 2. Numbers vs baseline `8ce52a4`
 
@@ -147,7 +159,8 @@ on every invocation. The launcher is plan-mode enforcement authored for this dem
 - LLM judge: real judge wired (`judge-real.mjs`) but manual/credentialed runs only; CI smoke stays simulated
   by design, no real-credential exercise claimed; eval tokens remain N/D (`sin dato`). Second-task ablation (A2) still open.
 - Follow-up (recommendation, not a measured blocker at `3dd64b4`): add an absolute floor for hub CPU-idle (§2).
-- §6.4: persist serving hub identity/revision on receipts (`writerNodeId`/`writeEpoch` exist on run/packet, not receipts) for post-hoc diagnosis from state alone.
+- §6.4: DONE 2026-12-10 (see §1 row).
+- Postponed scope: see `FUTURE.md`.
 
 ## 6. Assumptions exercised
 

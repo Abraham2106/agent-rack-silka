@@ -91,11 +91,19 @@ export function killProcessTree(pid) {
   if (process.platform === 'win32') {
     return spawnSync('taskkill', killTreeArgs(pid), { encoding: 'utf8', windowsHide: true }).status === 0;
   }
+  // POSIX: runProcess spawns the shell as a process-group leader (detached), so the
+  // negative pid kills the shell and every descendant. Killing only the shell would
+  // orphan a grandchild that still holds the stdio pipes, and 'close' would never fire.
   try {
-    process.kill(pid, 'SIGKILL');
+    process.kill(-pid, 'SIGKILL');
     return true;
   } catch {
-    return false;
+    try {
+      process.kill(pid, 'SIGKILL');
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 
@@ -107,7 +115,7 @@ export function killProcessTree(pid) {
  */
 export function runProcess(cmd, { cwd, env, timeoutMs = OPENCODE_TIMEOUT_MS, input } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, { cwd, env, shell: true, windowsHide: true });
+    const child = spawn(cmd, { cwd, env, shell: true, windowsHide: true, detached: process.platform !== 'win32' });
     let stdout = '';
     let stderr = '';
     let timedOut = false;

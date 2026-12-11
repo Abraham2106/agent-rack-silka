@@ -2,7 +2,7 @@
 
 Date: 2026-12-10. Work package `TYPES-LINT-CONTINUATION`, branch
 `chore/types-lint-boundaries` at `1a6f9f9`, worktree
-`C:\Users\solan\AppData\Local\silka\wt\agent-rack-ab4a0bc3\types-lint`.
+`%LOCALAPPDATA%\silka\wt\agent-rack-<id>\types-lint`.
 All changes are deliberately left uncommitted; nothing was pushed, merged or PR'd,
 `main` was not touched, no live service or real `~/.config/silka` was used, and all
 measurement scripts ran from `%TEMP%`.

@@ -11,6 +11,8 @@ permissions:
 jobs:
   synthetic-delegation:
     runs-on: ubuntu-latest
+    # A hung test must fail the job, never park it for the 6 h default.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -33,4 +35,5 @@ jobs:
       - run: npm run spec:validate
       - run: npm run setup:native
       - run: npm test
-      - run: node scripts/e2e-delegation.mjs
+      # Frozen beta contract (includes scripts/e2e-delegation.mjs).
+      - run: npm run test:contract
