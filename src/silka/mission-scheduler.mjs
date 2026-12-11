@@ -35,17 +35,18 @@ import { assertRunFeatureEnabled, runFeatureEnabled } from './feature-flags.mjs'
  * @typedef {(name: string, payload: Record<string, unknown>, startedAt?: number) => void} TelemetryEmitFn
  * @typedef {TelemetryEmitFn & { enabled?: boolean }} TelemetryEmit
  * @typedef {(name: string, args?: Record<string, unknown>) => Promise<unknown>} CallFn
- * @typedef {{ listSchedulerRuns?: unknown, subscribe?: (cb: () => void) => unknown, [key: string]: unknown }} RunsAdapter
+ * @typedef {import('./mission-supervisor.mjs').RunsStore} RunsAdapter
  * @typedef {{ list: (projectSessionId?: string) => StoredSchedulerRun[] | Promise<StoredSchedulerRun[]>, update: (runId: string, patch: SchedulerPatch) => unknown, setConfig?: (args: { runId: string, priority: number, wake: WakeConfig }) => unknown, dotPendingByRun?: () => Record<string, string> | Promise<Record<string, string>> }} SchedulerStore
  * @typedef {{ list: () => StoredSchedulerRun[] | Promise<StoredSchedulerRun[]>, update: (runId: string, patch: SchedulerPatch) => unknown, setConfig?: (args: { runId: string, priority: number, wake: WakeConfig }) => unknown, dotPendingByRun: () => Record<string, string> | Promise<Record<string, string>> }} SchedulerAdapter
- * @typedef {{ maxConcurrent?: number, delegate?: (args: Record<string, unknown>, beforeLaunch: unknown, runId?: string) => unknown, nodeId?: string, target?: unknown, directory?: string, reserveDelegation?: unknown, publisher?: unknown, verify?: unknown, readStatusEvidence?: (args: { sessionId: string }) => Promise<unknown>, publishPass?: unknown, memory?: { summarizeRun?: (args: Record<string, unknown>) => unknown, memoryState?: (args: Record<string, unknown>) => unknown }, telemetry?: unknown, [key: string]: unknown }} SupervisorDeps
+ * @typedef {(args: import('./mission-supervisor.mjs').LooseObject, beforeLaunch?: () => (Promise<unknown> | unknown), runId?: string) => Promise<import('./mission-supervisor.mjs').DelegateResult | undefined>} SchedulerDelegateFn
+ * @typedef {{ maxConcurrent?: number, delegate?: SchedulerDelegateFn, nodeId?: string, target?: unknown, directory?: string, reserveDelegation?: import('./mission-supervisor.mjs').ReserveDelegationFn, publisher?: unknown, verify?: import('./mission-supervisor.mjs').VerifyFn, readStatusEvidence?: (ctx: import('./mission-supervisor.mjs').LooseObject) => Promise<unknown>, publishPass?: (args: import('./mission-supervisor.mjs').LooseObject) => Promise<import('./mission-supervisor.mjs').PublishRow[]>, memory?: import('./mission-supervisor.mjs').MemoryDep, telemetry?: unknown, connector?: unknown, connectors?: unknown, connectorRegistry?: unknown, [key: string]: unknown }} SupervisorDeps
  * @typedef {{ supervisorDeps?: SupervisorDeps, projectSessionId?: string, maxConcurrent?: number, agingStepMs?: number, agingCap?: number, projectRoot?: string, statSync?: (absolutePath: string) => number | null, capacityReached?: () => boolean, log?: (line: string) => void, telemetry?: unknown, now?: () => unknown, store?: SchedulerStore, call?: CallFn, runs?: RunsAdapter, makeSupervisor?: (mission: ResolvedMission) => MissionSupervisor, checkpointsByRunId?: Map<string, unknown> | Record<string, unknown>, missions?: MissionEntryInput[] }} SchedulerDeps
  * @typedef {{ timeoutMs?: number, sleep?: (ms: number) => unknown, timers?: unknown, signal?: AbortSignal }} WakeWaitArgs
  * @typedef {{ wait: (args?: WakeWaitArgs) => Promise<string>, notify?: () => void, clearPending?: () => void }} WakeGate
  * @typedef {{ once?: boolean, sleep?: (ms: number) => unknown, intervalMs?: number, fallbackMs?: number, wake?: WakeGate, timers?: unknown, signal?: AbortSignal, onPass?: (result: TickResult) => unknown, onTick?: (result: TickResult) => unknown, maxPasses?: number }} WatchOptions
  * @typedef {{ mission: ResolvedMission, sup: MissionSupervisor, peek: SupervisorPeek, fired: string[], cronDue: boolean, currentSnap: Record<string, number | null>, baseline: Record<string, number | null>, dotEventId: string | null, isCandidate: boolean, budgetPaused: boolean, waitMs: number, seedReadySince: boolean, effectivePriority: number, lastAdvancedMs: number | null }} MissionEval
  * @typedef {{ call: CallFn, close: () => Promise<unknown> }} SchedulerConnection
- * @typedef {{ telemetryFile?: string, telemetry?: unknown, now?: () => unknown, directory?: string, connectorRegistry?: unknown, connector?: unknown, connectors?: unknown, webhook?: unknown, github?: unknown, chat?: unknown, voice?: unknown, fallbackMs?: number, intervalMs?: number, reconnectDelayMs?: number, connect?: () => Promise<SchedulerConnection>, publisher?: unknown, verify?: unknown, readStatusEvidence?: (args: { sessionId: string }) => Promise<unknown>, maxConcurrent?: number, projectRoot?: string, once?: boolean, wake?: WakeGate, quiet?: boolean, runsDirectory?: string, signal?: AbortSignal, sleep?: (ms: number) => unknown, timers?: unknown, onTick?: (result: TickResult) => unknown, onPass?: (result: TickResult) => unknown, onFallbackPickup?: (result: TickResult) => void }} WatchMissionsOpts
+ * @typedef {{ telemetryFile?: string, telemetry?: unknown, now?: () => unknown, directory?: string, connectorRegistry?: unknown, connector?: unknown, connectors?: unknown, webhook?: import('./connectors.mjs').ConnectorRegistryForTargetOpts['webhook'], github?: import('./connectors.mjs').ConnectorRegistryForTargetOpts['github'], chat?: import('./connectors.mjs').ConnectorRegistryForTargetOpts['chat'], voice?: import('./connectors.mjs').ConnectorRegistryForTargetOpts['voice'], fallbackMs?: number, intervalMs?: number, reconnectDelayMs?: number, connect?: () => Promise<SchedulerConnection>, publisher?: unknown, verify?: import('./mission-supervisor.mjs').VerifyFn, readStatusEvidence?: (ctx: import('./mission-supervisor.mjs').LooseObject) => Promise<unknown>, maxConcurrent?: number, projectRoot?: string, once?: boolean, wake?: WakeGate, quiet?: boolean, runsDirectory?: string, signal?: AbortSignal, sleep?: (ms: number) => unknown, timers?: unknown, onTick?: (result: TickResult) => unknown, onPass?: (result: TickResult) => unknown, onFallbackPickup?: (result: TickResult) => void }} WatchMissionsOpts
  * @typedef {{ runCompletion?: unknown, missions?: MissionEntryInput[], scheduler?: { maxConcurrent?: number } | null, nodeId?: unknown, [key: string]: unknown }} SchedulerProfileConfig
  */
 
@@ -242,7 +243,8 @@ export function createMissionScheduler(deps = {}) {
     if (!projectSessionId) {
       throw schedulerFieldError('projectSessionId', 'projectSessionId is required with runs/call adapters');
     }
-    const call = /** @type {CallFn} */ (deps.call ?? callFromRuns(deps.runs));
+    const runsForCall = deps.runs;
+    const call = /** @type {CallFn} */ (deps.call ?? (runsForCall ? callFromRuns(runsForCall) : undefined));
     const dotPendingByRun = async () => {
       /** @type {{ targets?: Array<{ eventId?: string, runId?: string }> } | undefined} */
       let listing;
@@ -319,8 +321,8 @@ export function createMissionScheduler(deps = {}) {
     if (deps.makeSupervisor) {
       sup = deps.makeSupervisor(mission);
     } else {
-      const delegateFn = /** @type {(args: Record<string, unknown>, beforeLaunch: unknown, runId?: string) => unknown} */ (shared.delegate);
-      const delegateForMission = /** @type {(args: Record<string, unknown>, beforeLaunch: unknown) => unknown} */ ((args, beforeLaunch) => delegateFn(args, beforeLaunch, mission.runId));
+      const delegateFn = /** @type {SchedulerDelegateFn} */ (shared.delegate);
+      const delegateForMission = /** @type {import('./mission-supervisor.mjs').DelegateFn} */ ((args, beforeLaunch) => delegateFn(args, beforeLaunch, mission.runId));
       sup = /** @type {MissionSupervisor} */ (createMissionSupervisor({
         projectSessionId, runId: mission.runId, checkpoints: mission.checkpoints,
         ...(shared.nodeId !== undefined ? { nodeId: shared.nodeId } : {}),
@@ -806,17 +808,17 @@ export async function watchMissions(profile, opts = {}) {
   const runTick = async () => {
     connection ??= await connect();
     const conn = connection;
-    const delegateFn = /** @type {(args: Record<string, unknown>, beforeLaunch: unknown, runId?: string) => unknown} */ ((args, _beforeLaunch, runId) => conn.call('silka_delegate',
+    const delegateFn = /** @type {SchedulerDelegateFn} */ ((args, _beforeLaunch, runId) => conn.call('silka_delegate',
       { projectSessionId: target.projectSessionId, runId, ...args }));
-    const readStatusEvidenceFn = /** @type {(args: { sessionId: string }) => Promise<unknown>} */ (opts.readStatusEvidence ?? (async ({ sessionId }) => {
+    const readStatusEvidenceFn = /** @type {(ctx: import('./mission-supervisor.mjs').LooseObject) => Promise<unknown>} */ (opts.readStatusEvidence ?? (async ({ sessionId }) => {
       try {
         return await conn.call('silka_delegation_status',
           { projectSessionId: target.projectSessionId, sessionId });
       } catch { return undefined; }
     }));
     const memoryDeps = {
-      summarizeRun: /** @type {(args: Record<string, unknown>) => unknown} */ ((args) => conn.call('silka_run_summarize_run', args)),
-      memoryState: /** @type {(args: Record<string, unknown>) => unknown} */ ((args) => conn.call('silka_run_memory_state', args)),
+      summarizeRun: /** @type {NonNullable<import('./mission-supervisor.mjs').MemoryDep['summarizeRun']>} */ ((args) => conn.call('silka_run_summarize_run', args)),
+      memoryState: /** @type {NonNullable<import('./mission-supervisor.mjs').MemoryDep['memoryState']>} */ ((args) => conn.call('silka_run_memory_state', args)),
     };
     const scheduler = createMissionScheduler({
       projectSessionId: target.projectSessionId, call: conn.call, missions,
