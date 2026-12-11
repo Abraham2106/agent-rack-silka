@@ -5,6 +5,7 @@ import { normalizeSchedulerConfig } from './mission-scheduler-config.mjs';
 import { openCodeSessionId, openCodeMessageId } from './opencode-observer.mjs';
 import { redactSecrets } from './redact.mjs';
 import { resolveTelemetryEmitter } from './telemetry.mjs';
+import { silkaBuildIdentity } from './silka-build.mjs';
 import { canonicalProjection, stateHashForEvents } from './run-snapshots.mjs';
 import { MEMORY_TYPES, addMemory, readMemory, setMemoryStatus } from './memory.mjs';
 import { DEFAULT_RESULT_FORMAT } from './task-envelope.mjs';
@@ -79,12 +80,18 @@ export const APPROVAL_KINDS = Object.freeze([
 ]);
 
 
-export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, telemetry, onChange, memoryWorkspaceFor, selfEditWorkspaceFor, runSelfEvals, defaultBudget, nodeId, runStore, now = () => new Date().toISOString() }) {
+function hubIdentityOf(build, nodeId) {
+  const str = (v) => (typeof v === 'string' && v ? v.slice(0, 128) : null);
+  return { version: str(build?.version), revision: str(build?.revision), ...(nodeId ? { nodeId } : {}) };
+}
+
+export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, telemetry, onChange, memoryWorkspaceFor, selfEditWorkspaceFor, runSelfEvals, defaultBudget, nodeId, runStore, buildIdentity = silkaBuildIdentity, now = () => new Date().toISOString() }) {
   // Optional node identity for cross-node sync (run-sync.mjs): when unset the
   // instance is a legacy local-first store — no writer gate ever fires and
   // runs carry no writer fields, exactly as before this slice.
   if (nodeId !== undefined && (typeof nodeId !== 'string' || !syncNodeIdPattern.test(nodeId))) throw input();
   const localNodeId = nodeId ?? null;
+  if (typeof buildIdentity !== 'function') throw input();
   // Per-project default budget (connector settings.defaultBudget, injected by
   // run-connector): validated once here with the same field-named rules as a
   // per-run budget; a run opened without an explicit budget inherits it.
@@ -3142,6 +3149,9 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           binding: external ? { adapter: 'opencode', sessionId, messageId } : { adapter: 'agent-rack', sessionId, turn },
           observedAt: now(), status: effective, ...(external ? {} : { rackStatus: observed.status }), execution, exitCode,
           ...(tokensReported !== null ? { tokensReported } : {}),
+          // §6.4: which hub build minted this receipt (and on which sync
+          // node, when the store has one), so a receipt alone is diagnosable.
+          hub: hubIdentityOf(buildIdentity(), localNodeId),
         };
         const text = (external ? 'Terminal status in OpenCode: ' : 'Terminal status in Rack: ') + effective
           + (effective !== observed.status ? ' (reported ' + observed.status + ')' : '')

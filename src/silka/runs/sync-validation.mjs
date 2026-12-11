@@ -73,6 +73,14 @@ export function validateSyncReceipt(receipt) {
     if (receipt[key] !== undefined && (typeof receipt[key] !== 'string' || receipt[key].length > 64)) throw input();
   }
   if (receipt.exitCode !== undefined && !(receipt.exitCode === null || integer(receipt.exitCode))) throw input();
+  // §6.4 minting-hub identity: optional (pre-existing receipts omit it).
+  if (receipt.hub !== undefined) {
+    if (!closedKeys(receipt.hub, ['version', 'revision', 'nodeId'])) throw input();
+    for (const key of ['version', 'revision', 'nodeId']) {
+      const v = receipt.hub[key];
+      if (v !== undefined && v !== null && (typeof v !== 'string' || !v || v.length > 128)) throw input();
+    }
+  }
   // Per-delegation upstream report (see validateSyncViewReceipt naming
   // note): optional, integer >= 0 or null; absent = unreported.
   if (receipt.tokensReported !== undefined
