@@ -12,6 +12,34 @@ import { resolveTelemetryEmitter } from './telemetry.mjs';
 import { redactSecrets } from './redact.mjs';
 import { assertRunFeatureEnabled } from './feature-flags.mjs';
 
+/**
+ * @typedef {{ [key: string]: unknown }} LooseObject
+ * @typedef {Error & { code: string, divergenceIndex?: number, actualEpoch?: number, actualWriterNodeId?: string | null, writerNodeId?: string | null, writeEpoch?: number, holderId?: unknown, runId?: string }} SyncCodedError
+ * @typedef {(name: string, fields: LooseObject, startedAt?: number) => boolean} TelemetryEmitFn
+ * @typedef {TelemetryEmitFn & { enabled?: boolean, sink?: unknown, dropped?: () => number }} TelemetryEmit
+ * @typedef {{ timeoutMs?: number, sleep?: (ms: number) => unknown, timers?: unknown, signal?: AbortSignal }} WakeWaitArgs
+ * @typedef {{ wait: (args: WakeWaitArgs) => Promise<string>, notify: () => void, clearPending?: () => void }} WakeGateLike
+ * @typedef {{ wake: WakeGateLike, error: unknown, close: () => void }} StoreWatchHandle
+ * @typedef {{ appendedCount?: number, fresh?: boolean, [key: string]: unknown }} LoopPushResult
+ * @typedef {{ appendedCount?: number, fresh?: boolean, stateHash?: string, writeEpoch?: number, writerNodeId?: string | null, [key: string]: unknown }} LoopImportResult
+ * @typedef {{ exportPacket: (runId: string) => Promise<import('./run-sync.mjs').SyncPacket> | import('./run-sync.mjs').SyncPacket, importPacket: (packet: import('./run-sync.mjs').SyncPacket) => Promise<LoopImportResult> | LoopImportResult, subscribe?: (listener: () => void) => unknown, listRunIds?: (projectIds?: string[]) => Promise<string[] | { runs: Array<{ runId: string }> }> | string[] | { runs: Array<{ runId: string }> }, directory?: string | null }} LocalAdapter
+ * @typedef {{ directory: string | null, exportPacket: (runId: string) => Promise<import('./run-sync.mjs').SyncPacket> | import('./run-sync.mjs').SyncPacket, importPacket: (packet: import('./run-sync.mjs').SyncPacket) => Promise<LoopImportResult> | LoopImportResult, subscribe: ((listener: () => void) => unknown) | null, hasDiscovery: boolean, listRunIds: () => Promise<string[]> }} LoopAdapter
+ * @typedef {{ baseUrl?: string, token?: string, tls?: import('./run-sync-server.mjs').ClientTlsOptions, onWarning?: (line: string) => void, fetchSyncPacket?: import('./run-sync-server.mjs').FetchSyncPacketFn, pushSyncPacket?: import('./run-sync-server.mjs').PushSyncPacketFn, remoteFailover?: import('./run-sync-server.mjs').RemoteFailoverFn, fetch?: import('./run-sync-server.mjs').SyncFetchFn, fetchImpl?: import('./run-sync-server.mjs').SyncFetchFn, timeoutMs?: number, backoffBaseMs?: number, backoffCapMs?: number }} RemoteOpts
+ * @typedef {{ runs?: import('./run-sync.mjs').SyncRunsStore, call?: import('./run-sync.mjs').SyncCallFn | { call: import('./run-sync.mjs').SyncCallFn }, connection?: { call: import('./run-sync.mjs').SyncCallFn }, adapter?: LocalAdapter, runId?: string, runIds?: string[], projectSessionId?: string, projectSessionIds?: string[], nodeId?: string | null, participantId?: string, deliveryDirectory?: string, storeDirectory?: string, runsDirectory?: string, directory?: string, subscribe?: (listener: () => void) => unknown, now?: import('./run-sync.mjs').NowFn, telemetry?: unknown, remote?: RemoteOpts, baseUrl?: string, url?: string, tls?: import('./run-sync-server.mjs').ClientTlsOptions, onWarning?: (line: string) => void, token?: string, fetchSyncPacket?: import('./run-sync-server.mjs').FetchSyncPacketFn, pushSyncPacket?: import('./run-sync-server.mjs').PushSyncPacketFn, remoteFailover?: import('./run-sync-server.mjs').RemoteFailoverFn, timeoutMs?: number, fetchImpl?: import('./run-sync-server.mjs').SyncFetchFn, fetch?: import('./run-sync-server.mjs').SyncFetchFn, fallbackMs?: number, backoffBaseMs?: number, backoffCapMs?: number, timers?: unknown, wake?: WakeGateLike, sleep?: (ms: number) => unknown, onWatchError?: (err: unknown) => void }} SyncLoopOpts
+ * @typedef {{ runId?: string, outcome: string, code?: string | null, pushedAppended?: number, importedAppended?: number, stateHash?: string | null, writeEpoch?: number | null, writerNodeId?: string | null, [key: string]: unknown }} LoopRunEntry
+ * @typedef {{ syncedRuns: number, nochangeRuns: number, conflictRuns: number, heldRuns: number, errorRuns: number, pushedAppended: number, importedAppended: number }} LoopCounts
+ * @typedef {{ runId?: string, code?: string | null, [key: string]: unknown }} LoopConflict
+ * @typedef {{ outcome: string, runs: number, durationMs: number, code: string | null, conflict: LoopConflict | null, results: LoopRunEntry[], counts?: LoopCounts, consecutiveFailures?: number, backoffMs?: number, nextRetryDelayMs?: number }} LoopPassResult
+ * @typedef {{ status: string, state: string, running: boolean, passes: number, attempts: number, lastOutcome: string | null, lastErrorCode: string | null, lastMessage: string | null, conflict: LoopConflict | null, runs: number, fallbackMs: number, lastOutcomes: LoopRunEntry[], counts: LoopCounts | null, consecutiveFailures: number, nextRetryDelayMs: number, backoffBaseMs: number, backoffCapMs: number, lastResult: LoopPassResult | null }} SyncLoopState
+ * @typedef {{ start: () => Promise<void>, stop: () => Promise<void>, syncOnce: (signal?: AbortSignal) => Promise<LoopPassResult>, state: () => SyncLoopState }} SyncLoopHandle
+ * @typedef {{ signal: AbortSignal, cleanup: () => void }} LinkedSignal
+ * @typedef {{ baseMs?: number, capMs?: number, fallbackMs?: number }} BackoffOpts
+ */
+
+// watch-wake.mjs/createStoreWatchWake carries no JSDoc types (outside this
+// wave's four files): bind it once to the concrete store-watch signature.
+const createStoreWatchWakeTyped = /** @type {(opts: { directory: string, timers?: unknown, onError?: (err: unknown) => void }) => StoreWatchHandle} */ (createStoreWatchWake);
+
 // Authenticated AUTO-SYNC loop over the existing sync transport (§7.13
 // residual): when a peer run changes locally, the loop pushes/pulls packets
 // until both stores converge (same stateHash, same writer epoch lineage),
@@ -122,6 +150,11 @@ export const AUTOSYNC_BACKOFF_CAP_MS = FALLBACK_POLL_MS;
 // Delay before the next automatic (non-event) pass after
 // `consecutiveFailures` failed passes: base * 2^(n-1), capped at capMs
 // and never longer than a configured positive fallback interval.
+/**
+ * @param {number} consecutiveFailures
+ * @param {BackoffOpts} [opts]
+ * @returns {number}
+ */
 export function autosyncBackoffDelayMs(consecutiveFailures, {
   baseMs = AUTOSYNC_BACKOFF_BASE_MS,
   capMs = AUTOSYNC_BACKOFF_CAP_MS,
@@ -132,12 +165,26 @@ export function autosyncBackoffDelayMs(consecutiveFailures, {
   return fallbackMs === 0 ? capped : Math.min(capped, fallbackMs);
 }
 
+/**
+ * @type {(code: string, message: string, extra?: Record<string, unknown>) => SyncCodedError}
+ */
 const fail = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra);
+/**
+ * @type {(message?: string) => SyncCodedError}
+ */
 const input = (message = 'Invalid run sync loop arguments.') => fail('E_INPUT', message);
+/**
+ * @type {(message: string) => SyncCodedError}
+ */
 const policy = (message) => fail('E_POLICY', message);
 
 // Mirror of run-sync-server.mjs resolveTokenParam (not exported there):
 // explicit non-empty string token wins, else the SILKA_SYNC_TOKEN env.
+/**
+ * @param {string | undefined} token
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {string}
+ */
 function resolveLoopToken(token, env = process.env) {
   const value = (typeof token === 'string' && token) ? token : env?.[SYNC_TOKEN_ENV];
   if (typeof value !== 'string' || !value) {
@@ -146,6 +193,11 @@ function resolveLoopToken(token, env = process.env) {
   return value;
 }
 
+/**
+ * @param {unknown} text
+ * @param {string | null | undefined} token
+ * @returns {string}
+ */
 function redactForLog(text, token) {
   let out = redactSecrets(String(text ?? ''));
   if (typeof token === 'string' && token) out = out.split(token).join('[redacted]');
@@ -154,38 +206,64 @@ function redactForLog(text, token) {
 
 // Safe scalar extras carried from a typed domain/network error (ids/epochs
 // only — same allowlist spirit as run-sync-server errorExtras).
+/**
+ * @type {Array<'divergenceIndex' | 'actualEpoch' | 'writerNodeId' | 'actualWriterNodeId' | 'writeEpoch' | 'holderId'>}
+ */
 const ERROR_EXTRA_FIELDS = ['divergenceIndex', 'actualEpoch', 'writerNodeId', 'actualWriterNodeId', 'writeEpoch', 'holderId'];
+/**
+ * @param {unknown} err
+ * @returns {Record<string, string | number>}
+ */
 function errorExtras(err) {
+  const errRecord = /** @type {SyncCodedError} */ (err);
+  /** @type {Record<string, string | number>} */
   const extras = {};
   for (const field of ERROR_EXTRA_FIELDS) {
-    const value = err?.[field];
+    const value = errRecord?.[field];
     if (Number.isSafeInteger(value) || (typeof value === 'string' && value && value.length <= 128)) {
-      extras[field] = value;
+      extras[field] = /** @type {string | number} */ (value);
     }
   }
   return extras;
 }
 
+/**
+ * @param {unknown} err
+ * @returns {string}
+ */
 function codeOf(err) {
-  if (typeof err?.code === 'string' && /^E_[A-Z_]+$/.test(err.code)) return err.code;
-  if (err?.name === 'AbortError') return 'E_ABORTED';
+  const errRecord = /** @type {SyncCodedError} */ (err);
+  if (typeof errRecord?.code === 'string' && /^E_[A-Z_]+$/.test(errRecord.code)) return errRecord.code;
+  if (errRecord?.name === 'AbortError') return 'E_ABORTED';
   return 'E_RUNTIME';
 }
 
+/**
+ * @param {unknown} err
+ * @returns {boolean}
+ */
 function isNotFound(err) {
-  if (err?.code === 'E_NOT_FOUND') return true;
+  const errRecord = /** @type {SyncCodedError} */ (err);
+  if (errRecord?.code === 'E_NOT_FOUND') return true;
   // Bridge transports can drop structured codes; the store's typed
   // unavailable error carries exactly this message shape. Fallback only.
-  return /\bnot found\b/i.test(String(err?.message ?? '')) || /^unavailable$/i.test(String(err?.message ?? '').trim());
+  return /\bnot found\b/i.test(String(errRecord?.message ?? '')) || /^unavailable$/i.test(String(errRecord?.message ?? '').trim());
 }
 
+/**
+ * @returns {SyncCodedError}
+ */
 function abortedError() {
-  const err = new Error('Run sync loop pass was aborted.');
+  const err = /** @type {SyncCodedError} */ (new Error('Run sync loop pass was aborted.'));
   err.name = 'AbortError';
   err.code = 'E_ABORTED';
   return err;
 }
 
+/**
+ * @param {SyncLoopOpts} opts
+ * @returns {string[]}
+ */
 function normalizeRunIds(opts) {
   const raw = [];
   if (opts.runIds !== undefined) {
@@ -202,6 +280,10 @@ function normalizeRunIds(opts) {
   return ids;
 }
 
+/**
+ * @param {SyncLoopOpts} opts
+ * @returns {string[]}
+ */
 function normalizeProjectIds(opts) {
   const raw = [];
   if (typeof opts.projectSessionId === 'string' && opts.projectSessionId) raw.push(opts.projectSessionId);
@@ -216,8 +298,15 @@ function normalizeProjectIds(opts) {
 // (b) a bridge `call(name, args)` adapter (silka_run_sync_* tools), or
 // (c) an explicit {exportPacket, importPacket, listRunIds?, subscribe?}
 // adapter object (test fakes / embedded stores).
+/**
+ * @param {SyncLoopOpts} opts
+ * @param {string[]} _explicitRunIds
+ * @param {string[]} projectIds
+ * @returns {LoopAdapter}
+ */
 function buildAdapter(opts, _explicitRunIds, projectIds) {
   const hasRuns = Boolean(opts.runs);
+  /** @type {import('./run-sync.mjs').SyncCallFn | null} */
   const callFn = typeof opts.call === 'function' ? opts.call
     : (typeof opts.call?.call === 'function' ? opts.call.call.bind(opts.call)
       : (typeof opts.connection?.call === 'function' ? opts.connection.call.bind(opts.connection) : null));
@@ -230,7 +319,11 @@ function buildAdapter(opts, _explicitRunIds, projectIds) {
   const { nodeId, participantId, deliveryDirectory, now, telemetry } = opts;
   const directory = opts.storeDirectory ?? opts.runsDirectory ?? opts.directory ?? null;
 
+  /**
+   * @type {(listViaProject: (projectSessionId: string) => Promise<{ runs: Array<{ runId: string }> } | undefined>) => Promise<string[]>}
+   */
   const discover = async (listViaProject) => {
+    /** @type {string[]} */
     const ids = [];
     for (const projectSessionId of projectIds) {
       const listed = await listViaProject(projectSessionId);
@@ -250,7 +343,7 @@ function buildAdapter(opts, _explicitRunIds, projectIds) {
       directory: directory ?? adapter.directory ?? null,
       exportPacket: (runId) => adapter.exportPacket(runId),
       importPacket: (packet) => adapter.importPacket(packet),
-      subscribe: typeof adapter.subscribe === 'function' ? (listener) => adapter.subscribe(listener) : null,
+      subscribe: typeof adapter.subscribe === 'function' ? (listener) => (/** @type {(listener: () => void) => unknown} */ (adapter.subscribe))(listener) : null,
       hasDiscovery: typeof adapter.listRunIds === 'function',
       async listRunIds() {
         if (typeof adapter.listRunIds !== 'function') throw input('Run sync loop adapter has no listRunIds discovery.');
@@ -261,27 +354,28 @@ function buildAdapter(opts, _explicitRunIds, projectIds) {
   }
 
   if (hasCall) {
+    const call = /** @type {import('./run-sync.mjs').SyncCallFn} */ (callFn);
     return {
       directory,
       async exportPacket(runId) {
-        return callFn('silka_run_sync_export', {
+        return /** @type {import('./run-sync.mjs').SyncPacket} */ (await call('silka_run_sync_export', {
           runId,
           ...(nodeId !== undefined ? { nodeId } : {}),
           ...(deliveryDirectory !== undefined ? { deliveryDirectory } : {}),
-        });
+        }));
       },
       async importPacket(packet) {
-        return callFn('silka_run_sync_import', {
+        return /** @type {LoopImportResult} */ (await call('silka_run_sync_import', {
           packet,
           ...(participantId !== undefined ? { participantId } : {}),
           ...(nodeId !== undefined ? { nodeId } : {}),
           ...(deliveryDirectory !== undefined ? { deliveryDirectory } : {}),
-        });
+        }));
       },
-      subscribe: typeof opts.subscribe === 'function' ? (listener) => opts.subscribe(listener) : null,
+      subscribe: typeof opts.subscribe === 'function' ? (listener) => (/** @type {(listener: () => void) => unknown} */ (opts.subscribe))(listener) : null,
       hasDiscovery: projectIds.length > 0,
       listRunIds: () => discover((projectSessionId) =>
-        callFn('silka_run_list_scheduler_runs', { projectSessionId })),
+        /** @type {Promise<{ runs: Array<{ runId: string }> }>} */ (call('silka_run_list_scheduler_runs', { projectSessionId }))),
     };
   }
 
@@ -305,12 +399,16 @@ function buildAdapter(opts, _explicitRunIds, projectIds) {
       ...(now !== undefined ? { now } : {}),
       ...(telemetry !== undefined ? { telemetry } : {}),
     }),
-    subscribe: typeof runs.subscribe === 'function' ? (listener) => runs.subscribe(listener) : null,
+    subscribe: typeof runs.subscribe === 'function' ? (listener) => (/** @type {(listener: () => void) => () => void} */ (runs.subscribe))(listener) : null,
     hasDiscovery: projectIds.length > 0,
-    listRunIds: () => discover((projectSessionId) => runs.listSchedulerRuns({ projectSessionId })),
+    listRunIds: () => discover((projectSessionId) => /** @type {(args: { projectSessionId: string }) => Promise<{ runs: Array<{ runId: string }> }>} */ (runs.listSchedulerRuns)({ projectSessionId })),
   };
 }
 
+/**
+ * @param {SyncLoopOpts} [opts]
+ * @returns {SyncLoopHandle}
+ */
 export function createRunSyncLoop(opts = {}) {
   // Autosync is default-off: constructing the loop (and therefore ever
   // allocating its fs.watch/fallback timers) requires SILKA_RUN_AUTOSYNC=1.
@@ -338,7 +436,8 @@ export function createRunSyncLoop(opts = {}) {
   validateSyncBaseUrl(baseUrl, { tls });
   const remoteToken = remote.token ?? opts.token;
   const fetchFn = remote.fetchSyncPacket ?? opts.fetchSyncPacket ?? defaultFetchSyncPacket;
-  const pushFn = remote.pushSyncPacket ?? opts.pushSyncPacket ?? defaultPushSyncPacket;
+  /** @type {(opts: import('./run-sync-server.mjs').PushSyncPacketOpts) => Promise<LoopPushResult>} */
+  const pushFn = /** @type {(opts: import('./run-sync-server.mjs').PushSyncPacketOpts) => Promise<LoopPushResult>} */ (remote.pushSyncPacket ?? opts.pushSyncPacket ?? defaultPushSyncPacket);
   if (typeof fetchFn !== 'function' || typeof pushFn !== 'function') {
     throw input('Run sync loop remote requires fetchSyncPacket and pushSyncPacket functions.');
   }
@@ -364,25 +463,39 @@ export function createRunSyncLoop(opts = {}) {
       && (typeof injectedWake?.wait !== 'function' || typeof injectedWake?.notify !== 'function')) {
     throw input('Run sync loop wake must be a coalescing wake gate (wait/notify).');
   }
-  const emit = resolveTelemetryEmitter(opts.telemetry, { now: opts.now });
+  const emit = /** @type {TelemetryEmit} */ (resolveTelemetryEmitter(opts.telemetry, { now: opts.now }));
 
   let running = false;
+  /** @type {AbortController | null} */
   let controller = null;
+  /** @type {Promise<void> | null} */
   let runnerPromise = null;
+  /** @type {Promise<void> | null} */
   let startPromise = null;
+  /** @type {Promise<void> | null} */
   let stopPromise = null;
+  /** @type {(() => void) | null} */
   let resolveFirstPass = null;
+  /** @type {WakeGateLike | null} */
   let gate = null;
+  /** @type {StoreWatchHandle | null} */
   let fsWatchHandle = null;
+  /** @type {Array<() => void>} */
   let unsubscribers = [];
+  /** @type {Promise<LoopPassResult> | null} */
   let inFlight = null;
 
   let passes = 0;
   let attempts = 0;
+  /** @type {string | null} */
   let lastOutcome = null;
+  /** @type {string | null} */
   let lastErrorCode = null;
+  /** @type {string | null} */
   let lastMessage = null;
+  /** @type {LoopConflict | null} */
   let lastConflict = null;
+  /** @type {LoopPassResult | null} */
   let lastResult = null;
   let consecutiveFailures = 0;
 
@@ -390,8 +503,15 @@ export function createRunSyncLoop(opts = {}) {
     ? autosyncBackoffDelayMs(consecutiveFailures, { baseMs: backoffBaseMs, capMs: backoffCapMs, fallbackMs })
     : fallbackMs);
 
-  const safeCount = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
+  /**
+   * @type {(value: unknown) => number}
+   */
+  const safeCount = (value) => (Number.isSafeInteger(value) && /** @type {number} */ (value) >= 0 ? /** @type {number} */ (value) : 0);
 
+  /**
+   * @param {AbortSignal | undefined} external
+   * @returns {LinkedSignal}
+   */
   function linkedSignal(external) {
     const linked = new AbortController();
     const loopController = controller;
@@ -410,6 +530,9 @@ export function createRunSyncLoop(opts = {}) {
     };
   }
 
+  /**
+   * @returns {Promise<string[]>}
+   */
   async function resolveTrackedRunIds() {
     // Deterministic order: every pass processes runs in sorted runId
     // order (code-unit), whatever the input/discovery order was.
@@ -421,13 +544,20 @@ export function createRunSyncLoop(opts = {}) {
 
   // Phase 1 for one run: export locally and push (skipped when the run is
   // known only remotely). Returns the carried push facts for phase 2.
+  /**
+   * @param {string} runId
+   * @param {string} token
+   * @param {AbortSignal | undefined} signal
+   * @returns {Promise<{ pushedAppended: number, pushResult: LoopPushResult | null }>}
+   */
   async function pushRun(runId, token, signal) {
+    /** @type {import('./run-sync.mjs').SyncPacket | null} */
     let localPacket = null;
     let bootstrapping = false;
     try {
       localPacket = await adapter.exportPacket(runId);
     } catch (err) {
-      if (!isNotFound(err)) throw Object.assign(err, { runId });
+      if (!isNotFound(err)) throw Object.assign(/** @type {SyncCodedError} */ (err), { runId });
       bootstrapping = true;
     }
     if (!bootstrapping) {
@@ -436,11 +566,12 @@ export function createRunSyncLoop(opts = {}) {
       }
     }
     let pushedAppended = 0;
+    /** @type {LoopPushResult | null} */
     let pushResult = null;
     if (!bootstrapping) {
       if (signal?.aborted) throw Object.assign(abortedError(), { runId });
       pushResult = await pushFn({
-        baseUrl, token, packet: localPacket,
+        baseUrl, token, packet: /** @type {import('./run-sync.mjs').SyncPacket} */ (localPacket),
         ...(tls !== undefined ? { tls } : {}),
         ...(onWarning !== undefined ? { onWarning } : {}),
         ...(fetchImpl !== undefined ? { fetch: fetchImpl } : {}),
@@ -453,6 +584,13 @@ export function createRunSyncLoop(opts = {}) {
   }
 
   // Phase 2 for one run: fetch the remote packet and import it locally.
+  /**
+   * @param {string} runId
+   * @param {string} token
+   * @param {AbortSignal | undefined} signal
+   * @param {{ pushedAppended: number, pushResult: LoopPushResult | null }} pushed
+   * @returns {Promise<LoopRunEntry>}
+   */
   async function fetchRun(runId, token, signal, pushed) {
     if (signal?.aborted) throw Object.assign(abortedError(), { runId });
     const remotePacket = await fetchFn({
@@ -482,27 +620,49 @@ export function createRunSyncLoop(opts = {}) {
     };
   }
 
+  /**
+   * @param {string} code
+   * @returns {string}
+   */
   function outcomeFor(code) {
     if (code === 'E_CONFLICT') return 'conflict';
     if (code === 'E_HELD') return 'held';
     return 'error';
   }
 
+  /**
+   * @param {AbortSignal | undefined} externalSignal
+   * @returns {Promise<LoopPassResult>}
+   */
   async function doSyncOnce(externalSignal) {
     const startedAt = performance.now();
     const { signal, cleanup } = linkedSignal(externalSignal);
     // Per-run outcomes keyed by runId, in sorted runId order (runIds is
     // sorted before either phase). A failure entry replaces only that
     // run's entry; it never aborts the remaining runs (see header).
+    /** @type {Map<string, LoopRunEntry>} */
     const entryByRun = new Map();
+    /** @type {Map<string, unknown>} */
     const errorByRun = new Map();
     let trackedCount = explicitRunIds.length || 0;
+    /** @type {string | null} */
     let tokenForRedact = null;
     const durationNow = () => Math.max(0, Math.round((performance.now() - startedAt) * 100) / 100);
-    const orderedResults = (runIds) => runIds
+    /**
+     * @type {(runIds: string[]) => LoopRunEntry[]}
+     */
+    const orderedResults = (runIds) => /** @type {LoopRunEntry[]} */ (runIds
       .map((runId) => entryByRun.get(runId))
-      .filter(Boolean);
+      .filter(Boolean));
+    /**
+     * @type {(err: unknown) => boolean}
+     */
     const isAbort = (err) => signal.aborted || codeOf(err) === 'E_ABORTED';
+    /**
+     * @param {string} runId
+     * @param {unknown} err
+     * @returns {void}
+     */
     function recordFailure(runId, err) {
       const code = codeOf(err);
       const outcome = outcomeFor(code);
@@ -512,7 +672,12 @@ export function createRunSyncLoop(opts = {}) {
     }
     // Outcome counts for telemetry/state: ids/codes/counts only, never
     // bodies, URLs, or tokens. Runs counts classify every entry.
+    /**
+     * @param {Iterable<LoopRunEntry>} entries
+     * @returns {LoopCounts}
+     */
     function summarize(entries) {
+      /** @type {LoopCounts} */
       const counts = {
         syncedRuns: 0, nochangeRuns: 0, conflictRuns: 0, heldRuns: 0, errorRuns: 0,
         pushedAppended: 0, importedAppended: 0,
@@ -528,6 +693,9 @@ export function createRunSyncLoop(opts = {}) {
       }
       return counts;
     }
+    /**
+     * @type {(counts: LoopCounts, extra?: Record<string, unknown>) => Record<string, unknown>}
+     */
     const passAttributes = (counts, extra = {}) => ({
       runs: trackedCount,
       syncedRuns: counts.syncedRuns,
@@ -550,6 +718,7 @@ export function createRunSyncLoop(opts = {}) {
       // Phase 1 — PUSH every tracked run, in sorted runId order. A
       // refused push records only that run's failure and skips its fetch
       // in phase 2; later runs still push.
+      /** @type {Map<string, { pushedAppended: number, pushResult: LoopPushResult | null }>} */
       const pushedByRun = new Map();
       for (const runId of runIds) {
         if (signal.aborted) throw abortedError();
@@ -569,7 +738,7 @@ export function createRunSyncLoop(opts = {}) {
         if (!pushedByRun.has(runId)) continue;
         if (signal.aborted) throw abortedError();
         try {
-          entryByRun.set(runId, await fetchRun(runId, token, signal, pushedByRun.get(runId)));
+          entryByRun.set(runId, await fetchRun(runId, token, signal, /** @type {{ pushedAppended: number, pushResult: LoopPushResult | null }} */ (pushedByRun.get(runId))));
         } catch (err) {
           if (isAbort(err)) throw err;
           recordFailure(runId, err);
@@ -589,13 +758,14 @@ export function createRunSyncLoop(opts = {}) {
       const outcome = primary?.outcome ?? (counts.syncedRuns > 0 ? 'synced' : 'nochange');
       consecutiveFailures = primary ? consecutiveFailures + 1 : 0;
       const delayMs = nextRetryDelayMs();
+      /** @type {LoopConflict | null} */
       const conflict = primary && (primary.outcome === 'conflict' || primary.outcome === 'held')
-        ? { runId: primary.runId, code: primary.code, ...errorExtras(errorByRun.get(primary.runId) ?? primary) }
+        ? { runId: primary.runId, code: primary.code, ...errorExtras(errorByRun.get(/** @type {string} */ (primary.runId)) ?? primary) }
         : null;
       lastOutcome = outcome;
       lastErrorCode = primary?.code ?? null;
       lastMessage = primary
-        ? redactForLog(errorByRun.get(primary.runId)?.message ?? 'Run sync loop pass failed.', tokenForRedact)
+        ? redactForLog((/** @type {SyncCodedError} */ (errorByRun.get(/** @type {string} */ (primary.runId))))?.message ?? 'Run sync loop pass failed.', tokenForRedact)
         : null;
       lastConflict = conflict;
       passes += 1;
@@ -611,7 +781,7 @@ export function createRunSyncLoop(opts = {}) {
           emit('sync.autosync_failed', {
             outcome, errorCode: primary.code,
             attributes: passAttributes(counts, {
-              code: primary.code, ...errorExtras(errorByRun.get(primary.runId) ?? primary),
+              code: primary.code, ...errorExtras(errorByRun.get(/** @type {string} */ (primary.runId)) ?? primary),
             }),
           });
         }
@@ -636,6 +806,7 @@ export function createRunSyncLoop(opts = {}) {
       const extras = errorExtras(err);
       const results = [...entryByRun.values()];
       results.push({ outcome, code, ...extras });
+      /** @type {LoopConflict | null} */
       const conflict = (outcome === 'conflict' || outcome === 'held')
         ? { code, ...extras }
         : null;
@@ -644,7 +815,7 @@ export function createRunSyncLoop(opts = {}) {
       const counts = summarize(entryByRun.values());
       lastOutcome = outcome;
       lastErrorCode = code;
-      lastMessage = redactForLog(err?.message ?? 'Run sync loop pass failed.', tokenForRedact);
+      lastMessage = redactForLog((/** @type {SyncCodedError} */ (err))?.message ?? 'Run sync loop pass failed.', tokenForRedact);
       lastConflict = conflict;
       passes += 1;
       const result = {
@@ -665,6 +836,10 @@ export function createRunSyncLoop(opts = {}) {
     }
   }
 
+  /**
+   * @param {AbortSignal | undefined} [signal]
+   * @returns {Promise<LoopPassResult>}
+   */
   function syncOnce(signal) {
     if (inFlight) return inFlight;
     const promise = doSyncOnce(signal);
@@ -676,6 +851,11 @@ export function createRunSyncLoop(opts = {}) {
     return promise;
   }
 
+  /**
+   * @param {WakeGateLike} loopGate
+   * @param {AbortController} ctrl
+   * @returns {Promise<void>}
+   */
   async function runLoop(loopGate, ctrl) {
     let first = true;
     try {
@@ -702,29 +882,38 @@ export function createRunSyncLoop(opts = {}) {
     }
   }
 
+  /**
+   * @returns {WakeGateLike}
+   */
   function wireSources() {
     unsubscribers = [];
     fsWatchHandle = null;
     if (injectedWake) {
       gate = injectedWake;
     } else if (adapter.directory) {
-      fsWatchHandle = createStoreWatchWake({
+      fsWatchHandle = createStoreWatchWakeTyped({
         directory: adapter.directory,
         ...(timers ? { timers } : {}),
         ...(typeof opts.onWatchError === 'function' ? { onError: opts.onWatchError } : {}),
       });
       gate = fsWatchHandle.wake;
     } else {
-      gate = createCoalescingWake();
+      gate = /** @type {WakeGateLike} */ (createCoalescingWake());
     }
     if (adapter.subscribe) {
-      const source = (listener) => adapter.subscribe(listener);
+      /**
+       * @type {(listener: () => void) => unknown}
+       */
+      const source = (listener) => (/** @type {(listener: () => void) => unknown} */ (adapter.subscribe))(listener);
       const unsubscribe = subscribeRunsToWake(source, gate);
       if (typeof unsubscribe === 'function') unsubscribers.push(unsubscribe);
     }
-    return gate;
+    return /** @type {WakeGateLike} */ (gate);
   }
 
+  /**
+   * @returns {void}
+   */
   function unwireSources() {
     for (const unsubscribe of unsubscribers.splice(0)) {
       try { unsubscribe(); } catch { /* already removed */ }
@@ -734,9 +923,12 @@ export function createRunSyncLoop(opts = {}) {
     gate = null;
   }
 
+  /**
+   * @returns {Promise<void>}
+   */
   function start() {
     if (stopPromise) return stopPromise.then(() => start());
-    if (running) return startPromise;
+    if (running) return /** @type {Promise<void>} */ (startPromise);
     running = true;
     controller = new AbortController();
     const ctrl = controller;
@@ -749,7 +941,7 @@ export function createRunSyncLoop(opts = {}) {
       unwireSources();
       throw err;
     }
-    startPromise = new Promise((resolve) => { resolveFirstPass = resolve; });
+    startPromise = /** @type {Promise<void>} */ (new Promise((resolve) => { resolveFirstPass = resolve; }));
     runnerPromise = runLoop(loopGate, ctrl);
     // The runner never rejects by construction; guard anyway so a defect
     // cannot surface as an unhandled rejection in a long-lived watcher.
@@ -757,6 +949,9 @@ export function createRunSyncLoop(opts = {}) {
     return startPromise;
   }
 
+  /**
+   * @returns {Promise<void>}
+   */
   function stop() {
     if (stopPromise) return stopPromise;
     if (!running && !runnerPromise) return Promise.resolve();
@@ -780,6 +975,9 @@ export function createRunSyncLoop(opts = {}) {
     return stopPromise;
   }
 
+  /**
+   * @returns {SyncLoopState}
+   */
   function state() {
     const status = lastOutcome === 'conflict' ? 'conflict'
       : lastOutcome === 'held' ? 'held'
