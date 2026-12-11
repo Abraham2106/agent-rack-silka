@@ -12,6 +12,25 @@ import { openCodeSessionId, openCodeMessageId } from '../opencode-observer.mjs';
 import { normalizeSchedulerConfig } from '../mission-scheduler-config.mjs';
 import { normalizeBudget } from '../budget.mjs';
 
+/**
+ * @typedef {{ commentId: number, draftSha256: string, criterion: string, rationale?: string, reference?: string, verification?: string, acceptedAt?: string }} SyncDecision
+ * @typedef {{ execution: string, exitCode: number|null, verification: string, scope?: string, tokensReported?: number|null }} SyncViewReceipt
+ * @typedef {{ adapter: string, sessionId: string, turn?: number, messageId?: string }} SyncReceiptBinding
+ * @typedef {{ version?: string|null, revision?: string|null, nodeId?: string|null }} SyncReceiptHub
+ * @typedef {{ binding: SyncReceiptBinding, receiptId?: string, attemptId?: string, status?: string, rackStatus?: string, execution?: string, exitCode?: number|null, hub?: SyncReceiptHub, tokensReported?: number|null }} SyncReceipt
+ * @typedef {{ eventId: string, source: string, kind?: string, text?: string, to?: string, replyTo?: string|null, receipt?: SyncViewReceipt, decision?: SyncDecision }} SyncEventView
+ * @typedef {{ runId: string, at: string, actor?: string|null, view: SyncEventView, receipt?: SyncReceipt|null }} SyncEventRecord
+ * @typedef {{ id?: string, runId?: string, projectSessionId?: string, repo?: string, pr?: number, idempotencyKey?: string, kind?: string, sessionId?: string, turn?: number, messageId?: string, eventId?: string }} SyncFollowup
+ * @typedef {'send-turn'|'delegation'|'dot'|'opencode'} SyncFollowupClass
+ * @typedef {{ participantId: string, role: string, grantedBy?: string|null, grantedAt?: string|null }} SyncGrant
+ * @typedef {{ index: number, exhaustReason: string, exhaustedAt?: string|null, exhaustedTurnCount?: number, exhaustedWallMs?: number }} SyncVariantExhausted
+ * @typedef {{ winnerIndex: number, selectedAt?: string|null }} SyncVariantSelection
+ * @typedef {{ checkpointIndex: number, count: number, baseKey: string, budget?: unknown, spawnedAt?: string|null, exhausted?: SyncVariantExhausted[], selection?: SyncVariantSelection|null }} SyncVariant
+ * @typedef {{ nodeId?: string|null, exportedAt?: string|null, writerNodeId?: string|null, writeEpoch: number, fromEventId?: string|null, stateHash: string, eventsHash: string, eventCount: number }} SyncPacketSync
+ * @typedef {{ schemaVersion: number, kind: string, runId: string, projectSessionId: string, stateHash: string, atEventId?: string|null, includedEventIds?: unknown, capturedAt?: unknown, forkedFrom?: unknown, events: unknown, followups?: unknown, grants?: unknown, variants?: unknown, delivery?: unknown, runMeta?: unknown, sync: SyncPacketSync }} SyncPacketRaw
+ * @typedef {{ events: SyncEventRecord[], runId: string, projectSessionId: string, stateHash: string, sync: SyncPacketSync, atEventId?: string|null, includedEventIds?: string[], forkedFrom?: { runId: string, eventId: string, stateHash: string, at: string, eventCount: number }|null, followups: SyncFollowup[], grants: SyncGrant[], variants: SyncVariant[], runMeta: { createdAt?: string|null, schedulerConfig?: unknown, budget?: unknown, halted?: { at: string, by: string, reason?: string }|null } }} SyncPacket
+ */
+
 // --- Cross-node sync packet validation (DISTRIBUTED-RACK). The packet is
 // untrusted input (it crossed machines as a file): every record class is
 // shape-validated closed before any claim is honored, and integrity binds
@@ -20,17 +39,26 @@ import { normalizeBudget } from '../budget.mjs';
 // journal records, so tampering with non-canonical receipt extras also
 // refuses. Validation runs on a JSON-normalized clone so the hashes are
 // computed over exactly the bytes that were transported.
+/** @param {string} message @param {Record<string, unknown>} [extra] @returns {Error & Record<string, unknown>} */
 export const syncConflict = (message, extra = {}) => Object.assign(fail('E_CONFLICT', message), extra);
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+/**
+ * @param {unknown} obj
+ * @param {string[]} allow
+ * @returns {boolean}
+ */
 const closedKeys = (obj, allow) => isPlainObject(obj) && Object.keys(obj).every((key) => allow.includes(key));
+/** @param {unknown} value @returns {value is string} */
 const isoStamp = (value) => typeof value === 'string' && value.length >= 1 && value.length <= 64
   && Number.isFinite(Date.parse(value));
+/** @param {SyncDecision} decision @returns {void} */
 export function validateSyncDecision(decision) {
   if (!closedKeys(decision, ['commentId', 'draftSha256', 'criterion', 'rationale', 'reference', 'verification', 'acceptedAt'])) throw input();
   if (!integer(decision.commentId) || decision.commentId < 1
       || typeof decision.draftSha256 !== 'string' || !sha256Hex.test(decision.draftSha256)
       || typeof decision.criterion !== 'string' || !decision.criterion.trim() || decision.criterion.length > 12000) throw input();
-  for (const key of ['rationale', 'reference', 'verification']) {
+  for (const key of /** @type {Array<'rationale'|'reference'|'verification'>} */ (['rationale', 'reference', 'verification'])) {
     if (decision[key] !== undefined && (typeof decision[key] !== 'string' || !decision[key].trim() || decision[key].length > 12000)) throw input();
   }
   if (decision.acceptedAt !== undefined && !isoStamp(decision.acceptedAt)) throw input();
@@ -43,6 +71,7 @@ export function validateSyncDecision(decision) {
 // budgetPause.spend.tokensReported, and in telemetry marking attributes
 // as `spentTokensReported`. Same derivation source, different layer —
 // never conflate the per-turn receipt field with the run-level spend.
+/** @param {SyncViewReceipt} receipt @returns {void} */
 export function validateSyncViewReceipt(receipt) {
   if (!closedKeys(receipt, ['execution', 'exitCode', 'verification', 'scope', 'tokensReported'])) throw input();
   if (!['not_observed', 'exited', 'signaled', 'blocked', 'terminal_unknown'].includes(receipt.execution)) throw input();
@@ -52,6 +81,7 @@ export function validateSyncViewReceipt(receipt) {
   if (!['not_verified', 'passed', 'failed', 'stale'].includes(receipt.verification)) throw input();
   if (receipt.scope !== undefined && (typeof receipt.scope !== 'string' || receipt.scope.length > 256)) throw input();
 }
+/** @param {SyncReceipt} receipt @returns {void} */
 export function validateSyncReceipt(receipt) {
   if (!isPlainObject(receipt)) throw input();
   const binding = receipt.binding;
@@ -62,21 +92,21 @@ export function validateSyncReceipt(receipt) {
     if (!openCodeSessionId.test(binding.sessionId) || typeof binding.messageId !== 'string'
         || !openCodeMessageId.test(binding.messageId) || binding.turn !== undefined) throw input();
   } else if (binding.adapter === 'agent-rack') {
-    if (!session.test(binding.sessionId) || !integer(binding.turn) || binding.turn < 1 || binding.messageId !== undefined) throw input();
+    if (!session.test(binding.sessionId) || binding.turn === undefined || !integer(binding.turn) || binding.turn < 1 || binding.messageId !== undefined) throw input();
   } else {
     if (binding.turn !== undefined && (!integer(binding.turn) || binding.turn < 1)) throw input();
     if (binding.messageId !== undefined && (typeof binding.messageId !== 'string' || !binding.messageId || binding.messageId.length > 128)) throw input();
   }
   if (receipt.receiptId !== undefined && (typeof receipt.receiptId !== 'string' || !uuid.test(receipt.receiptId))) throw input();
   if (receipt.attemptId !== undefined && (typeof receipt.attemptId !== 'string' || !uuid.test(receipt.attemptId))) throw input();
-  for (const key of ['status', 'rackStatus', 'execution']) {
+  for (const key of /** @type {Array<'status'|'rackStatus'|'execution'>} */ (['status', 'rackStatus', 'execution'])) {
     if (receipt[key] !== undefined && (typeof receipt[key] !== 'string' || receipt[key].length > 64)) throw input();
   }
   if (receipt.exitCode !== undefined && !(receipt.exitCode === null || integer(receipt.exitCode))) throw input();
   // §6.4 minting-hub identity: optional (pre-existing receipts omit it).
   if (receipt.hub !== undefined) {
     if (!closedKeys(receipt.hub, ['version', 'revision', 'nodeId'])) throw input();
-    for (const key of ['version', 'revision', 'nodeId']) {
+    for (const key of /** @type {Array<'version'|'revision'|'nodeId'>} */ (['version', 'revision', 'nodeId'])) {
       const v = receipt.hub[key];
       if (v !== undefined && v !== null && (typeof v !== 'string' || !v || v.length > 128)) throw input();
     }
@@ -86,6 +116,7 @@ export function validateSyncReceipt(receipt) {
   if (receipt.tokensReported !== undefined
     && !(receipt.tokensReported === null || (integer(receipt.tokensReported) && receipt.tokensReported >= 0))) throw input();
 }
+/** @param {SyncEventRecord} record @param {string} runId @returns {void} */
 export function validateSyncEventRecord(record, runId) {
   if (!closedKeys(record, ['runId', 'at', 'actor', 'view', 'receipt'])) throw input();
   if (record.runId !== runId || !isoStamp(record.at)) throw input();
@@ -106,10 +137,12 @@ export function validateSyncEventRecord(record, runId) {
     validateSyncDecision(view.decision);
   }
   if (view.source === 'runtime') {
+    if (!record.receipt) throw input();
     validateSyncReceipt(record.receipt);
     if (!view.receipt) throw input();
   } else if (record.receipt !== undefined && record.receipt !== null) throw input();
 }
+/** @param {SyncFollowup} followup @returns {SyncFollowupClass} */
 export function syncFollowupClass(followup) {
   if (!closedKeys(followup, ['id', 'runId', 'projectSessionId', 'repo', 'pr', 'idempotencyKey', 'kind', 'sessionId', 'turn', 'messageId', 'eventId'])) throw input();
   if (followup.runId !== undefined && (typeof followup.runId !== 'string' || !uuid.test(followup.runId))) throw input();
@@ -119,7 +152,7 @@ export function syncFollowupClass(followup) {
   if (followup.pr !== undefined && (!integer(followup.pr) || followup.pr < 1)) throw input();
   if (followup.kind === 'send-turn') {
     if (typeof followup.sessionId === 'string' && session.test(followup.sessionId)
-        && integer(followup.turn) && followup.turn >= 1
+        && followup.turn !== undefined && integer(followup.turn) && followup.turn >= 1
         && followup.idempotencyKey === undefined && followup.messageId === undefined && followup.eventId === undefined) return 'send-turn';
     throw input();
   }
@@ -142,6 +175,7 @@ export function syncFollowupClass(followup) {
   }
   throw input();
 }
+/** @param {SyncGrant[]} grants @returns {void} */
 export function validateSyncGrants(grants) {
   if (!Array.isArray(grants) || grants.length > 1000) throw input();
   for (const grant of grants) {
@@ -152,6 +186,7 @@ export function validateSyncGrants(grants) {
     if (grant.grantedAt !== undefined && grant.grantedAt !== null && !isoStamp(grant.grantedAt)) throw input();
   }
 }
+/** @param {SyncVariant[]} variants @returns {void} */
 export function validateSyncVariants(variants) {
   if (!Array.isArray(variants) || variants.length > 64) throw input();
   for (const variant of variants) {
@@ -180,6 +215,7 @@ export function validateSyncVariants(variants) {
     }
   }
 }
+/** @param {SyncPacketRaw} raw @returns {SyncPacket} */
 export function validateSyncPacket(raw) {
   if (!closedKeys(raw, ['schemaVersion', 'kind', 'runId', 'projectSessionId', 'stateHash', 'atEventId',
     'includedEventIds', 'capturedAt', 'forkedFrom', 'events', 'followups', 'grants', 'variants', 'delivery', 'runMeta', 'sync'])) throw input();
@@ -216,7 +252,7 @@ export function validateSyncPacket(raw) {
   if ((packet.sync.fromEventId ?? null) !== lastId && packet.sync.fromEventId !== undefined) throw input();
   if (packet.includedEventIds !== undefined
       && (!Array.isArray(packet.includedEventIds) || packet.includedEventIds.length !== packet.events.length
-        || packet.includedEventIds.some((id, i) => id !== packet.events[i].view.eventId))) throw input();
+        || packet.includedEventIds.some(/** @param {string} id @param {number} i */ (id, i) => id !== packet.events[i].view.eventId))) throw input();
   if (packet.forkedFrom !== undefined && packet.forkedFrom !== null) {
     const forkedFrom = packet.forkedFrom;
     if (!closedKeys(forkedFrom, ['runId', 'eventId', 'stateHash', 'at', 'eventCount'])
