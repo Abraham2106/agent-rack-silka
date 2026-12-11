@@ -6,7 +6,7 @@ import { registerPlanInStore } from '../integration/runner.mjs';
 
 /**
  * @param {string} planFile
- * @param {{ workspace?: string, maxConcurrent?: number, callHub?: unknown, defaultAgent?: string, defaultModel?: string, replaceDiscarded?: boolean }} [opts]
+ * @param {{ workspace?: string, maxConcurrent?: number, callHub?: import('./manager.mjs').CallHubFn, defaultAgent?: string, defaultModel?: string, replaceDiscarded?: boolean }} [opts]
  * @returns {Promise<unknown>}
  */
 export async function taskRunFromFile(planFile, opts = {}) {
@@ -51,7 +51,7 @@ export function taskVerify(taskId, workspace = process.cwd()) {
 export function taskWorkspaceCommand(action, taskId, name, workspace = process.cwd()) {
   const mgr = createTaskManager(workspace);
   let out;
-  if (action === 'run') out = mgr.startTaskRun(taskId, name);
+  if (action === 'run') out = mgr.startTaskRun(taskId, /** @type {string} */ (name));
   else if (action === 'stop') {
     // The manager infers stopTaskRun's name parameter as `null | undefined`
     // (from its default); the method itself accepts a run name or null.
