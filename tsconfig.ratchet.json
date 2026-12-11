@@ -1,0 +1,13 @@
+{
+  // Measuring config for the lint ratchet (scripts/ratchet.mjs): the end-state
+  // strictness over src/ and shims/. Not used by `npm run typecheck`.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "checkJs": true,
+    "strict": true,
+    "noImplicitAny": true,
+    "strictNullChecks": true,
+    "noUncheckedIndexedAccess": true
+  },
+  "include": ["src/**/*.mjs", "shims/**/*.mjs"]
+}

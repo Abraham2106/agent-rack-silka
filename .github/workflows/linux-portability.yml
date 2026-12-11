@@ -33,6 +33,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run spec:validate
+      # Lint/type ratchet: fails if any measured number rises (docs/lint-baseline.json).
+      - run: npm run ratchet
       - run: npm run setup:native
       - run: npm test
       # Frozen beta contract (includes scripts/e2e-delegation.mjs).
