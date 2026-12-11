@@ -9,9 +9,34 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { withFileLock, writeDurableJson } from './lock.mjs';
 import { bindTelemetryEmitter, resolveTelemetryEmitter } from './telemetry.mjs';
 
+/**
+ * @typedef {{ [key: string]: unknown }} LooseObject
+ * @typedef {string | number} ReceiptId
+ * @typedef {{ version: number, binding: string, eventId: string, status: string, phase: string, commentId?: ReceiptId, [key: string]: unknown }} StateRecord
+ * @typedef {{ file: string, readSent: () => (StateRecord | undefined), mutate: <T>(fn: (existing: StateRecord | undefined) => { value: T, next?: StateRecord }) => T }} DeliveryState
+ * @typedef {(name: string, fields: LooseObject, startedAt?: number) => boolean} TelemetryEmitFn
+ * @typedef {TelemetryEmitFn & { enabled?: boolean, sink?: unknown, dropped?: () => number }} TelemetryEmitterFn
+ * @typedef {{ capabilities?: string[], telemetryEnabled?: boolean, deliver?: (signal: string, opts: { mayPost: boolean }) => Promise<ReceiptId | undefined>, find?: (signal: string) => Promise<ReceiptId | undefined>, checkTarget?: () => Promise<unknown>, publish?: (signal: string) => Promise<ReceiptId | undefined>, forTarget?: (target: LooseObject) => (CompletionPublisher | undefined | null), [key: string]: unknown }} CompletionPublisher
+ * @typedef {{ deliver: (signal: string, opts: { mayPost: boolean }) => Promise<ReceiptId | undefined>, find: (signal: string) => Promise<ReceiptId | undefined>, checkTarget: () => Promise<unknown>, publish: (signal: string) => Promise<ReceiptId | undefined>, telemetryEnabled?: boolean, capabilities?: string[], [key: string]: unknown }} GithubPublisher
+ * @typedef {(file: string, args: string[], options: { env?: Record<string, string | undefined>, timeout?: number, maxBuffer?: number, windowsHide?: boolean }) => Promise<{ stdout: string, stderr: string }>} GithubExecFn
+ * @typedef {{ exec?: unknown, env?: Record<string, string | undefined>, deliveryDirectory?: string, telemetry?: unknown, now?: unknown }} GithubPublisherOpts
+ * @typedef {{ repo: string, pr: number, [key: string]: unknown }} GithubTarget
+ * @typedef {{ state?: string, status?: string, eventId?: string, sessionId?: string, turn?: number | null, [key: string]: unknown }} StatusResult
+ * @typedef {{ projectSessionId: string, sessionId: string, turn?: number, messageId?: string, repo: string, pr: number, stateFile: string, timeoutMs: number, runId?: string, profile?: string, telemetry?: unknown, now?: unknown, [key: string]: unknown }} WatchCompletionOpts
+ * @typedef {{ status?: () => (Promise<unknown> | unknown), publisher?: unknown, connector?: unknown, now?: unknown, sleep?: unknown, telemetry?: unknown }} WatchCompletionDeps
+ * @typedef {{ projectSessionId: string, runId: string, eventId: string, repo: string, pr: number, stateFile: string, telemetry?: unknown, now?: unknown, [key: string]: unknown }} PublishRunMessageOpts
+ * @typedef {{ call: (name: string, args: LooseObject) => Promise<unknown>, close: () => Promise<unknown> }} ProjectConnection
+ */
+
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+/** @type {Set<string>} */
 const terminal = new Set(['completed', 'failed', 'cancelled']);
-const positive = (n) => Number.isSafeInteger(n) && n > 0;
+/**
+ * @param {unknown} n
+ * @returns {n is number}
+ */
+function positive(n) { return typeof n === 'number' && Number.isSafeInteger(n) && n > 0; }
+/** @type {(message: string) => Error} */
 const fail = (message) => new Error(message);
 // A pending record with an mtime older than this has no live claimant: its
 // publisher stopped refreshing it (see the heartbeats in deliver/deliverSignal).
@@ -22,6 +47,10 @@ export const CLAIM_STALE_MS = 2000;
 // A delivery receipt id: GitHub comment ids are positive integers; generic
 // connectors (webhook receivers) may return bounded string ids. Anything else
 // (0, '', null, oversized) is not a receipt. Exported for connectors.mjs.
+/**
+ * @param {unknown} value
+ * @returns {value is ReceiptId}
+ */
 export function validReceiptId(value) {
   return positive(value) || (typeof value === 'string' && value.length >= 1 && value.length <= 256);
 }
@@ -36,11 +65,23 @@ export { parseCompletionArgs } from './completion-args.mjs';
 // `isValidId` lets a connector accept its own receipt-id shape; the default
 // (validReceiptId: positive int or bounded string) preserves every existing
 // GitHub record check — github ids are positive ints and are unaffected.
+/**
+ * @param {string} file
+ * @param {string} binding
+ * @param {Set<string>} [statuses]
+ * @param {string} [expectedEventId]
+ * @param {{ isValidId?: (value: unknown) => boolean }} [opts]
+ * @returns {DeliveryState}
+ */
 export function makeState(file, binding, statuses = terminal, expectedEventId, { isValidId = validReceiptId } = {}) {
+  /**
+   * @returns {StateRecord | undefined}
+   */
   function read() {
+    /** @type {StateRecord | undefined} */
     let current;
     try { current = JSON.parse(fs.readFileSync(file, 'utf8')); }
-    catch (err) { if (err.code !== 'ENOENT') throw fail('E_STATE: could not read the local record.'); }
+    catch (err) { if (/** @type {{ code?: unknown }} */ (err).code !== 'ENOENT') throw fail('E_STATE: could not read the local record.'); }
     if (current && (current.version !== 1 || current.binding !== binding || typeof current.eventId !== 'string' || !uuid.test(current.eventId)
       || (expectedEventId !== undefined && current.eventId !== expectedEventId)
       || !['pending', 'sent'].includes(current.phase) || !statuses.has(current.status)
@@ -70,18 +111,29 @@ export function makeState(file, binding, statuses = terminal, expectedEventId, {
   };
 }
 
+/**
+ * @param {GithubTarget} target
+ * @param {GithubPublisherOpts} [opts]
+ * @returns {GithubPublisher}
+ */
 export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execFile), env = process.env,
   deliveryDirectory = path.join(silkaConfigDir(), 'persistent-runs', 'github-delivery'), telemetry, now } = {}) {
-  const emit = resolveTelemetryEmitter(telemetry, { now });
+  const emit = /** @type {TelemetryEmitterFn} */ (resolveTelemetryEmitter(telemetry, { now }));
+  const execFn = /** @type {GithubExecFn} */ (exec);
   const endpoint = `repos/${repo}/issues/${pr}/comments`;
+  /**
+   * @param {...string} args
+   * @returns {Promise<unknown>}
+   */
   async function api(...args) {
     try {
-      const { stdout } = await exec('gh', ['api', '--hostname', 'github.com', ...args], {
+      const { stdout } = await execFn('gh', ['api', '--hostname', 'github.com', ...args], {
         env: { ...env, GH_PROMPT_DISABLED: '1' }, timeout: 15_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true,
       });
       return JSON.parse(stdout);
     } catch { throw fail('E_GITHUB: operation not confirmed; check local gh access.'); }
   }
+  /** @type {GithubPublisher} */
   const publisher = {
     async deliver(signal, { mayPost }) {
       const startedAt = emit.enabled ? performance.now() : 0;
@@ -90,17 +142,19 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
       const key = createHash('sha256').update(JSON.stringify([repo.toLowerCase(), pr, signal])).digest('hex');
       const file = path.join(deliveryDirectory, key + '.json');
       fs.mkdirSync(deliveryDirectory, { recursive: true, mode: 0o700 });
-      const eventId = signal.split(' ')[1];
+      const eventId = /** @type {string} */ (signal.split(' ')[1]);
       const state = makeState(file, key, new Set(['message']), eventId);
       const current = state.readSent();
       if (current) return current.commentId;
       const pending = { version: 1, binding: key, eventId, status: 'message', phase: 'pending' };
-      const decision = state.mutate((existing) => {
-        // A reconciliation-only caller must not take the publisher's claim.
-        if (existing || !mayPost) return { value: { post: false, existing } };
-        return { value: { post: true }, next: pending };
-      });
+      const decision = /** @type {{ post: boolean, existing?: StateRecord }} */ (state.mutate(
+        /** @type {(existing: StateRecord | undefined) => { value: { post: boolean, existing?: StateRecord }, next?: StateRecord }} */ ((existing) => {
+          // A reconciliation-only caller must not take the publisher's claim.
+          if (existing || !mayPost) return { value: { post: false, existing } };
+          return { value: { post: true }, next: pending };
+        })));
       if (decision.existing?.phase === 'sent') return decision.existing.commentId;
+      /** @type {(id: ReceiptId) => ReceiptId} */
       const markSent = (id) => state.mutate((existing) => {
         if (existing?.phase === 'sent' && existing.commentId !== id) throw fail('E_STATE: inconsistent GitHub receipt.');
         return { value: id, next: existing?.phase === 'sent' ? undefined : { ...pending, phase: 'sent', commentId: id } };
@@ -174,9 +228,10 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
       }
     },
     async checkTarget() {
-      const target = await api(`repos/${repo}/pulls/${pr}`);
+      const target = /** @type {{ number?: unknown, state?: unknown, base?: { repo?: { full_name?: unknown } | null } | null } | null | undefined} */ (await api(`repos/${repo}/pulls/${pr}`));
+      const fullName = /** @type {string | undefined} */ (target?.base?.repo?.full_name);
       if (target?.number !== pr || target?.state !== 'open'
-          || target?.base?.repo?.full_name?.toLowerCase() !== repo) {
+          || fullName?.toLowerCase() !== repo) {
         throw fail('E_GITHUB: the target is not the specified open PR.');
       }
     },
@@ -188,20 +243,22 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
       const file = path.join(os.tmpdir(), 'silka-gh-body-' + randomUUID() + '.txt');
       fs.writeFileSync(file, String(body), { mode: 0o600 });
       try {
-        return (await api(endpoint, '--method', 'POST', '-F', 'body=@' + file)).id;
+        const created = /** @type {{ id?: ReceiptId }} */ (await api(endpoint, '--method', 'POST', '-F', 'body=@' + file));
+        return created.id;
       } finally {
         fs.rmSync(file, { force: true });
       }
     },
     async find(body) {
-      const user = await api('user');
+      const user = /** @type {{ login?: unknown } | null | undefined} */ (await api('user'));
       if (typeof user?.login !== 'string' || !user.login) throw fail('E_GITHUB: could not verify the author.');
+      const login = /** @type {string} */ (user.login);
       const pages = await api(endpoint + '?per_page=100', '--paginate', '--slurp');
       if (!Array.isArray(pages) || pages.some((page) => !Array.isArray(page))) throw fail('E_GITHUB: invalid comments.');
       const matches = pages.flat().filter((c) => c.body === body
-        && c.user?.login?.toLowerCase() === user.login.toLowerCase() && positive(c.id));
+        && c.user?.login?.toLowerCase() === login.toLowerCase() && positive(c.id));
       if (matches.length > 1) throw fail('E_DELIVERY_UNKNOWN: more than one matching test comment exists.');
-      return matches[0]?.id;
+      return /** @type {ReceiptId | undefined} */ (matches[0]?.id);
     },
   };
   // Lets deliverSignal skip its generic fallback events when this publisher
@@ -215,8 +272,13 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
 // cycle). An explicit `capabilities` array wins; otherwise capabilities are
 // inferred from the publisher shape, which keeps every pre-connector fake
 // publisher ({publish,find} etc.) working unchanged.
+/**
+ * @param {CompletionPublisher | null | undefined} publisher
+ * @returns {string[]}
+ */
 function publisherCapabilities(publisher) {
   if (Array.isArray(publisher?.capabilities)) return publisher.capabilities;
+  /** @type {string[]} */
   const caps = [];
   if (typeof publisher?.deliver === 'function' || typeof publisher?.publish === 'function') caps.push('deliver');
   if (typeof publisher?.find === 'function') caps.push('find');
@@ -233,12 +295,25 @@ function publisherCapabilities(publisher) {
 // (run-followup.mjs) for registry/connector mode; the raw publisher slot
 // here also accepts find-only recovery publishers, whose safety is the
 // deliverSignal gate below (reconciliation requires 'find').
+/**
+ * @param {unknown} connector
+ * @param {LooseObject} opts
+ * @returns {CompletionPublisher | undefined | null}
+ */
 function bindConnector(connector, opts) {
-  return typeof connector?.forTarget === 'function' ? connector.forTarget(opts) : connector;
+  const connectorLike = /** @type {CompletionPublisher | null | undefined} */ (connector);
+  return typeof connectorLike?.forTarget === 'function' ? connectorLike.forTarget(opts) : connectorLike;
 }
 
+/**
+ * @param {WatchCompletionOpts} opts
+ * @param {WatchCompletionDeps} [deps]
+ * @returns {Promise<StateRecord>}
+ */
 export async function watchCompletion(opts, { status, publisher, connector, now = Date.now, sleep = delay, telemetry } = {}) {
-  const emit = resolveTelemetryEmitter(telemetry, { now });
+  const emit = /** @type {TelemetryEmitterFn} */ (resolveTelemetryEmitter(telemetry, { now }));
+  const nowFn = /** @type {() => number} */ (now);
+  const sleepFn = /** @type {(ms: number) => Promise<unknown>} */ (sleep);
   const { projectSessionId, sessionId, turn, messageId, repo, pr, stateFile, timeoutMs, runId } = opts;
   const context = { projectSessionId, sessionId, ...(runId ? { runId } : {}), ...(messageId ? {} : { turn }) };
   const target = messageId ? { messageId } : { turn };
@@ -248,7 +323,9 @@ export async function watchCompletion(opts, { status, publisher, connector, now 
   if (existing?.phase === 'sent') return existing;
   publisher ??= connector ? bindConnector(connector, opts) : undefined;
   publisher ??= githubCompletionPublisher(opts, { telemetry: bindTelemetryEmitter(emit, context) });
-  if (!existing) await publisher.checkTarget?.();
+  const publisherObj = /** @type {CompletionPublisher} */ (publisher);
+  if (!existing) await publisherObj.checkTarget?.();
+  /** @type {ProjectConnection | undefined} */
   let connection;
   if (!existing && !status) {
     const { connectProjectClient } = await import('./project-reconnect.mjs');
@@ -257,44 +334,51 @@ export async function watchCompletion(opts, { status, publisher, connector, now 
     connection = await connectProjectClient(opts.profile, { env });
   }
   const readStatus = status ?? (() => runId
-    ? connection.call('silka_run_observe', { runId, projectSessionId, sessionId, ...target })
-    : connection.call('silka_delegation_status', { projectSessionId, sessionId }));
+    ? (/** @type {ProjectConnection} */ (connection)).call('silka_run_observe', { runId, projectSessionId, sessionId, ...target })
+    : (/** @type {ProjectConnection} */ (connection)).call('silka_delegation_status', { projectSessionId, sessionId }));
 
   let current = existing;
   let post = false;
   try {
-    const deadline = now() + timeoutMs;
+    const deadline = nowFn() + timeoutMs;
     while (!current) {
-      const observed = await readStatus();
+      const observed = /** @type {StatusResult} */ (await readStatus());
       if (runId && observed?.state !== 'pending'
-          && (observed?.state !== 'terminal' || !uuid.test(observed.eventId ?? '') || !terminal.has(observed.status))) {
+          && (observed?.state !== 'terminal' || !uuid.test(observed.eventId ?? '') || observed.status === undefined || !terminal.has(observed.status))) {
         throw fail('E_STATUS: could not verify the run event.');
       }
       const receipt = runId ? { ...observed, sessionId, turn } : observed;
       if (!runId && (receipt?.sessionId !== sessionId || (receipt.turn != null && !positive(receipt.turn))
-        || (receipt.turn ?? 1) > turn || ['unavailable', 'launch-unknown'].includes(receipt.status))) {
+        || (receipt.turn ?? 1) > /** @type {number} */ (turn) || receipt.status === 'unavailable' || receipt.status === 'launch-unknown')) {
         throw fail('E_STATUS: could not verify the session or turn.');
       }
-      if (runId ? receipt.state === 'terminal' : receipt.turn === turn && terminal.has(receipt.status)) {
+      if (runId ? receipt.state === 'terminal' : receipt.turn === turn && receipt.status !== undefined && terminal.has(receipt.status)) {
         const decision = state.mutate((value) => {
           if (value) return { value: { current: value, post: false } };
-          const next = { version: 1, binding, phase: 'pending', eventId: runId ? receipt.eventId : randomUUID(), status: receipt.status };
+          const next = { version: 1, binding, phase: 'pending', eventId: runId ? /** @type {string} */ (receipt.eventId) : randomUUID(), status: /** @type {string} */ (receipt.status) };
           return { value: { current: next, post: true }, next };
         });
         ({ current, post } = decision);
         break;
       }
-      if (now() >= deadline) throw fail('E_TIMEOUT: the turn has not finished yet.');
-      await sleep(Math.min(1000, Math.max(0, deadline - now())));
+      if (nowFn() >= deadline) throw fail('E_TIMEOUT: the turn has not finished yet.');
+      await sleepFn(Math.min(1000, Math.max(0, deadline - nowFn())));
     }
   } finally { await connection?.close().catch(() => {}); }
-  if (current.phase === 'sent') return current;
+  if ((/** @type {StateRecord} */ (current)).phase === 'sent') return /** @type {StateRecord} */ (current);
 
-  return deliverSignal(state, current, post, publisher, 'silka:completed ', emit, context);
+  return deliverSignal(state, /** @type {StateRecord} */ (current), post, publisherObj, 'silka:completed ', emit, context);
 }
 
+/**
+ * @param {PublishRunMessageOpts} opts
+ * @param {unknown} [publisher]
+ * @param {unknown} [telemetry]
+ * @param {unknown} [connector]
+ * @returns {Promise<StateRecord>}
+ */
 export async function publishRunMessage(opts, publisher, telemetry, connector) {
-  const emit = resolveTelemetryEmitter(telemetry ?? opts.telemetry, { now: opts.now });
+  const emit = /** @type {TelemetryEmitterFn} */ (resolveTelemetryEmitter(telemetry ?? opts.telemetry, { now: opts.now }));
   const { projectSessionId, runId, eventId, repo, pr, stateFile } = opts;
   if (![projectSessionId, runId, eventId].every((value) => typeof value === 'string' && uuid.test(value))) {
     throw fail('E_INPUT: invalid run message.');
@@ -306,21 +390,33 @@ export async function publishRunMessage(opts, publisher, telemetry, connector) {
   if (existing?.phase === 'sent') return existing;
   publisher ??= connector ? bindConnector(connector, opts) : undefined;
   publisher ??= githubCompletionPublisher(opts, { telemetry: bindTelemetryEmitter(emit, context) });
-  if (!existing) await publisher.checkTarget?.();
+  const publisherObj = /** @type {CompletionPublisher} */ (publisher);
+  if (!existing) await publisherObj.checkTarget?.();
   const { current, post } = state.mutate((value) => {
     if (value) return { value: { current: value, post: false } };
     const next = { version: 1, binding, phase: 'pending', eventId, status: 'message' };
     return { value: { current: next, post: true }, next };
   });
-  if (current.phase === 'sent') return current;
-  return deliverSignal(state, current, post, publisher, 'silka:message ', emit, context);
+  if ((/** @type {StateRecord} */ (current)).phase === 'sent') return /** @type {StateRecord} */ (current);
+  return deliverSignal(state, /** @type {StateRecord} */ (current), post, publisherObj, 'silka:message ', emit, context);
 }
 
+/**
+ * @param {DeliveryState} state
+ * @param {StateRecord} current
+ * @param {boolean} post
+ * @param {CompletionPublisher} publisher
+ * @param {string} prefix
+ * @param {TelemetryEmitterFn} emit
+ * @param {LooseObject} [context]
+ * @returns {Promise<StateRecord>}
+ */
 async function deliverSignal(state, current, post, publisher, prefix, emit, context = {}) {
   const startedAt = emit?.enabled ? performance.now() : 0;
   const signal = prefix + current.eventId;
+  /** @type {(commentId: ReceiptId) => StateRecord} */
   const markSent = (commentId) => state.mutate((value) => {
-    if (value?.eventId !== current.eventId || (value.phase === 'sent' && value.commentId !== commentId)) {
+    if (!value || value.eventId !== current.eventId || (value.phase === 'sent' && value.commentId !== commentId)) {
       throw fail('E_STATE: the receipt does not match the reserved event.');
     }
     const next = { ...current, phase: 'sent', commentId };
@@ -372,7 +468,8 @@ async function deliverSignal(state, current, post, publisher, prefix, emit, cont
     }, 200);
     beat.unref?.();
     try {
-      const commentId = await publisher.publish(signal);
+      const publishFn = /** @type {(signal: string) => Promise<ReceiptId | undefined>} */ (publisher.publish);
+      const commentId = await publishFn(signal);
       if (!validReceiptId(commentId)) throw fail('E_DELIVERY_UNKNOWN: delivery is pending without a receipt; no retry was sent.');
       if (emit?.enabled) {
         emit('publish.posted', { ...context, eventId: current.eventId, outcome: 'posted',

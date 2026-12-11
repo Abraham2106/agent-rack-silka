@@ -122,9 +122,14 @@ function verifyReceipt({ verify, index, view, full }) {
 // the last checkpoint settles by verify instead of by decision, exactly as
 // the supervisor pass treats it; without it, every decided receipt counts
 // as settled and a following delegate is predicted hypothetically.
+/**
+ * @typedef {{ runId?: string | null, projectSessionId?: string | null, checkpointCount?: number | null, verify?: unknown }} DeriveRunStateOpts
+ * @param {unknown[]} events
+ * @param {DeriveRunStateOpts} [opts]
+ */
 export function deriveRunState(events, { runId = null, projectSessionId = null, checkpointCount, verify } = {}) {
   if (!Array.isArray(events)) throw input();
-  if (checkpointCount !== undefined && (!Number.isSafeInteger(checkpointCount) || checkpointCount < 1)) throw input();
+  if (checkpointCount !== undefined && (!Number.isSafeInteger(checkpointCount) || /** @type {number} */ (checkpointCount) < 1)) throw input();
   const views = events.map(viewOf);
   const receipts = [];
   const decisions = [];
@@ -173,7 +178,7 @@ export function deriveRunState(events, { runId = null, projectSessionId = null, 
     const decision = receipt ? decisions.find((d) => d.replyToEventId === receipt.eventId) ?? null : null;
     let status;
     if (!receipt) status = 'waiting-worker';
-    else if (checkpointCount !== undefined && index === checkpointCount - 1) {
+    else if (checkpointCount !== undefined && index === /** @type {number} */ (checkpointCount) - 1) {
       const full = fullReceiptOf(events[receipt.journalIndex]);
       status = verifyReceipt({ verify, index, view: views[receipt.journalIndex], full }).passed
         ? 'complete' : 'needs-correction';

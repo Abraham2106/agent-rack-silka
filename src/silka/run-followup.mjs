@@ -13,8 +13,27 @@ import {
   normalizeConnectorOptions,
 } from './connectors.mjs';
 
+/**
+ * @typedef {{ [key: string]: unknown }} LooseObject
+ * @typedef {Error & { code: string }} CodedError
+ * @typedef {{ projectSessionId?: unknown, repo?: unknown, pr?: unknown, wakeOnMessages?: unknown, connector?: unknown, connectorOptions?: unknown }} CompletionTargetInput
+ * @typedef {{ projectSessionId: string, repo: string, pr: number, wakeOnMessages: boolean, connector: string, connectorOptions: LooseObject }} CompletionTarget
+ * @typedef {(name: string, args: LooseObject) => Promise<unknown>} CallFn
+ * @typedef {{ id: string, runId: string, projectSessionId: string, sessionId?: string, messageId?: string, turn?: number, eventId?: string }} FollowupRow
+ * @typedef {{ target?: CompletionTarget | null, targets?: FollowupRow[] }} FollowupListing
+ * @typedef {{ id: string, state: string, code?: string, eventId?: string, commentId?: unknown, [key: string]: unknown }} PublishResult
+ * @typedef {{ publisher: unknown, connectorId: string, mode: string, error?: unknown }} PassResolution
+ * @typedef {{ target?: CompletionTarget | null, directory?: string, call: CallFn, publisher?: unknown, connector?: unknown, connectors?: unknown, connectorRegistry?: unknown, telemetry?: unknown, now?: unknown }} RunFollowupPassOpts
+ * @typedef {{ id?: string, forTarget?: (target: unknown) => unknown, [key: string]: unknown }} ConnectorLike
+ * @typedef {{ call: CallFn, close: () => Promise<unknown> }} ProjectConnection
+ * @typedef {import('./project-completion.mjs').StatusResult} StatusResult
+ * @typedef {import('./watch-wake.mjs').WakeGate} WakeGate
+ * @typedef {{ once?: boolean, telemetry?: unknown, telemetryFile?: string, now?: unknown, connect?: () => Promise<ProjectConnection>, directory?: string, runsDirectory?: string, wake?: unknown, publisher?: unknown, connector?: unknown, connectors?: unknown, connectorRegistry?: unknown, webhook?: unknown, github?: unknown, chat?: unknown, voice?: unknown, fallbackMs?: number, reconnectDelayMs?: number, sleep?: unknown, timers?: unknown, signal?: AbortSignal, log?: (line: string) => void, onRows?: (rows: PublishResult[]) => (Promise<unknown> | unknown), onFallbackPickup?: (rows: PublishResult[]) => void, quiet?: boolean }} WatchRunFollowupsOpts
+ */
+
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const repository = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i;
+/** @type {(code: string, message: string) => CodedError} */
 const error = (code, message) => Object.assign(new Error(code + ': ' + message), { code });
 
 // runCompletion gains optional `connector` (default 'github' — old profiles
@@ -26,22 +45,28 @@ const error = (code, message) => Object.assign(new Error(code + ': ' + message),
 // ids that are only registered programmatically still resolve (or fail
 // typed) at pass time in runFollowupPass when a target object is supplied
 // directly.
+/**
+ * @param {unknown} value
+ * @returns {CompletionTarget}
+ */
 export function completionTarget(value) {
-  const { projectSessionId, repo, pr, wakeOnMessages = false, connector, connectorOptions } = value ?? {};
-  if (!value || Object.keys(value).some((key) => !['projectSessionId', 'repo', 'pr', 'wakeOnMessages', 'connector', 'connectorOptions'].includes(key))
+  const { projectSessionId, repo, pr, wakeOnMessages = false, connector, connectorOptions } = /** @type {CompletionTargetInput} */ (value ?? {});
+  const repoName = typeof repo === 'string' ? repo.split('/')[1] : undefined;
+  if (!value || Object.keys(/** @type {LooseObject} */ (value)).some((key) => !['projectSessionId', 'repo', 'pr', 'wakeOnMessages', 'connector', 'connectorOptions'].includes(key))
     || typeof projectSessionId !== 'string' || !uuid.test(projectSessionId)
-    || typeof repo !== 'string' || !repository.test(repo) || ['.', '..'].includes(repo.split('/')[1])
-    || !Number.isSafeInteger(pr) || pr < 1 || typeof wakeOnMessages !== 'boolean') throw error('E_INPUT', 'runCompletion requires an explicit project, repository and PR.');
+    || typeof repo !== 'string' || !repository.test(repo) || repoName === '.' || repoName === '..'
+    || !Number.isSafeInteger(pr) || /** @type {number} */ (pr) < 1 || typeof wakeOnMessages !== 'boolean') throw error('E_INPUT', 'runCompletion requires an explicit project, repository and PR.');
   const connectorId = connector ?? 'github';
   if (typeof connectorId !== 'string') throw error('E_INPUT', 'runCompletion.connector must be a connector id.');
+  /** @type {LooseObject} */
   let normalizedOptions;
   try {
     normalizedOptions = normalizeConnectorOptions(connectorId, connectorOptions);
   } catch (err) {
-    if (err?.code === 'E_INPUT') throw err;
+    if ((/** @type {{ code?: unknown } | null | undefined} */ (err))?.code === 'E_INPUT') throw err;
     throw error('E_INPUT', 'runCompletion connector options are invalid.');
   }
-  return { projectSessionId, repo: repo.toLowerCase(), pr, wakeOnMessages, connector: connectorId, connectorOptions: normalizedOptions };
+  return { projectSessionId: /** @type {string} */ (projectSessionId), repo: /** @type {string} */ (repo).toLowerCase(), pr: /** @type {number} */ (pr), wakeOnMessages: /** @type {boolean} */ (wakeOnMessages), connector: connectorId, connectorOptions: normalizedOptions };
 }
 
 // Resolve the delivery publisher for a pass at pass start, by
@@ -52,21 +77,26 @@ export function completionTarget(value) {
 // publisher (undefined here) and non-github targets fail typed — an
 // unknown connector id is NEVER a silent fallback to github. Resolution
 // and the 'deliver' capability check happen once, before any row posts.
+/**
+ * @param {{ target?: CompletionTarget | null, publisher?: unknown, connector?: unknown, connectors?: unknown, connectorRegistry?: unknown }} opts
+ * @returns {PassResolution}
+ */
 function resolvePassPublisher({ target, publisher, connector, connectors, connectorRegistry }) {
   const connectorId = target?.connector ?? 'github';
   try {
     if (connectorRegistry || connectors) {
-      const registry = connectorRegistry ?? createConnectorRegistry({ connectors });
-      const resolved = registry.get(connectorId, target);
+      const registry = /** @type {import('./connectors.mjs').ConnectorRegistry} */ (connectorRegistry ?? createConnectorRegistry({ connectors: /** @type {import('./connectors.mjs').Connector[] | undefined} */ (connectors) }));
+      const resolved = registry.get(connectorId, /** @type {import('./connectors.mjs').ConnectorTarget | undefined} */ (target));
       assertDeliverCapability(resolved);
       return { publisher: resolved, connectorId, mode: 'connector' };
     }
     if (connector) {
-      if (connector.id && connector.id !== connectorId) {
+      const connectorObj = /** @type {ConnectorLike} */ (connector);
+      if (connectorObj.id && connectorObj.id !== connectorId) {
         throw error('E_CONNECTOR_UNKNOWN', 'unknown connector id: ' + connectorId);
       }
-      const resolved = typeof connector.forTarget === 'function' ? connector.forTarget(target) : connector;
-      assertDeliverCapability(resolved);
+      const resolved = typeof connectorObj.forTarget === 'function' ? connectorObj.forTarget(target) : connectorObj;
+      assertDeliverCapability(/** @type {import('./connectors.mjs').Connector} */ (resolved));
       return { publisher: resolved, connectorId, mode: 'connector' };
     }
     if (publisher) {
@@ -80,27 +110,35 @@ function resolvePassPublisher({ target, publisher, connector, connectors, connec
   }
 }
 
+/**
+ * @param {RunFollowupPassOpts} opts
+ * @returns {Promise<PublishResult[]>}
+ */
 export async function runFollowupPass({ target, directory, call, publisher, connector, connectors, connectorRegistry, telemetry, now }) {
   const emit = resolveTelemetryEmitter(telemetry, { now });
-  const listing = await call('silka_run_followups', {});
+  const tgt = /** @type {CompletionTarget} */ (target);
+  const dir = /** @type {string} */ (directory);
+  const listing = /** @type {FollowupListing} */ (await call('silka_run_followups', {}));
   const { target: authorized, targets } = listing;
-  if (authorized?.projectSessionId !== target.projectSessionId || authorized?.repo !== target.repo
-      || authorized?.pr !== target.pr || Boolean(authorized.wakeOnMessages) !== Boolean(target.wakeOnMessages)
-      || (authorized.connector ?? 'github') !== (target.connector ?? 'github') || !Array.isArray(targets)) {
+  if (authorized?.projectSessionId !== tgt.projectSessionId || authorized?.repo !== tgt.repo
+      || authorized?.pr !== tgt.pr || Boolean(authorized.wakeOnMessages) !== Boolean(tgt.wakeOnMessages)
+      || (authorized.connector ?? 'github') !== (tgt.connector ?? 'github') || !Array.isArray(targets)) {
     throw error('E_SCOPE', 'The profile target does not match.');
   }
   const resolution = resolvePassPublisher({ target, publisher, connector, connectors, connectorRegistry });
   const resolvedPublisher = resolution.publisher;
   const connectorField = resolution.mode === 'connector' ? { connector: resolution.connectorId } : {};
+  /** @type {PublishResult[]} */
   const results = [];
   for (const row of targets) {
-    if (row.projectSessionId !== target.projectSessionId || !/^[a-f0-9]{64}$/.test(row.id)) {
+    if (row.projectSessionId !== tgt.projectSessionId || !/^[a-f0-9]{64}$/.test(row.id)) {
       throw error('E_SCOPE', 'Follow-up record is out of scope.');
     }
     const { id, runId, projectSessionId, sessionId, messageId, turn, eventId } = row;
     const rowStartedAt = emit.enabled ? performance.now() : 0;
     if (resolution.error) {
-      const code = resolution.error.code ?? /^E_[A-Z_]+/.exec(resolution.error.message ?? '')?.[0] ?? 'E_RUNTIME';
+      const resError = /** @type {{ code?: unknown, message?: unknown } | null | undefined} */ (resolution.error);
+      const code = /** @type {string} */ (resError?.code ?? /^E_[A-Z_]+/.exec(String(resError?.message ?? ''))?.[0] ?? 'E_RUNTIME');
       results.push({ id, state: 'unresolved', code, ...connectorField });
       if (emit.enabled) {
         emit('publish.unresolved', { runId, projectSessionId, ...(eventId ? { eventId } : {}),
@@ -111,17 +149,18 @@ export async function runFollowupPass({ target, directory, call, publisher, conn
       continue;
     }
     if (eventId) {
-      if (!target.wakeOnMessages || !uuid.test(eventId)) throw error('E_SCOPE', 'Message notification is not authorized.');
+      if (!tgt.wakeOnMessages || !uuid.test(eventId)) throw error('E_SCOPE', 'Message notification is not authorized.');
       // Safety policy (§7.10): this publish carries only an opaque marker
       // (a notification, not content), so kind 'publish' + markerOnly
       // allows it without approval in safety-policy.mjs. Content publishes
       // would be kind 'publish' without markerOnly and stay gated there;
       // they do not flow through this pass.
       try {
-        const result = await publishRunMessage({ ...target, runId, eventId, stateFile: path.join(directory, id + '.json'), telemetry, now }, resolvedPublisher);
+        const result = await publishRunMessage({ ...tgt, runId, eventId, stateFile: path.join(dir, id + '.json'), telemetry, now }, resolvedPublisher);
         results.push({ id, state: 'sent', eventId, commentId: result.commentId, ...connectorField });
       } catch (err) {
-        const code = err.code ?? /^E_[A-Z_]+/.exec(err.message ?? '')?.[0] ?? 'E_RUNTIME';
+        const errLike = /** @type {{ code?: unknown, message?: unknown } | null | undefined} */ (err);
+        const code = /** @type {string} */ (errLike?.code ?? /^E_[A-Z_]+/.exec(String(errLike?.message ?? ''))?.[0] ?? 'E_RUNTIME');
         results.push({ id, state: 'unresolved', code, ...connectorField });
         if (emit.enabled) {
           emit('publish.unresolved', { runId, projectSessionId, eventId, followupId: id,
@@ -138,23 +177,25 @@ export async function runFollowupPass({ target, directory, call, publisher, conn
       continue;
     }
     const args = { runId, projectSessionId, sessionId, ...(messageId ? { messageId } : { turn }) };
-    const stateFile = path.join(directory, id + '.json');
+    const stateFile = path.join(dir, id + '.json');
     try {
+      /** @type {(() => Promise<StatusResult>) | undefined} */
       let status;
       // Do not contact GitHub during polling. A reserved delivery must be
       // reconciled even when the original runtime is no longer available.
       if (!fs.existsSync(stateFile)) {
-        const observed = await call('silka_run_observe', args);
+        const observed = /** @type {StatusResult} */ (await call('silka_run_observe', args));
         if (observed.state === 'pending') { results.push({ id, state: 'pending', ...connectorField }); continue; }
         if (observed.state !== 'terminal') throw error('E_STATUS', 'The turn status could not be verified.');
         status = async () => observed;
       }
-      const receipt = await watchCompletion({ ...target, ...args, stateFile, timeoutMs: 1 }, {
+      const receipt = await watchCompletion({ ...tgt, ...args, stateFile, timeoutMs: 1 }, {
         publisher: resolvedPublisher, telemetry, now, status: status ?? (() => call('silka_run_observe', args)),
       });
       results.push({ id, state: 'sent', eventId: receipt.eventId, commentId: receipt.commentId, ...connectorField });
     } catch (err) {
-      const code = err.code ?? /^E_[A-Z_]+/.exec(err.message ?? '')?.[0] ?? 'E_RUNTIME';
+      const errLike = /** @type {{ code?: unknown, message?: unknown } | null | undefined} */ (err);
+      const code = /** @type {string} */ (errLike?.code ?? /^E_[A-Z_]+/.exec(String(errLike?.message ?? ''))?.[0] ?? 'E_RUNTIME');
       results.push({ id, state: 'unresolved', code, ...connectorField });
       if (emit.enabled) {
         emit('publish.unresolved', { runId, projectSessionId, sessionId,
@@ -179,6 +220,11 @@ export async function runFollowupPass({ target, directory, call, publisher, conn
 // for co-located/library use and tests; `runsDirectory` overrides the store
 // directory watched by default. --once mode is unchanged: one pass, errors
 // propagate, no watcher armed.
+/**
+ * @param {string} profile
+ * @param {WatchRunFollowupsOpts} [opts]
+ * @returns {Promise<void>}
+ */
 export async function watchRunFollowups(profile, {
   once = false, telemetry: telemetryOpt, telemetryFile, now,
   connect, directory: deliveryDirectory, runsDirectory, wake, publisher,
@@ -203,7 +249,7 @@ export async function watchRunFollowups(profile, {
   const effectiveConnectorRegistry = connectorRegistry
     ?? (!connector && !connectors && (webhook || github || chat || voice
         || ['webhook', 'chat', 'voice'].includes(target.connector ?? 'github'))
-      ? connectorRegistryForTarget(target, { telemetry, now, webhook, github, chat, voice })
+      ? connectorRegistryForTarget(target, /** @type {Parameters<typeof connectorRegistryForTarget>[1]} */ ({ telemetry, now, webhook, github, chat, voice }))
       : undefined);
   const directory = deliveryDirectory ?? path.join(silkaConfigDir(), 'persistent-runs', 'delivery');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -222,9 +268,16 @@ export async function watchRunFollowups(profile, {
       .filter(([key]) => !/^(?:(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN|SILKA_CHAT_TOKEN|SILKA_VOICE_TOKEN)$/i.test(key)));
     return connectProjectClient(profile, { env });
   });
+  /** @type {ProjectConnection | undefined} */
   let connection;
+  /** @type {Map<string, string>} */
   const shown = new Map();
+  /**
+   * @param {PublishResult[]} rows
+   * @returns {PublishResult[]}
+   */
   const printRows = (rows) => {
+    /** @type {PublishResult[]} */
     const changed = [];
     for (const row of rows) {
       const line = JSON.stringify(row);
@@ -235,22 +288,25 @@ export async function watchRunFollowups(profile, {
   if (once) {
     try {
       connection = await connectFn();
-      const rows = await runFollowupPass({ target, directory, call: connection.call, publisher, connector, connectors, connectorRegistry: effectiveConnectorRegistry, telemetry, now });
+      const rows = await runFollowupPass({ target, directory, call: (/** @type {ProjectConnection} */ (connection)).call, publisher, connector, connectors, connectorRegistry: effectiveConnectorRegistry, telemetry, now });
       printRows(rows);
       onRows?.(rows);
     } finally { await connection?.close().catch(() => {}); }
     return;
   }
-  if (wake !== undefined && (typeof wake?.wait !== 'function' || typeof wake?.notify !== 'function')) {
+  const wakeLike = /** @type {{ wait?: unknown, notify?: unknown } | null | undefined} */ (wake);
+  if (wake !== undefined && (typeof wakeLike?.wait !== 'function' || typeof wakeLike?.notify !== 'function')) {
     throw error('E_INPUT', 'Injected wake must be a coalescing wake gate.');
   }
+  /** @type {{ wake: WakeGate, error: unknown, close: () => void } | null} */
   let storeWatch = null;
-  let wakeGate = wake;
+  /** @type {WakeGate | undefined} */
+  let wakeGate = /** @type {WakeGate | undefined} */ (wake);
   if (!wakeGate) {
     storeWatch = createStoreWatchWake({
       directory: runsDirectory ?? path.join(silkaConfigDir(), 'persistent-runs'),
       onError: (err) => {
-        if (!quiet) console.error(`[silka watch-runs] store watch unavailable (${err?.message ?? err}); safety-net poll every ${fallbackMs}ms`);
+        if (!quiet) console.error(`[silka watch-runs] store watch unavailable (${(/** @type {{ message?: unknown } | null | undefined} */ (err))?.message ?? err}); safety-net poll every ${fallbackMs}ms`);
       },
     });
     wakeGate = storeWatch.wake;
@@ -270,7 +326,7 @@ export async function watchRunFollowups(profile, {
       let failed = false;
       try {
         connection ??= await connectFn();
-        const rows = await runFollowupPass({ target, directory, call: connection.call, publisher, connector, connectors, connectorRegistry: effectiveConnectorRegistry, telemetry, now });
+        const rows = await runFollowupPass({ target, directory, call: (/** @type {ProjectConnection} */ (connection)).call, publisher, connector, connectors, connectorRegistry: effectiveConnectorRegistry, telemetry, now });
         const changed = printRows(rows);
         onRows?.(rows);
         if (wakeKind === 'fallback' && changed.length) {

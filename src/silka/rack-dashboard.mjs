@@ -32,22 +32,55 @@ import { isLoopbackHost } from './run-sync-server.mjs';
 // with redactSecrets first, like trace.mjs escText). The dashboard is
 // READ-ONLY: it links nowhere and offers no write actions.
 
+/**
+ * @typedef {{ [key: string]: unknown }} LooseObject
+ * @typedef {Error & { code: string, [key: string]: unknown }} CodedError
+ * @typedef {import('./rack-view.mjs').RackSnapshot} RackSnapshot
+ * @typedef {import('./rack-view.mjs').RackMission} RackMission
+ * @typedef {() => (Promise<RackSnapshot | null | undefined> | RackSnapshot | null | undefined)} SnapshotFn
+ * @typedef {{ snapshot?: SnapshotFn, host?: string, port?: number, refreshMs?: number, title?: string }} RackDashboardServerOpts
+ * @typedef {{ listen: () => Promise<RackDashboardServerHandle>, close: () => Promise<void>, url: string | null, port: number, address: () => import('node:net').AddressInfo | string | null, server: import('node:http').Server }} RackDashboardServerHandle
+ */
+
+/** @type {(code: string, message: string, extra?: Record<string, unknown>) => CodedError} */
 const fail = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra);
+/** @type {(message?: string) => CodedError} */
 const input = (message = 'Invalid rack dashboard arguments.') => fail('E_INPUT', message);
+/** @type {(message: string) => CodedError} */
 const policy = (message) => fail('E_POLICY', message);
 
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
 function esc(value) {
   return escapeHtml(redactSecrets(String(value ?? '')));
 }
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
 function numOrDash(value) {
   return typeof value === 'number' && Number.isFinite(value) ? String(value) : '—';
 }
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
 function textOrDash(value) {
   return value === null || value === undefined || value === '' ? '—' : String(value);
 }
+/**
+ * @param {number} value
+ * @returns {number}
+ */
 function roundMs(value) {
   return Math.round(value * 100) / 100;
 }
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
 function fmtWallMs(value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
   if (value < 1000) return `${Math.round(value)}ms`;
@@ -55,18 +88,36 @@ function fmtWallMs(value) {
   if (value < 3_600_000) return `${Math.round(value / 60_000)}m`;
   return `${(value / 3_600_000).toFixed(1)}h`;
 }
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
 function fmtMs(value) {
   return typeof value === 'number' && Number.isFinite(value) ? `${roundMs(value)} ms` : '—';
 }
+/**
+ * @param {LooseObject | null | undefined} mission
+ * @returns {string}
+ */
 function tokensText(mission) {
-  const reported = mission?.spend?.tokensReported
-    ?? mission?.budget?.dimensions?.tokens?.spent ?? null;
+  const spend = /** @type {{ tokensReported?: unknown } | null | undefined} */ (mission?.spend);
+  const budget = /** @type {{ dimensions?: { tokens?: { spent?: unknown } | null } | null } | null | undefined} */ (mission?.budget);
+  const reported = spend?.tokensReported
+    ?? budget?.dimensions?.tokens?.spent ?? null;
   return reported === null || reported === undefined ? 'unmeasurable' : String(reported);
 }
+/**
+ * @param {unknown} state
+ * @returns {string}
+ */
 function stateClass(state) {
   const cleaned = String(state ?? 'unknown').toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '');
   return cleaned || 'unknown';
 }
+/**
+ * @param {number | undefined} refreshMs
+ * @returns {number | undefined}
+ */
 function validateRefreshMs(refreshMs) {
   if (refreshMs === undefined) return undefined;
   if (!Number.isSafeInteger(refreshMs) || refreshMs < 1) throw input('Invalid rack dashboard refreshMs.');
@@ -89,19 +140,24 @@ const DASHBOARD_CSS = [
   '.run{word-break:break-all}.project{word-break:break-all;max-width:220px}',
 ].join('\n');
 
+/**
+ * @param {LooseObject | null | undefined} mission
+ * @returns {string}
+ */
 function missionDetailText(mission) {
+  /** @type {string[]} */
   const parts = [];
-  const participants = Array.isArray(mission?.participants) ? mission.participants : [];
+  const participants = /** @type {LooseObject[]} */ (Array.isArray(mission?.participants) ? mission.participants : []);
   parts.push(participants.length
     ? `participants: ${participants.map((p) => `${textOrDash(p?.participantId)}`
       + `${p?.role ? ` (${textOrDash(p.role)})` : ''}`
       + `${typeof p?.lastSeenAgoMs === 'number' && Number.isFinite(p.lastSeenAgoMs) ? ` ${fmtWallMs(p.lastSeenAgoMs)} ago` : ''}`).join(', ')}`
     : 'participants: —');
-  const dims = mission?.budget?.dimensions ?? {};
+  const dims = /** @type {Record<string, { state?: unknown } | undefined>} */ (/** @type {{ dimensions?: unknown } | null | undefined} */ (mission?.budget)?.dimensions ?? {});
   const dimStates = ['turns', 'wall', 'tokens']
     .map((name) => `${name}=${textOrDash(dims[name]?.state)}`);
   parts.push(`budget: ${dimStates.join(' ')}`);
-  const receipts = Array.isArray(mission?.receipts) ? mission.receipts : [];
+  const receipts = /** @type {LooseObject[]} */ (Array.isArray(mission?.receipts) ? mission.receipts : []);
   parts.push(receipts.length
     ? `receipts: ${receipts.map((r) => `${textOrDash(r?.eventId)}`
       + `${r?.sessionId ? ` session=${textOrDash(r.sessionId)}` : ''}`
@@ -113,15 +169,21 @@ function missionDetailText(mission) {
   return parts.map(esc).join(' · ');
 }
 
+/**
+ * @param {RackMission | LooseObject | null | undefined} mission
+ * @returns {string[]}
+ */
 function missionRowHtml(mission) {
-  const m = mission && typeof mission === 'object' ? mission : {};
+  const m = /** @type {LooseObject} */ (mission && typeof mission === 'object' ? mission : {});
   const runId = textOrDash(m.runId);
   const short = runId === '—' ? '—' : runId.slice(0, 8);
   const project = textOrDash(m.projectName ?? m.projectSessionId ?? m.projectId);
   const state = textOrDash(m.state);
-  const participants = Array.isArray(m.participants) ? m.participants : [];
-  const settled = m.checkpoints?.settled;
-  const total = m.checkpoints?.total;
+  const participants = /** @type {LooseObject[]} */ (Array.isArray(m.participants) ? m.participants : []);
+  const checkpointsObj = /** @type {{ settled?: unknown, total?: unknown } | null | undefined} */ (m.checkpoints);
+  const settled = checkpointsObj?.settled;
+  const total = checkpointsObj?.total;
+  const spendObj = /** @type {{ turns?: unknown, wallMs?: unknown } | null | undefined} */ (m.spend);
   const checkpoints = `${numOrDash(settled)}/${numOrDash(total)}`;
   const last = m.lastActivityAt ? String(m.lastActivityAt).slice(0, 16).replace('T', ' ') : '—';
   const cells = [
@@ -133,8 +195,8 @@ function missionRowHtml(mission) {
     `<td>${esc(textOrDash(m.holderId))}</td>`,
     `<td>${participants.length}</td>`,
     `<td>${esc(checkpoints)}</td>`,
-    `<td>${numOrDash(m.spend?.turns)}</td>`,
-    `<td>${esc(fmtWallMs(m.spend?.wallMs))}</td>`,
+    `<td>${numOrDash(spendObj?.turns)}</td>`,
+    `<td>${esc(fmtWallMs(spendObj?.wallMs))}</td>`,
     `<td class="tokens">${esc(tokensText(m))}</td>`,
     `<td>${numOrDash(m.pendingFollowups)}</td>`,
     `<td>${esc(last)}</td>`,
@@ -145,18 +207,24 @@ function missionRowHtml(mission) {
   ];
 }
 
+/**
+ * @param {LooseObject | null | undefined} trace
+ * @returns {string}
+ */
 function traceRowHtml(trace) {
-  const t = trace && typeof trace === 'object' ? trace : {};
+  const t = /** @type {LooseObject} */ (trace && typeof trace === 'object' ? trace : {});
   const runId = textOrDash(t.runId);
+  const costByCategory = /** @type {Record<string, unknown>} */ (t.costMsByCategory ?? {});
+  const span = /** @type {{ startedAt?: unknown, endedAt?: unknown, totalMs?: unknown } | null | undefined} */ (t.span);
   const cats = TRACE_CATEGORIES
-    .filter((c) => typeof t.costMsByCategory?.[c] === 'number' && t.costMsByCategory[c] > 0)
-    .map((c) => `${c}=${fmtMs(t.costMsByCategory[c])}`)
+    .filter((c) => typeof costByCategory[c] === 'number' && /** @type {number} */ (costByCategory[c]) > 0)
+    .map((c) => `${c}=${fmtMs(costByCategory[c])}`)
     .join(', ');
   const cells = [
     `<td class="run" title="${esc(runId)}">${esc(runId === '—' ? '—' : runId.slice(0, 8))}</td>`,
-    `<td>${esc(textOrDash(t.span?.startedAt))}</td>`,
-    `<td>${esc(textOrDash(t.span?.endedAt))}</td>`,
-    `<td>${esc(fmtMs(t.span?.totalMs))}</td>`,
+    `<td>${esc(textOrDash(span?.startedAt))}</td>`,
+    `<td>${esc(textOrDash(span?.endedAt))}</td>`,
+    `<td>${esc(fmtMs(span?.totalMs))}</td>`,
     `<td>${numOrDash(t.steps)}</td>`,
     `<td>${numOrDash(t.errors)}</td>`,
     `<td>${esc(cats || '—')}</td>`,
@@ -170,12 +238,16 @@ function traceRowHtml(trace) {
  * and traces render in snapshot order. `refreshMs`, when set, emits a meta
  * refresh (seconds, rounded) and no other refresh mechanism. Deterministic:
  * identical snapshot + options produce byte-identical HTML.
+ * @param {RackSnapshot | null | undefined} snapshot
+ * @param {{ title?: string, refreshMs?: number }} [opts]
+ * @returns {string}
  */
 export function rackDashboardHtml(snapshot, { title = 'Silka rack dashboard', refreshMs } = {}) {
-  const refreshSeconds = validateRefreshMs(refreshMs) === undefined
-    ? undefined : Math.max(1, Math.round(refreshMs / 1000));
+  const validatedRefreshMs = validateRefreshMs(refreshMs);
+  const refreshSeconds = validatedRefreshMs === undefined
+    ? undefined : Math.max(1, Math.round(validatedRefreshMs / 1000));
   if (typeof title !== 'string' || !title) throw input('Invalid rack dashboard title.');
-  const totals = snapshot?.totals && typeof snapshot.totals === 'object' ? snapshot.totals : {};
+  const totals = /** @type {{ missions?: unknown, activeWorkers?: unknown, errors?: unknown, halted?: unknown }} */ (snapshot?.totals && typeof snapshot.totals === 'object' ? snapshot.totals : {});
   const missions = Array.isArray(snapshot?.missions) ? snapshot.missions : [];
   const traces = Array.isArray(snapshot?.traces) ? snapshot.traces : [];
   const lines = [
@@ -235,6 +307,10 @@ export function rackDashboardHtml(snapshot, { title = 'Silka rack dashboard', re
 // Unknown paths refuse 404 E_NOT_FOUND; known paths with a non-GET method
 // refuse 405 E_METHOD_NOT_ALLOWED. Returns {listen(), close(), url, port,
 // address(), server} like createSyncServer in run-sync-server.mjs.
+/**
+ * @param {RackDashboardServerOpts} [opts]
+ * @returns {RackDashboardServerHandle}
+ */
 export function createRackDashboardServer(opts = {}) {
   const { snapshot, host = '127.0.0.1', port = 0, refreshMs, title } = opts ?? {};
   if (typeof snapshot !== 'function') throw input('Rack dashboard server needs a snapshot function.');
@@ -245,6 +321,12 @@ export function createRackDashboardServer(opts = {}) {
   validateRefreshMs(refreshMs);
   if (title !== undefined && (typeof title !== 'string' || !title)) throw input('Invalid rack dashboard title.');
 
+  /**
+   * @param {import('node:http').ServerResponse} res
+   * @param {number} status
+   * @param {unknown} value
+   * @returns {void}
+   */
   function sendJson(res, status, value) {
     const payload = JSON.stringify(value);
     res.writeHead(status, {
@@ -254,9 +336,22 @@ export function createRackDashboardServer(opts = {}) {
     });
     res.end(payload);
   }
+  /**
+   * @param {import('node:http').ServerResponse} res
+   * @param {number} status
+   * @param {string} code
+   * @param {string} message
+   * @returns {void}
+   */
   function sendError(res, status, code, message) {
     sendJson(res, status, { error: { code, message: redactSecrets(String(message)) } });
   }
+  /**
+   * @param {import('node:http').ServerResponse} res
+   * @param {number} status
+   * @param {string} html
+   * @returns {void}
+   */
   function sendHtml(res, status, html) {
     res.writeHead(status, {
       'content-type': 'text/html; charset=utf-8',
@@ -267,6 +362,7 @@ export function createRackDashboardServer(opts = {}) {
   }
 
   const knownPaths = new Set(['/', '/healthz', '/snapshot.json']);
+  /** @type {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void>} */
   const onRequest = async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -297,12 +393,13 @@ export function createRackDashboardServer(opts = {}) {
       }));
     } catch (err) {
       if (res.headersSent) { res.destroy(); return; }
-      const code = typeof err?.code === 'string' && /^E_[A-Z_]+$/.test(err.code) ? err.code : 'E_INTERNAL';
+      const errLike = /** @type {{ code?: unknown, message?: unknown } | null | undefined} */ (err);
+      const code = typeof errLike?.code === 'string' && /^E_[A-Z_]+$/.test(errLike.code) ? errLike.code : 'E_INTERNAL';
       const status = code === 'E_INPUT' ? 400
         : code === 'E_POLICY' ? 403
           : code === 'E_NOT_FOUND' ? 404 : 500;
       try {
-        sendError(res, status, code, status >= 500 ? 'Rack dashboard request failed.' : (err?.message ?? 'Rack dashboard request failed.'));
+        sendError(res, status, code, status >= 500 ? 'Rack dashboard request failed.' : String(errLike?.message ?? 'Rack dashboard request failed.'));
       } catch { /* socket already gone */ }
     }
   };
@@ -321,13 +418,17 @@ export function createRackDashboardServer(opts = {}) {
     server: httpServer,
     async listen() {
       if (listening) return handle;
-      await new Promise((resolve, reject) => {
+      await /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
+        /**
+         * @param {Error} err
+         * @returns {void}
+         */
         const onError = (err) => { httpServer.off('listening', onListening); reject(err); };
         const onListening = () => { httpServer.off('error', onError); resolve(); };
         httpServer.once('error', onError);
         httpServer.once('listening', onListening);
         httpServer.listen(port, host);
-      });
+      }));
       listening = true;
       const address = httpServer.address();
       if (address && typeof address === 'object') boundPort = address.port;
@@ -336,11 +437,11 @@ export function createRackDashboardServer(opts = {}) {
     async close() {
       if (!listening) return;
       listening = false;
-      await new Promise((resolve) => {
+      await /** @type {Promise<void>} */ (new Promise((resolve) => {
         httpServer.close(() => resolve());
         // Do not let keep-alive sockets hold the close (or a test) open.
         httpServer.closeAllConnections?.();
-      });
+      }));
     },
   };
   return handle;

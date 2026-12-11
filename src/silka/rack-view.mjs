@@ -469,8 +469,6 @@ function mapDerivedState(derived, followupRows) {
   return next.state && KNOWN_STATES.has(next.state) ? next.state : 'unknown';
 }
 
-const deriveRunStateTyped = /** @type {(events: JournalRecord[], opts: { runId: string, projectSessionId: string | null, checkpointCount: number | null, verify?: unknown }) => DerivedRunState} */ (/** @type {object} */ (deriveRunState));
-
 /**
  * @param {RunDescriptor} descriptor
  * @param {MissionCtx} ctx
@@ -484,7 +482,7 @@ function buildMission(descriptor, ctx) {
   const receipts = buildReceipts(records);
   const checkpointCount = checkpointCountOf(descriptor, runId, ctx.checkpointCounts);
   const derived = (records.length || checkpointCount !== null)
-    ? deriveRunStateTyped(records, { runId, projectSessionId, checkpointCount, verify: ctx.verify })
+    ? deriveRunState(records, { runId, projectSessionId, checkpointCount, verify: ctx.verify })
     : null;
   const followupRows = followupRowsOf(descriptor);
   const { spend, budget } = buildBudget(descriptor, records, ctx.nowMs);
@@ -1171,7 +1169,7 @@ export async function runRackCommand(argv, deps = {}) {
       const snapshot = await buildSnapshot();
       emitSnapshotTaken(emit, snapshot);
       if (args.htmlFile) {
-        const html = /** @type {(s: RackSnapshot, o: { title?: string, refreshMs?: number }) => string} */ (/** @type {object} */ (rackDashboardHtml))(snapshot, {
+        const html = rackDashboardHtml(snapshot, {
           ...(args.intervalMs !== undefined ? { refreshMs: args.intervalMs } : {}),
         });
         fs.mkdirSync(path.dirname(path.resolve(args.htmlFile)), { recursive: true, mode: 0o700 });
