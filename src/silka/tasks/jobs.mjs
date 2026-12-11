@@ -14,32 +14,59 @@ const JOB_MAX_MS = 30 * 60_000;
 /** Reattempts to a work whose process died without results. */
 const MAX_ATTEMPTS = 3;
 
+/**
+ * @param {string} repoRoot
+ * @param {string} taskId
+ * @returns {string}
+ */
 const keyOf = (repoRoot, taskId) => `${path.resolve(repoRoot).toLowerCase()}|${taskId}`;
 
+/**
+ * @typedef {{ log?: (msg: string) => void, maxMs?: number, workerPath?: string }} JobRunnerOptions
+ */
+/**
+ * @typedef {{ busy: (repoRoot: string, task: { id: string, job?: import('./store.mjs').JobRecord }) => boolean, busyKey: (key: string) => boolean, start: (kind: string, repoRoot: string, taskId: string, options?: { key?: string, args?: unknown[] }) => boolean, readonly size: number, idle: () => Promise<void> }} JobRunner
+ */
+
+/**
+ * @param {JobRunnerOptions} [options]
+ * @returns {JobRunner}
+ */
 export function createJobRunner({ log = () => {}, maxMs = JOB_MAX_MS, workerPath = WORKER } = {}) {
   const running = new Map();
   const attempts = new Map();
   // Pid + time check-up cache (Windows costs to launch PowerShell).
   const ownerChecked = new Map();
 
-  /** Is the process that the store says is working still alive? (e.g. after restart the hub) */
+  /** Is the process that the store says is working still alive? (e.g. after restart the hub)
+   * @param {import('./store.mjs').JobRecord | undefined} job
+   * @returns {boolean}
+   */
   function storedJobAlive(job) {
     if (!job || !Number.isInteger(job.pid) || !pidAlive(job.pid)) return false;
     const cacheKey = `${job.pid}:${job.startedAt}`;
     if (!ownerChecked.has(cacheKey)) {
       const live = readProcessStartMs(job.pid);
       // No starting time data is trusted in the pid; with data, it must match (against reuse of pid).
-      ownerChecked.set(cacheKey, !Number.isFinite(live) || !Number.isFinite(job.startedAt) || Math.abs(live - job.startedAt) < 1500);
+      ownerChecked.set(cacheKey, !Number.isFinite(live) || !Number.isFinite(job.startedAt) || live === null || Math.abs(live - job.startedAt) < 1500);
     }
-    return ownerChecked.get(cacheKey);
+    return ownerChecked.get(cacheKey) ?? false;
   }
 
+  /**
+   * @param {string} repoRoot
+   * @param {{ id: string, job?: import('./store.mjs').JobRecord }} task
+   * @returns {boolean}
+   */
   function busy(repoRoot, task) {
     if (running.has(keyOf(repoRoot, task.id))) return true;
     return storedJobAlive(task.job);
   }
 
-  /** Is a work with this key in progress? (e.g. the merge of a repo, one per repo) */
+  /** Is a work with this key in progress? (e.g. the merge of a repo, one per repo)
+   * @param {string} key
+   * @returns {boolean}
+   */
   function busyKey(key) {
     return running.has(key);
   }
@@ -47,6 +74,11 @@ export function createJobRunner({ log = () => {}, maxMs = JOB_MAX_MS, workerPath
   /**
    * Lanza `job-worker.mjs <kind> <repoRoot> <taskId> ...args`. `key` agrupa trabajos que no pueden
    * run at the same time (by default, one per task).
+   * @param {string} kind
+   * @param {string} repoRoot
+   * @param {string} taskId
+   * @param {{ key?: string, args?: unknown[] }} [options]
+   * @returns {boolean}
    */
   function start(kind, repoRoot, taskId, { key: customKey, args = [] } = {}) {
     const key = customKey || keyOf(repoRoot, taskId);
@@ -68,7 +100,7 @@ export function createJobRunner({ log = () => {}, maxMs = JOB_MAX_MS, workerPath
     }, maxMs);
     timer.unref?.();
     const done = new Promise((resolve) => {
-      const finish = (code) => {
+      const finish = (/** @type {number} */ code) => {
         clearTimeout(timer);
         running.delete(key);
         if (code === 0) attempts.delete(`${key}|${kind}`);

@@ -3,11 +3,21 @@ import path from 'node:path';
 import { silkaError } from '../codemode/errors.mjs';
 import { parsePlanDocument } from '../integration/parse.mjs';
 
+/**
+ * @param {import('./model.mjs').TaskInput[] | { tasks: import('./model.mjs').TaskInput[] }} items
+ * @param {string} [repoRoot]
+ * @returns {import('./model.mjs').NormalizedTask[]}
+ */
 export function planFromList(items, repoRoot) {
   const parsed = parsePlanDocument(items, repoRoot ? { repoRoot } : {});
   return parsed.tasks;
 }
 
+/**
+ * @param {string} filePath
+ * @param {string} [cwd]
+ * @returns {import('./model.mjs').NormalizedTask[]}
+ */
 export function planFromFile(filePath, cwd = process.cwd()) {
   const abs = path.resolve(cwd, filePath);
   if (!fs.existsSync(abs)) {
@@ -23,7 +33,7 @@ export function planFromFile(filePath, cwd = process.cwd()) {
     return parsePlanDocument(parsed, { repoRoot: path.resolve(cwd) }).tasks;
   } catch { /* markdown u otro */ }
   const block = text.match(/```json\s*([\s\S]*?)```/i);
-  if (block) {
+  if (block && block[1] !== undefined) {
     const parsed = JSON.parse(block[1]);
     return parsePlanDocument(parsed, { repoRoot: path.resolve(cwd) }).tasks;
   }

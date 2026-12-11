@@ -5,11 +5,19 @@ import { gitRun } from './git.mjs';
 import { DEFAULT_SECRET_DENYLIST, deniedFiles } from './denylist.mjs';
 import { prepareWorktreeRemoval } from './worktree-cleanup.mjs';
 
-/** Worktree of a task, out of the repo (see worktreesBase and BUG-06). */
+/** Worktree of a task, out of the repo (see worktreesBase and BUG-06).
+ * @param {string} repoRoot
+ * @param {string} taskId
+ * @returns {string}
+ */
 export function worktreePath(repoRoot, taskId) {
   return path.join(worktreesBase(repoRoot), taskId);
 }
 
+/**
+ * @param {string} taskId
+ * @returns {string}
+ */
 export function branchName(taskId) {
   return `silka/${taskId}`;
 }
@@ -19,6 +27,10 @@ export function branchName(taskId) {
  * `.git` that points to a deleted gitdir) should not be used: there an agent or a check
  * they would operate on what git finds above.
  */
+/**
+ * @param {string | null | undefined} wt
+ * @returns {boolean}
+ */
 export function isValidWorktree(wt) {
   if (!wt) return false;
   try {
@@ -26,7 +38,7 @@ export function isValidWorktree(wt) {
     const stat = fs.statSync(dotGit);
     if (stat.isDirectory()) return true;
     const match = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
-    if (!match) return false;
+    if (!match || match[1] === undefined) return false;
     const gitdir = path.resolve(wt, match[1].trim());
     return fs.existsSync(gitdir);
   } catch {
@@ -39,6 +51,10 @@ export function isValidWorktree(wt) {
  * He ignores it, that counted as "change" on the card (BUG-09: a task without delivery was diff)
  * and `git add -A` at merge would have committed it. It is added to `info/exclude` from the repo (local,
  * non-versioned, shared by its worktrees); the user's `.gitignore` is not touched.
+ */
+/**
+ * @param {string} repoRoot
+ * @returns {boolean}
  */
 export function excludeSilkaDir(repoRoot) {
   const r = gitRun(repoRoot, ['rev-parse', '--git-common-dir'], { repoRoot });
@@ -63,6 +79,11 @@ export function excludeSilkaDir(repoRoot) {
  * committed at merge. Untracked ones (e.g. `.env` ignored) do not reach the worktree.
  * Return the hidden paths.
  */
+/**
+ * @param {string} wt
+ * @param {readonly string[]} [patterns]
+ * @returns {string[]}
+ */
 export function hideDeniedFiles(wt, patterns = DEFAULT_SECRET_DENYLIST) {
   const listed = gitRun(wt, ['ls-files', '-z'], { repoRoot: wt });
   if (!listed.ok) return [];
@@ -74,6 +95,13 @@ export function hideDeniedFiles(wt, patterns = DEFAULT_SECRET_DENYLIST) {
   return hidden;
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {string} taskId
+ * @param {string} baseCommit
+ * @param {{ denylist?: readonly string[], excludeState?: boolean }} [options]
+ * @returns {{ worktreePath: string, branch: string, baseCommit: string, hiddenSecrets: string[] }}
+ */
 export function createTaskWorktree(repoRoot, taskId, baseCommit, { denylist = DEFAULT_SECRET_DENYLIST, excludeState = true } = {}) {
   const wt = worktreePath(repoRoot, taskId);
   const branch = branchName(taskId);
@@ -91,6 +119,12 @@ export function createTaskWorktree(repoRoot, taskId, baseCommit, { denylist = DE
 /**
  * Remove the worktree from a task. `wt` is the path saved in the task (old tasks
  * have worktrees inside the repo); if missing, the current path is used.
+ */
+/**
+ * @param {string} repoRoot
+ * @param {string} taskId
+ * @param {string} [wt]
+ * @returns {void}
  */
 export function removeTaskWorktree(repoRoot, taskId, wt = worktreePath(repoRoot, taskId)) {
   if (fs.existsSync(wt)) {

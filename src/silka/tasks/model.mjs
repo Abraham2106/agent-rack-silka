@@ -2,8 +2,27 @@ import { silkaError } from '../codemode/errors.mjs';
 import { inferVerifyCommands } from './infer-verify.mjs';
 import { DEFAULT_ROLE, DEFAULT_SIZE, ROLES, SIZES } from '../routing.mjs';
 
+/**
+ * @typedef {{ cmd?: string, grep?: { pattern: string, path: string, absent?: boolean }, file?: { path: string, exists?: boolean } }} AcceptCriterion
+ */
+/**
+ * Unvalidated task input as received from JSON/plans: every field is
+ * checked and coerced by `normalizeTaskInput`.
+ * @typedef {{ [key: string]: unknown, id?: unknown, title?: unknown, scope?: unknown, deliver?: unknown, verify?: unknown, allowNoVerify?: unknown, allowEmptyDiff?: unknown, accept?: unknown, maxRepairs?: unknown, agent?: unknown, model?: unknown, role?: unknown, size?: unknown, dependsOn?: unknown, planId?: unknown, wave?: unknown, integrationRepairFor?: unknown, ports?: unknown, prompt?: unknown, setup?: unknown, setupMode?: unknown }} TaskInput
+ */
+/**
+ * @typedef {{ id?: string, title: string, scope: string[], deliver: string, verify: string[], verifySource: string, allowNoVerify: boolean, allowEmptyDiff: boolean, accept: AcceptCriterion[], maxRepairs: number, agent?: string, model?: string, role: string, size: string, dependsOn: string[], planId?: string, wave?: number, integrationRepairFor?: string, ports: number, prompt?: string, setup: unknown, setupMode?: string }} NormalizedTask
+ */
+/**
+ * @typedef {{ id?: string, repoRoot?: string, strictVerify?: boolean }} NormalizeTaskOptions
+ */
+
 const REQUIRED = ['title', 'scope', 'deliver'];
 
+/**
+ * @param {unknown} raw
+ * @returns {string}
+ */
 function normalizeRole(raw) {
   if (raw == null || raw === '') return DEFAULT_ROLE;
   if (!ROLES.includes(String(raw))) {
@@ -12,6 +31,10 @@ function normalizeRole(raw) {
   return String(raw);
 }
 
+/**
+ * @param {unknown} raw
+ * @returns {string}
+ */
 function normalizeSize(raw) {
   if (raw == null || raw === '') return DEFAULT_SIZE;
   if (!SIZES.includes(String(raw))) {
@@ -20,35 +43,50 @@ function normalizeSize(raw) {
   return String(raw);
 }
 
+/**
+ * @param {unknown} raw
+ * @returns {string[]}
+ */
 function parseVerify(raw) {
   if (raw == null || raw === '') return [];
   if (Array.isArray(raw)) return raw.map(String).filter(Boolean);
   return String(raw).split(/\n|&&/).map((s) => s.trim()).filter(Boolean);
 }
 
+/**
+ * @param {unknown} raw
+ * @returns {AcceptCriterion[]}
+ */
 function parseAccept(raw) {
   if (!raw) return [];
   if (!Array.isArray(raw)) {
     throw silkaError('E_TASK_INVALID', 'accept must be an array.');
   }
-  for (const item of raw) {
+  for (const item of /** @type {unknown[]} */ (raw)) {
     if (!item || typeof item !== 'object') {
       throw silkaError('E_TASK_INVALID', 'Each accept criterion must be an object.');
     }
+    const criterion = /** @type {{ grep?: { pattern?: unknown, path?: unknown }, file?: { path?: unknown } }} */ (item);
     const keys = Object.keys(item);
-    if (keys.length !== 1 || !['cmd', 'grep', 'file'].includes(keys[0])) {
+    const key = keys[0];
+    if (keys.length !== 1 || key === undefined || !['cmd', 'grep', 'file'].includes(key)) {
       throw silkaError('E_TASK_INVALID', 'accept: usa { cmd }, { grep } o { file }.');
     }
-    if (item.grep && (!item.grep.pattern || !item.grep.path)) {
+    if (criterion.grep && (!criterion.grep.pattern || !criterion.grep.path)) {
       throw silkaError('E_TASK_INVALID', 'accept.grep requires pattern and path.');
     }
-    if (item.file && !item.file.path) {
+    if (criterion.file && !criterion.file.path) {
       throw silkaError('E_TASK_INVALID', 'accept.file requiere path.');
     }
   }
-  return raw;
+  return /** @type {AcceptCriterion[]} */ (raw);
 }
 
+/**
+ * @param {TaskInput} raw
+ * @param {NormalizeTaskOptions} [options]
+ * @returns {NormalizedTask}
+ */
 export function normalizeTaskInput(raw, { id, repoRoot, strictVerify = false } = {}) {
   if (!raw || typeof raw !== 'object') {
     throw silkaError('E_TASK_INVALID', 'Each task must be an object.');
@@ -84,7 +122,7 @@ export function normalizeTaskInput(raw, { id, repoRoot, strictVerify = false } =
   const ports = Number(raw.ports);
   const maxRepairs = Number(raw.maxRepairs);
   return {
-    id: id || raw.id,
+    id: /** @type {string | undefined} */ (id || raw.id),
     title: String(raw.title).trim(),
     scope,
     deliver: String(raw.deliver).trim(),
@@ -111,6 +149,11 @@ export function normalizeTaskInput(raw, { id, repoRoot, strictVerify = false } =
   };
 }
 
+/**
+ * @param {TaskInput[]} items
+ * @param {NormalizeTaskOptions} [opts]
+ * @returns {NormalizedTask[]}
+ */
 export function validateTaskList(items, opts = {}) {
   if (!Array.isArray(items) || !items.length) {
     throw silkaError('E_TASK_INVALID', 'The plan must be a non-empty list of tasks.');

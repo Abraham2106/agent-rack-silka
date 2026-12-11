@@ -1,3 +1,7 @@
+/**
+ * @param {string} glob
+ * @returns {RegExp}
+ */
 function globToRegex(glob) {
   const esc = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   const body = esc
@@ -8,6 +12,11 @@ function globToRegex(glob) {
   return new RegExp(`^${body}$`, 'i');
 }
 
+/**
+ * @param {string} file
+ * @param {readonly string[] | null | undefined} scopes
+ * @returns {boolean}
+ */
 export function pathInScope(file, scopes) {
   const norm = file.replace(/\\/g, '/');
   for (const scope of scopes || []) {
@@ -22,8 +31,15 @@ export function pathInScope(file, scopes) {
   return false;
 }
 
+/**
+ * @param {readonly string[] | null | undefined} files
+ * @param {readonly string[] | null | undefined} scopes
+ * @returns {{ inScope: string[], outOfScope: string[] }}
+ */
 export function partitionByScope(files, scopes) {
+  /** @type {string[]} */
   const inScope = [];
+  /** @type {string[]} */
   const outOfScope = [];
   for (const file of files || []) {
     const rel = file.replace(/\\/g, '/');

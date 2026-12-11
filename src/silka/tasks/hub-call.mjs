@@ -1,11 +1,50 @@
 import { withFinishInTurnInstruction } from '../mark.mjs';
 
-/** The finish-in-turn rule for string prompts; non-strings pass through untouched. */
+/**
+ * The subset of an agent-rack session the supervisor/hub adapter read.
+ * @typedef {{ sessionId: string, status: string, summary?: string }} HubSession
+ */
+/**
+ * @typedef {{ type?: string, content?: string, metadata?: Record<string, unknown> }} HubEvent
+ */
+/**
+ * @typedef {{ events: HubEvent[], nextCursor?: number, oldestCursor?: number, totalEvents?: number, droppedCount?: number }} HubLogPage
+ */
+/**
+ * Structural type of the hub client this adapter calls (the real
+ * DashboardRemoteClient has these methods; `callTool` is private there, so
+ * the adapter describes the client it needs instead of importing the class).
+ * @typedef {{
+ *   callTool: (name: string, args: Record<string, unknown>) => Promise<unknown>,
+ *   createSession: (agent: string | undefined, prompt: string | undefined, workspace: string | undefined, model?: string) => Promise<unknown>,
+ *   getSessionStatus: (sessionId: string | undefined) => Promise<HubSession>,
+ *   listSessions: () => Promise<HubSession[]>,
+ *   cancelSession: (sessionId: string | undefined) => Promise<unknown>,
+ *   sendInput: (sessionId: string | undefined, message: string | undefined) => Promise<unknown>,
+ *   getSessionLogTail: (sessionId: string | undefined, count: number) => Promise<HubLogPage>,
+ *   getSessionLogs: (sessionId: string | undefined, cursor?: number, limit?: number) => Promise<HubLogPage>,
+ *   close: () => Promise<void>,
+ * }} HubClient
+ */
+/**
+ * @typedef {{ agent?: string, prompt?: string, workspace?: string, model?: string, mode?: string, sessionId?: string, message?: string, tail?: number, cursor?: number, limit?: number }} HubCallArgs
+ */
+
+/**
+ * The finish-in-turn rule for string prompts; non-strings pass through untouched.
+ * @template T
+ * @param {string | T} prompt
+ * @returns {string | T}
+ */
 function completePrompt(prompt) {
   return typeof prompt === 'string' ? withFinishInTurnInstruction(prompt) : prompt;
 }
 
-/** Adapts the hub client to Code Mode callHub contract. */
+/**
+ * Adapts the hub client to Code Mode callHub contract.
+ * @param {HubClient} client
+ * @returns {(name: string, args?: HubCallArgs) => Promise<{ content: Array<{ type: string, text: string }> } | undefined>}
+ */
 export function createHubCallAdapter(client) {
   return async function callHub(name, args = {}) {
     if (name === 'agent_session_create' && args.mode) {
