@@ -9,7 +9,7 @@ import { followUpEnvelope, taskEnvelope } from './task-envelope.mjs';
 import { tokensReportedOf } from './budget.mjs';
 
 /**
- * @typedef {Error & { code: string, [key: string]: unknown }} DelegationError
+ * @typedef {Error & { code: string }} DelegationError
  * @typedef {'plan'|'implement'|'review'} DelegationRole
  * @typedef {'read-only'|'workspace-write'} DelegationAccess
  * @typedef {{ workspace: string, role: DelegationRole, access: DelegationAccess, task: string, acceptance: string, idempotencyKey: string, harness?: 'opencode', attempt?: number }} DelegationSpec
@@ -571,15 +571,15 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
   return {
     confirmedSession(key, followupId) {
       if (typeof key !== 'string' || !keyPattern.test(key)) return null;
-      const entry = ledger((entries) => ({ value: entries[digest(key)] }));
+      const entry = /** @type {DelegationEntry | undefined} */ (ledger((entries) => ({ value: entries[digest(key)] })));
       return entry?.sessionId && !entry.launchUnverified && entry.followupId === followupId ? entry.sessionId : null;
     },
     async listTasks() {
-      const rows = ledger((entries) => ({ value: Object.values(entries).reverse() }));
+      const rows = /** @type {DelegationEntry[]} */ (ledger((entries) => ({ value: Object.values(entries).reverse() })));
       const tasks = await Promise.all(rows.slice(0, 30).map(async (row) => {
         let status = row.sessionId ? 'unknown' : 'launch-unknown';
         if (row.sessionId) {
-          try { status = (await lookup(row.sessionId)).status; } catch { /* the hub did not give status */ }
+          try { status = /** @type {string} */ ((await lookup(row.sessionId)).status); } catch { /* the hub did not give status */ }
           if (row.launchOperation && status === 'unavailable') status = 'interrupted';
         }
         return { taskId: row.taskId ?? null, sessionId: row.sessionId ?? null, agent: row.agent, status };
@@ -593,7 +593,8 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       if (signal?.aborted) throw fail('E_NOT_SENT', 'Delegation was cancelled before launch.');
       if (ensureLaunchReady) {
         try { await ensureLaunchReady(); } catch (err) {
-          if (err?.code === 'E_POLICY') throw err;
+          const errObj = /** @type {{ code?: unknown } | null | undefined} */ (err);
+          if (errObj?.code === 'E_POLICY') throw err;
           throw fail('E_NOT_SENT', 'The local hub was not ready; no delegation was sent.');
         }
         if (signal?.aborted) throw fail('E_NOT_SENT', 'Delegation was cancelled before launch.');
@@ -613,10 +614,11 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
     // A wake confirms execution only. The public status still computes evidence.
     async observeRuntime(args) {
       const entry = sessionId(args, ['sessionId']);
-      const { sessionId: id } = entry;
+      const id = /** @type {string} */ (entry.sessionId);
       const info = await lookup(id);
       if (entry.launchOperation && info.status === 'unavailable') return { sessionId: id, status: 'interrupted' };
-      const { status, turnCount, exitCode } = info;
+      const status = /** @type {string} */ (info.status);
+      const { turnCount, exitCode } = info;
       // Tokens-as-reported only: forwarded when the hub info actually carries
       // a complete usage report; absent usage stays absent (null upstream),
       // never estimated or zero-filled here.
@@ -627,18 +629,19 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
     },
     async status(args) {
       const entry = sessionId(args, ['sessionId']);
-      const id = entry.sessionId;
+      const id = /** @type {string} */ (entry.sessionId);
       const info = await lookup(id);
       if (entry.launchOperation && info.status === 'unavailable') {
         return { sessionId: id, status: 'interrupted', nextAction: 'review-worktree' };
       }
+      const status = /** @type {string} */ (info.status);
       const failedByExitCode = info.status === 'failed'
         && Number.isSafeInteger(info.exitCode) && info.exitCode !== 0;
-      const receipt = { sessionId: id, status: info.status, ...(info.turnCount ? { turn: info.turnCount } : {}),
+      const receipt = { sessionId: id, status, ...(info.turnCount ? { turn: info.turnCount } : {}),
         ...(typeof info.supportsFollowUp === 'boolean' ? { supportsFollowUp: info.supportsFollowUp } : {}),
         ...(typeof info.followUpMode === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(info.followUpMode)
           ? { followUpMode: info.followUpMode } : {}) };
-      if (!terminal.has(info.status)) return receipt;
+      if (!terminal.has(status)) return receipt;
       const result = failedByExitCode
         ? { summary: safeText(info.summary, 1200), files: [], tests: [], blockers: [], structured: false }
         : parseResult(info.summary);
@@ -656,7 +659,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
     },
     async send(args, expectedTurn, beforeSend) {
       const entry = sessionId(args, ['sessionId', 'text']);
-      const id = entry.sessionId;
+      const id = /** @type {string} */ (entry.sessionId);
       // Tracked-variant budget guard: threaded only for sessions whose first
       // delegation carries a followupId; plain sends never reach a variant
       // row and stay untouched. Throws E_BUDGET_EXHAUSTED before dispatch.
@@ -684,7 +687,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         if (entry.launchOperation) throw fail('E_LAUNCH_INTERRUPTED', 'The launch receipt survived, but the worker is no longer available. Review its worktree before starting new work.');
         throw fail('E_EXPIRED', 'The session is no longer in the hub.');
       }
-      if (!terminal.has(info.status) || !info.supportsFollowUp) throw fail('E_NOT_READY', 'The session is not ready for another turn.');
+      if (!terminal.has(/** @type {string} */ (info.status)) || !info.supportsFollowUp) throw fail('E_NOT_READY', 'The session is not ready for another turn.');
       // The bridge passes the MCP abort signal as this handler's third
       // argument; only a function is a reservation callback.
       if (typeof beforeSend === 'function') {
@@ -694,10 +697,11 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         // current turn fails closed here: nothing is reserved or dispatched.
         // expectedTurn, when supplied, was already matched against the same
         // turnCount above, so nextTurn is also expectedTurn + 1 on that path.
-        if (!Number.isSafeInteger(info.turnCount) || info.turnCount < 1) {
+        const turnCount = /** @type {number} */ (info.turnCount);
+        if (!Number.isSafeInteger(turnCount) || turnCount < 1) {
           throw fail('E_STALE_TURN', 'The worker turn could not be confirmed for a reserved follow-up. No message was sent.');
         }
-        const reserved = await beforeSend(info.turnCount + 1, id);
+        const reserved = await beforeSend(turnCount + 1, id);
         if (!reserved || typeof reserved.followupId !== 'string' || !reserved.followupId) {
           throw fail('E_POLICY', 'The follow-up reservation could not be established. No message was sent.');
         }
@@ -710,11 +714,11 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       if (typeof assertSafetyAllowed === 'function') {
         await assertSafetyAllowed({
           kind: 'send', agent: entry.agent, access: entry.access ?? 'read-only',
-          workspace: entry.workspace, root: entry.root, targetKey: id, sessionId: id,
+          workspace: /** @type {string} */ (entry.workspace), root: /** @type {string} */ (entry.root), targetKey: id, sessionId: id,
           ...(entry.followupId ? { followupId: entry.followupId } : {}),
         });
       }
-      await callHub('agent_session_send', { sessionId: id, message: stamp(followUpEnvelope(text, envelopeOptionsFor(resolveWorkspace(entry.workspace)))) });
+      await callHub('agent_session_send', { sessionId: id, message: stamp(followUpEnvelope(text, envelopeOptionsFor(resolveWorkspace(/** @type {string} */ (entry.workspace))))) });
       return { sessionId: id, accepted: true };
     },
   };
