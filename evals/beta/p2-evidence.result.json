@@ -1,0 +1,88 @@
+{
+  "node": "v24.22.3",
+  "platform": "win32",
+  "flagsOn": [
+    "a2a",
+    "memory",
+    "selfEdit",
+    "variants",
+    "budgets"
+  ],
+  "receiptHub": {
+    "version": "0.1.0",
+    "revision": "2ed02ee05abfda875273360f1a159c8a10fcdf39"
+  },
+  "memory": {
+    "facts": 50,
+    "writeTotalMs": 916.71,
+    "writePerFactMs": 18.33,
+    "searchMs": 33.46,
+    "searchHits": 10,
+    "searchDangling": 0,
+    "summarizeMs": 38.79,
+    "summaryBytes": 423,
+    "summaryCapBytes": 1024
+  },
+  "budgetsCache": {
+    "setBudgetMs": 30.12,
+    "stateMs": 8.68,
+    "dimensions": {
+      "turns": {
+        "limit": 2,
+        "spent": 1,
+        "state": "within"
+      },
+      "wall": {
+        "limit": null,
+        "spent": 1211,
+        "state": "unconfigured"
+      },
+      "tokens": {
+        "limit": null,
+        "spent": null,
+        "state": "unconfigured"
+      }
+    },
+    "tokensState": "unmeasurable",
+    "cacheFirstLookupHit": false,
+    "store": {
+      "cached": true,
+      "reason": null
+    },
+    "cacheSecondLookupHit": true,
+    "cacheLookupMs": 14.09,
+    "cacheNearDuplicateHit": false,
+    "note": "exact-hash only; spend saved by the cache is not measured (needs real worker tokens)"
+  },
+  "swarms": {
+    "spawn": {
+      "count": 3,
+      "alreadySpawned": false,
+      "variants": 3
+    },
+    "replay": {
+      "alreadySpawned": true
+    },
+    "note": "mechanics only: launching variant sessions and best-of-N win-rate/cost need a real hub + worker and were not run"
+  },
+  "selfEdit": {
+    "propose": "proposed",
+    "apply": {
+      "ok": false,
+      "code": "E_CONFLICT",
+      "message": "Only an accepted proposal can be applied."
+    },
+    "rollback": null,
+    "refusesEvalGateEdit": "E_POLICY",
+    "note": "evaluate runner is not injected by the bridge (run-connector.mjs): improvement from a self-edit is not measured"
+  },
+  "a2a": {
+    "sendMs": 16.46,
+    "replaySameId": {
+      "messageId": "same"
+    },
+    "inboxMs": 2.52,
+    "inboxCount": 1,
+    "note": "negotiation accept->delegate is library-only; no two-agent run was executed"
+  }
+}

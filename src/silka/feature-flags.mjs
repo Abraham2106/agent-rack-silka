@@ -16,6 +16,8 @@ export const RUN_FEATURE_FLAGS = Object.freeze({
   selfEdit: 'SILKA_RUN_SELFEDIT',
   snapshots: 'SILKA_RUN_SNAPSHOTS',
   scheduler: 'SILKA_RUN_SCHEDULER',
+  variants: 'SILKA_RUN_VARIANTS',
+  budgets: 'SILKA_RUN_BUDGETS',
 });
 
 export function runFeatureEnabled(key, env = process.env) {
@@ -25,7 +27,7 @@ export function runFeatureEnabled(key, env = process.env) {
   return value === '1' || (typeof value === 'string' && value.trim().toLowerCase() === 'true');
 }
 
-// All seven flags as a plain snapshot object (read once per construction
+// All nine flags as a plain snapshot object (read once per construction
 // or command invocation, never cached across processes).
 export function runFeatureStates(env = process.env) {
   return {
@@ -36,6 +38,8 @@ export function runFeatureStates(env = process.env) {
     selfEdit: runFeatureEnabled('selfEdit', env),
     snapshots: runFeatureEnabled('snapshots', env),
     scheduler: runFeatureEnabled('scheduler', env),
+    variants: runFeatureEnabled('variants', env),
+    budgets: runFeatureEnabled('budgets', env),
   };
 }
 

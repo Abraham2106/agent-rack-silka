@@ -36,6 +36,13 @@ const SCHEDULER_WRITE_TOOL_NAMES = new Set([
 const SNAPSHOT_TOOL_NAMES = new Set([
   'silka_run_snapshot', 'silka_run_fork', 'silka_run_replay', 'silka_run_diff',
 ]);
+const VARIANT_TOOL_NAMES = new Set([
+  'silka_run_spawn_variants', 'silka_run_variants', 'silka_run_select_variant', 'silka_run_mark_variant_exhausted',
+]);
+const BUDGET_TOOL_NAMES = new Set([
+  'silka_run_budget_state', 'silka_run_set_budget', 'silka_run_mark_budget_paused',
+  'silka_run_semantic_cache_lookup', 'silka_run_semantic_cache_store',
+]);
 const SELF_EDIT_TOOL_NAMES = new Set([
   'silka_run_self_edit_propose', 'silka_run_self_edits', 'silka_run_self_edit_apply', 'silka_run_self_edit_rollback',
 ]);
@@ -315,6 +322,8 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     if (!features.scheduler && SCHEDULER_WRITE_TOOL_NAMES.has(tool.name)) return false;
     if (!features.snapshots && SNAPSHOT_TOOL_NAMES.has(tool.name)) return false;
     if (!features.selfEdit && SELF_EDIT_TOOL_NAMES.has(tool.name)) return false;
+    if (!features.variants && VARIANT_TOOL_NAMES.has(tool.name)) return false;
+    if (!features.budgets && BUDGET_TOOL_NAMES.has(tool.name)) return false;
     return true;
   });
   const exposed = [...contractTools,
@@ -431,10 +440,13 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   // Variant spawning (§7.6 slice): spawn/list/select/mark are contract tools
   // (run-tools-v2.json) bound here like acceptDecision; every method
   // re-authorizes the project and re-checks budget server-side.
-  runActions.set('silka_run_spawn_variants', runs.spawnVariants);
-  runActions.set('silka_run_variants', runs.listVariants);
-  runActions.set('silka_run_select_variant', runs.selectVariant);
-  runActions.set('silka_run_mark_variant_exhausted', runs.markVariantExhausted);
+  // Bound only while SILKA_RUN_VARIANTS is on (experimental, unmeasured).
+  if (features.variants) {
+    runActions.set('silka_run_spawn_variants', runs.spawnVariants);
+    runActions.set('silka_run_variants', runs.listVariants);
+    runActions.set('silka_run_select_variant', runs.selectVariant);
+    runActions.set('silka_run_mark_variant_exhausted', runs.markVariantExhausted);
+  }
   // Run memory (SHARED-MEMORY slice): contract tools bound like variants.
   // There is no pre-existing bridge memory tool that creates index rows
   // (Code Mode memory.add writes the workspace store directly and would
@@ -462,11 +474,15 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   // server-side (budget rules live in budget.mjs).
   runActions.set('silka_run_halt_state', runs.haltState);
   runActions.set('silka_run_set_halted', runs.setHalted);
-  runActions.set('silka_run_budget_state', runs.budgetState);
-  runActions.set('silka_run_set_budget', runs.setBudget);
-  runActions.set('silka_run_mark_budget_paused', runs.markBudgetPaused);
-  runActions.set('silka_run_semantic_cache_lookup', runs.lookupSemanticCache);
-  runActions.set('silka_run_semantic_cache_store', runs.storeSemanticCache);
+  // Bound only while SILKA_RUN_BUDGETS is on (experimental, unmeasured);
+  // the store still enforces any budget a run already carries.
+  if (features.budgets) {
+    runActions.set('silka_run_budget_state', runs.budgetState);
+    runActions.set('silka_run_set_budget', runs.setBudget);
+    runActions.set('silka_run_mark_budget_paused', runs.markBudgetPaused);
+    runActions.set('silka_run_semantic_cache_lookup', runs.lookupSemanticCache);
+    runActions.set('silka_run_semantic_cache_store', runs.storeSemanticCache);
+  }
   // Multiplayer (contract tools in run-tools-v2.json): presence/grants/
   // takeover. Participant identity resolution lives in persistent-runs
   // (callerOf): the connector actor is the authorization identity, a

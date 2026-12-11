@@ -44,6 +44,15 @@ flowchart LR
 | See who's working, what's queued, and where each conversation left off | Silka's [terminal UI](#terminal-ui). |
 | Set up, run, or configure isolated worktrees | The [workspace recipe](#workspace-recipe-silkajson). |
 
+## Beta scope
+
+What the beta promises is what has tests **and** a measured or demonstrated result (`docs/reports/triage-branch-a.md`, `test/contract/`):
+
+- **Promised:** delegating to Codex/OpenCode/Cursor in isolated worktrees, waiting for and following up on a session, shared project sessions, review/merge queue, and persistent runs with launch receipts. A receipt records the Silka version and git revision that minted it. A mission supervisor, one-time decision gate, send-turn reservation and event-driven wake run by default.
+- **Shipped, not yet measured** (on by default or CLI-only, tested, value unproven): telemetry and the static trace viewer, the rack CLI/dashboard, presence/roles/takeover on one host, connectors and safety approvals, local template registry.
+- **Experimental, off by default** (set the flag to `1` to opt in; no measured value yet): `SILKA_RUN_MEMORY` (run memory), `SILKA_RUN_VARIANTS` (best-of-N variants), `SILKA_RUN_BUDGETS` (budgets and exact-match cache), `SILKA_RUN_A2A` (agent-to-agent messages), `SILKA_RUN_SELFEDIT` (self-edit proposals; applying one cannot complete through the MCP tools today because the evaluation step is not exposed), `SILKA_RUN_SNAPSHOTS`, `SILKA_RUN_SCHEDULER`, `SILKA_RUN_SYNC` / `SILKA_RUN_AUTOSYNC`. Evidence per feature: `docs/reports/beta-p2-verdicts.md`.
+- **Postponed:** see [FUTURE.md](FUTURE.md) (CRDT/multi-writer, automatic placement, live trace viewer, webhook listener, email/calendar, real chat/voice clients, hosted registry, microVM sandbox, exercised real LLM judge).
+
 **Two bridges, two scopes.** The general bridge connects several CLIs. In shared project sessions, a client such as Claude Code opens and coordinates the project, and sandboxed Codex workers make the edits. A client such as Dot needs access to that computer and its own configured connector. Silka does not expose the hub publicly or set up a cloud connection for you.
 
 ## Installation
