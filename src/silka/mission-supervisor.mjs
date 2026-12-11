@@ -121,10 +121,6 @@ import { diffRunStates, replayRun, replaySummary } from './run-snapshots.mjs';
  * @typedef {{ telemetryFile?: string, telemetry?: unknown, now?: unknown, directory?: string, connectorRegistry?: unknown, connector?: unknown, connectors?: unknown, webhook?: unknown, github?: unknown, chat?: unknown, voice?: unknown, fallbackMs?: number, intervalMs?: number, reconnectDelayMs?: number, connect?: () => Promise<SupervisorConnection>, publisher?: unknown, verify?: VerifyFn, onPass?: (result: PassResult) => (Promise<unknown> | unknown), readStatusEvidence?: (ctx: LooseObject) => Promise<unknown>, once?: boolean, wake?: WakeGateLike, runsDirectory?: string, quiet?: boolean, sleep?: unknown, timers?: unknown, signal?: AbortSignal, onFallbackPickup?: (result: PassResult) => void, [key: string]: unknown }} WatchMissionOpts
  */
 
-const completionTargetTyped = /** @type {(value: unknown) => CompletionTarget} */ (/** @type {object} */ (completionTarget));
-const runFollowupPassTyped = /** @type {(opts: LooseObject) => Promise<PublishRow[]>} */ (/** @type {object} */ (runFollowupPass));
-const createStoreWatchWakeTyped = /** @type {(opts: { directory: string, onError?: (err: unknown) => void }) => { wake: WakeGateLike, error: unknown, close: () => void }} */ (/** @type {object} */ (createStoreWatchWake));
-
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const sha256Hex = /^[0-9a-f]{64}$/;
 const keyPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -321,7 +317,7 @@ export function createMissionSupervisor(depsIn = {}) {
   const plan = normalizeCheckpoints(runId, checkpoints);
   const call = /** @type {CallFn} */ (deps.call ?? (deps.runs ? callFromRuns(deps.runs) : undefined));
   if (typeof call !== 'function') throw input();
-  const destination = target === undefined ? undefined : completionTargetTyped(target);
+  const destination = target === undefined ? undefined : completionTarget(target);
   if (!publishPass && (!destination || typeof directory !== 'string' || !directory)) throw input();
   // Opt-in injected sink (default shared no-op when unset): supervisor.pass
   // events are emitted here, where action/state/duration are already known.
@@ -448,7 +444,7 @@ export function createMissionSupervisor(depsIn = {}) {
     // Connector passthrough (connectors slice): an explicit resolved
     // connector / registry in deps wins in runFollowupPass; a legacy
     // publisher keeps serving github targets exactly as before.
-    return runFollowupPassTyped({ target: destination, directory, call, publisher,
+    return runFollowupPass({ target: destination, directory, call, publisher,
       connector: deps.connector, connectors: deps.connectors, connectorRegistry: deps.connectorRegistry,
       telemetry: deps.telemetry, now: deps.now });
   }
@@ -1253,7 +1249,7 @@ export function missionFromProfile(config) {
  */
 export async function watchMission(profile, opts = {}) {
   const config = /** @type {LooseObject} */ (JSON.parse(fs.readFileSync(profile, 'utf8')));
-  const target = completionTargetTyped(config.runCompletion);
+  const target = completionTarget(config.runCompletion);
   const { runId, checkpoints } = missionFromProfile(config);
   // Telemetry opt-in (unchanged behavior otherwise): an injected sink via
   // opts.telemetry, else a JSONL file from opts.telemetryFile or the profile
@@ -1346,7 +1342,7 @@ export async function watchMission(profile, opts = {}) {
   let storeWatch = null;
   let wakeGate = opts.wake;
   if (!wakeGate) {
-    storeWatch = createStoreWatchWakeTyped({
+    storeWatch = createStoreWatchWake({
       directory: opts.runsDirectory ?? path.join(silkaConfigDir(), 'persistent-runs'),
       onError: (err) => {
         const e = /** @type {{ message?: unknown } | null | undefined} */ (err);

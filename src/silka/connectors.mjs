@@ -85,7 +85,7 @@ import { resolveTelemetryEmitter } from './telemetry.mjs';
  * @typedef {(payload: WebhookPayload) => Promise<unknown>} WebhookFindFn
  * @typedef {{ voiceId?: string, rate?: number }} VoiceOptions
  * @typedef {(input: { audioRef: string }) => Promise<unknown>} TranscribeTransportFn
- * @typedef {{ deliver: (signal: string, opts: { mayPost?: boolean }) => Promise<ReceiptId | undefined>, find: (signal: string) => Promise<ReceiptId | undefined>, checkTarget: () => Promise<unknown>, publish: (signal: string) => Promise<ReceiptId | undefined> }} GithubPublisher
+ * @typedef {{ deliver: (signal: string, opts: { mayPost: boolean }) => Promise<ReceiptId | undefined>, find: (signal: string) => Promise<ReceiptId | undefined>, checkTarget: () => Promise<unknown>, publish: (signal: string) => Promise<ReceiptId | undefined> }} GithubPublisher
  * @typedef {{ exec?: unknown, env?: Record<string, string | undefined>, deliveryDirectory?: string, telemetry?: unknown, now?: unknown, boundTarget?: { repo?: string, pr?: number } }} GithubConnectorOpts
  * @typedef {{ send?: WebhookSendFn, find?: WebhookFindFn, fetch?: FetchFn, env?: Record<string, string | undefined>, url?: string, deliveryDirectory?: string, telemetry?: unknown, now?: unknown, timeoutMs?: number, boundTarget?: ConnectorTarget }} WebhookConnectorOpts
  * @typedef {{ send?: (payload: { channelId: string, text: string }) => Promise<unknown>, find?: (payload: { channelId: string, text: string }) => Promise<unknown>, env?: Record<string, string | undefined>, channelId?: string, deliveryDirectory?: string, telemetry?: unknown, now?: unknown, boundTarget?: ConnectorTarget }} ChatConnectorOpts
@@ -116,8 +116,6 @@ const chatChannelPattern = /^-?[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const fail = (code, message) => Object.assign(new Error(code + ': ' + message), { code });
 /** @type {(message: string) => ConnectorError} */
 const inputError = (message) => fail('E_INPUT', message);
-
-const makeStateTyped = /** @type {(file: string, binding: string, statuses: Set<string>, expectedEventId: string) => DeliveryState} */ (/** @type {object} */ (makeState));
 
 /**
  * Capabilities of a connector-shaped object: explicit array wins, else inferred from shape.
@@ -301,7 +299,6 @@ function makeGithubConnector({ exec, env, deliveryDirectory, telemetry, now, bou
   const emit = resolveTelemetryEmitter(telemetry, { now });
   /** @type {Map<string, GithubPublisher>} */
   const cache = new Map();
-  const githubPublisherFor = /** @type {(target: { repo: string, pr: number }, opts: { exec?: unknown, env?: Record<string, string | undefined>, deliveryDirectory?: string, telemetry?: unknown, now?: unknown }) => GithubPublisher} */ (/** @type {object} */ (githubCompletionPublisher));
   /**
    * @param {{ repo?: unknown, pr?: unknown } | undefined} target
    * @returns {GithubPublisher}
@@ -315,7 +312,7 @@ function makeGithubConnector({ exec, env, deliveryDirectory, telemetry, now, bou
     const pr = /** @type {number} */ (t.pr);
     const key = JSON.stringify([repo.toLowerCase(), pr]);
     if (!cache.has(key)) {
-      cache.set(key, githubPublisherFor({ repo: repo.toLowerCase(), pr }, {
+      cache.set(key, githubCompletionPublisher({ repo: repo.toLowerCase(), pr }, {
         exec, env, deliveryDirectory, telemetry, now,
       }));
     }
@@ -473,7 +470,7 @@ function makeWebhookConnector({
     const key = createHash('sha256').update(JSON.stringify(['webhook', url ?? '', signal])).digest('hex');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const file = path.join(dir, key + '.json');
-    const state = makeStateTyped(file, key, new Set(['message', 'completed', 'failed', 'cancelled']), parsed.eventId);
+    const state = makeState(file, key, new Set(['message', 'completed', 'failed', 'cancelled']), parsed.eventId);
     /** @type {StateRecord} */
     const pending = { version: 1, binding: key, eventId: parsed.eventId, status: parsed.kind, phase: 'pending' };
     return { parsed, state, pending };
@@ -753,7 +750,7 @@ function makeClaimedTransportConnector({
     const key = createHash('sha256').update(JSON.stringify([id, ...parts, signal])).digest('hex');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const file = path.join(dir, key + '.json');
-    const state = makeStateTyped(file, key, new Set(['message', 'completed', 'failed', 'cancelled']), parsed.eventId);
+    const state = makeState(file, key, new Set(['message', 'completed', 'failed', 'cancelled']), parsed.eventId);
     /** @type {StateRecord} */
     const pending = { version: 1, binding: key, eventId: parsed.eventId, status: parsed.kind, phase: 'pending' };
     return { parsed, state, pending };

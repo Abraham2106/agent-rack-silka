@@ -206,7 +206,7 @@ function verifyReceipt({ verify, index, view, full }) {
  */
 export function deriveRunState(events, { runId = null, projectSessionId = null, checkpointCount, verify } = {}) {
   if (!Array.isArray(events)) throw input();
-  if (checkpointCount !== undefined && (!Number.isSafeInteger(checkpointCount) || checkpointCount < 1)) throw input();
+  if (checkpointCount !== undefined && (!Number.isSafeInteger(checkpointCount) || /** @type {number} */ (checkpointCount) < 1)) throw input();
   const views = events.map(viewOf);
   /** @type {DerivedReceipt[]} */
   const receipts = [];
@@ -259,7 +259,7 @@ export function deriveRunState(events, { runId = null, projectSessionId = null, 
     /** @type {string} */
     let status;
     if (!receipt) status = 'waiting-worker';
-    else if (checkpointCount !== undefined && index === checkpointCount - 1) {
+    else if (checkpointCount !== undefined && index === /** @type {number} */ (checkpointCount) - 1) {
       const full = fullReceiptOf(events[receipt.journalIndex]);
       status = verifyReceipt({ verify, index, view: /** @type {SnapshotView} */ (views[receipt.journalIndex]), full }).passed
         ? 'complete' : 'needs-correction';
