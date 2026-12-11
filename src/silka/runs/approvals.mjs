@@ -1,3 +1,4 @@
+// @ts-check
 // Sandbox-safety approval pure helpers (extracted from the run store module,
 // TRIAGE-A3-SPLIT-WAVE2). View/expiry/key helpers only; the approval methods and
 // their tx stay in the run store. Bodies verbatim; only dedent and exports differ.
@@ -37,9 +38,9 @@ export const approvalBlocked = (reason) => ({ blocked: reason });
 export function throwApprovalBlocked(reason) {
   const code = reason === 'denied' ? 'E_APPROVAL_DENIED'
     : reason === 'expired' ? 'E_APPROVAL_EXPIRED' : 'E_APPROVAL_REQUIRED';
-  const err = fail(code, reason === 'denied' ? 'The approval was denied; the action cannot proceed.'
+  const err = /** @type {Error & { code: string, safetyReasons: string[] }} */ (fail(code, reason === 'denied' ? 'The approval was denied; the action cannot proceed.'
     : reason === 'expired' ? 'The approval expired; the action cannot proceed.'
-      : 'A one-time approval is required (or was already consumed); the action cannot proceed.');
+      : 'A one-time approval is required (or was already consumed); the action cannot proceed.'));
   err.safetyReasons = [`approval-${reason}`];
   throw err;
 }

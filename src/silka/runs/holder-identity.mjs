@@ -1,3 +1,4 @@
+// @ts-check
 // Holder identity helpers (extracted from the run store module, TRIAGE-A3-SPLIT-WAVE2).
 // The former closure variable localNodeId is now an explicit parameter on
 // storedHolderId/isHolderCaller/assertHolder; behavior and error shapes unchanged.

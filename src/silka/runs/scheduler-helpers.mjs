@@ -1,3 +1,4 @@
+// @ts-check
 // Scheduler config/state read helpers for the run record (extracted from the run
 // store module, TRIAGE-A3-SPLIT-WAVE2). Verified absent from mission-scheduler-config.mjs
 // (grep, no matches at this head): that module owns validation/cron math, this module

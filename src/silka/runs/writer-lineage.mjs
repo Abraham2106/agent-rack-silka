@@ -1,3 +1,4 @@
+// @ts-check
 // Cross-node single-writer lineage helpers (extracted from the run store module,
 // TRIAGE-A3-SPLIT-WAVE1). The former closure variable localNodeId is now an
 // explicit parameter; behavior and error shapes are unchanged.

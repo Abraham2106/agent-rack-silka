@@ -38,6 +38,8 @@
     "e2e:contencion": "node scripts/e2e-containment.mjs",
     "e2e:ciclo": "node scripts/e2e-task-cycle.mjs",
     "pack:check": "node scripts/pack-check.mjs",
+    "lint": "eslint src/silka/runs shims/agent-shim.mjs src/silka/bridge.mjs src/silka/release-signing.mjs eslint.config.mjs",
+    "typecheck": "tsc -p tsconfig.json",
     "evals": "node evals/run.mjs",
     "evals:smoke": "node evals/run.mjs --smoke"
   },
@@ -53,6 +55,9 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@fission-ai/openspec": "^2.1.1"
+    "@fission-ai/openspec": "^2.1.1",
+    "@types/node": "24.19.5",
+    "eslint": "10.16.0",
+    "typescript": "7.0.2"
   }
 }

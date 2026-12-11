@@ -1,3 +1,4 @@
+// @ts-check
 // Run-store persistence interface (TRIAGE-A4A-RUN-STORE).
 //
 // Two backends behind one minimal interface, consumed by the factory in
@@ -135,7 +136,7 @@ const emptyState = () => normalizeRunsState(
   { version: 1, runs: {}, events: {}, attempts: {}, operations: {} });
 
 function corrupt(offset, what) {
-  const err = fail('E_STATE', `The run log is corrupt at offset ${offset} (${what}).`);
+  const err = /** @type {Error & { code: string, offset: number }} */ (fail('E_STATE', `The run log is corrupt at offset ${offset} (${what}).`));
   err.offset = offset;
   return err;
 }
@@ -152,17 +153,6 @@ function writeAllFsync(file, body, tmpSuffix) {
   const fd = fs.openSync(tmp, 'wx', 0o600);
   try { fs.writeFileSync(fd, body); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   return tmp;
-}
-
-function atomicReplaceWithFsyncDir(file, body, tmpSuffix = '.tmp') {
-  const tmp = writeAllFsync(file, body, tmpSuffix);
-  try {
-    fs.renameSync(tmp, file);
-    fsyncDir(path.dirname(file));
-  } catch (err) {
-    try { fs.rmSync(tmp, { force: true }); } catch { /* orphan ignored on recovery */ }
-    throw err;
-  }
 }
 
 // --- delta diff / apply -----------------------------------------------------
@@ -329,6 +319,7 @@ export function resolveRunStoreSpec(runStore, env = process.env) {
   };
 }
 
+/** @param {{ directory?: string, runStore?: any, env?: any, onCommit?: ((...args: any[]) => void) }} [options] */
 export function createRunStore({ directory, runStore, env, onCommit } = {}) {
   if (typeof directory !== 'string' || !directory) throw fail('E_INPUT', 'Invalid run store directory.');
   if (onCommit !== undefined && typeof onCommit !== 'function') throw fail('E_INPUT', 'Invalid run store listener.');
@@ -666,7 +657,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     seq += 1;
     const postJson = JSON.stringify(postDb);
     const ops = diffState(preBase, postDb);
-    let record = { seq, kind: 'delta', ops };
+    let record = /** @type {any} */ ({ seq, kind: 'delta', ops });
     const deltaBytes = Buffer.byteLength(JSON.stringify(record), 'utf8');
     const fullBytes = Buffer.byteLength(postJson, 'utf8');
     let verified = false;

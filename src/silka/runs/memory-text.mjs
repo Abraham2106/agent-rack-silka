@@ -1,3 +1,4 @@
+// @ts-check
 // Run-memory text helpers (extracted from the run store module, TRIAGE-A3-SPLIT-WAVE2).
 // Pure text/index helpers only; the memory methods and workspace resolution stay in
 // the run store. Bodies verbatim; only export prefixes and imports differ.

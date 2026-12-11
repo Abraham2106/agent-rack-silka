@@ -1,0 +1,36 @@
+{
+  // Staged adoption (docs/reports/triage-types-lint.md): the whole tree is
+  // in the program so imports resolve and editors get inference, but checkJs
+  // is false at project level and checked files opt in per-file with a
+  // leading // @ts-check (starter set: src/silka/runs/**, shims/agent-shim.mjs,
+  // src/silka/bridge.mjs). A scoped project with checkJs:true was measured
+  // and rejected: tsc then also checks the transitive import closure
+  // (363 errors outside the starter set), so per-file opt-in is the only
+  // mechanism that scopes to the reviewed files.
+  // strictness: strict:false + noImplicitAny:false is the explicit starter
+  // default. Full-tree audit: 536 errors (452 src, 74 scripts, 10 evals) at
+  // these settings, 1056 (911 src) with --strict; tightening is per-domain
+  // burn-down work, not wave 1.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "strict": false,
+    "noImplicitAny": false,
+    "resolveJsonModule": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": [
+    "src/**/*.mjs",
+    "src/**/*.ts",
+    "shims/**/*.mjs",
+    "scripts/**/*.mjs"
+  ],
+  "exclude": ["node_modules"]
+}

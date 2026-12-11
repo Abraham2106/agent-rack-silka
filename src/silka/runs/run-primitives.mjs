@@ -1,3 +1,4 @@
+// @ts-check
 // Shared pure primitives for the run store (extracted from the run store module,
 // TRIAGE-A3-SPLIT-WAVE1): error constructors, id patterns, hashing and the small
 // validators the sync-validation and writer-lineage leaves depend on. No state,

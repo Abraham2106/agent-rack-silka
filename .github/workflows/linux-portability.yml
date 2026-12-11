@@ -22,6 +22,14 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
+      # Blocking gate at the enforced starter scope only (zero errors):
+      # typecheck covers the // @ts-check files (runs/**, shims/agent-shim.mjs,
+      # src/silka/bridge.mjs); lint covers the same set at error level plus
+      # the release-signing no-restricted-imports boundary rule. Full-tree
+      # advisory counts are measured locally per docs/reports/triage-types-lint.md
+      # and are deliberately not a CI gate yet.
+      - run: npm run typecheck
+      - run: npm run lint
       - run: npm run spec:validate
       - run: npm run setup:native
       - run: npm test
