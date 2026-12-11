@@ -12,12 +12,23 @@ import { integer } from './run-primitives.mjs';
 // writer transfer; sync import propagates a higher epoch (see
 // importSyncPacket). Instances without a nodeId never gate (local-first
 // legacy behavior is unchanged).
+/** @typedef {{ writerNodeId?: string | null, writeEpoch?: number, holderId?: string | null, holderSince?: string | null }} WriterRun */
+/** @typedef {{ writerNodeId: string | null, writeEpoch: number }} WriterInfo */
+/**
+ * @param {WriterRun} run
+ * @returns {WriterInfo}
+ */
 export function writerOf(run) {
   return {
     writerNodeId: typeof run.writerNodeId === 'string' && run.writerNodeId ? run.writerNodeId : null,
-    writeEpoch: integer(run.writeEpoch) && run.writeEpoch >= 0 ? run.writeEpoch : 0,
+    writeEpoch: typeof run.writeEpoch === 'number' && integer(run.writeEpoch) && run.writeEpoch >= 0 ? run.writeEpoch : 0,
   };
 }
+/**
+ * @param {WriterRun} run
+ * @param {string | null | undefined} localNodeId
+ * @returns {void}
+ */
 export function assertWriter(run, localNodeId) {
   if (!localNodeId) return;
   const writer = writerOf(run);
@@ -27,6 +38,11 @@ export function assertWriter(run, localNodeId) {
     { code: 'E_HELD', writerNodeId: writer.writerNodeId, writeEpoch: writer.writeEpoch,
       holderId: run.holderId ?? null, holderSince: run.holderSince ?? null });
 }
+/**
+ * @param {WriterRun} run
+ * @param {string | null | undefined} localNodeId
+ * @returns {void}
+ */
 export function seedWriter(run, localNodeId) {
   if (localNodeId) { run.writerNodeId = localNodeId; run.writeEpoch = 0; }
 }
