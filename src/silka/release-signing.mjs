@@ -1,9 +1,10 @@
 // Release signing (MISSION §7.15 signing slice): Ed25519 signatures over the
 // canonical manifest using only node:crypto. The signing payload is the
 // canonical JSON of the manifest WITHOUT its `signature` field — the exact
-// canonicalization already exported as `canonicalJson` by templates.mjs (one
-// definition, imported here rather than replicated, so publish/install and
-// sign/verify can never drift apart). A key's fingerprint is the sha256 hex
+// canonicalization shared as `canonicalJson` from the leaf
+// canonical-json.mjs (one definition, imported here rather than replicated,
+// so publish/install and sign/verify can never drift apart; templates.mjs
+// re-exports it). A key's fingerprint is the sha256 hex
 // of its DER-encoded SPKI public key. Keyrings are plain operator-controlled
 // JSON files ({schema:1, keys:[...]}); there is no key server and no invented
 // keystore. Passphrase-protected private keys are NOT supported in this
@@ -12,7 +13,7 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { canonicalJson } from './templates.mjs';
+import { canonicalJson } from './canonical-json.mjs';
 import { writeAtomic } from './lock.mjs';
 
 export const MAX_KEYRING_BYTES = 1024 * 1024;

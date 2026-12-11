@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-check
 // agent-shim: puente entre agent-rack y los CLIs de Codex, OpenCode y Cursor.
 //
 //   node agent-shim.mjs codex exec --json ... <prompt>        -> passthrough a `codex`
@@ -679,6 +680,7 @@ function opencodeSpec() {
  *                        Windows: Cursor no tiene sandbox; --force, salvo SILKA_CURSOR_FORCE=0
  *                        (entonces solo corre lo que permita ~/.cursor/cli-config.json)
  *  - danger-full-access → --force sin sandbox
+ * @param {{ model?: string, resume?: string, permissionMode?: string, policy?: string, platform?: string, env?: Record<string, string | undefined> }} [options]
  */
 export function cursorLaunchArgs({ model, resume, permissionMode, policy = 'workspace-write', platform = process.platform, env = process.env } = {}) {
   const args = ['-p', '--output-format', 'stream-json', '--stream-partial-output', '--trust'];
@@ -939,7 +941,11 @@ const noopLog = {
   conversation() {},
   finish() { return Promise.resolve(''); },
 };
-let turnLog = noopLog;
+// turnLog is re-bound per turn to createTurnLog(...) (transcript.mjs, not yet
+// in the typecheck scope); the noopLog method arities are a subset, so plain
+// inference would reject every real call. Typed loosely until transcript.mjs
+// enters the scoped set (see docs/reports/triage-types-lint.md burn-down).
+let turnLog = /** @type {any} */ (noopLog);
 
 function openTurnLog(agent, turned) {
   if (!turned?.turnId) return noopLog;
@@ -1079,7 +1085,7 @@ function runTranslated(spec) {
     if (state.session_id) {
       turnLog.conversation(spec.kind === 'cursor' ? 'chat' : 'session', state.session_id);
       try {
-        writeSessionTurnLink({ sessionId: state.session_id, turnId: spec.turnId, workspace: process.cwd() });
+        writeSessionTurnLink(/** @type {any} */ ({ sessionId: state.session_id, turnId: spec.turnId, workspace: process.cwd() }));
       } catch { /* the link should not lie to the shim */ }
     }
     armPause();

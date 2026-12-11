@@ -1,3 +1,4 @@
+// @ts-check
 // Spend-marking views (extracted from the run store module, TRIAGE-A3-SPLIT-WAVE2).
 // Explicit parameters replace the former closures: the injected clock (now), the
 // journal append callback (append) and the telemetry emitter (emit, also handed to
@@ -55,5 +56,5 @@ export function emitBudgetMarking(marking, startedAt, emit) {
   // budget raise (no approval row is minted or consumed by pausing).
   const action = { kind: 'spend', runId: marking.runId ?? undefined,
     projectSessionId: marking.projectSessionId };
-  auditSafetyDecision(evaluateSafetyPolicy(action), action, { emit, blocked: () => {} });
+  auditSafetyDecision(evaluateSafetyPolicy(action), action, /** @type {any} */ ({ emit, blocked: () => {} }));
 }

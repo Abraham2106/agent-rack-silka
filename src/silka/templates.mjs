@@ -30,6 +30,11 @@ import {
   verifyManifestSignature,
 } from './release-signing.mjs';
 import { writeAtomic } from './lock.mjs';
+import { canonicalJson } from './canonical-json.mjs';
+
+// Re-exported for existing callers/tests; the definition lives in the leaf
+// canonical-json.mjs so release-signing.mjs need not import this module.
+export { canonicalJson };
 
 export const TEMPLATE_FILE = 'silka-template.json';
 export const MAX_TEMPLATE_BYTES = 64 * 1024;
@@ -46,18 +51,6 @@ const fail = (code, message, extra = {}) => Object.assign(new Error(message), { 
 const input = (message) => fail('E_INPUT', message);
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const clone = (value) => JSON.parse(JSON.stringify(value));
-
-/** Deterministic JSON: keys sorted recursively; arrays keep authored order. */
-export function canonicalJson(value) {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
-  const parts = [];
-  for (const key of Object.keys(value).sort()) {
-    if (value[key] === undefined) continue;
-    parts.push(`${JSON.stringify(key)}:${canonicalJson(value[key])}`);
-  }
-  return `{${parts.join(',')}}`;
-}
 
 /** Parse a semver-ish version `X.Y.Z[-prerelease]`; return null when malformed. */
 export function parseVersion(version) {

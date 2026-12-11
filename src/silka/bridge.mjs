@@ -1,3 +1,4 @@
+// @ts-check
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -219,7 +220,7 @@ export function performSilkaSend({ from, manager, session, origins, text, now })
     throw new Error('silka_send cannot be used on other people\'s sessions.');
   }
   const author = resolveSendAuthor({ from, sessionId: session.sessionId, origins });
-  return sendToSession(session, { text, author, now: now === true });
+  return sendToSession(session, /** @type {any} */ ({ text, author, now: now === true }));
 }
 
 export function isManager(from) {
@@ -279,6 +280,7 @@ function sleepMs(ms) {
  * Block (server-side) until fetchStatus reports a terminal status or the
  * timeout elapses. Unknown sessions fail fast with a typed E_NOT_FOUND.
  * Stateless: concurrent waits on the same session each poll independently.
+ * @param {{ sessionId?: string, timeoutSeconds?: number, fetchStatus?: (id: any) => Promise<any>, pollMs?: number, now?: () => number }} [options]
  */
 export async function waitForSessionTerminal({ sessionId, timeoutSeconds = 60, fetchStatus, pollMs = WAIT_POLL_MS, now = Date.now } = {}) {
   if (typeof fetchStatus !== 'function') {
@@ -508,13 +510,15 @@ export async function startBridge() {
   // Reconnecting link: if the hub is reinitiated (new token) or the SSE is dropped by
   // inactivity, the next tool reopens the connection (and raises the hub if he died)
   // instead of returning "fetch failed" to restart the harness.
-  const hub = createHubLink(async () => {
+  // hub-link.mjs (not yet in the typecheck scope) infers as {}; cast at the
+  // binding site so hub.* calls below keep their runtime behavior untouched.
+  const hub = /** @type {any} */ (createHubLink(async () => {
     const status = await ensureHub();
     const client = new Client({ name: 'silka-bridge', version: '0.1.0' });
     const sse = new SSEClientTransport(new URL(status.url), sseTransportInit(status.runtime.token));
     await client.connect(sse);
     return client;
-  });
+  }));
   await hub.connect();
   const listed = await hub.listTools(undefined, { timeout: 20_000 });
   const hubTools = listed.tools ?? [];
@@ -568,7 +572,7 @@ export async function startBridge() {
       if (!manager) return { content: [{ type: 'text', text: 'silka_notes is only for the manager.' }], isError: true };
       const markRead = args.markRead !== false;
       const body = args.sessionId
-        ? managerNotes({ sessionId: args.sessionId, markRead })
+        ? managerNotes(/** @type {any} */ ({ sessionId: args.sessionId, markRead }))
         : notesSummary();
       return { content: [{ type: 'text', text: JSON.stringify(body) }] };
     }
@@ -606,7 +610,7 @@ export async function startBridge() {
         const execution = await executeCodeMode({
           code: String(args.code || ''),
           workspace,
-          timeoutSeconds: args.timeoutSeconds,
+          timeoutSeconds: /** @type {any} */ (args.timeoutSeconds),
           author: from,
           ctx: {
             ownTaskId: callerTaskId(),
@@ -766,7 +770,7 @@ export async function startBridge() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
   await new Promise((resolve) => {
-    const done = () => resolve();
+    const done = () => resolve(undefined);
     transport.onclose = done;
     process.stdin.on('end', done);
     process.stdin.on('close', done);

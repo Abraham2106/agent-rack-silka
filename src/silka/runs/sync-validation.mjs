@@ -1,3 +1,4 @@
+// @ts-check
 // Cross-node sync packet validation (extracted from the run store module,
 // TRIAGE-A3-SPLIT-WAVE1): closed-shape validation of untrusted sync packets,
 // including the receipt validators. Pure over its inputs; the only external
