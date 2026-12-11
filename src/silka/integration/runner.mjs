@@ -9,34 +9,73 @@ import { getPlan, upsertPlan, waveState } from './store.mjs';
 import { withDetachedWorktree } from './worktree.mjs';
 import { runIntegrationChecks } from './verify.mjs';
 
+/**
+ * @typedef {import('./store.mjs').PlanRecord} PlanRecord
+ * @typedef {import('./store.mjs').IntegrationEvidenceItem} IntegrationEvidenceItem
+ * @typedef {(name: string, args?: import('../tasks/hub-call.mjs').HubCallArgs) => Promise<{ content: Array<{ type: string, text: string }> } | undefined>} CallHubFn
+ * @typedef {{ callHub?: CallHubFn, timeoutMs?: number, taskId?: string }} RunWaveIntegrationOptions
+ * @typedef {{ callHub?: CallHubFn, timeoutMs?: number, verifyTimeoutMs?: number, taskId?: string }} AfterTaskMergedOptions
+ * @typedef {{ skipped?: boolean, reason?: string, ok?: boolean, commit?: string, culpritTaskId?: string | null, repairId?: string | null, waveCard?: boolean, waiting?: boolean, wave?: number }} WaveIntegrationResult
+ * @typedef {{ culpritTaskId: string | null, reason?: string, afterCommit?: string, failCommit?: string }} CulpritResult
+ * @typedef {import('../tasks/store.mjs').TaskRecord & { mergeCommit?: string | null }} TaskWithMergeCommit
+ */
+
+/**
+ * @param {string} point
+ * @returns {void}
+ */
 function injectCrash(point) {
   if (process.env.SILKA_INTEGRATION_INJECT === point) {
+    /** @type {Error & { code?: string }} */
     const err = new Error(`INJECT:${point}`);
     err.code = 'INJECT';
     throw err;
   }
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {PlanRecord} plan
+ * @param {number} waveIndex
+ * @returns {boolean}
+ */
 function waveTasksMerged(repoRoot, plan, waveIndex) {
-  const ids = plan.waves[waveIndex] || [];
+  const ids = /** @type {string[][]} */ (plan.waves)[waveIndex] || [];
   return ids.every((id) => {
     const t = getTask(repoRoot, id);
     return t && t.state === STATES.MERGED;
   });
 }
 
+/**
+ * @param {PlanRecord} plan
+ * @param {number} waveIndex
+ * @returns {string | null | undefined}
+ */
 function baselineForWave(plan, waveIndex) {
   if (waveIndex === 0) return plan.destBaseline;
   const prev = plan.wavesState?.[waveIndex - 1];
   return prev?.passedAtCommit || plan.destBaseline;
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {PlanRecord} plan
+ * @param {string} commitSha
+ * @param {{ timeoutMs?: number, taskId?: string }} [opts]
+ * @returns {{ ok: boolean, evidence: IntegrationEvidenceItem[] }}
+ */
 function runAtCommit(repoRoot, plan, commitSha, opts = {}) {
   return withDetachedWorktree(repoRoot, commitSha, (cwd) => {
     return runIntegrationChecks(repoRoot, cwd, plan.integration, opts);
   }, { tag: plan.id });
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {import('../tasks/store.mjs').TaskRecord | null | undefined} task
+ * @returns {string | null}
+ */
 export function integrationBlockedReason(repoRoot, task) {
   if (!task?.planId) return null;
   const plan = getPlan(repoRoot, task.planId);
@@ -58,6 +97,13 @@ export function integrationBlockedReason(repoRoot, task) {
   return null;
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {PlanRecord} plan
+ * @param {number} fromWave
+ * @param {string} reason
+ * @returns {void}
+ */
 function blockTasksInLaterWaves(repoRoot, plan, fromWave, reason) {
   mutateTaskStore(repoRoot, (store) => {
     for (const t of store.tasks) {
@@ -65,7 +111,8 @@ function blockTasksInLaterWaves(repoRoot, plan, fromWave, reason) {
       if (Number(t.wave) <= fromWave) continue;
       if (t.state === STATES.MERGED || t.state === STATES.DISCARDED) continue;
       if (t.state === STATES.BLOCKED && t.blockedReason === reason) continue;
-      const from = t.state;
+      /** @type {string | null} */
+      const from = /** @type {string | null} */ (t.state);
       t.blockedReason = reason;
       if (t.state !== STATES.BLOCKED) {
         t.state = STATES.BLOCKED;
@@ -83,6 +130,12 @@ function blockTasksInLaterWaves(repoRoot, plan, fromWave, reason) {
   });
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {PlanRecord} plan
+ * @param {number} waveIndex
+ * @returns {void}
+ */
 function unblockWaveAfterPass(repoRoot, plan, waveIndex) {
   mutateTaskStore(repoRoot, (store) => {
     for (const t of store.tasks) {
@@ -107,6 +160,12 @@ function unblockWaveAfterPass(repoRoot, plan, waveIndex) {
   mgr.schedule({ manual: true });
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {PlanRecord} plan
+ * @param {number} waveIndex
+ * @returns {CulpritResult}
+ */
 function findCulprit(repoRoot, plan, waveIndex) {
   const ws = waveState(plan, waveIndex);
   const merges = ws.mergeCommits || [];
@@ -125,7 +184,10 @@ function findCulprit(repoRoot, plan, waveIndex) {
 
   for (let i = merges.length - 1; i >= 0; i -= 1) {
     injectCrash('during_culprit');
-    const sha = i === 0 ? baseline : merges[i - 1].commit;
+    const entry = merges[i];
+    if (!entry) continue;
+    const prevEntry = merges[i - 1];
+    const sha = i === 0 ? baseline : prevEntry?.commit;
     if (!sha) continue;
     const ok = runAtCommit(repoRoot, plan, sha).ok;
     if (ok) {
@@ -134,15 +196,21 @@ function findCulprit(repoRoot, plan, waveIndex) {
         planId: plan.id,
         waveIndex,
         runId,
-        culprit: merges[i].taskId,
+        culprit: entry.taskId,
       });
-      return { culpritTaskId: merges[i].taskId, afterCommit: sha, failCommit: merges[i].commit };
+      return { culpritTaskId: entry.taskId, afterCommit: sha, failCommit: entry.commit };
     }
   }
   appendIntegrationJournal(repoRoot, { kind: 'culprit_done', planId: plan.id, waveIndex, runId, culprit: null });
   return { culpritTaskId: null, reason: 'combinación' };
 }
 
+/**
+ * @param {PlanRecord} plan
+ * @param {number} waveIndex
+ * @param {IntegrationEvidenceItem[] | null | undefined} evidence
+ * @returns {import('./store.mjs').WaveCard}
+ */
 function buildWaveCard(plan, waveIndex, evidence) {
   return {
     kind: 'wave_integration_failed',
@@ -160,13 +228,20 @@ function buildWaveCard(plan, waveIndex, evidence) {
   };
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {PlanRecord} plan
+ * @param {string} culpritTaskId
+ * @param {{ evidence?: IntegrationEvidenceItem[] | null }} options
+ * @returns {string | null}
+ */
 function createIntegrationRepair(repoRoot, plan, culpritTaskId, { evidence }) {
   const culprit = getTask(repoRoot, culpritTaskId);
   if (!culprit) return null;
   const repairId = `${culpritTaskId}-int-repair`;
   if (getTask(repoRoot, repairId)) return repairId;
   const enriched = (evidence || []).filter((e) => !e.ok);
-  const message = buildRepairMessage({ evidence: enriched, verifyRef: null });
+  const message = buildRepairMessage({ evidence: /** @type {import('../tasks/repair.mjs').RepairEvidence[]} */ (enriched), verifyRef: null });
   const spec = {
     id: repairId,
     title: `Integration repair: ${culprit.title}`,
@@ -194,6 +269,13 @@ function createIntegrationRepair(repoRoot, plan, culpritTaskId, { evidence }) {
   return repairId;
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {string} planId
+ * @param {number} waveIndex
+ * @param {RunWaveIntegrationOptions} [options]
+ * @returns {WaveIntegrationResult}
+ */
 export function runWaveIntegration(repoRoot, planId, waveIndex, { callHub: _callHub, timeoutMs } = {}) {
   const plan = getPlan(repoRoot, planId);
   if (!plan?.integration) return { skipped: true };
@@ -206,7 +288,7 @@ export function runWaveIntegration(repoRoot, planId, waveIndex, { callHub: _call
     : `int-${crypto.randomBytes(3).toString('hex')}`;
   ws.status = 'running';
   ws.blockedReason = 'integration in progress';
-  plan.wavesState[waveIndex] = ws;
+  /** @type {import('./store.mjs').WaveState[]} */ (plan.wavesState)[waveIndex] = ws;
   upsertPlan(repoRoot, plan);
   if (!(prior.phase === 'running' && prior.runId)) {
     appendIntegrationJournal(repoRoot, { kind: 'run_start', planId, waveIndex, runId });
@@ -216,12 +298,13 @@ export function runWaveIntegration(repoRoot, planId, waveIndex, { callHub: _call
   const tip = refSha(repoRoot, dest);
   injectCrash('before_verify');
 
+  /** @type {{ ok: boolean, evidence: IntegrationEvidenceItem[] }} */
   let result;
   try {
     result = runAtCommit(repoRoot, plan, tip, { timeoutMs, taskId: `${planId}-w${waveIndex}` });
   } catch (err) {
     ws.status = 'running';
-    plan.wavesState[waveIndex] = ws;
+    /** @type {import('./store.mjs').WaveState[]} */ (plan.wavesState)[waveIndex] = ws;
     upsertPlan(repoRoot, plan);
     throw err;
   }
@@ -233,10 +316,10 @@ export function runWaveIntegration(repoRoot, planId, waveIndex, { callHub: _call
     ws.passedAtCommit = tip;
     ws.evidence = result.evidence;
     ws.blockedReason = null;
-    plan.wavesState[waveIndex] = ws;
+    /** @type {import('./store.mjs').WaveState[]} */ (plan.wavesState)[waveIndex] = ws;
     upsertPlan(repoRoot, plan);
     appendIntegrationJournal(repoRoot, { kind: 'run_done', planId, waveIndex, runId, ok: true, commit: tip });
-    unblockWaveAfterPass(repoRoot, getPlan(repoRoot, planId), waveIndex);
+    unblockWaveAfterPass(repoRoot, /** @type {PlanRecord} */ (getPlan(repoRoot, planId)), waveIndex);
     return { ok: true, commit: tip };
   }
 
@@ -246,7 +329,7 @@ export function runWaveIntegration(repoRoot, planId, waveIndex, { callHub: _call
     ws.status = 'failed';
     ws.culpritTaskId = culprit.culpritTaskId;
     ws.blockedReason = `culprit: ${culprit.culpritTaskId}`;
-    plan.wavesState[waveIndex] = ws;
+    /** @type {import('./store.mjs').WaveState[]} */ (plan.wavesState)[waveIndex] = ws;
     upsertPlan(repoRoot, plan);
     const repairId = createIntegrationRepair(repoRoot, plan, culprit.culpritTaskId, { evidence: result.evidence });
     blockTasksInLaterWaves(repoRoot, plan, waveIndex, `wave ${waveIndex} is being repaired (${culprit.culpritTaskId})`);
@@ -265,13 +348,18 @@ export function runWaveIntegration(repoRoot, planId, waveIndex, { callHub: _call
   ws.status = 'failed';
   ws.waveCard = buildWaveCard(plan, waveIndex, result.evidence);
   ws.blockedReason = 'integration failed; no single culprit identified';
-  plan.wavesState[waveIndex] = ws;
+  /** @type {import('./store.mjs').WaveState[]} */ (plan.wavesState)[waveIndex] = ws;
   upsertPlan(repoRoot, plan);
   blockTasksInLaterWaves(repoRoot, plan, waveIndex, 'Wave integration failed; human review required');
   appendIntegrationJournal(repoRoot, { kind: 'run_done', planId, waveIndex, runId, ok: false, waveCard: true });
   return { ok: false, waveCard: true };
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {string} taskId
+ * @returns {void}
+ */
 export function recordWaveMergeCommit(repoRoot, taskId) {
   const task = getTask(repoRoot, taskId);
   if (!task?.planId) return;
@@ -281,6 +369,7 @@ export function recordWaveMergeCommit(repoRoot, taskId) {
   const dest = mergeDestBranch(repoRoot);
   const commit = refSha(repoRoot, dest);
   mutateTaskStore(repoRoot, (store) => {
+    /** @type {TaskWithMergeCommit | undefined} */
     const row = store.tasks.find((t) => t.id === taskId);
     if (row) row.mergeCommit = commit;
     return store;
@@ -289,10 +378,16 @@ export function recordWaveMergeCommit(repoRoot, taskId) {
   if (!ws.mergeCommits.some((m) => m.taskId === taskId)) {
     ws.mergeCommits.push({ taskId, commit, at: new Date().toISOString() });
   }
-  plan.wavesState[wave] = ws;
+  /** @type {import('./store.mjs').WaveState[]} */ (plan.wavesState)[wave] = ws;
   upsertPlan(repoRoot, plan);
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {string} taskId
+ * @param {AfterTaskMergedOptions} [opts]
+ * @returns {Promise<WaveIntegrationResult>}
+ */
 export async function afterTaskMerged(repoRoot, taskId, opts = {}) {
   const task = getTask(repoRoot, taskId);
   if (!task?.planId) return { skipped: true };
@@ -302,26 +397,32 @@ export async function afterTaskMerged(repoRoot, taskId, opts = {}) {
   const wave = Number(task.wave) || 0;
 
   if (task.integrationRepairFor) {
-    const freshPlan = getPlan(repoRoot, plan.id);
+    const freshPlan = /** @type {PlanRecord} */ (getPlan(repoRoot, plan.id));
     const ws = waveState(freshPlan, wave);
     if (ws.status === 'failed') {
       ws.status = 'pending';
       ws.culpritTaskId = null;
       ws.blockedReason = null;
-      freshPlan.wavesState[wave] = ws;
+      /** @type {import('./store.mjs').WaveState[]} */ (freshPlan.wavesState)[wave] = ws;
       upsertPlan(repoRoot, freshPlan);
       recordWaveMergeCommit(repoRoot, taskId);
       return runWaveIntegration(repoRoot, plan.id, wave, opts);
     }
   }
 
-  const fresh = getPlan(repoRoot, plan.id);
+  const fresh = /** @type {PlanRecord} */ (getPlan(repoRoot, plan.id));
   if (!waveTasksMerged(repoRoot, fresh, wave)) {
     return { waiting: true, wave };
   }
   return runWaveIntegration(repoRoot, plan.id, wave, opts);
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {string} planId
+ * @param {number} waveIndex
+ * @returns {WaveIntegrationResult}
+ */
 export function recoverIntegrationRun(repoRoot, planId, waveIndex) {
   const plan = getPlan(repoRoot, planId);
   if (!plan) return { skipped: true };
@@ -339,7 +440,14 @@ export function recoverIntegrationRun(repoRoot, planId, waveIndex) {
   return { skipped: true };
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {PlanRecord} plan
+ * @param {string | null | undefined} destBaseline
+ * @returns {PlanRecord}
+ */
 export function registerPlanInStore(repoRoot, plan, destBaseline) {
+  /** @type {PlanRecord} */
   const row = {
     ...plan,
     destBaseline: destBaseline || plan.destBaseline,

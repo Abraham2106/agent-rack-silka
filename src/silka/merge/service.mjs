@@ -2,6 +2,14 @@ import { silkaError } from '../codemode/errors.mjs';
 import { findGitRoot } from '../tasks/git.mjs';
 import { listMergeQueue, mergeTaskStatus } from './queue.mjs';
 
+/**
+ * @typedef {{ queue: () => import('./queue.mjs').MergeQueueItem[], status: (taskId: string) => import('./queue.mjs').MergeTaskStatus }} MergeService
+ */
+
+/**
+ * @param {string} workspace
+ * @returns {MergeService}
+ */
 export function createMergeService(workspace) {
   const repoRoot = findGitRoot(workspace) || workspace;
   return {
