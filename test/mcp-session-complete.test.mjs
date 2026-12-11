@@ -345,8 +345,9 @@ test('P0-instructions: the bridge initialize handshake carries the client contra
   assert.match(instructions, /never tight polling/);
   // Rule 3: verified followUpMode semantics (static per transport).
   assert.match(instructions, /'live' \(pty agents\) accepts agent_session_send only while running/);
-  assert.match(instructions, /'resume' \(claude\/codex\/shim-opencode\/cursor\) accepts it only after the turn finished/);
-  assert.match(instructions, /'none' cannot continue/);
+  assert.match(instructions, /'resume' \(codex\/shim-opencode\/cursor\/unpinned claude\) accepts it only after the turn finished/);
+  assert.match(instructions, /'none' \(agy and conversation-pinned claude\) cannot continue/);
+  assert.match(instructions, /protocol-final result event counts as final by definition/);
   // Rule 4: incomplete final (progress preserved, count stated) -> one
   // follow-up, not status polling.
   assert.match(instructions, /marked incomplete/);
@@ -727,4 +728,325 @@ test('P2 startup hint: spawned cli bridge with deps masked prints the hint inste
   });
   assert.notEqual(run.status, 0);
   assert.match(run.stderr, /npm install/);
+});
+
+// ---- MCP-FIX3: first-sight sequence gating (critic executions (a)/(b) verbatim) ----
+
+const ocToolStatus = (id, status) => ({
+  type: 'tool_use',
+  part: { id, tool: 'read', state: { status, input: { filePath: 'a.txt' } } },
+});
+
+test('MCP-FIX3 (a) opencode duplicate completion after final text does not false-incomplete', () => {
+  const state = shimState();
+  onOpencodeEvent(ocText('working on it'), state);
+  onOpencodeEvent(ocToolStatus('c1', 'running'), state);
+  onOpencodeEvent(ocText('FINAL ANSWER'), state);
+  onOpencodeEvent(ocToolStatus('c1', 'completed'), state);
+  const out = finishOpencode(state, '');
+  assert.equal(out.is_error, false);
+  assert.equal(out.result, 'FINAL ANSWER');
+});
+
+test('MCP-FIX3 (b) opencode pending-only tool after progress text finishes incomplete with the pending call counted', () => {
+  const state = shimState();
+  onOpencodeEvent(ocText('checking now'), state);
+  onOpencodeEvent(ocToolStatus('c1', 'pending'), state);
+  const out = finishOpencode(state, '');
+  assert.equal(out.is_error, false);
+  assert.ok(out.result.startsWith(`${INCOMPLETE_NO_FINAL_RESULT} Tool calls run: 1.`), out.result);
+  assert.ok(out.result.endsWith('checking now'), out.result);
+});
+
+test('MCP-FIX3 opencode pending first sight is the sequence point: text after pending is post-tool', () => {
+  const state = shimState();
+  onOpencodeEvent(ocText('working'), state);
+  onOpencodeEvent(ocToolStatus('c1', 'pending'), state);
+  onOpencodeEvent(ocText('final after pending'), state);
+  const out = finishOpencode(state, '');
+  assert.equal(out.is_error, false);
+  assert.equal(out.result, 'final after pending');
+});
+
+test('MCP-FIX3 opencode normal lifecycle running->completed->text unchanged', () => {
+  const state = shimState();
+  onOpencodeEvent(ocToolStatus('c1', 'running'), state);
+  onOpencodeEvent(ocToolStatus('c1', 'completed'), state);
+  onOpencodeEvent(ocText('done after tools'), state);
+  const out = finishOpencode(state, '');
+  assert.equal(out.is_error, false);
+  assert.equal(out.result, 'done after tools');
+});
+
+test('MCP-FIX3 cursor duplicate tool_call after final accumulated text does not false-incomplete the acc path', () => {
+  const state = shimState();
+  onCursorEvent({ type: 'tool_call', call_id: 'k1', name: 'read', input: { path: 'a.txt' } }, state);
+  onCursorEvent({ type: 'assistant', text: 'final cursor answer' }, state);
+  onCursorEvent({ type: 'tool_call', call_id: 'k1', name: 'read', input: { path: 'a.txt' } }, state);
+  const out = finishCursor(state, '', '', '');
+  assert.equal(out.is_error, false);
+  assert.equal(out.result, 'final cursor answer');
+
+  const blocked = shimState();
+  onCursorEvent({ type: 'assistant', content: [{ type: 'tool_use', id: 'k1', name: 'read', input: { path: 'a.txt' } }] }, blocked);
+  onCursorEvent({ type: 'assistant', text: 'final from blocks' }, blocked);
+  onCursorEvent({ type: 'assistant', content: [{ type: 'tool_use', id: 'k1', name: 'read', input: { path: 'a.txt' } }] }, blocked);
+  assert.equal(finishCursor(blocked, '', '', '').result, 'final from blocks');
+});
+
+test('MCP-FIX3 cursor explicit result event is final by protocol definition (by-design trust, pinned)', () => {
+  // Contract pin: an explicit/scanned result event is the final answer by
+  // protocol definition. Progress text before it does not reopen detection,
+  // and a later duplicate tool_call does not either. Changing this is a
+  // deliberate protocol decision, not a regression fix.
+  const state = shimState();
+  onCursorEvent({ type: 'assistant', text: 'checking progress' }, state);
+  onCursorEvent({ type: 'tool_call', call_id: 'k1', name: 'read', input: { path: 'a.txt' } }, state);
+  onCursorEvent({ type: 'result', result: 'explicit final' }, state);
+  onCursorEvent({ type: 'tool_call', call_id: 'k1', name: 'read', input: { path: 'a.txt' } }, state);
+  const out = finishCursor(state, '', '', '');
+  assert.equal(out.is_error, false);
+  assert.equal(out.result, 'explicit final');
+});
+
+// ---- MCP-FIX3: codex held-final sequence check (critic execution (d)) ----
+
+const cxMsg = (id, text) => ({ type: 'item.completed', item: { id, type: 'agent_message', text } });
+const cxCmd = (id) => ([
+  { type: 'item.started', item: { id, type: 'command_execution', command: 'ls' } },
+  { type: 'item.completed', item: { id, type: 'command_execution', command: 'ls', aggregated_output: 'x', exit_code: 0 } },
+]);
+
+test('MCP-FIX3 (d) codex progress message then completed command: held final fails the sequence check, typed incomplete', async () => {
+  const shim = await import('../shims/agent-shim.mjs');
+  const state = shim.freshCodexSequence();
+  shim.noteCodexSequence(state, cxMsg('m1', 'checking the repo now'));
+  for (const ev of cxCmd('c1')) shim.noteCodexSequence(state, ev);
+  const out = shim.codexFinalOutcome(state);
+  assert.equal(out.incomplete, true);
+  assert.equal(out.isError, false);
+  assert.equal(out.toolCalls, 1);
+  assert.ok(out.text.startsWith(`${INCOMPLETE_NO_FINAL_RESULT} Tool calls run: 1.`), out.text);
+  assert.ok(out.text.endsWith('checking the repo now'), out.text);
+});
+
+test('MCP-FIX3 codex normal command->agent_message answer unchanged success', async () => {
+  const shim = await import('../shims/agent-shim.mjs');
+  const state = shim.freshCodexSequence();
+  for (const ev of cxCmd('c1')) shim.noteCodexSequence(state, ev);
+  shim.noteCodexSequence(state, cxMsg('m1', 'the final answer'));
+  const out = shim.codexFinalOutcome(state);
+  assert.equal(out.incomplete, false);
+  assert.equal(out.isError, false);
+  assert.equal(out.text, 'the final answer');
+});
+
+test('MCP-FIX3 codex message->command->message final uses the last message', async () => {
+  const shim = await import('../shims/agent-shim.mjs');
+  const state = shim.freshCodexSequence();
+  shim.noteCodexSequence(state, cxMsg('m1', 'progress narration'));
+  for (const ev of cxCmd('c1')) shim.noteCodexSequence(state, ev);
+  shim.noteCodexSequence(state, cxMsg('m2', 'the real final answer'));
+  const out = shim.codexFinalOutcome(state);
+  assert.equal(out.incomplete, false);
+  assert.equal(out.text, 'the real final answer');
+});
+
+test('MCP-FIX3 codex duplicate command completion after the final message does not move the sequence (first-sight)', async () => {
+  const shim = await import('../shims/agent-shim.mjs');
+  const state = shim.freshCodexSequence();
+  shim.noteCodexSequence(state, cxCmd('c1')[0]);
+  shim.noteCodexSequence(state, cxMsg('m1', 'the final answer'));
+  shim.noteCodexSequence(state, cxCmd('c1')[1]);
+  const out = shim.codexFinalOutcome(state);
+  assert.equal(out.incomplete, false);
+  assert.equal(out.toolCalls, 1);
+  assert.equal(out.text, 'the final answer');
+});
+
+test('MCP-FIX3 codex two distinct commands after progress count both in the incomplete marker', async () => {
+  const shim = await import('../shims/agent-shim.mjs');
+  const state = shim.freshCodexSequence();
+  shim.noteCodexSequence(state, cxMsg('m1', 'starting work'));
+  for (const ev of cxCmd('c1')) shim.noteCodexSequence(state, ev);
+  for (const ev of cxCmd('c2')) shim.noteCodexSequence(state, ev);
+  const out = shim.codexFinalOutcome(state);
+  assert.equal(out.incomplete, true);
+  assert.equal(out.toolCalls, 2);
+  assert.ok(out.text.startsWith(`${INCOMPLETE_NO_FINAL_RESULT} Tool calls run: 2.`), out.text);
+});
+
+function runFakeCodex(t, lines) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-f34-codex-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fake = path.join(dir, 'fake-codex.mjs');
+  const body = lines.map((line) => `console.log(${JSON.stringify(JSON.stringify(line))});`).join('\n');
+  fs.writeFileSync(fake, `${body}\nprocess.stdin.resume();\n`);
+  const work = path.join(dir, 'work');
+  fs.mkdirSync(work);
+  const shimPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'shims', 'agent-shim.mjs');
+  return spawnSync(process.execPath, [shimPath, 'codex', 'exec', '--json', 'do the task'], {
+    cwd: work, encoding: 'utf8', timeout: 60_000,
+    env: { ...process.env, CODEX_BIN: fake, AGENT_SHIM_NO_LOG: '1' },
+  });
+}
+
+test('MCP-FIX3 codex passthrough (fake stream): progress-then-command exits 0 with the incomplete marker as the final agent_message', (t) => {
+  const run = runFakeCodex(t, [
+    { type: 'thread.started', thread_id: 'thread-1' },
+    cxMsg('m1', 'checking the repo now'),
+    ...cxCmd('c1'),
+  ]);
+  assert.equal(run.status, 0, run.stderr);
+  const lines = run.stdout.trim().split(/\n/).filter(Boolean).map((line) => JSON.parse(line));
+  const fin = lines.find((line) => line.type === 'item.completed' && line.item?.type === 'agent_message');
+  assert.ok(fin, run.stdout);
+  assert.ok(fin.item.text.startsWith(`${INCOMPLETE_NO_FINAL_RESULT} Tool calls run: 1.`), fin.item.text);
+  assert.ok(fin.item.text.endsWith('checking the repo now'), fin.item.text);
+});
+
+test('MCP-FIX3 codex passthrough (fake stream): command-then-answer final message emitted unchanged', (t) => {
+  const run = runFakeCodex(t, [
+    { type: 'thread.started', thread_id: 'thread-1' },
+    ...cxCmd('c1'),
+    cxMsg('m1', 'THE FINAL ANSWER'),
+  ]);
+  assert.equal(run.status, 0, run.stderr);
+  const lines = run.stdout.trim().split(/\n/).filter(Boolean).map((line) => JSON.parse(line));
+  const fin = lines.find((line) => line.type === 'item.completed' && line.item?.type === 'agent_message');
+  assert.ok(fin, run.stdout);
+  assert.equal(fin.item.text, 'THE FINAL ANSWER');
+});
+
+// ---- MCP-FIX3: followUpMode description from real capabilities ----
+
+test('MCP-FIX3 followUpModeForAgent mirrors the external adapters, incl. every claude pin form', async () => {
+  const bridge = await import('../src/silka/bridge.mjs');
+  assert.equal(bridge.followUpModeForAgent({ transport: 'pty_interactive' }), 'live');
+  assert.equal(bridge.followUpModeForAgent({ transport: 'agy_stream', args: ['--print'] }), 'none');
+  assert.equal(bridge.followUpModeForAgent({ transport: 'codex_exec_json', args: ['exec', '--json'] }), 'resume');
+  assert.equal(bridge.followUpModeForAgent({ transport: 'claude_stream_json', args: ['--output-format', 'stream-json'] }), 'resume');
+  assert.equal(bridge.followUpModeForAgent({ transport: 'claude_stream_json' }), 'resume');
+  // Pin detection mirrors external claude.js claudeArgsPinConversation exactly.
+  for (const args of [
+    ['--session-id', 'uuid'], ['--session-id=uuid'],
+    ['--resume', 'uuid'], ['--resume=uuid'],
+    ['-r', 'uuid'], ['--continue'], ['-c', 'model=x'],
+  ]) {
+    assert.equal(
+      bridge.followUpModeForAgent({ transport: 'claude_stream_json', args }),
+      'none',
+      `pinned by ${args.join(' ')}`,
+    );
+  }
+  assert.equal(bridge.followUpModeForAgent({ transport: 'something_else' }), 'none');
+  assert.equal(bridge.followUpModeForAgent({}), 'none');
+  assert.equal(bridge.followUpModeForAgent(undefined), 'none');
+});
+
+test('MCP-FIX3 send description lists each agent under its true mode (critic executed counterexample)', () => {
+  const description = sendToolDescription({
+    agy1: { transport: 'agy_stream', args: ['--print'] },
+    pinnedClaude: { transport: 'claude_stream_json', args: ['--session-id', 'fixed-id'] },
+    claude1: { transport: 'claude_stream_json', args: ['--output-format', 'stream-json'] },
+    codex1: { transport: 'codex_exec_json', args: ['exec', '--json'] },
+    pty1: { transport: 'pty_interactive', args: [] },
+  });
+  assert.match(description, /'live' \(pty1\) accepts delivery only while/);
+  assert.match(description, /'resume' \(claude1, codex1\) accepts delivery only after/);
+  assert.match(description, /'none' \(agy1, pinnedClaude\) cannot continue/);
+  assert.match(description, /opencode via the Silka shim \(claude_stream_json\) is resume-delivered/);
+  assert.match(description, /Trust the session's own followUpMode value/);
+});
+
+test('MCP-FIX3 shipped example config: send description classification unchanged', () => {
+  const examplePath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'agent-rack.config.example.json');
+  const example = JSON.parse(fs.readFileSync(examplePath, 'utf8'));
+  const description = sendToolDescription(example.agents);
+  assert.match(description, /'resume' \(codex, opencode, cursor\) accepts delivery only after/);
+  assert.match(description, /'live' \(pty_interactive agents\) accepts delivery only while/);
+  assert.match(description, /'none' cannot continue, start a new session instead\./);
+  assert.doesNotMatch(description, /'none' \(/);
+});
+
+// ---- MCP-FIX3: sessionId surfacing gates ----
+
+test('MCP-FIX3 session surfacing: two fresh ids during one call surface sorted sessionIds, singular absent, text untouched', async () => {
+  const bridge = await import('../src/silka/bridge.mjs');
+  // Concurrent-fresh scenario through the same diff the handler runs: two
+  // sessions created while a long sync call was in flight.
+  const before = new Set(['old-session']);
+  const sessions = [{ sessionId: 'old-session' }, { sessionId: 'sess-b' }, { sessionId: 'sess-a' }];
+  const fresh = newSessionIds(before, sessions);
+  const hubResult = { content: [{ type: 'text', text: 'the complete answer' }] };
+  const out = bridge.withSessionIdsResult(hubResult, fresh);
+  assert.equal(out.content[0].text, 'the complete answer');
+  assert.deepEqual(out.structuredContent.sessionIds, ['sess-a', 'sess-b']);
+  assert.equal(out.structuredContent.sessionId, undefined);
+  assert.equal(hubResult.structuredContent, undefined);
+});
+
+test('MCP-FIX3 session surfacing: exactly one fresh id is byte-identical to the FIX2 singular path', async () => {
+  const bridge = await import('../src/silka/bridge.mjs');
+  const hubResult = { content: [{ type: 'text', text: 'answer' }] };
+  assert.deepEqual(
+    bridge.withSessionIdsResult(hubResult, ['only-id']),
+    withSessionIdResult(hubResult, 'only-id'),
+  );
+  assert.deepEqual(bridge.withSessionIdsResult(hubResult, []), hubResult);
+});
+
+test('MCP-FIX3 session surfacing: error results still surface ids when listing succeeded, text and ceiling unchanged', async () => {
+  const bridge = await import('../src/silka/bridge.mjs');
+  const errResult = { content: [{ type: 'text', text: 'worker exploded' }], isError: true };
+  const enriched = bridge.withSessionIdsResult(errResult, ['err-session']);
+  assert.equal(enriched.isError, true);
+  assert.equal(enriched.content[0].text, 'worker exploded');
+  assert.equal(enriched.structuredContent.sessionId, 'err-session');
+  // FIX2 ceiling behavior on errors unchanged: applied afterwards, still a no-op.
+  assert.deepEqual(applySyncResultCeiling(enriched, 'err-session'), enriched);
+});
+
+test('MCP-FIX3 session surfacing: agent_review is in the enrichment pattern, create/list are not', async () => {
+  const bridge = await import('../src/silka/bridge.mjs');
+  // Audit (external, read-only): tools/review.js creates a real hub session
+  // via sessionManager.createSession on BOTH the background and sync paths
+  // (:98) before waiting, so the bridge fresh-id diff sees the review
+  // session exactly like a sync run's.
+  assert.equal(bridge.isSessionEnrichableTool('agent_review'), true);
+  assert.equal(bridge.isSessionEnrichableTool('agent_run'), true);
+  assert.equal(bridge.isSessionEnrichableTool('opencode_run'), true);
+  assert.equal(bridge.isSessionEnrichableTool('agent_session_create'), false);
+  assert.equal(bridge.isSessionEnrichableTool('agent_session_list'), false);
+});
+
+test('MCP-FIX3 silka_execute mirrors in-band execution sessionIds into structuredContent, never fabricated', async () => {
+  const bridge = await import('../src/silka/bridge.mjs');
+  const single = bridge.withExecutionSessionIds(
+    { content: [{ type: 'text', text: '{"value":{"sessionId":"cm-1"}}' }] },
+    { value: { sessionId: 'cm-1' } },
+  );
+  assert.equal(single.structuredContent.sessionId, 'cm-1');
+  assert.equal(single.content[0].text, '{"value":{"sessionId":"cm-1"}}');
+
+  const multi = bridge.withExecutionSessionIds(
+    { content: [{ type: 'text', text: 'x' }] },
+    { value: [{ sessionId: 'b-id' }, { sessionId: 'a-id' }] },
+  );
+  assert.deepEqual(multi.structuredContent.sessionIds, ['a-id', 'b-id']);
+
+  // Stored-ref outputs carry no parsed in-band id: nothing is invented.
+  const refd = { content: [{ type: 'text', text: 'x' }] };
+  assert.deepEqual(
+    bridge.withExecutionSessionIds(refd, { value: { ref: 'out:abc', bytes: 99999, preview: '{"sessionId":"hidden-in-preview"}' } }),
+    refd,
+  );
+});
+
+test('MCP-FIX3 ceiling with several fresh ids never invents a singular pointer id', () => {
+  const full = 'z'.repeat(SYNC_RESULT_CEILING_CHARS + 100);
+  const out = applySyncResultCeiling({ content: [{ type: 'text', text: full }] }, null);
+  assert.equal(out.structuredContent.truncated, true);
+  assert.equal(out.structuredContent.sessionId, undefined);
+  assert.match(out.content[0].text, /agent_session_logs for this session/);
 });

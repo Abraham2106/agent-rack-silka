@@ -28,7 +28,7 @@ const READ_ONLY_AT_MAX = new Set(['silka_state', 'silka_changes', 'silka_decisio
 
 // Client contract surfaced in the MCP initialize handshake (server instructions).
 // Keep concise: this text lands in the client model context every session.
-export const BRIDGE_INSTRUCTIONS = 'Silka agent-rack bridge. Synchronous run tools (agent_run, opencode_run, *_run) wait for the worker and their result text is the complete final answer up to a 40,000-character ceiling enforced by this bridge: below it the text is complete byte-for-byte; above it the text is truncated with a tail note naming agent_session_logs({sessionId:"<id>"}) and the original length, and structuredContent carries truncated:true, originalLength and sessionId. Only error diagnostics are length-bounded below that. The other ceilings are the hub session output buffer (default 5,000,000 bytes; if a status shows droppedEventCount>0 the oldest events were dropped — read agent_session_logs for the retained tail) and agent_review\'s 20,000-char raw fallback on parse failure. Async agent_session_create returns a sessionId and pushes NO completion notification: prefer agent_session_wait to block server-side until the session is terminal; otherwise check agent_session_status at coarse intervals (tens of seconds), never tight polling loops. followUpMode is fixed per transport, not per state: \'live\' (pty agents) accepts agent_session_send only while running; \'resume\' (claude/codex/shim-opencode/cursor) accepts it only after the turn finished — not while running and not if cancelled; \'none\' cannot continue, start a new session. Trust the session\'s own followUpMode. If a worker\'s result is marked incomplete (no final answer after its last tool call), the preserved last progress text and tool-call count ride in its result: send one follow-up asking for the complete final report instead of polling status, and check the worktree before assuming nothing was done.';
+export const BRIDGE_INSTRUCTIONS = 'Silka agent-rack bridge. Synchronous run tools (agent_run, opencode_run, *_run) wait for the worker and their result text is the complete final answer up to a 40,000-character ceiling enforced by this bridge: below it the text is complete byte-for-byte; above it the text is truncated with a tail note naming agent_session_logs({sessionId:"<id>"}) and the original length, and structuredContent carries truncated:true, originalLength and sessionId. Only error diagnostics are length-bounded below that. The other ceilings are the hub session output buffer (default 5,000,000 bytes; if a status shows droppedEventCount>0 the oldest events were dropped — read agent_session_logs for the retained tail) and agent_review\'s 20,000-char raw fallback on parse failure. Async agent_session_create returns a sessionId and pushes NO completion notification: prefer agent_session_wait to block server-side until the session is terminal; otherwise check agent_session_status at coarse intervals (tens of seconds), never tight polling loops. followUpMode is fixed per transport, not per state: \'live\' (pty agents) accepts agent_session_send only while running; \'resume\' (codex/shim-opencode/cursor/unpinned claude) accepts it only after the turn finished — not while running and not if cancelled; \'none\' (agy and conversation-pinned claude) cannot continue, start a new session. Trust the session\'s own followUpMode. If a worker\'s result is marked incomplete (no final answer after its last tool call; a protocol-final result event counts as final by definition), the preserved last progress text and tool-call count ride in its result: send one follow-up asking for the complete final report instead of polling status, and check the worktree before assuming nothing was done.';
 
 /** The stdio MCP server for this bridge; instructions ride the initialize handshake. */
 export function createBridgeServer() {
@@ -184,6 +184,18 @@ export function isDelegatingTool(name) {
     || /_run$/.test(name);
 }
 
+/**
+ * Tools whose result gains additive structuredContent session surfacing
+ * (MCP-FIX3): the sync runs (agent_run, *_run) and agent_review. The review
+ * tool creates a real hub session on both its paths (external
+ * tools/review.js createSession before waiting), so the fresh-id diff sees
+ * it exactly like a sync run's session. agent_session_create is excluded:
+ * its result already carries the session info in-band.
+ */
+export function isSessionEnrichableTool(name) {
+  return name === 'agent_run' || /_run$/.test(name) || name === 'agent_review';
+}
+
 /** The manager talks to anyone, a subagent only with the sessions he opened. */
 export function canSilkaSend({ from, manager, session, origins = {} }) {
   if (!session?.sessionId) return false;
@@ -306,29 +318,63 @@ export async function waitForSessionTerminal({ sessionId, timeoutSeconds = 60, f
 }
 
 /**
- * Corrected agent_session_send guidance for tools/list. followUpMode is a
- * static per-transport capability in the engine (pty_interactive is the
- * only 'live' transport; claude_stream_json — the Silka shim path for
- * opencode/cursor — and codex_exec_json are 'resume'). Agent names are
- * generated from the resolved Silka config when readable, with a static
+ * Mirror of the external claude adapter's pin detection
+ * (agent-rack dist/adapters/claude.js claudeArgsPinConversation): flags that
+ * already pin the conversation, so the adapter must not add its own resume.
+ */
+export function claudeArgsPinConversation(args) {
+  if (!Array.isArray(args)) return false;
+  return args.some((arg) => typeof arg === 'string' && (
+    arg === '--session-id' || arg.startsWith('--session-id=')
+    || arg === '--resume' || arg.startsWith('--resume=')
+    || arg === '-r' || arg === '--continue' || arg === '-c'));
+}
+
+/**
+ * Per-agent followUpMode from the same facts the external adapters use
+ * (agent-rack dist/adapters): pty_interactive is 'live' (pty.js);
+ * agy_stream is 'none' (agy.js — one-shot --print, no resumable id);
+ * codex_exec_json is 'resume' (codex.js); claude_stream_json is 'resume'
+ * unless its configured args pin the conversation, which the claude adapter
+ * constructor turns into followUp 'none'. Unknown or missing transports are
+ * 'none': no adapter supports follow-up for them, and refusing a follow-up
+ * can never land in the wrong conversation.
+ */
+export function followUpModeForAgent(agent) {
+  switch (agent?.transport) {
+    case 'pty_interactive': return 'live';
+    case 'codex_exec_json': return 'resume';
+    case 'claude_stream_json': return claudeArgsPinConversation(agent.args) ? 'none' : 'resume';
+    default: return 'none';
+  }
+}
+
+/**
+ * Corrected agent_session_send guidance for tools/list. Agent names are
+ * generated from the resolved Silka config when readable (or from the
+ * explicit override), each under its true followUpMode, with a static
  * fallback naming the transports.
  */
-export function sendToolDescription() {
+export function sendToolDescription(agentsOverride) {
   let live = [];
   let resume = [];
+  let none = [];
   try {
-    const agents = loadSilkaConfig().config.agents ?? {};
+    const agents = agentsOverride ?? loadSilkaConfig().config.agents ?? {};
     for (const [name, agent] of Object.entries(agents)) {
-      if (agent?.transport === 'pty_interactive') live.push(name);
-      else if (agent?.transport) resume.push(name);
+      const mode = followUpModeForAgent(agent);
+      if (mode === 'live') live.push(name);
+      else if (mode === 'resume') resume.push(name);
+      else none.push(name);
     }
   } catch { /* static fallback below */ }
   const liveText = live.length ? live.join(', ') : 'pty_interactive agents';
-  const resumeText = resume.length ? resume.join(', ') : 'claude/codex/shim-opencode/cursor';
+  const resumeText = resume.length ? resume.join(', ') : 'codex/shim-opencode/cursor/unpinned claude';
+  const noneText = none.length ? ` (${none.join(', ')})` : '';
   return 'Sends a follow-up turn to a background session, continuing the same conversation. '
     + `followUpMode is fixed per transport, not per state: 'live' (${liveText}) accepts delivery only while the session process is running; `
     + `'resume' (${resumeText}) accepts delivery only after the turn finished — not while running and not if cancelled — by starting a new process that resumes the conversation; `
-    + "'none' cannot continue, start a new session instead. "
+    + `'none'${noneText} cannot continue, start a new session instead. `
     + 'opencode via the Silka shim (claude_stream_json) is resume-delivered. '
     + 'Trust the session\'s own followUpMode value over any tool description.';
 }
@@ -345,6 +391,32 @@ export function withSessionIdResult(result, sessionId) {
   const prior = result.structuredContent && typeof result.structuredContent === 'object' && !Array.isArray(result.structuredContent)
     ? result.structuredContent : {};
   return { ...result, structuredContent: { ...prior, sessionId } };
+}
+
+/**
+ * Additive multi-id surfacing (MCP-FIX3): exactly one fresh id keeps the
+ * singular FIX2 sessionId field (byte-identical); several fresh ids —
+ * concurrent sessions created during a long call — surface sorted as
+ * sessionIds with no singular guess. No ids: result unchanged.
+ */
+export function withSessionIdsResult(result, sessionIds) {
+  if (!result || typeof result !== 'object') return result;
+  const ids = [...new Set((sessionIds || []).filter((id) => typeof id === 'string' && id))].sort();
+  if (!ids.length) return result;
+  if (ids.length === 1) return withSessionIdResult(result, ids[0]);
+  const prior = result.structuredContent && typeof result.structuredContent === 'object' && !Array.isArray(result.structuredContent)
+    ? result.structuredContent : {};
+  return { ...result, structuredContent: { ...prior, sessionIds: ids } };
+}
+
+/**
+ * silka_execute (MCP-FIX3): codemode launch JSON already carries sessionId
+ * in-band (execution.value), so mirror any ids actually present there into
+ * structuredContent additively. Stored-ref outputs (out:<id> previews) have
+ * no parsed in-band id and gain nothing — never fabricated.
+ */
+export function withExecutionSessionIds(result, execution) {
+  return withSessionIdsResult(result, [...sessionIdsIn(execution?.value ?? execution)]);
 }
 
 // Honest sync ceiling. Clients (Claude Code, operator-reported) silently
@@ -629,7 +701,7 @@ export async function startBridge() {
             listSessions: () => hubSessions(hub),
           },
         });
-        return textResult(JSON.stringify(execution));
+        return withExecutionSessionIds(textResult(JSON.stringify(execution)), execution);
       } catch (err) {
         const body = isSilkaError(err)
           ? err
@@ -739,22 +811,29 @@ export async function startBridge() {
     }
     const before = new Set(sessions.map((session) => session.sessionId));
     let result = await hub.callTool({ name, arguments: stamped }, undefined, { timeout: callTimeout(stamped) });
-    if (isDelegatingTool(name) && listed && !result.isError) {
+    if (isDelegatingTool(name) && listed) {
       const text = result.content?.map((item) => item.text || '').join('\n') ?? '';
       try {
         const afterList = await hubSessions(hub);
         const after = afterList.map((session) => session.sessionId);
         rememberNewSessions(before, after, text, from, lineage.depth, lineage.parentSessionId, afterList);
-        // P0-B: sync run results carry no sessionId from the hub; surface the
-        // one new session additively (structuredContent, text untouched).
-        // The same seam owns the sync-result ceiling: above it the text is
-        // truncated with a pointer carrying that real sessionId.
-        const isSyncRun = name === 'agent_run' || /_run$/.test(name);
-        const freshIds = newSessionIds(before, afterList);
-        if (isSyncRun) {
-          const syncSessionId = freshIds.length === 1 ? freshIds[0] : null;
-          if (syncSessionId) result = withSessionIdResult(result, syncSessionId);
-          result = applySyncResultCeiling(result, syncSessionId);
+        // P0-B + MCP-FIX3: sync run results carry no sessionId from the hub;
+        // surface the fresh session(s) additively (structuredContent, text
+        // untouched) — on error results too, when listing succeeded (the
+        // ceiling below still leaves error text untouched). Several fresh
+        // ids surface sorted as sessionIds; exactly one keeps the singular
+        // field. The same seam owns the sync-result ceiling for sync runs
+        // only: agent_review's sync result is structured JSON and must not
+        // be truncated here. When listing failed we never reach this branch
+        // (listed=false above, or the catch below) and no id is fabricated.
+        if (isSessionEnrichableTool(name)) {
+          const freshIds = newSessionIds(before, afterList);
+          result = withSessionIdsResult(result, freshIds);
+          if (name === 'agent_run' || /_run$/.test(name)) {
+            const uniqueFresh = [...new Set(freshIds)];
+            const syncSessionId = uniqueFresh.length === 1 ? uniqueFresh[0] : null;
+            result = applySyncResultCeiling(result, syncSessionId);
+          }
         }
       } catch {
         rememberNewSessions(before, before, text, from, lineage.depth, lineage.parentSessionId, sessions);

@@ -169,6 +169,70 @@ export function classifyCodexEvent(data) {
   return { keep: false, step };
 }
 
+/**
+ * Codex held-final sequence accounting (MCP-FIX3). The passthrough holds the
+ * last completed agent_message as the candidate final, but it qualifies only
+ * when emitted after the last tool item's first sight — the same rule the
+ * opencode/cursor finishes apply (final text must follow the last tool
+ * call). Counting rule: tool-typed items (per classifyCodexEvent/codexStep
+ * taxonomy — command_execution, shell/mcp/function/tool/local-shell calls,
+ * file_change, web_search: any item codexStep renders a step for) bump
+ * lastToolSeq and count once per item id at first sight (item.started or
+ * item.completed, whichever arrives first); later events for the same id
+ * never move the sequence. Id-less tool items bump and count per event
+ * (they cannot be deduped). Every completed agent_message bumps
+ * lastTextSeq and becomes the held candidate. Non-tool items (reasoning,
+ * unknown) move neither sequence.
+ */
+export function freshCodexSequence() {
+  return {
+    seq: 0, lastToolSeq: 0, lastTextSeq: 0,
+    seenToolIds: new Set(), toolCalls: 0, heldSeq: 0, heldText: '',
+  };
+}
+
+export function noteCodexSequence(state, data) {
+  if (!state || !data || typeof data !== 'object') return;
+  const type = String(data.type || '');
+  if (type !== 'item.started' && type !== 'item.completed') return;
+  const item = data.item || {};
+  if (String(item.type || '') === 'agent_message') {
+    if (type !== 'item.completed') return;
+    state.seq = (state.seq || 0) + 1;
+    state.lastTextSeq = state.seq;
+    state.heldSeq = state.seq;
+    state.heldText = String(item.text || '');
+    return;
+  }
+  if (!codexStep(item)) return;
+  const id = String(item.id || item.call_id || '');
+  if (id) {
+    if (!(state.seenToolIds instanceof Set)) state.seenToolIds = new Set();
+    if (state.seenToolIds.has(id)) return;
+    state.seenToolIds.add(id);
+  }
+  state.seq = (state.seq || 0) + 1;
+  state.lastToolSeq = state.seq;
+  state.toolCalls = (state.toolCalls || 0) + 1;
+}
+
+/**
+ * Held-final verdict at exit. When tools ran after the held message, the
+ * finish is the FIX2 typed incomplete: marker plus the preserved held text
+ * with the counted tool items; isError only when no tool item is counted
+ * (the tools>0 rule, unreachable by construction here but kept explicit).
+ */
+export function codexFinalOutcome(state) {
+  const toolCalls = state?.toolCalls || 0;
+  const incomplete = (state?.lastToolSeq || 0) > (state?.heldSeq || 0);
+  return {
+    incomplete,
+    isError: incomplete && toolCalls === 0,
+    toolCalls,
+    text: incomplete ? incompleteResult(toolCalls, state?.heldText) : String(state?.heldText || ''),
+  };
+}
+
 function emit(obj, code) {
   process.stdout.write(JSON.stringify({ type: 'result', ...obj }) + '\n');
   process.exit(code);
@@ -357,6 +421,28 @@ function noteToolSeq(state) {
   if (typeof state.acc === 'string') state.finalAccFrom = state.acc.length;
 }
 
+/**
+ * Tool sequence point under first-sight semantics (MCP-FIX3): the sequence
+ * bumps only on the FIRST sight of a call id — dedupe (seenCallIds, the same
+ * set rememberCall counts from) gates the bump, so lifecycle updates for an
+ * already-seen id (pending->running->completed, or a duplicate completion
+ * delivered after the final text) never move lastToolSeq past text emitted
+ * after that first sight. Text before any tool event for an id is pre-tool;
+ * text after the first event of the last id is post-tool.
+ *
+ * Counting rule: a call id is counted once, at its first sight in ANY status
+ * — pending included: a pending-only first sight is the tool's sequence
+ * point and counts as a called tool (rememberCall with no line). Events
+ * without an id cannot be deduped: they bump the sequence per event (and
+ * count per event only when they produce an activity line, as before).
+ */
+function noteToolFirstSight(state, id) {
+  const key = String(id || '');
+  if (!key) { noteToolSeq(state); return; }
+  if (!(state.seenCallIds instanceof Set)) state.seenCallIds = new Set();
+  if (!state.seenCallIds.has(key)) noteToolSeq(state);
+}
+
 function noFinalAfterTools(state) {
   const tool = state.lastToolSeq || 0;
   return tool > 0 && tool > (state.lastTextSeq || 0);
@@ -453,9 +539,9 @@ export function onCursorEvent(ev, state) {
     return lines;
   }
   if (type === 'tool_call') {
-    noteToolSeq(state);
-    const lines = flushText(state);
     const id = String(ev.call_id || ev.callId || ev.tool_call_id || '');
+    noteToolFirstSight(state, id);
+    const lines = flushText(state);
     const line = cursorToolLine(ev.tool_call) || stepFromTool(ev.name || '', ev.input || ev.args || {});
     lines.push(...rememberCall(state, id, line));
     return lines;
@@ -467,9 +553,9 @@ export function onCursorEvent(ev, state) {
       for (const block of content) {
         if (!block || typeof block !== 'object') continue;
         if (block.type === 'tool_use' || block.type === 'tool_call') {
-          noteToolSeq(state);
-          lines.push(...flushText(state));
           const id = String(block.id || '');
+          noteToolFirstSight(state, id);
+          lines.push(...flushText(state));
           lines.push(...rememberCall(state, id, stepFromTool(block.name || block.tool || '', block.input || block.args || {})));
         } else if (block.type === 'text' || typeof block.text === 'string') {
           if (String(block.text || '').trim()) noteTextSeq(state);
@@ -498,9 +584,15 @@ export function onOpencodeEvent(ev, state) {
   if (ev.type === 'tool_use' || ev.type === 'tool') {
     const part = ev.part || ev;
     const status = part.state?.status;
-    if (status === 'pending') return [];
-    noteToolSeq(state);
     const id = String(part.id || part.callID || part.callId || '');
+    noteToolFirstSight(state, id);
+    if (status === 'pending') {
+      // Pending is this tool's sequence point (first sight above) and counts
+      // as a called tool even if no later lifecycle event arrives; the
+      // activity line still waits for the first non-pending event, so count
+      // without emitting (rememberCall with no line).
+      return rememberCall(state, id, '');
+    }
     const args = part.state?.input || part.input || {};
     const line = stepFromTool(part.tool || part.name || 'tool', args);
     return rememberCall(state, id, line);
@@ -576,8 +668,12 @@ export function finishCursor(state, stdout, err, model = '') {
   const scanned = explicitResult ? '' : scanCursorResult(stdout);
   const result = explicitResult || scanned || accPost;
   // An explicit result event (or a scanned result line) is the final answer
-  // by definition; accumulated text only counts when it was emitted after
-  // the last tool call. Otherwise the finish is typed incomplete: the
+  // by definition — by-design trust: detection never reopens it, even when
+  // only progress text precedes it or a duplicate tool_call follows it
+  // (pinned by the MCP-FIX3 explicit-result test; changing this is a
+  // deliberate protocol decision). Accumulated text only counts when it was
+  // emitted after the last tool call's first sight. Otherwise the finish is
+  // typed incomplete: the
   // accumulated progress text is preserved after the marker with the
   // tool-call count, and is_error is set only when no call is counted.
   if (!state.is_error && !explicitResult && !scanned && noFinalAfterTools(state)) {
@@ -813,6 +909,7 @@ function runCodex(argv) {
   child.stdin.on('error', () => {});
   child.stdin.end(turned.prompt);
   const held = { final: '', text: '' };
+  const seqState = freshCodexSequence();
   let out = '';
   let err = '';
   let buf = '';
@@ -827,6 +924,7 @@ function runCodex(argv) {
       return;
     }
     gate.observe(codexToolPhase(data));
+    noteCodexSequence(seqState, data);
     if (String(data.type || '') === 'error') {
       const model = modelFromArgs(args);
       const current = typeof data.message === 'string' ? data.message : '';
@@ -885,15 +983,39 @@ function runCodex(argv) {
       return;
     }
     if (buf.trim()) take(buf);
+    // Held-final sequence check (MCP-FIX3): a held agent_message qualifies
+    // as the final answer only when emitted after the last tool item. When
+    // it does not, emit the FIX2 typed incomplete instead of plain success:
+    // the held event's text becomes marker + preserved progress + counted
+    // tool items (isError per the tools>0 rule mirrors the exit code).
+    let finalText = held.text;
+    let exitCode = code ?? 1;
+    let failed = Boolean(code);
     if (held.final) {
-      process.stdout.write(`${held.final}\n`);
-      out += `${held.final}\n`;
+      let finalLine = held.final;
+      const outcome = codexFinalOutcome(seqState);
+      if (outcome.incomplete) {
+        finalText = outcome.text;
+        try {
+          const parsed = JSON.parse(held.final);
+          if (parsed && typeof parsed === 'object' && parsed.item && typeof parsed.item === 'object') {
+            parsed.item.text = outcome.text;
+            finalLine = JSON.stringify(parsed);
+          }
+        } catch { /* keep the raw line; the marker still rides the turn log */ }
+        if (outcome.isError) {
+          failed = true;
+          if (!exitCode) exitCode = 1;
+        }
+      }
+      process.stdout.write(`${finalLine}\n`);
+      out += `${finalLine}\n`;
     }
-    const status = code ? 'failed' : 'done';
-    closeTurn(turned.turnId, status, held.text);
+    const status = failed ? 'failed' : 'done';
+    closeTurn(turned.turnId, status, finalText);
     writeLog({ cmd: l.cmd, args, promptText: turned.prompt, kind: 'codex' }, code, out, err);
-    if (held.text) turnLog.agent(held.text);
-    Promise.resolve(turnLog.finish(held.text)).finally(() => process.exit(code ?? 1));
+    if (finalText) turnLog.agent(finalText);
+    Promise.resolve(turnLog.finish(finalText)).finally(() => process.exit(exitCode));
   });
 }
 
