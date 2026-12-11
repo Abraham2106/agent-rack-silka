@@ -182,7 +182,7 @@ export function createStoreCore({ directory, authorize, actor, now, localNodeId,
     const old = recordOf(db.operations, key);
     if (old) {
       if (old.fingerprint !== fingerprint) throw fail('E_CONFLICT', 'The operation already has different content.');
-      return { value: old.value };
+      return { value: /** @type {T} */ (old.value) };
     }
     const result = apply();
     db.operations[key] = { fingerprint, value: result.value };

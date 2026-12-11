@@ -19,8 +19,8 @@ import { assertWriter } from './writer-lineage.mjs';
 /**
  * @typedef {{ lastAdvancedAt: string|null, readySince: string|null, fileSnapshots: Record<string, number|null>, lastCronFireMinute: number|null, lastMessageEventId: string|null } & Record<string, unknown>} SchedulerStateView
  * @typedef {{ lastAdvancedAt?: string|null, readySince?: string|null, fileSnapshots?: Record<string, number|null>, lastCronFireMinute?: number|null, lastMessageEventId?: string|null }} SchedulerStatePatch
- * @typedef {{ id: string, projectId: string, schedulerConfig?: { priority: number, wake: unknown }|null, schedulerState?: SchedulerStateView }} SchedulerRun
- * @typedef {{ runs: Record<string, SchedulerRun>, grants: Record<string, { participantId: string, role: 'viewer'|'editor'|'coordinator'|'owner', runId: string }> }} SchedulerDb
+ * @typedef {import('./scheduler-helpers.mjs').SchedulerRun & import('./writer-lineage.mjs').WriterRun & import('./holder-identity.mjs').HolderRun & { id: string }} SchedulerRun
+ * @typedef {import('./holder-identity.mjs').HolderDb & { runs: Record<string, SchedulerRun>, grants: Record<string, { participantId: string, role: 'viewer'|'editor'|'coordinator'|'owner', runId: string }> }} SchedulerDb
  * @typedef {{ tx: (<T>(fn: (db: SchedulerDb) => { value: T, changed?: boolean }) => T), runOf: (db: SchedulerDb, id: string) => SchedulerRun, authorize: (projectSessionId: string) => void, actor: string|undefined, now: () => string, localNodeId: string|null }} SchedulerCore
  * @typedef {{ projectSessionId: string }} ListSchedulerRunsArgs
  * @typedef {{ runId: string, priority: number, wake: unknown, hasConfig: boolean, state: SchedulerStateView }} SchedulerRunSummary
