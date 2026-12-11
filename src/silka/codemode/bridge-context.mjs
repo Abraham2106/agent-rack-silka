@@ -14,7 +14,7 @@ export function createHubCaller(hub) {
   };
 }
 
-export function createBridgeToolCaller({ localTool, textResult, from, sessions }) {
+export function createBridgeToolCaller({ localTool, textResult: _textResult, from, sessions }) {
   return async (name, args) => {
     const local = localTool(name, args, from, sessions);
     if (local) {

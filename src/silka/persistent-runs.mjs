@@ -316,7 +316,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   // like `npm run evals`. Importable without side effects (lazy above). The
   // fake model does not consume candidate config — production callers that
   // need candidate-aware scoring inject runSelfEvals / per-call runEvals.
-  async function defaultSelfEvalRunner(candidate, { minScore }) {
+  async function defaultSelfEvalRunner(_candidate, { minScore }) {
     const { runner, models } = await loadEvalsHarness();
     const casesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'evals', 'cases');
     return runner.runEvaluation({ casosDir: casesDir, piso: minScore, modelo: models.getModel('fake') });
@@ -746,7 +746,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         assertWriter(run, localNodeId);
         const changedBudget = JSON.stringify(run.budget ?? {}) !== JSON.stringify(budget);
         const previousReason = run.budgetPause?.reason ?? null;
-        let next = changedBudget ? budget : (run.budget ?? {});
+        const next = changedBudget ? budget : (run.budget ?? {});
         if (hasBudget(next)) run.budget = { ...next }; else delete run.budget;
         let view = budgetStateOf(db, run, now);
         let resumed = false;
@@ -2191,7 +2191,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         if (!includeSuperseded
             && !(entry.status === 'vigente' && !row.supersededBy && !entry.replacedBy)) continue;
         const factTokens = new Set(lexicalTokens(entry.text));
-        const matched = queryTokens.filter((token) => factTokens.has(token)).length;
+        const matched = queryTokens.filter((queryToken) => factTokens.has(queryToken)).length;
         if (!matched) continue;
         items.push({
           factId: row.factId, text: entry.text, type: entry.type, kind: row.kind,
@@ -2550,7 +2550,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         return inflight;
       }
       const promise = (async () => {
-        const token = randomUUID();
+        const claimToken = randomUUID();
         const claim = core.tx((db) => {
           const row = recordOf(db.selfEdits, proposalId);
           if (!row) throw unavailable();
@@ -2567,7 +2567,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           }
           row.state = 'evaluating';
           row.evaluatingAt = now();
-          row.evalClaimId = token;
+          row.evalClaimId = claimToken;
           row.evaluator = evaluator;
           return { value: { kind: 'claimed', candidate: candidateFor(db, row),
             meta: { runId: row.runId, projectSessionId: row.projectSessionId, kind: row.kind, target: row.target } },
@@ -2599,7 +2599,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const valueOut = core.tx((db) => {
           const row = recordOf(db.selfEdits, proposalId);
           if (!row) throw unavailable();
-          if (row.evalClaimId !== token || row.state !== 'evaluating') {
+          if (row.evalClaimId !== claimToken || row.state !== 'evaluating') {
             return { value: viewOf(row, { alreadyEvaluated: row.state === 'accepted' || row.state === 'rejected' }) };
           }
           row.evalResult = { ...outcome, at: now() };
@@ -2741,7 +2741,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const inflight = inflightReevals.get(proposalId);
       if (inflight) return inflight;
       const promise = (async () => {
-        const token = randomUUID();
+        const claimToken = randomUUID();
         const meta = core.tx((db) => ({ value: recordOf(db.selfEdits, proposalId) ?? null }));
         if (!meta) throw unavailable();
         const def = parseSelfEditTarget(meta.kind, meta.target);
@@ -2760,7 +2760,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           }
           if (!row.appliedAt) throw fail('E_CONFLICT', 'Only an applied proposal can be reevaluated.');
           if (!row.evalResult) throw fail('E_CONFLICT', 'The applied proposal has no acceptance score.');
-          row.reevalClaimId = token;
+          row.reevalClaimId = claimToken;
           row.reevaluator = evaluator;
           return { value: { kind: 'claimed', candidate: candidateFor(db, row), acceptanceScore: row.evalResult.score,
             meta: { runId: row.runId, projectSessionId: row.projectSessionId, kind: row.kind, target: row.target } },
@@ -2780,7 +2780,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         } catch (err) {
           core.tx((db) => {
             const row = recordOf(db.selfEdits, proposalId);
-            if (row?.reevalClaimId === token) { row.reevalClaimId = null; return { value: true, changed: true }; }
+            if (row?.reevalClaimId === claimToken) { row.reevalClaimId = null; return { value: true, changed: true }; }
             return { value: true };
           });
           throw fail('E_STATE', `Re-evaluation runner failed: ${redactSecrets(String(err?.message ?? err)).slice(0, 200)}`);
@@ -2791,7 +2791,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           const row = recordOf(db.selfEdits, proposalId);
           if (!row) throw unavailable();
           const acceptanceScore = row.evalResult?.score ?? claim.acceptanceScore;
-          if (row.state === 'rolled-back' || row.reevalClaimId !== token) {
+          if (row.state === 'rolled-back' || row.reevalClaimId !== claimToken) {
             return { value: { proposalId: row.id, runId: row.runId, projectSessionId: row.projectSessionId,
               kind: row.kind, target: row.target, state: row.state,
               rolledBack: row.state === 'rolled-back', alreadyRolledBack: row.state === 'rolled-back',

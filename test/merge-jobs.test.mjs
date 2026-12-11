@@ -62,9 +62,7 @@ test('merge clash: repair remains pending and the task supervisor sends it to th
   const mgr = await deliverAndApprove(repo, 'mj-2', 'x.txt', 'dos\n', { sessionId: 'sess-mj-2' });
   const jobs = createJobRunner();
   for (let i = 0; i < 3; i += 1) {
-    // eslint-disable-next-line no-await-in-loop
     await superviseMergeOnce(fakeClient, { repoRoots: [repo], jobs });
-    // eslint-disable-next-line no-await-in-loop
     await jobs.idle();
   }
   const t = row(repo, 'mj-2');
@@ -87,9 +85,7 @@ test('failed merge without the agent session: it is in repair without notice (th
   await deliverAndApprove(repo, 'mj-s2', 'y.txt', 'dos\n');
   const jobs = createJobRunner();
   for (let i = 0; i < 3; i += 1) {
-    // eslint-disable-next-line no-await-in-loop
     await superviseMergeOnce(fakeClient, { repoRoots: [repo], jobs });
-    // eslint-disable-next-line no-await-in-loop
     await jobs.idle();
   }
   const t = row(repo, 'mj-s2');

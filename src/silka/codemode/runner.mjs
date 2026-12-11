@@ -100,16 +100,16 @@ export class SandboxRunner {
         finish(reject, formatRuntimeError(err));
       });
 
-      child.on('close', (code, signal) => { // 'close 'waits for stderr to empty (with' exit 'the detail was lost)
+      child.on('close', (exitCode, signal) => { // 'close 'waits for stderr to empty (with' exit 'the detail was lost)
         if (settled) return;
         if (this.cancelled) {
           finish(reject, silkaError('E_LIMIT', 'Execution cancelled.'));
           return;
         }
-        if (code !== 0) {
+        if (exitCode !== 0) {
           // FR-CM-05: the error returns complete (before it was discarded stderr and only the code was left).
           const detail = stderrText.trim().split('\n').slice(-8).join('\n');
-          finish(reject, silkaError('E_RUNTIME', `The sandbox ended with code ${code}${signal ? ` (${signal})` : ''}.${detail ? `\n${detail}` : ''}`));
+          finish(reject, silkaError('E_RUNTIME', `The sandbox ended with code ${exitCode}${signal ? ` (${signal})` : ''}.${detail ? `\n${detail}` : ''}`));
         }
       });
       let stderrText = '';

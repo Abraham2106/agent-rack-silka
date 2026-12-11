@@ -71,7 +71,6 @@ export function applyChanges(changes, configDir) {
 export function runSetup(args = [], deps = {}) {
   const apply = args.includes('--apply');
   const dryRun = args.includes('--dry-run');
-  const json = args.includes('--json');
   if (apply && dryRun) {
     const error = 'Use either --apply or --dry-run, not both';
     return { exitCode: 1, text: `silka setup: ${error}`, json: { agents: [], changes: [], applied: false, error } };

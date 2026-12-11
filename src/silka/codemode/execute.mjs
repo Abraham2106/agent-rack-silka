@@ -1,6 +1,5 @@
 import { appendCodeModeAudit, codeLooksSecret } from './audit.mjs';
 import { createApiDispatcher } from './api-dispatch.mjs';
-import { isSilkaError } from './errors.mjs';
 import { storeExecutionResult } from './output-store.mjs';
 import { SandboxRunner } from './runner.mjs';
 import { SILKA_API_VERSION } from './version.mjs';

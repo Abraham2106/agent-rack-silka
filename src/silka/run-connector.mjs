@@ -106,8 +106,7 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   const telemetryFile = telemetryFileFromConfig(settings);
   const telemetrySink = telemetryFile ? createJsonlTelemetrySink(telemetryFile) : undefined;
   const telemetryEmit = resolveTelemetryEmitter(telemetrySink);
-  let runs;
-  runs = createPersistentRuns({
+  const runs = createPersistentRuns({
     // Per-project default budget from the existing connector settings file
     // (settings.defaultBudget, same shape as a per-run budget; validated in
     // the store constructor with field-named errors). Absent = no default.

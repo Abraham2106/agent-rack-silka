@@ -14,7 +14,7 @@ function parseSetupCommands(raw) {
 /**
  * @returns {{ mode: 'link'|'install', commands: string[], source: 'declarado'|'inferido'|'ninguno' }}
  */
-export function resolveSetupSpec(declared, { repoRoot, worktreePath, defaultMode = 'install' } = {}) {
+export function resolveSetupSpec(declared, { repoRoot: _repoRoot, worktreePath, defaultMode = 'install' } = {}) {
   let mode = defaultMode === 'link' ? 'link' : 'install';
   let commands = [];
   let source = 'ninguno';

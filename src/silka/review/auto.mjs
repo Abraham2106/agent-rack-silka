@@ -250,7 +250,7 @@ export async function startReview({ repoRoot, task, callHub, candidates, default
 }
 
 /** Close an pending review: check the worktree, read findings and stress the risk. */
-export async function finishReview({ task, card, review, callHub, session, busy, now = Date.now() }) {
+export async function finishReview({ task, card: _card, review, callHub, session, busy, now = Date.now() }) {
   const elapsed = now - Date.parse(review.startedAt || 0);
   if (busy) {
     if (elapsed < review.timeoutMs) return null;

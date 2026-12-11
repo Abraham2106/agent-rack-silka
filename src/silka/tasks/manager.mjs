@@ -346,7 +346,6 @@ export class TaskManager {
         workspace: task.worktreePath,
         model: routing.model || undefined,
       };
-      // eslint-disable-next-line no-await-in-loop
       const created = parseHubJson(await callHub('agent_session_create', payload));
       const sessionId = String(created.sessionId || '');
       if (!sessionId) throw silkaError('E_HUB', `The hub did not return sessionId for ${task.id}.`);
@@ -372,7 +371,6 @@ export class TaskManager {
       });
       if (orphan) {
         log(`[silka] ${task.id} changed status while it was starting; its ${sessionId} session is cancelled.`);
-        // eslint-disable-next-line no-await-in-loop
         await callHub('agent_session_cancel', { sessionId }).catch(() => {});
         continue;
       }
@@ -910,7 +908,6 @@ export class TaskManager {
       // Resuming the session also counts for the agent-rack (BUG-10) cap.
       if (sessionLimitActive()) continue;
       try {
-        // eslint-disable-next-line no-await-in-loop
         await callHub('agent_session_send', { sessionId: task.sessionId, message: pr.message });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -964,7 +961,7 @@ export class TaskManager {
     return getTask(this.repoRoot, taskId);
   }
 
-  failMerge(taskId, detail, { callHub } = {}) {
+  failMerge(taskId, detail, { callHub: _callHub } = {}) {
     const task = getTask(this.repoRoot, taskId);
     if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
     if (task.state !== STATES.QUEUED_FOR_MERGE) return task;

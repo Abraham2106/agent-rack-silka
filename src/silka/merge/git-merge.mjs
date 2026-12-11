@@ -71,8 +71,8 @@ export function ensureDeliveryCommit(worktreePath, taskId, { repoRoot } = {}) {
   return { ok: true, committed: true, sha: refSha(worktreePath, 'HEAD') };
 }
 
-export function rebaseOntoTarget(worktreePath, targetBranch, { repoRoot } = {}) {
-  const r = gitRun(worktreePath, ['rebase', targetBranch], { repoRoot });
+export function rebaseOntoTarget(worktreePath, destBranch, { repoRoot } = {}) {
+  const r = gitRun(worktreePath, ['rebase', destBranch], { repoRoot });
   if (r.ok) {
     return { ok: true, stdout: r.stdout, stderr: r.stderr };
   }

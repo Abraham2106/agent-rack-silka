@@ -538,7 +538,7 @@ export function createMissionScheduler(deps = {}) {
     let result;
     let passes = 0;
     try {
-      do {
+      for (;;) {
         if (signal?.aborted) break;
         gate.clearPending?.();
         result = await tick();
@@ -550,7 +550,7 @@ export function createMissionScheduler(deps = {}) {
         if (signal?.aborted) break;
         const kind = await gate.wait({ timeoutMs, sleep, timers, signal });
         if (kind === 'aborted') break;
-      } while (true);
+      }
       return result;
     } finally {
       unsubscribe?.();

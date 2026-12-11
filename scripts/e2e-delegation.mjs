@@ -398,9 +398,9 @@ try {
   assert.deepEqual(opencodeStatus.result.tests, ['pinned-base checked']);
   const reconnect = await connectProjectClient(runsConnector, { env });
   try {
-    const replay = await reconnect.call('silka_delegate', ocRequest);
-    assert.equal(replay.sessionId, launched.sessionId);
-    assert.equal(replay.reused, true);
+    const ocReplay = await reconnect.call('silka_delegate', ocRequest);
+    assert.equal(ocReplay.sessionId, launched.sessionId);
+    assert.equal(ocReplay.reused, true);
     const { harness: _harness, ...defaultRequest } = ocRequest;
     await assert.rejects(reconnect.call('silka_delegate', defaultRequest));
     await assert.rejects(reconnect.call('silka_delegate', { ...ocRequest, task: 'Different task' }));

@@ -14,7 +14,7 @@ export function emptyHooksDir() {
 }
 
 /** Run git in `cwd` always with off-site hooks (SEC-06). */
-export function gitRun(cwd, args, { timeoutMs, repoRoot } = {}) {
+export function gitRun(cwd, args, { timeoutMs, repoRoot: _repoRoot } = {}) {
   const hooks = emptyHooksDir();
   const gitArgs = ['-c', `core.hooksPath=${hooks}`, ...args];
   const r = spawnSync('git', gitArgs, {

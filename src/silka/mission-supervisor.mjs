@@ -543,8 +543,8 @@ export function createMissionSupervisor(deps = {}) {
     if (!selection) {
       for (const v of variants) {
         if (!v.sessionId || v.exhausted) continue;
-        const budget = v.budget ?? cp.variants.budget ?? {};
-        if (budget.maxTurns == null && budget.maxWallMs == null) continue;
+        const variantBudget = v.budget ?? cp.variants.budget ?? {};
+        if (variantBudget.maxTurns == null && variantBudget.maxWallMs == null) continue;
         let statusEvidence;
         if (readStatusEvidence) {
           try {
@@ -556,8 +556,8 @@ export function createMissionSupervisor(deps = {}) {
         const turnCount = statusEvidence?.turn ?? statusEvidence?.turnCount;
         const spawnedMs = v.spawnedAt ? Date.parse(v.spawnedAt) : NaN;
         const wallMs = Number.isFinite(spawnedMs) ? Math.max(0, currentMs() - spawnedMs) : undefined;
-        const exceeded = (budget.maxTurns != null && Number.isSafeInteger(turnCount) && turnCount > budget.maxTurns)
-          || (budget.maxWallMs != null && wallMs !== undefined && wallMs > budget.maxWallMs);
+        const exceeded = (variantBudget.maxTurns != null && Number.isSafeInteger(turnCount) && turnCount > variantBudget.maxTurns)
+          || (variantBudget.maxWallMs != null && wallMs !== undefined && wallMs > variantBudget.maxWallMs);
         if (!exceeded) continue;
         const marked = await call('silka_run_mark_variant_exhausted', { runId, projectSessionId,
           checkpointIndex: index, index: v.index,

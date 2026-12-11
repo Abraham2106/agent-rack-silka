@@ -126,7 +126,6 @@ export function deriveRunState(events, { runId = null, projectSessionId = null, 
   if (!Array.isArray(events)) throw input();
   if (checkpointCount !== undefined && (!Number.isSafeInteger(checkpointCount) || checkpointCount < 1)) throw input();
   const views = events.map(viewOf);
-  const positions = new Map(views.map((view, i) => [view.eventId, i]));
   const receipts = [];
   const decisions = [];
   views.forEach((view, journalIndex) => {

@@ -87,6 +87,9 @@ const warnRules = {
   "no-unsafe-optional-chaining": "warn",
   "no-cond-assign": ["warn", "except-parens"],
   "no-sparse-arrays": "warn",
+  "no-shadow": "warn",
+  "consistent-return": "warn",
+  "prefer-const": "warn",
   // Deliberately NOT enabled: no-control-regex. The codebase intentionally
   // matches \x00-\x1f in sanitizers (26 tree-wide hits at adoption, e.g.
   // bridge.mjs, runs/approvals.mjs); rewriting them is churn, not a fix.
@@ -123,7 +126,9 @@ export default [
       sourceType: "module",
       globals: nodeGlobals,
     },
-    rules: warnRules,
+    // All tracked source is at zero for these rules (scripts/ratchet.mjs),
+    // so they are errors tree-wide, not advisory.
+    rules: errorRules,
   },
   {
     files: scopedFiles,

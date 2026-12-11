@@ -1,5 +1,5 @@
 {
-  "tscErrors": 5586,
+  "tscErrors": 5555,
   "tscPerFile": {
     "evals/graders/exact.mjs": 8,
     "evals/graders/rubric.mjs": 22,
@@ -8,7 +8,7 @@
     "evals/lib/opencode.mjs": 4,
     "evals/lib/runner.mjs": 24,
     "evals/models.mjs": 5,
-    "shims/agent-shim.mjs": 141,
+    "shims/agent-shim.mjs": 123,
     "src/silka/a2a-protocol.mjs": 101,
     "src/silka/agents/detect.mjs": 6,
     "src/silka/bridge.mjs": 87,
@@ -113,7 +113,7 @@
     "src/silka/review/inbox.mjs": 10,
     "src/silka/review/service.mjs": 28,
     "src/silka/routing.mjs": 18,
-    "src/silka/run-connector.mjs": 50,
+    "src/silka/run-connector.mjs": 48,
     "src/silka/run-followup.mjs": 51,
     "src/silka/run-snapshots.mjs": 99,
     "src/silka/run-sync-loop.mjs": 123,
@@ -174,7 +174,7 @@
     "src/silka/templates.mjs": 101,
     "src/silka/trace.mjs": 47,
     "src/silka/transcript.mjs": 53,
-    "src/silka/ui.mjs": 83,
+    "src/silka/ui.mjs": 82,
     "src/silka/ui/chat.mjs": 50,
     "src/silka/ui/entry.mjs": 34,
     "src/silka/ui/help.mjs": 7,
@@ -185,19 +185,12 @@
     "src/silka/ui/scanner.mjs": 11,
     "src/silka/ui/splash.mjs": 8,
     "src/silka/ui/status.mjs": 9,
-    "src/silka/ui/theme.mjs": 33,
+    "src/silka/ui/theme.mjs": 23,
     "src/silka/ui/workspace-worker.mjs": 7,
     "src/silka/watch-wake.mjs": 22
   },
-  "eslintTotal": 53,
-  "eslintPerRule": {
-    "no-shadow": 19,
-    "consistent-return": 6,
-    "prefer-const": 6,
-    "no-unused-vars": 20,
-    "no-constant-condition": 1,
-    "no-undef": 1
-  },
+  "eslintTotal": 0,
+  "eslintPerRule": {},
   "importCycles": 59,
-  "suppressions": 18
+  "suppressions": 0
 }

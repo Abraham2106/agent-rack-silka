@@ -68,7 +68,6 @@ export async function superviseTasksOnce(client, { repoRoots, defaultAgent = 'co
       // The task that was being reviewed was to release the quota and no one took advantage of it.
       // if there is no quota or no tasks on hold.
       mgr.schedule({ manual: false });
-      // eslint-disable-next-line no-await-in-loop
       const started = await mgr.startPendingSessions({ callHub, defaultAgent, defaultModel, log, jobs });
       n += started.length;
       if (started.length) {
@@ -76,7 +75,6 @@ export async function superviseTasksOnce(client, { repoRoots, defaultAgent = 'co
         // The newly created sessions were not on the list taken at the beginning of the cycle: no
         // the supervisor thought they were finished and checked the task in the
         // the moment the agent started.
-        // eslint-disable-next-line no-await-in-loop
         byId = new Map((await client.listSessions()).map((s) => [s.sessionId, s]));
       }
     } catch (err) {
@@ -99,7 +97,6 @@ export async function superviseTasksOnce(client, { repoRoots, defaultAgent = 'co
         // BUG-09: how the session ended counts for the card. A session that no longer appears in
         // the hub (agent-rack was reinitiated, was deleted) is not a success.
         if (!task.sessionOutcome) {
-          // eslint-disable-next-line no-await-in-loop
           const { outcome, detail } = await sessionOutcomeFor(client, session);
           mgr.recordSessionOutcome(task.id, outcome, detail);
         }
@@ -107,7 +104,6 @@ export async function superviseTasksOnce(client, { repoRoots, defaultAgent = 'co
         if (mgr.tryFinishAfterSession(task.id, { jobs })) n += 1;
       }
     }
-    // eslint-disable-next-line no-await-in-loop
     n += await mgr.dispatchPendingRepairs({ callHub, log });
     // review-guardrails: automatic review of the files in review (does not block or launch).
     n += await runAutoReviews({ repoRoot, callHub, byId, defaultAgent, defaultModel, log });

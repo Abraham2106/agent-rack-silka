@@ -58,6 +58,7 @@ export function makeState(file, binding, statuses = terminal, expectedEventId, {
         const value = read();
         if (value?.phase === 'sent') return value;
       } catch { /* retry under lock */ }
+      return undefined;
     },
     mutate(fn) {
       return withFileLock(file + '.lock', () => {

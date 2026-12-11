@@ -119,7 +119,7 @@ function attachTurn(agent, rawPrompt) {
       userText: mark.prompt,
     };
   } catch (err) {
-    fail(err instanceof Error ? err.message : String(err));
+    return fail(err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -234,11 +234,13 @@ export function codexFinalOutcome(state) {
   };
 }
 
+/** @returns {never} */
 function emit(obj, code) {
   process.stdout.write(JSON.stringify({ type: 'result', ...obj }) + '\n');
   process.exit(code);
 }
-function fail(msg) { emit({ is_error: true, result: msg }, 1); }
+/** @returns {never} */
+function fail(msg) { return emit({ is_error: true, result: msg }, 1); }
 
 function activity(line) {
   const text = String(line ?? '').replace(/\s+/g, ' ').trim();
@@ -1203,7 +1205,7 @@ function runTranslated(spec) {
     gate.observe(spec.kind === 'cursor' ? cursorToolPhase(ev) : opencodeToolPhase(ev));
     const lines = spec.kind === 'cursor' ? onCursorEvent(ev, state) : onOpencodeEvent(ev, state);
     publish(state, lines);
-    for (const line of lines) noteActivity(line);
+    for (const outLine of lines) noteActivity(outLine);
     if (state.session_id) {
       turnLog.conversation(spec.kind === 'cursor' ? 'chat' : 'session', state.session_id);
       try {

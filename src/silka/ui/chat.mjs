@@ -218,7 +218,7 @@ function shortWorkspace(dir) {
 }
 
 export function renderChat(h, Box, Text, {
-  session, meta, origins, models, events, queued, width, height, query, expanded, focus, pinned, selectedQueueId, frame = 0,
+  session, meta, origins: _origins, models, events, queued, width, height, query, expanded, focus, pinned, selectedQueueId, frame = 0,
 }) {
   const inner = Math.max(8, width - 3);
   if (!session) {

@@ -379,9 +379,9 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
   let logCache = null;
   const TAIL_HASH_MAX_BYTES = 64 * 1024;
 
-  function statIdentity(file) {
+  function statIdentity(target) {
     try {
-      const s = fs.statSync(file);
+      const s = fs.statSync(target);
       return { key: `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`, size: s.size };
     } catch (err) {
       if (err.code === 'ENOENT') return null;
@@ -392,8 +392,8 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
   }
   const statKeyOf = (identity) => (identity ? identity.key : null);
 
-  function readRangeAt(file, start, length) {
-    const fd = fs.openSync(file, 'r');
+  function readRangeAt(target, start, length) {
+    const fd = fs.openSync(target, 'r');
     try {
       const buf = Buffer.alloc(length);
       let off = 0;

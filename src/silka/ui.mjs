@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
-import { sendToSession } from './commands.mjs';
+import { redirectSession, sendToSession } from './commands.mjs';
 import { clip, formatDuration, isBusy, nestSessions, statusIcon } from './format.mjs';
 import { readMeta, rememberSession } from './hub.mjs';
 import { describeNetError, isConnectionError } from './hub-link.mjs';
@@ -20,7 +20,7 @@ import { createWorkspaceScanner } from './ui/scanner.mjs';
 import { readConversation } from './transcript.mjs';
 import { buildChatRows, flattenChatRows, renderChat } from './ui/chat.mjs';
 import { PICKER_ROWS, renderComposer } from './ui/entry.mjs';
-import { segLine, wordmark } from './ui/paint.mjs';
+import { segLine } from './ui/paint.mjs';
 import { animOn, c, palette, shimmerSegments, SPINNER, statusTone } from './ui/theme.mjs';
 import { cachedModels, loadModels, pickerItems, recentModels, rememberRecentModel, setDefaultModel } from './models.mjs';
 import { loadSilkaConfig } from './hub.mjs';
@@ -113,7 +113,7 @@ export function App({ client, port, agents, models = {} }) {
   const [meta, setMeta] = useState(() => readMeta(port));
   const [origins, setOrigins] = useState(() => readOrigins());
   const [noted, setNoted] = useState(() => unreadSessionIds());
-  const [hubOk, setHubOk] = useState(true);
+  const [, setHubOk] = useState(true);
   const [mode, setMode] = useState('main');
   const [wizard, setWizard] = useState(null);
   const [board, setBoard] = useState(null);
@@ -436,11 +436,11 @@ export function App({ client, port, agents, models = {} }) {
       return;
     }
     const picked = queueIdRef.current;
-    const draft = draftRef.current.trim();
+    const pendingText = draftRef.current.trim();
     try {
-      const result = picked && !draft
+      const result = picked && !pendingText
         ? sendToSession(session, { messageId: picked, author: 'tú', now: true })
-        : sendToSession(session, { text: draft, author: 'tú', now: true });
+        : sendToSession(session, { text: pendingText, author: 'tú', now: true });
       setDraft('');
       setQueueId(null);
       setPinned(true);
@@ -550,11 +550,11 @@ export function App({ client, port, agents, models = {} }) {
   }
 
   function runReviewBanner(kind, err, res) {
-    const banner = err ? reviewBannerFromError(err) : reviewBannerFromResult(kind, res);
-    const color = { red: 'red', yellow: 'yellow', green: 'green' }[banner.color] || banner.color;
-    setBanner({ text: banner.text, color });
-    if (banner.refresh) refreshReviewInbox();
-    else if (banner.staleCard) refreshReviewInbox();
+    const review = err ? reviewBannerFromError(err) : reviewBannerFromResult(kind, res);
+    const color = { red: 'red', yellow: 'yellow', green: 'green' }[review.color] || review.color;
+    setBanner({ text: review.text, color });
+    if (review.refresh) refreshReviewInbox();
+    else if (review.staleCard) refreshReviewInbox();
   }
 
   function approveReviewItem() {
@@ -1037,7 +1037,6 @@ export function App({ client, port, agents, models = {} }) {
   else if (mode === 'review' || mode === 'review-detail') composerInner = 1;
   else if (mode === 'review-reject') composerInner = 2;
   const frame = frameLayout(rows, { composerInner });
-  const composerH = frame.composer;
   const bodyH = frame.body;
   pageRef.current = Math.max(1, bodyH - 3);
   const ordered = nestSessions(sessions, origins, meta);
@@ -1047,7 +1046,6 @@ export function App({ client, port, agents, models = {} }) {
   const flatRows = flattenChatRows(buildChatRows(events, queued, query), expanded, chatInner);
   rowsRef.current = flatRows;
 
-  const sessionLabel = `${sessions.length} ${sessions.length === 1 ? 'session' : 'sessions'}`;
   const panels = mode === 'status'
     ? renderStatus(h, Box, Text, { height: bodyH, columns, board })
     : mode === 'help'
@@ -1084,17 +1082,6 @@ export function App({ client, port, agents, models = {} }) {
     tabRoom -= label.length + 3;
     tabs.push({ text: '  ' }, { text: ` ${label} `, color: on ? '#0d0c11' : statusTone(session.status), backgroundColor: on ? palette.prompt : undefined, bold: on });
   }
-  const headSegsOld = [
-    { text: ' ◆ ', color: palette.edge },
-    ...wordmark('silka'),
-    { text: '   hub ', color: palette.muted },
-    { text: `:${port} `, color: palette.steelDim },
-    { text: hubOk ? '●' : '●', color: hubOk ? palette.ok : palette.bad },
-    { text: hubOk ? ' online' : ' offline', color: hubOk ? palette.muted : palette.bad },
-    { text: `   ${sessionLabel}`, color: palette.muted },
-    ...(working ? [{ text: `  ·  ${working} working`, color: palette.run }] : []),
-    ...(listHidden ? [{ text: '  ·  full chat', color: palette.muted }] : []),
-  ];
   const header = frame.header
     ? h(
       Box,

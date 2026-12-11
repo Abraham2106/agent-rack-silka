@@ -216,7 +216,7 @@ function normalizeProjectIds(opts) {
 // (b) a bridge `call(name, args)` adapter (silka_run_sync_* tools), or
 // (c) an explicit {exportPacket, importPacket, listRunIds?, subscribe?}
 // adapter object (test fakes / embedded stores).
-function buildAdapter(opts, explicitRunIds, projectIds) {
+function buildAdapter(opts, _explicitRunIds, projectIds) {
   const hasRuns = Boolean(opts.runs);
   const callFn = typeof opts.call === 'function' ? opts.call
     : (typeof opts.call?.call === 'function' ? opts.call.call.bind(opts.call)

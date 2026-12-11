@@ -146,7 +146,7 @@ export function createReviewService(workspace, opts = {}) {
 
     discard(taskId, options = {}) {
       const seenVersion = assertVersion(options);
-      let task = getTask(repoRoot, taskId);
+      const task = getTask(repoRoot, taskId);
       if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
       if (lastReviewMatches(task, 'discard', seenVersion) || task.state === STATES.DISCARDED) {
         return { noop: true, ...mgr.requestDiscard(taskId) };

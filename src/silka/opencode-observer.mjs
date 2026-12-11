@@ -113,9 +113,9 @@ export function createOpenCodeObserver(origin, { fetchImpl = fetch, env = proces
       throw failure('E_OPENCODE', 'Unrecognized OpenCode messages.');
     }
     // V1 returns the page in chronological order. Use parentID, not a guessed turn count.
-    const userIndex = messages.findIndex(({ info }) => info.id === messageId && info.role === 'user');
+    const userIndex = messages.findIndex((entry) => entry.info.id === messageId && entry.info.role === 'user');
     if (userIndex === -1) throw failure('E_NOT_FOUND', 'The user message is not in the recent history for this session.');
-    const nextUser = messages.findIndex(({ info }, i) => i > userIndex && info.role === 'user');
+    const nextUser = messages.findIndex((entry, i) => i > userIndex && entry.info.role === 'user');
     const replies = messages.slice(userIndex + 1, nextUser === -1 ? undefined : nextUser);
     const last = replies.at(-1);
     if (nextUser === -1 && phase !== 'idle') return { state: 'pending' };

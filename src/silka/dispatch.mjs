@@ -74,7 +74,7 @@ export async function dispatchOnce(client) {
 }
 
 /** He runs next to the hub. `readRuntime` and `connect` puts them silka hub. */
-export function startQueueDispatcher({ port, readRuntime, connect, intervalMs = 300 } = {}) {
+export function startQueueDispatcher({ port: _port, readRuntime, connect, intervalMs = 300 } = {}) {
   let client = null;
   let token = '';
   let running = false;

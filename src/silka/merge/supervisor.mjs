@@ -73,14 +73,12 @@ export async function superviseMergeOnce(client, { repoRoots, jobs } = {}) {
       continue;
     }
     recoverIncompleteMerge(repoRoot, lease.fencingToken);
-    // eslint-disable-next-line no-await-in-loop
     const res = await drainMergeQueue(repoRoot, { fencingToken: lease.fencingToken, callHub });
     if (res.processed) n += 1;
     for (const plan of listPlans(repoRoot)) {
       for (let w = 0; w < (plan.waves?.length || 0); w += 1) {
         const ws = plan.wavesState?.[w];
         if (ws?.status === 'running') {
-          // eslint-disable-next-line no-await-in-loop
           await recoverIntegrationRun(repoRoot, plan.id, w);
         }
       }

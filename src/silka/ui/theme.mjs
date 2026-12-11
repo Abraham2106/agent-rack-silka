@@ -108,49 +108,6 @@ export const SPINNER = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '
 
 // ---- logo: two cross-axes and one ring, in half-block pixel art ---------
 // It is generated with geometry (not by hand), so scale to any size.
-const LOGO_STOPS = ['#F2A44C', '#E5534B', '#9B6BF2', '#4C8DF6', '#5FB7E8', '#7EC66B'];
-/** A pixel color according to its position: warm up, cold on the sides and down. */
-function logoTint(u, v) {
-  const t = Math.min(1, Math.max(0, (Math.atan2(v + 1.1, u) / Math.PI)));
-  const i = Math.min(LOGO_STOPS.length - 2, Math.floor(t * (LOGO_STOPS.length - 1)));
-  return mix(LOGO_STOPS[i], LOGO_STOPS[i + 1], t * (LOGO_STOPS.length - 1) - i);
-}
-
-function logoPixel(x, y, W, H) {
-  const shape = logoShape(x, y, W, H);
-  if (!shape) return null;
-  const u = ((x + 0.5) / W) * 2 - 1;
-  const v = ((y + 0.5) / H) * 2 - 1;
-  return logoTint(u, v);
-}
-
-function logoShape(x, y, W, H) {
-  const u = ((x + 0.5) / W) * 2 - 1;
-  const v = ((y + 0.5) / H) * 2 - 1;
-  const r = Math.hypot(u, v);
-  if (Math.abs(u) + Math.abs(v) < 0.13) return palette.gem; // gema central
-  for (const s of [-1, 1]) {
-    // handle: diagonal from the head (above) to the opposite corner (below)
-    const ax = s * -0.62; const ay = -0.62; const bx = s * 0.78; const by = 0.9;
-    const dx = bx - ax; const dy = by - ay;
-    const t = ((u - ax) * dx + (v - ay) * dy) / (dx * dx + dy * dy);
-    if (t > -0.12 && t < 1) {
-      const px = ax + t * dx; const py = ay + t * dy;
-      if (Math.hypot(u - px, v - py) < 0.085) return mix(palette.steel, palette.steelDim, (v + 1) / 2);
-    }
-    // head: circle sector out, with violet edge on curved edge
-    const hx = s * -0.6; const hy = -0.58;
-    const d = Math.hypot(u - hx, v - hy);
-    const outward = s * (hx - u);
-    if (d < 0.42 && outward > -0.02 && Math.abs(v - hy) < 0.36) {
-      return d > 0.32 ? palette.edge : mix(palette.steel, palette.steelDim, d / 0.42);
-    }
-  }
-  // ring with cuts where the handles pass (as in the logo)
-  if (Math.abs(r - 0.6) < 0.075 && Math.abs(Math.abs(u) - Math.abs(v)) > 0.16) return palette.ring;
-  return null;
-}
-
 /**
  * Log in rows of segments for Ink: each cell is' ∞ 'with arriba/abajo color,
  * So each character shows 2 vertical pixels (square).

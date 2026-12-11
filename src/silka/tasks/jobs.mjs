@@ -94,7 +94,6 @@ export function createJobRunner({ log = () => {}, maxMs = JOB_MAX_MS, workerPath
     /** Wait for the work in progress to be completed (tests and orderly closure). */
     async idle() {
       while (running.size) {
-        // eslint-disable-next-line no-await-in-loop
         await Promise.all([...running.values()].map((j) => j.done));
       }
     },

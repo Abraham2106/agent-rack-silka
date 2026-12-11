@@ -358,9 +358,9 @@ export function followUpModeForAgent(agent) {
  * fallback naming the transports.
  */
 export function sendToolDescription(agentsOverride) {
-  let live = [];
-  let resume = [];
-  let none = [];
+  const live = [];
+  const resume = [];
+  const none = [];
   try {
     const agents = agentsOverride ?? loadSilkaConfig().config.agents ?? {};
     for (const [name, agent] of Object.entries(agents)) {
@@ -592,8 +592,8 @@ export async function startBridge() {
     return client;
   }));
   await hub.connect();
-  const listed = await hub.listTools(undefined, { timeout: 20_000 });
-  const hubTools = listed.tools ?? [];
+  const hubListing = await hub.listTools(undefined, { timeout: 20_000 });
+  const hubTools = hubListing.tools ?? [];
   const tools = [
     ...hubTools.filter((tool) => tool.name !== 'silka_notes' && !tool.name.startsWith('silka_')),
     NOTES_TOOL,

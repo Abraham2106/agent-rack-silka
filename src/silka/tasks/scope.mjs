@@ -1,5 +1,3 @@
-import path from 'node:path';
-
 function globToRegex(glob) {
   const esc = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   const body = esc

@@ -52,5 +52,6 @@ export function createHubCallAdapter(client) {
         : await client.getSessionLogs(args.sessionId, args.cursor, args.limit);
       return { content: [{ type: 'text', text: JSON.stringify(page ?? { events: [] }) }] };
     }
+    return undefined;
   };
 }

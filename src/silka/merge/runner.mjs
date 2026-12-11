@@ -162,7 +162,6 @@ export async function mergeOneTask(repoRoot, taskId, { fencingToken, callHub, ve
   if (!cas.ok) {
     const moved = refSha(repoRoot, dest);
     if (moved !== destBefore) {
-      const refreshed = refSha(repoRoot, branch);
       const latestDest = refSha(repoRoot, dest);
       appendJournal(repoRoot, {
         phase: 'before',
@@ -220,7 +219,6 @@ export async function mergeOneTask(repoRoot, taskId, { fencingToken, callHub, ve
     return store;
   });
   mgr.completeMerge(taskId);
-  // eslint-disable-next-line no-await-in-loop
   const integration = await afterTaskMerged(repoRoot, taskId, { callHub, verifyTimeoutMs });
   recordMergeMetricForTask(repoRoot, taskId, { mergeBroke: false, verify: true });
   return { merged: true, commit: newTip, integration };

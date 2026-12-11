@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { mergeDestBranch, refSha } from '../merge/git-merge.mjs';
 import { buildRepairMessage } from '../tasks/repair.mjs';
 import { createTaskManager } from '../tasks/manager.mjs';
-import { getTask, mutateTaskStore, newTaskId } from '../tasks/store.mjs';
+import { getTask, mutateTaskStore } from '../tasks/store.mjs';
 import { STATES } from '../tasks/states.mjs';
 import { appendIntegrationJournal, lastOpenIntegrationRun } from './journal.mjs';
 import { getPlan, upsertPlan, waveState } from './store.mjs';
@@ -194,7 +194,7 @@ function createIntegrationRepair(repoRoot, plan, culpritTaskId, { evidence }) {
   return repairId;
 }
 
-export function runWaveIntegration(repoRoot, planId, waveIndex, { callHub, timeoutMs } = {}) {
+export function runWaveIntegration(repoRoot, planId, waveIndex, { callHub: _callHub, timeoutMs } = {}) {
   const plan = getPlan(repoRoot, planId);
   if (!plan?.integration) return { skipped: true };
   const ws = waveState(plan, waveIndex);

@@ -71,6 +71,9 @@ bridge is the stdio MCP server that shares that hub.
 graph build uses Graphify when installed; Silka otherwise works as usual.`);
 }
 
+// Long-running commands (hub, bridges, MCP servers) set this so the process stays alive.
+let keepAlive = false;
+
 async function main() {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
@@ -86,12 +89,14 @@ async function main() {
   if (cmd === 'mcp') {
     const { startMcp } = await import('./mcp.mjs');
     await startMcp();
-    return 'stay';
+    keepAlive = true;
+    return;
   }
   if (cmd === 'delegation-mcp') {
     const { startDelegationBridge } = await import('./delegation-bridge.mjs');
     await startDelegationBridge(argv[1]);
-    return 'stay';
+    keepAlive = true;
+    return;
   }
   if (cmd === 'project') {
     if (argv[1] === 'reply') {
@@ -178,7 +183,8 @@ async function main() {
   if (cmd === 'bridge') {
     const { startBridge } = await import('./bridge.mjs');
     await startBridge();
-    return 'stay';
+    keepAlive = true;
+    return;
   }
   if (cmd === 'graph') {
     const { buildGraph, graphStatus } = await import('./graph.mjs');
@@ -494,8 +500,8 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` of ${cat.tota
 }
 
 main()
-  .then((stay) => {
-    if (stay === 'stay') return;
+  .then(() => {
+    if (keepAlive) return;
     process.exit(process.exitCode ?? 0);
   })
   .catch((err) => {

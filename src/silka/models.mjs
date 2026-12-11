@@ -88,7 +88,7 @@ function providerOf(id) {
 }
 
 // ---- reading of each ----------------------------------------------------- CLI
-function run(cmd, args, timeout = 30_000) {
+function runCli(cmd, args, timeout = 30_000) {
   return new Promise((resolve) => {
     // shell in Windows: Npm CLIs are .cmd; the args here are fixed, without user text.
     execFile(cmd, args, { timeout, windowsHide: true, shell: IS_WIN, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
@@ -99,12 +99,12 @@ function run(cmd, args, timeout = 30_000) {
 
 const SOURCES = {
   async cursor() {
-    const r = await run('cursor-agent', ['--list-models']);
+    const r = await runCli('cursor-agent', ['--list-models']);
     const models = parseCursorModels(r.stdout);
     return { models, error: models.length ? '' : (r.error || 'cursor-agent returned no models') };
   },
   async opencode() {
-    const r = await run('opencode', ['models'], 60_000);
+    const r = await runCli('opencode', ['models'], 60_000);
     const models = parseOpencodeModels(r.stdout);
     return { models, error: models.length ? '' : (r.error || 'opencode returned no models') };
   },
@@ -199,9 +199,9 @@ export function noteModelError(agent, model, errorText) {
   if (!agent || !model || !UNSUPPORTED.test(String(errorText || ''))) return false;
   try {
     withFileLock(modelsLock('models-unavailable'), () => {
-      const fresh = readJson(unavailableFile(), {}) || {};
-      fresh[agent] = { ...(fresh[agent] || {}), [model]: new Date().toISOString() };
-      writeAtomic(unavailableFile(), `${JSON.stringify(fresh, null, 2)}\n`);
+      const table = readJson(unavailableFile(), {}) || {};
+      table[agent] = { ...(table[agent] || {}), [model]: new Date().toISOString() };
+      writeAtomic(unavailableFile(), `${JSON.stringify(table, null, 2)}\n`);
     });
   } catch {
     return false;
@@ -218,9 +218,9 @@ export function rememberRecentModel(agent, model) {
   if (!agent || !model) return;
   try {
     withFileLock(modelsLock('recent-models'), () => {
-      const fresh = readJson(recentFile(), {}) || {};
-      fresh[agent] = [model, ...(fresh[agent] || []).filter((m) => m !== model)].slice(0, 5);
-      writeAtomic(recentFile(), `${JSON.stringify(fresh, null, 2)}\n`);
+      const table = readJson(recentFile(), {}) || {};
+      table[agent] = [model, ...(table[agent] || []).filter((m) => m !== model)].slice(0, 5);
+      writeAtomic(recentFile(), `${JSON.stringify(table, null, 2)}\n`);
     });
   } catch { /* opcional */ }
 }
