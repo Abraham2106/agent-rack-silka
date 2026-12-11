@@ -15,7 +15,7 @@ export function parseArgs(argv) {
   const flags = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--model' || arg === '--workspace') {
+    if (arg === '--model' || arg === '--workspace' || arg === '--version') {
       const value = argv[i + 1];
       if (!value) throw new Error(`Missing value for ${arg}`);
       flags[arg.slice(2)] = value;
@@ -24,6 +24,8 @@ export function parseArgs(argv) {
       flags.model = arg.slice('--model='.length);
     } else if (arg.startsWith('--workspace=')) {
       flags.workspace = arg.slice('--workspace='.length);
+    } else if (arg.startsWith('--version=')) {
+      flags.version = arg.slice('--version='.length);
     } else if (arg === '--now') {
       flags.now = true;
     } else if (arg === '--replace-discarded' || arg === '--reemplazar') {
