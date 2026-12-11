@@ -1,0 +1,313 @@
+{
+  "generatedAt": "2026-12-10T23:15:44.040Z",
+  "mode": "real",
+  "model": "opencode/hy4-flash-free",
+  "seed": 42,
+  "timeoutMs": 900000,
+  "runsPerArm": 2,
+  "arms": [
+    "M",
+    "G"
+  ],
+  "tasks": [
+    {
+      "id": "ref-01",
+      "category": "tests-refactor"
+    },
+    {
+      "id": "ref-02",
+      "category": "tests-refactor"
+    },
+    {
+      "id": "ref-03",
+      "category": "tests-refactor"
+    },
+    {
+      "id": "ref-04",
+      "category": "tests-refactor"
+    }
+  ],
+  "rows": [
+    {
+      "arm": "M",
+      "taskId": "ref-01",
+      "category": "tests-refactor",
+      "runIndex": 1,
+      "orderIndex": 1,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 903630.75,
+      "success": false,
+      "tokensReported": null,
+      "costUsd": null,
+      "failureReason": "timeout after 900000 ms"
+    },
+    {
+      "arm": "G",
+      "taskId": "ref-01",
+      "category": "tests-refactor",
+      "runIndex": 1,
+      "orderIndex": 2,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 69572.89,
+      "success": false,
+      "tokensReported": null,
+      "costUsd": null,
+      "failureReason": "model exited with code 1"
+    },
+    {
+      "arm": "G",
+      "taskId": "ref-01",
+      "category": "tests-refactor",
+      "runIndex": 2,
+      "orderIndex": 3,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 66702.95,
+      "success": true,
+      "tokensReported": 209654,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "ref-01",
+      "category": "tests-refactor",
+      "runIndex": 2,
+      "orderIndex": 4,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 46238.6,
+      "success": true,
+      "tokensReported": 142030,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "ref-02",
+      "category": "tests-refactor",
+      "runIndex": 1,
+      "orderIndex": 5,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 80302.85,
+      "success": true,
+      "tokensReported": 337858,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "ref-02",
+      "category": "tests-refactor",
+      "runIndex": 1,
+      "orderIndex": 6,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 382913.82,
+      "success": true,
+      "tokensReported": 1433414,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "ref-02",
+      "category": "tests-refactor",
+      "runIndex": 2,
+      "orderIndex": 7,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 42489.98,
+      "success": true,
+      "tokensReported": 162810,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "ref-02",
+      "category": "tests-refactor",
+      "runIndex": 2,
+      "orderIndex": 8,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 63207.54,
+      "success": true,
+      "tokensReported": 262963,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "ref-03",
+      "category": "tests-refactor",
+      "runIndex": 1,
+      "orderIndex": 9,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 46452.62,
+      "success": true,
+      "tokensReported": 190469,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "ref-03",
+      "category": "tests-refactor",
+      "runIndex": 1,
+      "orderIndex": 10,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 38790.39,
+      "success": true,
+      "tokensReported": 164683,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "ref-03",
+      "category": "tests-refactor",
+      "runIndex": 2,
+      "orderIndex": 11,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 51307.84,
+      "success": true,
+      "tokensReported": 228023,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "ref-03",
+      "category": "tests-refactor",
+      "runIndex": 2,
+      "orderIndex": 12,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 50275.76,
+      "success": true,
+      "tokensReported": 191000,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "ref-04",
+      "category": "tests-refactor",
+      "runIndex": 1,
+      "orderIndex": 13,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 137602.25,
+      "success": true,
+      "tokensReported": 454807,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "ref-04",
+      "category": "tests-refactor",
+      "runIndex": 1,
+      "orderIndex": 14,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 29858.67,
+      "success": true,
+      "tokensReported": 100957,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "ref-04",
+      "category": "tests-refactor",
+      "runIndex": 2,
+      "orderIndex": 15,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 33728.62,
+      "success": true,
+      "tokensReported": 101772,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "ref-04",
+      "category": "tests-refactor",
+      "runIndex": 2,
+      "orderIndex": 16,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 44834.43,
+      "success": true,
+      "tokensReported": 167587,
+      "costUsd": 0,
+      "failureReason": null
+    }
+  ],
+  "aggregates": [
+    {
+      "arm": "M",
+      "runs": 8,
+      "excluded": 0,
+      "successes": 7,
+      "proportion": 0.875,
+      "wilson95": [
+        0.5291118177871464,
+        0.9775825085499433
+      ],
+      "medianTokensReported": 162810,
+      "nTokensReported": 7,
+      "tokensReportedSum": 1238133,
+      "medianWallMs": 44364.29,
+      "nWallReported": 8,
+      "costUsdSumReported": 0,
+      "nCostReported": 7,
+      "costCoverage": 0.875
+    },
+    {
+      "arm": "G",
+      "runs": 8,
+      "excluded": 0,
+      "successes": 7,
+      "proportion": 0.875,
+      "wilson95": [
+        0.5291118177871464,
+        0.9775825085499433
+      ],
+      "medianTokensReported": 209654,
+      "nTokensReported": 7,
+      "tokensReportedSum": 2909894,
+      "medianWallMs": 64955.244999999995,
+      "nWallReported": 8,
+      "costUsdSumReported": 0,
+      "nCostReported": 7,
+      "costCoverage": 0.875
+    }
+  ],
+  "paired": {
+    "pairs": 8,
+    "gWins": 0,
+    "mWins": 0,
+    "ties": 8,
+    "netVerifiedGminusM": 0,
+    "meanDiff": 0,
+    "bootstrap95": [
+      0,
+      0
+    ],
+    "bootstrap": {
+      "seed": 42,
+      "resamples": 10000,
+      "cluster": "task"
+    }
+  }
+}

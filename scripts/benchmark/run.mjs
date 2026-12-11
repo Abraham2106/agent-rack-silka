@@ -99,8 +99,13 @@ export function killProcessTree(pid) {
   }
 }
 
-/** Run a shell command and return your output. If time is over, close the tree of your PID. */
-export function runProcess(cmd, { cwd, env, timeoutMs = OPENCODE_TIMEOUT_MS } = {}) {
+/**
+ * Run a shell command and return your output. If time is over, close the tree of your PID.
+ * Optional `input` is written to the child's stdin, which is then always ended:
+ * opencode 1.19.6 non-standalone `run` waits for stdin EOF before generation, so a
+ * piped stdin that is never ended hangs the child until the timeout (D4 evidence).
+ */
+export function runProcess(cmd, { cwd, env, timeoutMs = OPENCODE_TIMEOUT_MS, input } = {}) {
   return new Promise((resolve) => {
     const child = spawn(cmd, { cwd, env, shell: true, windowsHide: true });
     let stdout = '';
@@ -112,6 +117,13 @@ export function runProcess(cmd, { cwd, env, timeoutMs = OPENCODE_TIMEOUT_MS } = 
     }, timeoutMs);
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', (d) => { stderr += d; });
+    child.stdin.on('error', () => {});
+    try {
+      if (input != null) child.stdin.end(input);
+      else child.stdin.end();
+    } catch {
+      // stdin already closed (child exited early); the close/error handlers settle.
+    }
     child.on('error', (err) => {
       clearTimeout(timer);
       resolve({ status: null, stdout, stderr: `${stderr}${err.message}`, timedOut });
@@ -301,7 +313,7 @@ export function countSilkaCalls(stdout) {
 /**
  * Isolated config for the solo path: its own XDG_CONFIG_HOME with an opencode.json without MCP.
  * This does not load the MCP agent-rack, codegraph, unityMCP, or the global AGENTS.md of the user's config.
- * The solo path only runs with `--standalone` (verified: that mode does not load MCP and writes in the cwd).
+ * The solo path runs with `--standalone` when the installed CLI advertises it (verified on CLIs that do: that mode does not load MCP and writes in the cwd).
  */
 export function isolatedOpencodeConfig() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), `${BENCH_PREFIX}cfg-`));
@@ -314,15 +326,45 @@ export function isolatedOpencodeConfig() {
   return root;
 }
 
+/** Default `--standalone` probe: installed `opencode run --help` text (stdout+stderr, shell for Windows shims). */
+function defaultOpencodeHelp() {
+  const r = spawnSync('opencode run --help', { encoding: 'utf8', shell: true, windowsHide: true, timeout: 15000 });
+  return `${r.stdout || ''}${r.stderr || ''}`;
+}
+
+// Detection result cached per help runner for the life of the process: the
+// default runner is a stable singleton, so production probes exactly once.
+const standaloneSupportByHelpRunner = new WeakMap();
+
 /**
- * `opencode run` command for each path. Solo path only: `--standalone` with isolated config (without MCP).
+ * Whether the installed CLI advertises `--standalone` in `opencode run --help`.
+ * Failure policy: if help cannot be obtained (runner throws or returns nothing
+ * matching), omit the flag — an unsupported flag fails deterministically at CLI
+ * argument parsing, while omitting it still runs under the isolated config.
+ */
+function supportsStandalone(helpRunner) {
+  if (!standaloneSupportByHelpRunner.has(helpRunner)) {
+    let help = '';
+    try {
+      help = String(helpRunner() ?? '');
+    } catch {
+      help = '';
+    }
+    standaloneSupportByHelpRunner.set(helpRunner, /--standalone/.test(help));
+  }
+  return standaloneSupportByHelpRunner.get(helpRunner);
+}
+
+/**
+ * `opencode run` command for each path. Solo path only: `--standalone` with isolated config (without MCP),
+ * and only when the installed CLI advertises `--standalone` in `opencode run --help` (probed once per process).
  * With Silka: the background service, because only there is the agent-rack MCP; that path
  * loads the user's global config (agent-rack, codegraph, unityMCP and AGENTS.md). This asymmetry is stated in the report.
  */
-export function opencodeInvocation({ model, silka = false, title, prompt, configDir }) {
+export function opencodeInvocation({ model, silka = false, title, prompt, configDir, helpRunner = defaultOpencodeHelp }) {
   // A single line and escaped quotes: the prompt travels as a shell argument.
   const line = prompt.replace(/\s+/g, ' ').replace(/"/g, '\\"');
-  const standalone = silka ? '' : '--standalone ';
+  const standalone = !silka && supportsStandalone(helpRunner) ? '--standalone ' : '';
   const cmd = `opencode run --format json --auto ${standalone}--title "${title}" -m ${model} "${line}"`;
   const env = silka || !configDir ? { ...process.env } : { ...process.env, XDG_CONFIG_HOME: configDir };
   return { cmd, env, mode: silka ? 'servicio-global' : 'standalone-config-aislada' };
@@ -445,7 +487,7 @@ async function main() {
   const extraLimits =
     proveedor === 'opencode'
       ? [
-          'Solo path: `opencode run --standalone` with an isolated config (its own XDG_CONFIG_HOME, no MCP and no global AGENTS.md). Verified: it loads no MCP.',
+          'Solo path: `opencode run --standalone` when the installed CLI advertises it in `--help`, with an isolated config (its own XDG_CONFIG_HOME, no MCP and no global AGENTS.md). Verified on CLIs that support it: it loads no MCP.',
           'Silka path: OpenCode background service, because only there can the agent-rack MCP be reached. It loads the global user config (agent-rack, codegraph, unityMCP and AGENTS.md). That path carries more definitions and rules in context: the comparison is biased against Silka and real savings would be somewhat larger.',
         ]
       : [];
