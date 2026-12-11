@@ -8,22 +8,54 @@ import { pathKey, pathsEqual } from './paths.mjs';
 import { followUpEnvelope, taskEnvelope } from './task-envelope.mjs';
 import { tokensReportedOf } from './budget.mjs';
 
+/**
+ * @typedef {Error & { code: string, [key: string]: unknown }} DelegationError
+ * @typedef {'plan'|'implement'|'review'} DelegationRole
+ * @typedef {'read-only'|'workspace-write'} DelegationAccess
+ * @typedef {{ workspace: string, role: DelegationRole, access: DelegationAccess, task: string, acceptance: string, idempotencyKey: string, harness?: 'opencode', attempt?: number }} DelegationSpec
+ * @typedef {{ fingerprint?: string, workspace?: string, root?: string, agent?: string, model?: string, access?: string, status?: string, criterionDigest?: string, launchOperation?: string, followupId?: string, sessionId?: string, launchUnverified?: boolean, worktreePath?: string, taskId?: string, [key: string]: unknown }} DelegationEntry
+ * @typedef {{ version: number, entries: Record<string, DelegationEntry> }} LedgerState
+ * @typedef {{ summary: string, files: string[], tests: string[], blockers: string[], structured: boolean }} ParsedResult
+ * @typedef {{ sessionId?: string, status?: string, agentId?: string, agent?: string, model?: string, exitCode?: number, turnCount?: number, summary?: string, supportsFollowUp?: boolean, followUpMode?: string, reused?: boolean, [key: string]: unknown }} HubInfo
+ * @typedef {{ sessionId: string, status: string, agent: string, model?: string, reused: boolean }} LaunchResult
+ * @typedef {{ kind: string, agent?: string, access: string, workspace: string, root: string, targetKey: string, followupId?: string, sessionId?: string }} SafetyDescriptor
+ * @typedef {{ agent?: string, model?: string, mode: string, workspace: string, prompt: string, [key: string]: unknown }} LaunchPayload
+ * @typedef {{ file: string, sharedFile?: string | null, launchPollMs?: number, launchWaitMs?: number, resolveWorkspace: (alias: string) => string, selectAgent: (root: string, roleLabel: string, access: string, harness?: string, attempt?: number) => { agent: string, model?: string }, callHub: (name: string, args: Record<string, unknown>) => Promise<HubInfo>, stamp: (prompt: string) => string, prepareTask?: (key: string) => Record<string, unknown>, taskChanges?: (entry: DelegationEntry) => unknown, validateTask?: (entry: DelegationEntry) => boolean, readVerification?: (sessionId: string) => unknown, artifactIdentity?: (entry: DelegationEntry) => unknown, validateResume?: (entry: DelegationEntry) => void, ensureLaunchReady?: () => Promise<unknown> | unknown, durableLaunch?: (operation: string, payload: LaunchPayload) => Promise<HubInfo>, assertVariantSendable?: (followupId: string | undefined) => unknown, resultFormatFor?: (root: string) => string | null | undefined, assertSafetyAllowed?: (descriptor: SafetyDescriptor) => Promise<unknown> | unknown, assertBudgetSpendable?: (followupId: string) => Promise<unknown> | unknown }} DelegationDeps
+ * @typedef {{ sessionId: string, status: string, turn?: number, supportsFollowUp?: boolean, followUpMode?: string, nextAction?: string, result?: ParsedResult, finalText?: string, finalTextComplete?: boolean, finalTextRedacted?: boolean, changes?: unknown, evidence?: unknown }} DelegationStatusResult
+ * @typedef {(nextTurn: number, sessionId: string) => Promise<{ followupId?: string, [key: string]: unknown } | null | undefined> | { followupId?: string, [key: string]: unknown } | null | undefined} BeforeSendFn
+ * @typedef {() => { followupId?: string, [key: string]: unknown } | null | undefined} BeforeLaunchFn
+ * @typedef {{ confirmedSession: (key: string, followupId: string | undefined) => string | null, listTasks: () => Promise<{ tasks: Array<{ taskId: string | null, sessionId: string | null, agent: string | undefined, status: string }>, total: number }>, delegate: (raw: unknown, beforeLaunch?: BeforeLaunchFn, signal?: AbortSignal) => Promise<LaunchResult>, observeRuntime: (args: { sessionId: string }) => Promise<{ sessionId: string, status: string, turn?: number, evidence?: { observed: { exitCode?: number, tokensReported?: number, [key: string]: unknown } } }>, status: (args: { sessionId: string }) => Promise<DelegationStatusResult>, send: (args: { sessionId: string, text: string }, expectedTurn?: number, beforeSend?: BeforeSendFn) => Promise<{ sessionId: string, accepted: boolean }> }} DelegationApi
+ */
+
 const aliasPattern = /^[a-z][a-z0-9-]{0,63}$/;
 const idPattern = /^[A-Za-z0-9_-]{8,128}$/;
 const keyPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
 const roles = Object.freeze({ plan: 'planificar', implement: 'implementar', review: 'revisar' });
 const accessModes = ['read-only', 'workspace-write'];
 const terminal = new Set(['completed', 'failed', 'cancelled']);
+/** @type {(code: string, message: string) => DelegationError} */
 const fail = (code, message) => Object.assign(new Error(message), { code });
+/** @type {(value: unknown) => string} */
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+/** @type {(value: unknown, size: number) => string} */
 const safeText = (value, size) => typeof value === 'string' ? redactSecrets(value).replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, size) : '';
 
+/**
+ * @param {unknown} raw
+ * @param {string[]} keys
+ * @returns {void}
+ */
 function assertFields(raw, keys) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some((key) => !keys.includes(key))) {
     throw fail('E_INPUT', 'Fields not valid for this operation.');
   }
 }
 
+/**
+ * @param {unknown} text
+ * @param {number} max
+ * @returns {string}
+ */
 function promptText(text, max) {
   if (typeof text !== 'string' || !text.trim() || text.length > max || redactSecrets(text) !== text) {
     throw fail('E_INPUT', 'Empty text, too long or with a possible credential.');
@@ -31,23 +63,32 @@ function promptText(text, max) {
   return text.trim();
 }
 
+/**
+ * @param {unknown} raw
+ * @returns {DelegationSpec}
+ */
 function request(raw) {
   assertFields(raw, ['workspace', 'role', 'task', 'access', 'acceptance', 'idempotencyKey', 'harness', 'attempt']);
-  if (typeof raw.workspace !== 'string' || !aliasPattern.test(raw.workspace)
-    || !Object.hasOwn(roles, raw.role) || !accessModes.includes(raw.access)
-    || typeof raw.idempotencyKey !== 'string' || !keyPattern.test(raw.idempotencyKey)
-    || (raw.harness !== undefined && raw.harness !== 'opencode')
-    || (raw.attempt !== undefined && (!Number.isSafeInteger(raw.attempt) || raw.attempt < 0))
-    || (raw.role === 'review' && raw.access !== 'read-only')) {
+  const rawSpec = /** @type {{ workspace?: unknown, role?: unknown, task?: unknown, access?: unknown, acceptance?: unknown, idempotencyKey?: unknown, harness?: unknown, attempt?: unknown, [key: string]: unknown }} */ (raw);
+  if (typeof rawSpec.workspace !== 'string' || !aliasPattern.test(rawSpec.workspace)
+    || !Object.hasOwn(roles, /** @type {string} */ (rawSpec.role)) || !accessModes.includes(/** @type {string} */ (rawSpec.access))
+    || typeof rawSpec.idempotencyKey !== 'string' || !keyPattern.test(rawSpec.idempotencyKey)
+    || (rawSpec.harness !== undefined && rawSpec.harness !== 'opencode')
+    || (rawSpec.attempt !== undefined && (!Number.isSafeInteger(rawSpec.attempt) || /** @type {number} */ (rawSpec.attempt) < 0))
+    || (rawSpec.role === 'review' && rawSpec.access !== 'read-only')) {
     throw fail('E_INPUT', 'Specify a valid alias, role, compatible access level, and idempotency key.');
   }
   // attempt rides the spec only when >0, so attempt-0 fingerprints (and the
   // shared-ledger identity of first delegations) are unchanged.
-  return { workspace: raw.workspace, role: raw.role, access: raw.access, task: promptText(raw.task, 12000),
-    acceptance: promptText(raw.acceptance, 3000), idempotencyKey: raw.idempotencyKey, ...(raw.harness ? { harness: raw.harness } : {}),
-    ...(raw.attempt ? { attempt: raw.attempt } : {}) };
+  return { workspace: /** @type {string} */ (rawSpec.workspace), role: /** @type {DelegationRole} */ (rawSpec.role), access: /** @type {DelegationAccess} */ (rawSpec.access), task: promptText(rawSpec.task, 12000),
+    acceptance: promptText(rawSpec.acceptance, 3000), idempotencyKey: /** @type {string} */ (rawSpec.idempotencyKey), ...(rawSpec.harness ? { harness: /** @type {'opencode'} */ (rawSpec.harness) } : {}),
+    ...(rawSpec.attempt ? { attempt: /** @type {number} */ (rawSpec.attempt) } : {}) };
 }
 
+/**
+ * @param {string} file
+ * @returns {LedgerState}
+ */
 function readLedger(file) {
   try {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -56,26 +97,38 @@ function readLedger(file) {
     }
     return data;
   } catch (error) {
-    if (error.code === 'ENOENT') return { version: 1, entries: {} };
+    const errObj = /** @type {{ code?: unknown } | null | undefined} */ (error);
+    if (errObj?.code === 'ENOENT') return { version: 1, entries: {} };
     throw error;
   }
 }
 
+/**
+ * @param {unknown} text
+ * @returns {ParsedResult}
+ */
 function parseResult(text) {
-  const raw = typeof text === 'string' ? text.split(/\n\n### Tool Calls Executed \(\d+\):/)[0].trim().slice(0, 18000) : '';
+  const raw = typeof text === 'string' ? /** @type {string} */ (text.split(/\n\n### Tool Calls Executed \(\d+\):/)[0]).trim().slice(0, 18000) : '';
+  /** @type {(candidate: string) => string} */
   const stripFences = (candidate) => candidate.replace(/^```(?:json)?\s*|\s*```$/gi, '');
+  /** @type {(candidate: string) => unknown} */
   const parseCandidate = (candidate) => {
     try { return JSON.parse(stripFences(candidate)); } catch { return undefined; }
   };
-  const hasSummary = (value) => typeof value?.summary === 'string';
-  const qualifies = (value) => hasSummary(value)
-    && ['files', 'tests', 'blockers'].every((key) => Array.isArray(value[key]));
+  /** @type {(value: unknown) => boolean} */
+  const hasSummary = (value) => typeof /** @type {{ summary?: unknown } | null | undefined} */ (value)?.summary === 'string';
+  /** @type {(value: unknown) => boolean} */
+  const qualifies = (value) => {
+    const obj = /** @type {{ files?: unknown, tests?: unknown, blockers?: unknown } | null | undefined} */ (value);
+    return hasSummary(value) && Array.isArray(obj?.files) && Array.isArray(obj?.tests) && Array.isArray(obj?.blockers);
+  };
   // Prose on adjacent lines around the JSON defeated whole-text and
   // last-paragraph parsing. Scan once for top-level balanced {...} groups
   // (string/escape aware inside a group, so braces in JSON strings do not
   // unbalance it) and try candidates last-to-first, final answer first.
   // Bound: raw is already capped at 18000 chars, groups are disjoint
   // substrings of it, and at most the last 32 groups are parse-attempted.
+  /** @type {string[]} */
   const balanced = [];
   let depth = 0;
   let start = -1;
@@ -101,6 +154,7 @@ function parseResult(text) {
     }
   }
   const balancedAttempts = balanced.slice(-32).reverse();
+  /** @type {unknown} */
   let parsed;
   // Last qualifying object wins: a later non-qualifying object never masks
   // an earlier qualifying one, and structured below still requires the
@@ -126,26 +180,40 @@ function parseResult(text) {
       if (hasSummary(value)) { parsed = value; break; }
     }
   }
+  /** @type {(value: unknown, max: number) => string[]} */
   const array = (value, max) => Array.isArray(value) ? value.slice(0, 12).map((item) => safeText(item, max)).filter(Boolean) : [];
+  const parsedObj = /** @type {{ summary?: unknown, files?: unknown, tests?: unknown, blockers?: unknown } | null | undefined} */ (parsed);
   return {
-    summary: safeText(parsed?.summary ?? raw, 1200),
-    files: array(parsed?.files, 200).filter((file) => !path.posix.isAbsolute(file) && !path.win32.isAbsolute(file)
+    summary: safeText(parsedObj?.summary ?? raw, 1200),
+    files: array(parsedObj?.files, 200).filter((file) => !path.posix.isAbsolute(file) && !path.win32.isAbsolute(file)
       && !file.includes(':') && !file.split(/[\\/]+/).some((part) => part === '..' || part === '.git')),
-    tests: array(parsed?.tests, 300),
-    blockers: array(parsed?.blockers, 300),
-    structured: typeof parsed?.summary === 'string' && ['files', 'tests', 'blockers'].every((key) => Array.isArray(parsed[key])),
+    tests: array(parsedObj?.tests, 300),
+    blockers: array(parsedObj?.blockers, 300),
+    structured: typeof parsedObj?.summary === 'string' && Array.isArray(parsedObj?.files) && Array.isArray(parsedObj?.tests) && Array.isArray(parsedObj?.blockers),
   };
 }
 
+/**
+ * @param {number} ms
+ * @returns {Promise<void>}
+ */
 function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * @param {DelegationEntry} entry
+ * @returns {Record<string, unknown>}
+ */
 function metadataOf(entry) {
   const { fingerprint, workspace, root, agent, model, status, sessionId, ...metadata } = entry;
   return metadata;
 }
 
+/**
+ * @param {DelegationDeps} deps
+ * @returns {DelegationApi}
+ */
 export function createDelegation({ file, sharedFile = null, launchPollMs = 100, launchWaitMs = 10_000,
   resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume, ensureLaunchReady, durableLaunch, assertVariantSendable, resultFormatFor, assertSafetyAllowed, assertBudgetSpendable }) {
   // Per-run budget guard (COST-BUDGETS): optional host hook consulted like
@@ -167,6 +235,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
   // Self-edit prompt surface (§7.5): an optional host resolver returning the
   // effective result-format override for a workspace root (usually the
   // persistent-runs applied value). Absent/empty keeps the default contract.
+  /** @type {(root: string) => { resultFormat?: string }} */
   const envelopeOptionsFor = (root) => {
     if (typeof resultFormatFor !== 'function') return {};
     const value = resultFormatFor(root);
@@ -174,7 +243,9 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
   };
   if (!Number.isFinite(launchPollMs) || launchPollMs <= 0) throw new RangeError('launchPollMs must be a finite positive number');
   if (!Number.isFinite(launchWaitMs) || launchWaitMs < 0) throw new RangeError('launchWaitMs must be a finite non-negative number');
+  /** @type {Map<string, { signature: string, promise: Promise<LaunchResult> }>} */
   const inflight = new Map();
+  /** @type {(targetFile: string) => (change: (entries: Record<string, DelegationEntry>) => { value?: unknown, write?: boolean }) => unknown} */
   const ledgerFor = (targetFile) => (change) => {
     fs.mkdirSync(path.dirname(targetFile), { recursive: true, mode: 0o700 });
     return withFileLock(targetFile + '.lock', () => {
@@ -190,15 +261,17 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
   // A candidate whose agent was never positively confirmed carries
   // launchUnverified until lookup reports the expected agent; then the
   // flag is cleared in every registry that holds the session.
+  /** @type {(targetEntry: DelegationEntry | null | undefined) => void} */
   const clearLaunchUnverifiedFor = (targetEntry) => {
     if (!targetEntry?.launchUnverified) return;
+    /** @type {(targetFile: string) => void} */
     const clearIn = (targetFile) => {
       ledgerFor(targetFile)((entries) => {
         const foundKey = Object.keys(entries).find((entryKey) => entries[entryKey]?.sessionId === targetEntry.sessionId);
         const current = foundKey ? entries[foundKey] : null;
         if (current?.launchUnverified) {
           const { launchUnverified: _dropped, ...rest } = current;
-          entries[foundKey] = rest;
+          entries[/** @type {string} */ (foundKey)] = rest;
           return { write: true };
         }
         return {};
@@ -208,16 +281,26 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
     if (sharedFile) clearIn(sharedFile);
   };
 
+  /**
+   * @param {unknown} args
+   * @param {string[]} fields
+   * @returns {DelegationEntry}
+   */
   function sessionId(args, fields) {
     assertFields(args, fields);
-    const id = args.sessionId;
+    const argsObj = /** @type {{ sessionId?: unknown, text?: unknown }} */ (args);
+    const id = argsObj.sessionId;
     if (typeof id !== 'string' || !idPattern.test(id)) throw fail('E_INPUT', 'Full sessionId required.');
-    const entry = ledger((entries) => ({ value: Object.values(entries).find((item) => item.sessionId === id) }));
+    const entry = /** @type {DelegationEntry | undefined} */ (ledger((entries) => ({ value: Object.values(entries).find((item) => item.sessionId === id) })));
     if (!entry) throw fail('E_NOT_FOUND', 'The session does not belong to this connector.');
-    if (!pathsEqual(resolveWorkspace(entry.workspace), entry.root)) throw fail('E_SCOPE', 'The workspace of this session changed.');
+    if (!pathsEqual(resolveWorkspace(/** @type {string} */ (entry.workspace)), entry.root)) throw fail('E_SCOPE', 'The workspace of this session changed.');
     return entry;
   }
 
+  /**
+   * @param {string} id
+   * @returns {Promise<HubInfo>}
+   */
   async function lookup(id) {
     try {
       const info = await callHub('agent_session_status', { sessionId: id });
@@ -229,27 +312,38 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       }
       return info;
     } catch (error) {
-      if (error.code === 'E_EXPIRED') return { sessionId: id, status: 'unavailable' };
+      const errObj = /** @type {{ code?: unknown } | null | undefined} */ (error);
+      if (errObj?.code === 'E_EXPIRED') return { sessionId: id, status: 'unavailable' };
       throw error;
     }
   }
 
+  /**
+   * @param {DelegationSpec} spec
+   * @param {string} key
+   * @param {string | undefined} followupId
+   * @returns {Promise<LaunchResult>}
+   */
   async function start(spec, key, followupId) {
     const root = resolveWorkspace(spec.workspace);
     const fingerprint = digest([spec, root]);
     // Cross-client registry (direct path only): keyed and fingerprinted
     // without the workspace alias, which differs per client connector, and
     // over the normalized root key so case-separator differences cannot split it.
-    const sharedKey = sharedFile ? digest([spec.idempotencyKey, pathKey(root)]) : null;
-    const sharedFingerprint = sharedFile
+    const sharedKey = /** @type {string} */ (sharedFile ? digest([spec.idempotencyKey, pathKey(root)]) : null);
+    const sharedFingerprint = /** @type {string} */ (sharedFile
       ? digest([spec.role, spec.access, spec.task, spec.acceptance, pathKey(root), ...(spec.harness ? [spec.harness] : [])])
-      : null;
+      : null);
+    /** @type {() => DelegationError} */
     const conflict = () => fail('E_CONFLICT', 'The same key already corresponds to another task or workspace.');
+    /** @type {() => DelegationError} */
     const launchUnknown = () => fail('E_LAUNCH_UNKNOWN', 'The launch could not be confirmed. It will not be resent with this key.');
 
-    const reserveOwn = () => ledger((entries) => {
+    /** @type {() => { entry: DelegationEntry, created: boolean }} */
+    const reserveOwn = () => /** @type {{ entry: DelegationEntry, created: boolean }} */ (ledger((entries) => {
       if (entries[key]) return { value: { entry: entries[key], created: false } };
       const selected = selectAgent(root, roles[spec.role], spec.access, spec.harness, spec.attempt ?? 0);
+      /** @type {DelegationEntry} */
       const entry = { fingerprint, workspace: spec.workspace, root, agent: selected.agent, model: selected.model,
         access: spec.access,
         status: 'launch-unknown', criterionDigest: criterionDigest(spec.acceptance),
@@ -257,11 +351,13 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         ...(followupId ? { followupId } : {}) };
       entries[key] = entry;
       return { value: { entry, created: true }, write: true };
-    });
+    }));
+    /** @type {() => unknown} */
     const clearOwnReservation = () => ledger((entries) => {
       if (entries[key] && !entries[key].sessionId) { delete entries[key]; return { write: true }; }
       return {};
     });
+    /** @type {() => void} */
     const clearSharedReservation = () => {
       if (!sharedLedger) return;
       sharedLedger((entries) => {
@@ -269,12 +365,14 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         return {};
       });
     };
+    /** @type {() => void} */
     const clearReservations = () => { clearOwnReservation(); clearSharedReservation(); };
 
+    /** @type {(entry: DelegationEntry) => Promise<LaunchResult>} */
     const adoptEntry = async (entry) => {
-      const info = await lookup(entry.sessionId);
+      const info = await lookup(/** @type {string} */ (entry.sessionId));
       if (entry.launchOperation && info.status === 'unavailable') {
-        return { sessionId: entry.sessionId, status: 'interrupted', agent: entry.agent, reused: true };
+        return { sessionId: /** @type {string} */ (entry.sessionId), status: 'interrupted', agent: /** @type {string} */ (entry.agent), reused: true };
       }
       if (entry.launchUnverified) {
         // Candidate adoption requires a positive agent match: silence from
@@ -284,18 +382,22 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       } else if (info.agentId !== undefined && info.agentId !== null && info.agentId !== entry.agent) {
         throw launchUnknown();
       }
-      return { sessionId: entry.sessionId, status: info.status, agent: entry.agent,
+      return { sessionId: /** @type {string} */ (entry.sessionId), status: /** @type {string} */ (info.status), agent: /** @type {string} */ (entry.agent),
         ...(entry.model ? { model: entry.model } : {}), reused: true };
     };
+    /** @type {(sharedEntry: DelegationEntry) => DelegationEntry} */
     const mirrorSharedEntry = (sharedEntry) => {
+      /** @type {DelegationEntry} */
       const entry = { ...metadataOf(sharedEntry), fingerprint, workspace: spec.workspace,
         root: sharedEntry.root ?? root, agent: sharedEntry.agent, model: sharedEntry.model,
         status: sharedEntry.status ?? 'launch-unknown', sessionId: sharedEntry.sessionId };
       ledger((entries) => { entries[key] = entry; return { write: true }; });
       return entry;
     };
+    /** @type {(ownEntry: DelegationEntry) => void} */
     const ensureSharedMirrorsOwn = (ownEntry) => {
-      const verdict = sharedLedger((entries) => {
+      const sharedLedgerFn = /** @type {(change: (entries: Record<string, DelegationEntry>) => { value?: unknown, write?: boolean }) => unknown} */ (sharedLedger);
+      const verdict = /** @type {string} */ (sharedLedgerFn((entries) => {
         const existing = entries[sharedKey];
         if (existing) {
           if (existing.fingerprint !== sharedFingerprint) return { value: 'conflict' };
@@ -312,9 +414,10 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
           agent: ownEntry.agent, model: ownEntry.model, status: ownEntry.status ?? 'launch-unknown',
           sessionId: ownEntry.sessionId };
         return { value: 'ok', write: true };
-      });
+      }));
       if (verdict === 'conflict') throw conflict();
     };
+    /** @type {(targetFile: string, entryKey: string, expectedFingerprint: string) => Promise<{ kind: 'gone' } | { kind: 'session', entry: DelegationEntry } | { kind: 'timeout' }>} */
     const waitForLaunch = async (targetFile, entryKey, expectedFingerprint) => {
       const waitStartedAt = Date.now();
       while (true) {
@@ -327,6 +430,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       }
     };
 
+    /** @type {(entry: DelegationEntry, metadata: Record<string, unknown>) => Promise<HubInfo>} */
     const dispatch = async (entry, metadata) => {
       // Budget guard first: an exhausted run-scoped delegation never reaches
       // the safety evaluation or the hub (in-budget runs pass untouched, so
@@ -342,46 +446,53 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
           ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
         });
       }
+      /** @type {LaunchPayload} */
       const payload = { agent: entry.agent, model: entry.model, mode: spec.access,
-        workspace: metadata.worktreePath ?? root, prompt: stamp(taskEnvelope(spec, envelopeOptionsFor(root))) };
+        workspace: /** @type {string} */ (metadata.worktreePath ?? root), prompt: stamp(taskEnvelope(spec, envelopeOptionsFor(root))) };
       return entry.launchOperation
-        ? durableLaunch(entry.launchOperation, payload)
+        ? /** @type {(operation: string, payload: LaunchPayload) => Promise<HubInfo>} */ (durableLaunch)(entry.launchOperation, payload)
         : callHub('agent_session_create', payload);
     };
+    /** @type {(args: { ownEntry: DelegationEntry, sharedEntry: DelegationEntry | null }) => Promise<LaunchResult>} */
     const launch = async ({ ownEntry, sharedEntry }) => {
+      /** @type {(fields: DelegationEntry, metadata: Record<string, unknown>) => void} */
       const persistBoth = (fields, metadata) => {
-        ledger((entries) => { entries[key] = { ...ownEntry, ...metadata, ...fields }; return { write: true }; });
+        ledger((entries) => { entries[key] = /** @type {DelegationEntry} */ ({ ...ownEntry, ...metadata, ...fields }); return { write: true }; });
         if (sharedLedger) {
-          sharedLedger((entries) => { entries[sharedKey] = { ...sharedEntry, ...metadata, ...fields }; return { write: true }; });
+          sharedLedger((entries) => { entries[sharedKey] = /** @type {DelegationEntry} */ ({ ...sharedEntry, ...metadata, ...fields }); return { write: true }; });
         }
       };
+      /** @type {Record<string, unknown>} */
       let metadata = {};
       if (prepareTask) {
         try {
           metadata = prepareTask(key);
-          if (validateTask && !validateTask(metadata)) throw new Error('Invalid worktree');
-          ledger((entries) => { entries[key] = { ...ownEntry, ...metadata }; return { write: true }; });
+          if (validateTask && !validateTask(/** @type {DelegationEntry} */ (metadata))) throw new Error('Invalid worktree');
+          ledger((entries) => { entries[key] = /** @type {DelegationEntry} */ ({ ...ownEntry, ...metadata }); return { write: true }; });
           if (sharedLedger) {
-            sharedLedger((entries) => { entries[sharedKey] = { ...sharedEntry, ...metadata }; return { write: true }; });
+            sharedLedger((entries) => { entries[sharedKey] = /** @type {DelegationEntry} */ ({ ...sharedEntry, ...metadata }); return { write: true }; });
           }
         } catch (err) {
           clearReservations();
-          const cause = safeText(String(err?.message ?? err), 200);
+          const errObj = /** @type {{ message?: unknown } | null | undefined} */ (err);
+          const cause = safeText(String(errObj?.message ?? err), 200);
           throw fail('E_WORKTREE', `Could not prepare the worktree. No task was sent to the agent.${cause ? ` Cause: ${cause}` : ''}`);
         }
       }
+      /** @type {HubInfo} */
       let info;
       try {
         info = await dispatch(ownEntry, metadata);
       } catch (err) {
-        if (Array.isArray(err?.safetyReasons) || err?.code === 'E_BUDGET_EXHAUSTED') {
+        const errObj = /** @type {{ safetyReasons?: unknown, code?: unknown } | null | undefined} */ (err);
+        if (Array.isArray(errObj?.safetyReasons) || errObj?.code === 'E_BUDGET_EXHAUSTED') {
           // Denied/approval-blocked/budget-blocked before dispatch: clear the
           // reservation (the key stays retryable after a raise/approval) and
           // surface the typed error untouched (never launch-unknown).
           clearReservations();
           throw err;
         }
-        if (err?.code === 'E_NOT_SENT') {
+        if (errObj?.code === 'E_NOT_SENT') {
           clearReservations();
           throw fail('E_NOT_SENT', 'The local hub did not confirm delivery; no task was sent. It can be retried with the same key.');
         }
@@ -397,7 +508,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         throw launchUnknown();
       }
       persistBoth({ sessionId: info.sessionId, status: info.status }, metadata);
-      return { sessionId: info.sessionId, status: info.status || 'queued', agent: ownEntry.agent,
+      return { sessionId: /** @type {string} */ (info.sessionId), status: info.status || 'queued', agent: /** @type {string} */ (ownEntry.agent),
         ...(ownEntry.model ? { model: ownEntry.model } : {}), reused: info.reused === true };
     };
 
@@ -410,21 +521,22 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         return adoptEntry(ownEntry);
       }
       if (sharedLedger) {
-        const sharedReserved = sharedLedger((entries) => {
+        const sharedReserved = /** @type {{ entry: DelegationEntry, created: boolean }} */ (sharedLedger((entries) => {
           if (entries[sharedKey]) return { value: { entry: entries[sharedKey], created: false } };
+          /** @type {DelegationEntry} */
           const entry = { fingerprint: sharedFingerprint, root, agent: ownEntry.agent, model: ownEntry.model,
             access: spec.access,
             status: 'launch-unknown', criterionDigest: ownEntry.criterionDigest };
           entries[sharedKey] = entry;
           return { value: { entry, created: true }, write: true };
-        });
+        }));
         if (sharedReserved.entry.fingerprint !== sharedFingerprint) {
           if (ownReserved.created) clearOwnReservation();
           throw conflict();
         }
         if (sharedReserved.entry.sessionId) return adoptEntry(mirrorSharedEntry(sharedReserved.entry));
         if (!sharedReserved.created) {
-          const waited = await waitForLaunch(sharedFile, sharedKey, sharedFingerprint);
+          const waited = await waitForLaunch(/** @type {string} */ (sharedFile), sharedKey, sharedFingerprint);
           if (waited.kind === 'session') return adoptEntry(mirrorSharedEntry(waited.entry));
           if (waited.kind === 'gone') continue;
           throw fail('E_LAUNCH_UNKNOWN', 'The previous launch was not confirmed and was not retried.');
@@ -439,11 +551,11 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
           if (!idPattern.test(info?.sessionId ?? '') || info.agentId !== ownEntry.agent) throw launchUnknown();
           ledger((entries) => {
             const current = entries[key];
-            if (current?.launchOperation !== ownEntry.launchOperation || (current.sessionId && current.sessionId !== info.sessionId)) throw conflict();
-            entries[key] = { ...current, sessionId: info.sessionId, status: info.status };
+            if (current?.launchOperation !== ownEntry.launchOperation || (current?.sessionId && current.sessionId !== info.sessionId)) throw conflict();
+            entries[key] = { .../** @type {DelegationEntry} */ (current), sessionId: info.sessionId, status: info.status };
             return { write: true };
           });
-          return { sessionId: info.sessionId, agent: info.agentId, status: info.status,
+          return { sessionId: /** @type {string} */ (info.sessionId), agent: /** @type {string} */ (info.agentId), status: /** @type {string} */ (info.status),
             ...(ownEntry.model ? { model: ownEntry.model } : {}), reused: info.reused === true };
         }
         const waited = await waitForLaunch(file, key, fingerprint);

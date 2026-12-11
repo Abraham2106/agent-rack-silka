@@ -2,6 +2,39 @@ import { createHash, randomUUID } from 'node:crypto';
 import { PRESENCE_TTL_MS, RUN_ROLES } from './persistent-runs.mjs';
 import { redactSecrets } from './redact.mjs';
 
+/**
+ * @typedef {Error & { code: string, [key: string]: unknown }} A2AError
+ * @typedef {'discover'|'delegate'|'accept'|'reject'|'result'|'question'|'decision'} A2AKind
+ * @typedef {{ nodeId: string | null, participantId: string, actor: string | null }} NormalizedFrom
+ * @typedef {{ participantId?: string, nodeId?: string, broadcast?: boolean }} NormalizedTo
+ * @typedef {{ maxTurns?: number, maxWallMs?: number }} A2ABudget
+ * @typedef {{ capabilities?: string[], query?: string, task?: string, acceptance?: string, role?: string, access?: string, workspace?: string, idempotencyKey?: string, budget?: A2ABudget, note?: string, reason?: string, receiptEventId?: string, status?: string, summary?: string, text?: string, questionEventId?: string, answerEventId?: string, [key: string]: unknown }} A2APayload
+ * @typedef {{ task: string, acceptance: string, role: string, access: string, workspace?: string, idempotencyKey?: string, budget?: A2ABudget }} DelegatePayload
+ * @typedef {{ questionEventId: string, answerEventId?: string, text?: string }} DecisionPayload
+ * @typedef {{ receiptEventId: string, status?: string, summary?: string }} ResultPayload
+ * @typedef {{ protocol: string, version: number, id: string, kind: A2AKind, from: NormalizedFrom, to: NormalizedTo, runId?: string, projectSessionId: string, replyTo?: string, payload: A2APayload, sentAt: string, expiresAt?: string }} NormalizedEnvelope
+ * @typedef {{ protocol?: unknown, version?: unknown, id?: unknown, kind?: unknown, from?: unknown, to?: unknown, runId?: unknown, projectSessionId?: unknown, replyTo?: unknown, payload?: unknown, sentAt?: unknown, expiresAt?: unknown, [key: string]: unknown }} A2AEnvelopeInput
+ * @typedef {{ eventId: string, kind: A2AKind, messageId: string, source: string | null, journalTo: string | null, journalReplyTo: string | null, envelope: NormalizedEnvelope }} DecodedMessage
+ * @typedef {{ eventId: string, source?: string, kind?: string, text?: string, to?: string, replyTo?: string | null, [key: string]: unknown }} InboxView
+ * @typedef {{ items: InboxView[], nextCursor: string, hasMore: boolean, [key: string]: unknown }} InboxResult
+ * @typedef {{ participantId: string, effectiveParticipantId: string, actor?: string | null, selfAsserted?: boolean, nodeId?: string | null, role?: string | null, lastSeenAt?: string, meta?: { [key: string]: unknown } | null, [key: string]: unknown }} PresenceLoose
+ * @typedef {{ participantId: string, role: string, [key: string]: unknown }} GrantLoose
+ * @typedef {{ id: string, runId: string, sessionId?: string | null, [key: string]: unknown }} FollowupLoose
+ * @typedef {{ inbox: (args: { runId: string, after?: string, limit?: number }) => InboxResult, send: (args: { runId: string, text: string, to: string, replyTo?: string, participantId: string }, operation: string) => { eventId: string, [key: string]: unknown }, budgetState?: (args: { runId: string }) => { projectSessionId?: string | null, exhausted?: boolean, [key: string]: unknown } | null | undefined, listPresence?: (args: { projectSessionId: string, runId?: string }) => { state?: string, participants?: PresenceLoose[], [key: string]: unknown } | null | undefined, listGrants?: (args: { runId: string }) => { grants?: GrantLoose[], [key: string]: unknown }, followups?: () => { targets?: FollowupLoose[], [key: string]: unknown }, reserveDelegation: (runId: string, projectSessionId: string, idempotencyKey: string) => { followupId: string, [key: string]: unknown }, evidence?: (args: { eventId: string }) => unknown, [key: string]: unknown }} A2ARuns
+ * @typedef {{ messages: DecodedMessage[], nextCursor: string | null, hasMore: boolean }} PollResult
+ * @typedef {{ role: string, access: string, task: string, acceptance: string, idempotencyKey: string, workspace?: string }} DelegateFields
+ * @typedef {{ followupId?: string, sessionId?: string | null, reused?: boolean, [key: string]: unknown }} DelegateLaunchResult
+ * @typedef {(fields: DelegateFields, beforeLaunch: () => { followupId: string }) => Promise<DelegateLaunchResult | null | undefined> | DelegateLaunchResult | null | undefined} DelegateFn
+ * @typedef {{ runs: A2ARuns, participantId: string, actor?: string | null, nodeId?: string | null, now?: () => unknown, delegate?: DelegateFn }} CreateChannelOpts
+ * @typedef {{ messageId: string, eventId: string, envelope: NormalizedEnvelope, replayed: boolean }} SendResult
+ * @typedef {{ operation?: string, journalReplyTo?: string }} SendOpts
+ * @typedef {{ participantId: string, claimedParticipantId: string | null, actor: string | null, selfAsserted: boolean, nodeId: string | null, role: string | null, capabilities: string[], capabilitySource: string, lastSeenAt: string | null, ageMs: number | null, fresh: boolean }} DiscoveredParticipant
+ * @typedef {{ state: string, projectSessionId: string, runId: string | null, participants: DiscoveredParticipant[] }} DiscoverResult
+ * @typedef {{ offerId: string, messageId: string, eventId: string, followupId: string | null, sessionId: string | null, alreadyAccepted: boolean, reused?: boolean, offer: NormalizedEnvelope }} AcceptOfferResult
+ * @typedef {{ offerId: string, messageId: string, eventId: string, alreadyRejected: boolean }} RejectOfferResult
+ * @typedef {{ participantId: string, nodeId: string | null, actor: string | null, send: (inputEnvelope: A2AEnvelopeInput, opts?: SendOpts) => SendResult, inbox: (args?: { runId?: string, cursor?: string, limit?: number }) => PollResult, discover: (args?: { projectSessionId?: string, runId?: string }) => DiscoverResult, acceptOffer: (args?: { runId?: string, offerId?: string, note?: string }) => Promise<AcceptOfferResult>, rejectOffer: (args?: { runId?: string, offerId?: string, reason?: string }) => RejectOfferResult, scan: (runId: string) => DecodedMessage[], evidenceForResult: (envelopeOrMessage: unknown) => { receiptEventId: string, evidence: unknown }, mailbox: (runId: string) => A2AMailbox }} A2AChannel
+ */
+
 // Agent-to-agent protocol (MISSION §7.14 smallest honest slice): an open,
 // minimal, VERSIONED protocol as an executable contract in code — typed
 // message schemas plus a thin in-process transport. It is NOT a network
@@ -68,19 +101,39 @@ const ENVELOPE_KEYS = ['protocol', 'version', 'id', 'kind', 'from', 'to', 'runId
 const MAX_ENVELOPE_CHARS = 10000;
 const MAX_TEXT_CHARS = 12000;
 
+/** @type {(code: string, message: string, extra?: Record<string, unknown>) => A2AError} */
 const fail = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra);
+/** @type {(message?: string) => A2AError} */
 const input = (message = 'Invalid A2A message.') => fail('E_INPUT', message);
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+/** @param {unknown} value @returns {value is string} */
 const isUuid = (value) => typeof value === 'string' && uuidPattern.test(value);
+/** @param {unknown} value @returns {value is string} */
 const isIsoStamp = (value) => typeof value === 'string' && value.length >= 1 && value.length <= 64
   && Number.isFinite(Date.parse(value));
+/**
+ * @param {unknown} obj
+ * @param {string[]} allow
+ * @returns {boolean}
+ */
 const closedKeys = (obj, allow) => isPlainObject(obj)
   && Object.keys(obj).every((key) => allow.includes(key));
 
+/**
+ * @param {unknown} value
+ * @param {number} max
+ * @returns {string}
+ */
 function assertTextField(value, max) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw input();
   return redactSecrets(value.trim());
 }
+/**
+ * @param {unknown} value
+ * @param {number} max
+ * @returns {string | undefined}
+ */
 function optionalTextField(value, max) {
   if (value === undefined) return undefined;
   return assertTextField(value, max);
@@ -90,10 +143,16 @@ function optionalTextField(value, max) {
 // redactSecrets BEFORE encoding — the send() convention — so secrets never
 // reach the journal and the encoded JSON stays valid). Anything outside the
 // closed set, including artifact bodies on any kind, is E_INPUT.
+/**
+ * @param {unknown} kind
+ * @param {unknown} payload
+ * @returns {A2APayload}
+ */
 function normalizePayload(kind, payload) {
   if (!isPlainObject(payload)) throw input('A2A payload must be an object.');
   if (kind === 'discover') {
     if (!closedKeys(payload, ['capabilities', 'query'])) throw input();
+    /** @type {A2APayload} */
     const out = {};
     if (payload.capabilities !== undefined) {
       if (!Array.isArray(payload.capabilities) || payload.capabilities.length > 16
@@ -110,28 +169,33 @@ function normalizePayload(kind, payload) {
     const acceptance = assertTextField(payload.acceptance, 2000);
     const role = payload.role ?? 'implement';
     const access = payload.access ?? (role === 'review' ? 'read-only' : 'workspace-write');
-    if (!['plan', 'implement', 'review'].includes(role)
-        || !['read-only', 'workspace-write'].includes(access)
+    if (!['plan', 'implement', 'review'].includes(/** @type {string} */ (role))
+        || !['read-only', 'workspace-write'].includes(/** @type {string} */ (access))
         || (role === 'review' && access !== 'read-only')) throw input();
     if (payload.workspace !== undefined
         && (typeof payload.workspace !== 'string' || !aliasPattern.test(payload.workspace))) throw input();
     if (payload.idempotencyKey !== undefined
         && (typeof payload.idempotencyKey !== 'string' || !idempotencyKeyPattern.test(payload.idempotencyKey))) throw input();
+    /** @type {A2ABudget | undefined} */
     let budget;
     if (payload.budget !== undefined) {
       if (!closedKeys(payload.budget, ['maxTurns', 'maxWallMs'])) throw input();
-      budget = {};
+      const budgetInput = /** @type {{ maxTurns?: unknown, maxWallMs?: unknown, [key: string]: unknown }} */ (payload.budget);
+      /** @type {{ [key: string]: number }} */
+      const budgetOut = {};
       for (const key of ['maxTurns', 'maxWallMs']) {
-        if (payload.budget[key] !== undefined) {
-          if (!Number.isSafeInteger(payload.budget[key]) || payload.budget[key] < 1) throw input();
-          budget[key] = payload.budget[key];
+        const budgetValue = budgetInput[key];
+        if (budgetValue !== undefined) {
+          if (!Number.isSafeInteger(budgetValue) || /** @type {number} */ (budgetValue) < 1) throw input();
+          budgetOut[key] = /** @type {number} */ (budgetValue);
         }
       }
+      budget = budgetOut;
     }
     return {
-      task, acceptance, role, access,
-      ...(payload.workspace !== undefined ? { workspace: payload.workspace } : {}),
-      ...(payload.idempotencyKey !== undefined ? { idempotencyKey: payload.idempotencyKey } : {}),
+      task, acceptance, role: /** @type {string} */ (role), access: /** @type {string} */ (access),
+      ...(payload.workspace !== undefined ? { workspace: /** @type {string} */ (payload.workspace) } : {}),
+      ...(payload.idempotencyKey !== undefined ? { idempotencyKey: /** @type {string} */ (payload.idempotencyKey) } : {}),
       ...(budget ? { budget } : {}),
     };
   }
@@ -152,11 +216,11 @@ function normalizePayload(kind, payload) {
     // any other extra key are refused outright — never stored, never echoed.
     if (!closedKeys(payload, ['receiptEventId', 'status', 'summary'])) throw input();
     if (!isUuid(payload.receiptEventId)) throw input();
-    if (payload.status !== undefined && !['completed', 'failed', 'cancelled'].includes(payload.status)) throw input();
+    if (payload.status !== undefined && !['completed', 'failed', 'cancelled'].includes(/** @type {string} */ (payload.status))) throw input();
     const summary = optionalTextField(payload.summary, 512);
     return {
-      receiptEventId: payload.receiptEventId,
-      ...(payload.status !== undefined ? { status: payload.status } : {}),
+      receiptEventId: /** @type {string} */ (payload.receiptEventId),
+      ...(payload.status !== undefined ? { status: /** @type {string} */ (payload.status) } : {}),
       ...(summary !== undefined ? { summary } : {}),
     };
   }
@@ -170,51 +234,65 @@ function normalizePayload(kind, payload) {
   if (payload.answerEventId !== undefined && !isUuid(payload.answerEventId)) throw input();
   const text = optionalTextField(payload.text, 4000);
   return {
-    questionEventId: payload.questionEventId,
-    ...(payload.answerEventId !== undefined ? { answerEventId: payload.answerEventId } : {}),
+    questionEventId: /** @type {string} */ (payload.questionEventId),
+    ...(payload.answerEventId !== undefined ? { answerEventId: /** @type {string} */ (payload.answerEventId) } : {}),
     ...(text !== undefined ? { text } : {}),
   };
 }
 
+/**
+ * @param {unknown} from
+ * @returns {NormalizedFrom}
+ */
 function normalizeFrom(from) {
   if (!closedKeys(from, ['nodeId', 'participantId', 'actor'])) throw input();
-  if (typeof from.participantId !== 'string' || !tokenPattern.test(from.participantId)) throw input();
-  const nodeId = from.nodeId ?? null;
-  const actor = from.actor ?? null;
+  const fromObj = /** @type {{ nodeId?: unknown, participantId?: unknown, actor?: unknown }} */ (from);
+  if (typeof fromObj.participantId !== 'string' || !tokenPattern.test(fromObj.participantId)) throw input();
+  const nodeId = fromObj.nodeId ?? null;
+  const actor = fromObj.actor ?? null;
   if (nodeId !== null && (typeof nodeId !== 'string' || !nodeIdPattern.test(nodeId))) throw input();
   if (actor !== null && (typeof actor !== 'string' || !tokenPattern.test(actor))) throw input();
-  return { nodeId, participantId: from.participantId, actor };
+  return { nodeId: /** @type {string | null} */ (nodeId), participantId: fromObj.participantId, actor: /** @type {string | null} */ (actor) };
 }
 
+/**
+ * @param {unknown} to
+ * @returns {NormalizedTo}
+ */
 function normalizeTo(to) {
   if (!isPlainObject(to) || !closedKeys(to, ['participantId', 'nodeId', 'broadcast'])) throw input();
-  const present = ['participantId', 'nodeId', 'broadcast'].filter((key) => to[key] !== undefined);
+  const toObj = /** @type {{ participantId?: unknown, nodeId?: unknown, broadcast?: unknown, [key: string]: unknown }} */ (to);
+  const present = ['participantId', 'nodeId', 'broadcast'].filter((key) => toObj[key] !== undefined);
   if (present.length !== 1) throw input('A2A to must name exactly one of participantId, nodeId, broadcast.');
-  if (to.broadcast !== undefined) {
-    if (to.broadcast !== true) throw input();
+  if (toObj.broadcast !== undefined) {
+    if (toObj.broadcast !== true) throw input();
     return { broadcast: true };
   }
-  if (to.participantId !== undefined) {
-    if (typeof to.participantId !== 'string' || !tokenPattern.test(to.participantId)) throw input();
-    return { participantId: to.participantId };
+  if (toObj.participantId !== undefined) {
+    if (typeof toObj.participantId !== 'string' || !tokenPattern.test(toObj.participantId)) throw input();
+    return { participantId: toObj.participantId };
   }
-  if (typeof to.nodeId !== 'string' || !nodeIdPattern.test(to.nodeId)) throw input();
-  return { nodeId: to.nodeId };
+  if (typeof toObj.nodeId !== 'string' || !nodeIdPattern.test(toObj.nodeId)) throw input();
+  return { nodeId: toObj.nodeId };
 }
 
 // Pure wire validation: returns a normalized (redacted) envelope clone or
 // throws a typed error (E_VERSION for integer versions > 1; E_INPUT for
 // everything else malformed). Performs zero writes by construction.
+/**
+ * @param {unknown} envelope
+ * @returns {NormalizedEnvelope}
+ */
 export function validateEnvelope(envelope) {
   if (!isPlainObject(envelope)) throw input();
   if (Object.keys(envelope).some((key) => !ENVELOPE_KEYS.includes(key))) throw input();
   if (envelope.protocol !== A2A_PROTOCOL) throw input('Unknown A2A protocol.');
-  if (Number.isInteger(envelope.version) && envelope.version > A2A_VERSION) {
+  if (Number.isInteger(envelope.version) && /** @type {number} */ (envelope.version) > A2A_VERSION) {
     throw fail('E_VERSION', `Unsupported A2A protocol version ${envelope.version}; this implementation speaks version ${A2A_VERSION}.`);
   }
   if (envelope.version !== A2A_VERSION) throw input('Invalid A2A version.');
   if (!isUuid(envelope.id)) throw input('Invalid A2A message id.');
-  if (!A2A_KINDS.includes(envelope.kind)) throw input('Unknown A2A message kind.');
+  if (!A2A_KINDS.includes(/** @type {A2AKind} */ (envelope.kind))) throw input('Unknown A2A message kind.');
   if (!isUuid(envelope.projectSessionId)) throw input('Invalid A2A projectSessionId.');
   if (envelope.runId !== undefined && !isUuid(envelope.runId)) throw input('Invalid A2A runId.');
   if (envelope.replyTo !== undefined && envelope.replyTo !== null && !isUuid(envelope.replyTo)) throw input();
@@ -223,24 +301,29 @@ export function validateEnvelope(envelope) {
   if ((envelope.kind === 'accept' || envelope.kind === 'reject') && !isUuid(envelope.replyTo)) {
     throw input('A2A accept/reject must bind to a delegate offer id via replyTo.');
   }
+  /** @type {NormalizedEnvelope} */
   const normalized = {
     protocol: A2A_PROTOCOL,
     version: A2A_VERSION,
-    id: envelope.id,
-    kind: envelope.kind,
+    id: /** @type {string} */ (envelope.id),
+    kind: /** @type {A2AKind} */ (envelope.kind),
     from: normalizeFrom(envelope.from),
     to: normalizeTo(envelope.to),
-    ...(envelope.runId !== undefined ? { runId: envelope.runId } : {}),
-    projectSessionId: envelope.projectSessionId,
-    ...(envelope.replyTo !== undefined && envelope.replyTo !== null ? { replyTo: envelope.replyTo } : {}),
+    ...(envelope.runId !== undefined ? { runId: /** @type {string} */ (envelope.runId) } : {}),
+    projectSessionId: /** @type {string} */ (envelope.projectSessionId),
+    ...(envelope.replyTo !== undefined && envelope.replyTo !== null ? { replyTo: /** @type {string} */ (envelope.replyTo) } : {}),
     payload: normalizePayload(envelope.kind, envelope.payload ?? {}),
-    sentAt: envelope.sentAt,
-    ...(envelope.expiresAt !== undefined && envelope.expiresAt !== null ? { expiresAt: envelope.expiresAt } : {}),
+    sentAt: /** @type {string} */ (envelope.sentAt),
+    ...(envelope.expiresAt !== undefined && envelope.expiresAt !== null ? { expiresAt: /** @type {string} */ (envelope.expiresAt) } : {}),
   };
   if (JSON.stringify(normalized).length > MAX_ENVELOPE_CHARS) throw input('A2A envelope exceeds the bounded size.');
   return normalized;
 }
 
+/**
+ * @param {unknown} envelope
+ * @returns {string}
+ */
 export function encodeEnvelope(envelope) {
   const normalized = validateEnvelope(envelope);
   return `silka-a2a:v${normalized.version}:${JSON.stringify(normalized)}`;
@@ -250,26 +333,36 @@ export function encodeEnvelope(envelope) {
 // is shared with plain sends/receipts/decisions). A silka-a2a text that is
 // malformed, unknown-kind or future-version throws typed (fail closed: the
 // consumer must upgrade rather than best-effort-parse).
+/**
+ * @param {unknown} text
+ * @returns {NormalizedEnvelope | null}
+ */
 export function decodeEnvelopeText(text) {
   if (typeof text !== 'string') return null;
   const match = A2A_TEXT_RE.exec(text);
   if (!match) return null;
+  /** @type {unknown} */
   let parsed;
   try {
-    parsed = JSON.parse(text.slice(match[0].length));
+    parsed = JSON.parse(text.slice(/** @type {string} */ (match[0]).length));
   } catch {
     throw input('Malformed A2A message in journal.');
   }
   return validateEnvelope(parsed);
 }
 
+/**
+ * @param {unknown} view
+ * @returns {DecodedMessage | null}
+ */
 export function decodeA2AView(view) {
   if (!view || typeof view !== 'object') return null;
-  const envelope = decodeEnvelopeText(view.text);
+  const viewObj = /** @type {{ eventId?: unknown, source?: unknown, text?: unknown, to?: unknown, replyTo?: unknown, [key: string]: unknown }} */ (view);
+  const envelope = decodeEnvelopeText(viewObj.text);
   if (!envelope) return null;
   return {
-    eventId: view.eventId, kind: envelope.kind, messageId: envelope.id,
-    source: view.source ?? null, journalTo: view.to ?? null, journalReplyTo: view.replyTo ?? null,
+    eventId: /** @type {string} */ (viewObj.eventId), kind: envelope.kind, messageId: envelope.id,
+    source: /** @type {string | null} */ (viewObj.source ?? null), journalTo: /** @type {string | null} */ (viewObj.to ?? null), journalReplyTo: /** @type {string | null} */ (viewObj.replyTo ?? null),
     envelope,
   };
 }
@@ -278,12 +371,19 @@ export function decodeA2AView(view) {
 // message id wins, order preserved. Accepts decoded messages
 // ({messageId}|{envelope:{id}}), raw envelopes ({id}), or any mix. Items
 // without an identifiable id are kept (they cannot be proven duplicates).
+/**
+ * @param {Array<DecodedMessage | NormalizedEnvelope | Record<string, unknown>>} messages
+ * @returns {Array<DecodedMessage | NormalizedEnvelope | Record<string, unknown>>}
+ */
 export function dedupeById(messages) {
   if (!Array.isArray(messages)) throw input();
+  /** @type {Set<unknown>} */
   const seen = new Set();
+  /** @type {Array<DecodedMessage | NormalizedEnvelope | Record<string, unknown>>} */
   const out = [];
   for (const item of messages) {
-    const id = item?.messageId ?? item?.envelope?.id ?? item?.id ?? null;
+    const itemObj = /** @type {{ messageId?: unknown, envelope?: { id?: unknown } | null, id?: unknown }} */ (item);
+    const id = itemObj?.messageId ?? itemObj?.envelope?.id ?? itemObj?.id ?? null;
     if (id !== null && id !== undefined) {
       if (seen.has(id)) continue;
       seen.add(id);
@@ -303,13 +403,27 @@ const ROLE_CAPABILITIES = Object.freeze({
     'grant-role', 'takeover-run']),
 });
 
+/**
+ * @param {A2ARuns} runs
+ * @param {string} runId
+ * @param {string | undefined} cursor
+ * @param {number} limit
+ * @returns {InboxResult}
+ */
 function pageViews(runs, runId, cursor, limit) {
   return runs.inbox({ runId, ...(cursor ? { after: cursor } : {}), limit });
 }
 
 // All raw journal views of a run (paging the existing inbox read).
+/**
+ * @param {A2ARuns} runs
+ * @param {string} runId
+ * @returns {InboxView[]}
+ */
 function journalViews(runs, runId) {
+  /** @type {InboxView[]} */
   const views = [];
+  /** @type {string | undefined} */
   let cursor;
   for (let page = 0; page < 1000; page += 1) {
     const result = pageViews(runs, runId, cursor, 100);
@@ -322,10 +436,19 @@ function journalViews(runs, runId) {
   return views;
 }
 
+/**
+ * @param {DecodedMessage} message
+ * @returns {string | null}
+ */
 function messageKeyOf(message) {
   return message?.messageId ?? message?.envelope?.id ?? null;
 }
 
+/**
+ * @param {NormalizedEnvelope} envelope
+ * @param {{ participantId: string, nodeId: string | null }} addressee
+ * @returns {boolean}
+ */
 function isAddressedTo(envelope, { participantId, nodeId }) {
   if (envelope.to.broadcast === true) return true;
   if (envelope.to.participantId !== undefined) return envelope.to.participantId === participantId;
@@ -338,6 +461,10 @@ function isAddressedTo(envelope, { participantId, nodeId }) {
 // caller state — poll() stores nothing server-side; re-polling an old cursor
 // replays (at-least-once), and dedupeById() collapses replays.
 export class A2AMailbox {
+  /**
+   * @param {A2ARuns} runs
+   * @param {{ runId?: string, participantId?: string, nodeId?: string | null }} [opts]
+   */
   constructor(runs, { runId, participantId, nodeId = null } = {}) {
     if (!runs || typeof runs.inbox !== 'function') throw input();
     if (!isUuid(runId)) throw input();
@@ -349,8 +476,13 @@ export class A2AMailbox {
     this.nodeId = nodeId;
   }
 
+  /**
+   * @param {{ cursor?: string, limit?: number }} [opts]
+   * @returns {PollResult}
+   */
   poll({ cursor, limit = 100 } = {}) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw input();
+    /** @type {DecodedMessage[]} */
     const messages = [];
     let after = cursor;
     let nextCursor = cursor ?? null;
@@ -374,7 +506,11 @@ export class A2AMailbox {
   }
 }
 
-export function createA2AChannel({ runs, participantId, actor = null, nodeId = null, now, delegate } = {}) {
+/**
+ * @param {CreateChannelOpts} [opts]
+ * @returns {A2AChannel}
+ */
+export function createA2AChannel({ runs, participantId, actor = null, nodeId = null, now, delegate } = /** @type {CreateChannelOpts} */ ({})) {
   if (!runs || typeof runs.send !== 'function' || typeof runs.inbox !== 'function') throw input();
   if (typeof participantId !== 'string' || !tokenPattern.test(participantId)) throw input();
   if (actor !== null && (typeof actor !== 'string' || !tokenPattern.test(actor))) throw input();
@@ -384,27 +520,47 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
   const nowIso = () => (now ? String(now()) : new Date().toISOString());
   const nowMs = () => {
     const raw = now ? now() : new Date().toISOString();
-    const parsed = raw instanceof Date ? raw.getTime() : typeof raw === 'number' ? raw : Date.parse(raw);
+    const parsed = raw instanceof Date ? raw.getTime() : typeof raw === 'number' ? raw : Date.parse(/** @type {string} */ (raw));
     return Number.isFinite(parsed) ? parsed : Date.now();
   };
-  const identity = { nodeId, participantId, actor };
+  /** @type {NormalizedFrom} */
+  const identity = { nodeId, participantId: /** @type {string} */ (participantId), actor };
 
   // Every decoded A2A message in one run journal (unfiltered), for offer /
   // answer lookups. Read-only.
+  /**
+   * @param {string} runId
+   * @returns {DecodedMessage[]}
+   */
   function scan(runId) {
     if (!isUuid(runId)) throw input();
-    return journalViews(runs, runId).map(decodeA2AView).filter(Boolean);
+    return /** @type {DecodedMessage[]} */ (journalViews(runs, runId).map(decodeA2AView).filter(Boolean));
   }
 
+  /**
+   * @param {string} runId
+   * @param {string} messageId
+   * @returns {DecodedMessage | null}
+   */
   function findInJournal(runId, messageId) {
     return scan(runId).find((m) => messageKeyOf(m) === messageId) ?? null;
   }
 
+  /**
+   * @param {string} runId
+   * @param {string} envelopeId
+   * @returns {string | undefined}
+   */
   function journalEventIdFor(runId, envelopeId) {
     const found = findInJournal(runId, envelopeId);
     return found ? found.eventId : undefined;
   }
 
+  /**
+   * @param {string} runId
+   * @param {string} eventId
+   * @returns {boolean}
+   */
   function eventExistsInRun(runId, eventId) {
     return journalViews(runs, runId).some((view) => view.eventId === eventId);
   }
@@ -414,6 +570,11 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
   // validated as-is (refusals throw before any write — zero writes).
   // opts.operation overrides the store operation-id (negotiation answers);
   // opts.journalReplyTo pins the journal reply linkage.
+  /**
+   * @param {A2AEnvelopeInput} inputEnvelope
+   * @param {SendOpts} [opts]
+   * @returns {SendResult}
+   */
   function send(inputEnvelope, opts = {}) {
     if (!isPlainObject(inputEnvelope)) throw input();
     if (Object.keys(inputEnvelope).some((key) => !ENVELOPE_KEYS.includes(key))) throw input();
@@ -433,7 +594,7 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
       ...(inputEnvelope.expiresAt !== undefined ? { expiresAt: inputEnvelope.expiresAt } : {}),
     };
     const envelope = validateEnvelope(draft);
-    const runId = envelope.runId;
+    const runId = /** @type {string} */ (envelope.runId);
     // The envelope's project claim must match the run's actual project
     // (budgetState is a read-only derivation that names the project).
     if (typeof runs.budgetState === 'function') {
@@ -447,11 +608,12 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
     if (existing) {
       return { messageId: envelope.id, eventId: existing.eventId, envelope, replayed: true };
     }
+    /** @type {string | undefined} */
     let journalReplyTo = opts.journalReplyTo;
     if (journalReplyTo === undefined) {
       if (envelope.kind === 'decision') {
         journalReplyTo = envelope.payload.questionEventId;
-      } else if (envelope.kind === 'result' && eventExistsInRun(runId, envelope.payload.receiptEventId)) {
+      } else if (envelope.kind === 'result' && eventExistsInRun(runId, /** @type {string} */ (envelope.payload.receiptEventId))) {
         journalReplyTo = envelope.payload.receiptEventId;
       } else if (envelope.replyTo) {
         journalReplyTo = journalEventIdFor(runId, envelope.replyTo);
@@ -471,13 +633,21 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
     return { messageId: envelope.id, eventId: stored.eventId, envelope, replayed: false };
   }
 
+  /**
+   * @param {{ runId?: string, cursor?: string, limit?: number }} [args]
+   * @returns {PollResult}
+   */
   function inbox({ runId, cursor, limit } = {}) {
-    return new A2AMailbox(runs, { runId, participantId, nodeId }).poll({ cursor, limit });
+    return new A2AMailbox(runs, { runId, participantId: /** @type {string} */ (participantId), nodeId }).poll({ cursor, limit });
   }
 
   // Presence-backed discovery (read-only): live participants of a project
   // (optionally run-scoped) with freshness and derived capabilities.
   // Expired presence is already pruned by listPresence().
+  /**
+   * @param {{ projectSessionId?: string, runId?: string }} [args]
+   * @returns {DiscoverResult}
+   */
   function discover({ projectSessionId, runId } = {}) {
     if (!isUuid(projectSessionId)) throw input();
     if (runId !== undefined && !isUuid(runId)) throw input();
@@ -486,34 +656,43 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
     if (listed?.state !== 'found') {
       return { state: 'unavailable', projectSessionId, runId: runId ?? null, participants: [] };
     }
+    /** @type {GrantLoose[]} */
     let grants = [];
     if (runId && typeof runs.listGrants === 'function') {
       try {
         grants = runs.listGrants({ runId }).grants ?? [];
       } catch (err) {
-        if (!['E_NOT_FOUND', 'E_SCOPE'].includes(err?.code)) throw err;
+        const errObj = /** @type {{ code?: unknown } | null | undefined} */ (err);
+        if (!['E_NOT_FOUND', 'E_SCOPE'].includes(/** @type {'E_NOT_FOUND' | 'E_SCOPE'} */ (errObj?.code))) throw err;
         grants = [];
       }
     }
+    /** @type {Map<string, string>} */
     const grantByParticipant = new Map(grants.map((g) => [g.participantId, g.role]));
+    const roleCapabilities = /** @type {Record<string, readonly string[]>} */ (ROLE_CAPABILITIES);
     const atMs = nowMs();
     const participants = (listed.participants ?? []).map((row) => {
       const effective = row.effectiveParticipantId;
       const grantRole = grantByParticipant.get(effective) ?? null;
-      let capabilities; let capabilitySource; let role;
+      /** @type {string[]} */
+      let capabilities;
+      /** @type {string} */
+      let capabilitySource;
+      /** @type {string | null} */
+      let role;
       const declared = Array.isArray(row.meta?.capabilities)
         ? row.meta.capabilities.filter((cap) => typeof cap === 'string' && capabilityPattern.test(cap)).slice(0, 16)
         : null;
       if (declared) {
         capabilities = declared; capabilitySource = 'presence-meta'; role = grantRole ?? row.role ?? null;
       } else if (grantRole) {
-        role = grantRole; capabilities = [...ROLE_CAPABILITIES[grantRole]]; capabilitySource = 'grants';
+        role = grantRole; capabilities = [.../** @type {readonly string[]} */ (roleCapabilities[grantRole])]; capabilitySource = 'grants';
       } else if (runId) {
         // No grants on this run: legacy mode (roleOf) — every project-
         // authorized participant keeps full pre-grant rights.
         role = 'owner'; capabilities = [...ROLE_CAPABILITIES.owner]; capabilitySource = 'legacy-owner';
-      } else if (row.role && RUN_ROLES.includes(row.role)) {
-        role = row.role; capabilities = [...ROLE_CAPABILITIES[row.role]]; capabilitySource = 'presence-role';
+      } else if (row.role && RUN_ROLES.includes(/** @type {'viewer' | 'editor' | 'coordinator' | 'owner'} */ (row.role))) {
+        role = row.role; capabilities = [.../** @type {readonly string[]} */ (roleCapabilities[row.role])]; capabilitySource = 'presence-role';
       } else {
         role = null; capabilities = [...ROLE_CAPABILITIES.viewer]; capabilitySource = 'baseline';
       }
@@ -536,19 +715,33 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
     return { state: 'found', projectSessionId, runId: runId ?? null, participants };
   }
 
+  /**
+   * @param {DecodedMessage[]} messages
+   * @param {string} offerId
+   * @returns {DecodedMessage[]}
+   */
   function answersFor(messages, offerId) {
     return messages.filter((m) => (m.kind === 'accept' || m.kind === 'reject')
       && m.envelope.replyTo === offerId);
   }
 
+  /**
+   * @param {string} runId
+   * @param {string} offerId
+   * @returns {{ messages: DecodedMessage[], offer: DecodedMessage | null }}
+   */
   function findOffer(runId, offerId) {
     const messages = scan(runId);
     const offer = messages.find((m) => m.kind === 'delegate' && messageKeyOf(m) === offerId) ?? null;
     return { messages, offer };
   }
 
+  /**
+   * @param {DecodedMessage} offer
+   * @returns {void}
+   */
   function assertOfferee(offer) {
-    if (!isAddressedTo(offer.envelope, { participantId, nodeId })) {
+    if (!isAddressedTo(offer.envelope, { participantId: /** @type {string} */ (participantId), nodeId })) {
       throw fail('E_FORBIDDEN', 'This channel is not the offeree of the delegate offer.');
     }
   }
@@ -557,9 +750,16 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
   // (hash([projectSessionId, {idempotencyKey}]) — the same derivation
   // mission-supervisor.mjs exports as expectedFollowupId): lets a replayed
   // accept name the exact reservation/session without dispatching again.
+  /** @type {(projectSessionIdValue: string, idempotencyKey: string) => string} */
   const expectedFollowupId = (projectSessionIdValue, idempotencyKey) =>
     createHash('sha256').update(JSON.stringify([projectSessionIdValue, { idempotencyKey }])).digest('hex');
 
+  /**
+   * @param {string} runId
+   * @param {string} projectSessionIdValue
+   * @param {string} idempotencyKey
+   * @returns {{ followupId: string, sessionId: string | null }}
+   */
   function followupForKey(runId, projectSessionIdValue, idempotencyKey) {
     const followupId = expectedFollowupId(projectSessionIdValue, idempotencyKey);
     if (typeof runs.followups !== 'function') return { followupId, sessionId: null };
@@ -580,6 +780,10 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
   // the store-level once() claim itself refuses a conflicting same-actor
   // answer atomically; the journal scan covers cross-actor/cross-node
   // replays after sync.
+  /**
+   * @param {{ runId?: string, offerId?: string, note?: string }} [args]
+   * @returns {Promise<AcceptOfferResult>}
+   */
   async function acceptOffer({ runId, offerId, note } = {}) {
     if (typeof delegate !== 'function') throw fail('E_POLICY', 'A2A accept requires an injected delegate (the existing delegation path).');
     if (!isUuid(offerId)) throw input();
@@ -623,23 +827,26 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
       payload: note !== undefined ? { note } : {},
       sentAt: nowIso(),
     }, { operation: `a2a-answer-${offerId}`, journalReplyTo: offer.eventId });
+    /** @type {{ followupId: string, [key: string]: unknown } | null} */
     let reservation = null;
     const beforeLaunch = () => {
       reservation = runs.reserveDelegation(targetRunId, offer.envelope.projectSessionId, idempotencyKey);
-      return reservation;
+      return /** @type {{ followupId: string }} */ (reservation);
     };
+    const delegatePayload = /** @type {DelegatePayload} */ (offer.envelope.payload);
+    /** @type {DelegateFields} */
     const fields = {
-      role: offer.envelope.payload.role,
-      access: offer.envelope.payload.access,
-      task: offer.envelope.payload.task,
-      acceptance: offer.envelope.payload.acceptance,
+      role: delegatePayload.role,
+      access: delegatePayload.access,
+      task: delegatePayload.task,
+      acceptance: delegatePayload.acceptance,
       idempotencyKey,
-      ...(offer.envelope.payload.workspace ? { workspace: offer.envelope.payload.workspace } : {}),
+      ...(delegatePayload.workspace ? { workspace: delegatePayload.workspace } : {}),
     };
     const launched = await delegate(fields, beforeLaunch);
     return {
       offerId, messageId: sent.messageId, eventId: sent.eventId,
-      followupId: launched?.followupId ?? reservation?.followupId ?? null,
+      followupId: launched?.followupId ?? /** @type {{ followupId: string } | null} */ (reservation)?.followupId ?? null,
       sessionId: launched?.sessionId ?? null,
       alreadyAccepted: false,
       reused: Boolean(launched?.reused),
@@ -650,6 +857,10 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
   // Reject a delegate offer: recorded, closes the offer, launches nothing.
   // Replay returns the recorded rejection; rejecting an accepted offer
   // conflicts.
+  /**
+   * @param {{ runId?: string, offerId?: string, reason?: string }} [args]
+   * @returns {RejectOfferResult}
+   */
   function rejectOffer({ runId, offerId, reason } = {}) {
     if (!isUuid(offerId)) throw input();
     if (!isUuid(runId)) throw input('rejectOffer requires runId.');
@@ -681,8 +892,13 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
 
   // Resolve a result message's evidence through the existing evidence() —
   // the protocol itself never carries artifact bodies.
+  /**
+   * @param {unknown} envelopeOrMessage
+   * @returns {{ receiptEventId: string, evidence: unknown }}
+   */
   function evidenceForResult(envelopeOrMessage) {
-    const envelope = envelopeOrMessage?.envelope ?? envelopeOrMessage;
+    const messageObj = /** @type {{ envelope?: NormalizedEnvelope | null } | null | undefined} */ (envelopeOrMessage);
+    const envelope = /** @type {NormalizedEnvelope} */ (messageObj?.envelope ?? envelopeOrMessage);
     if (!envelope || envelope.kind !== 'result') throw input('evidenceForResult requires a result message.');
     const receiptEventId = envelope.payload?.receiptEventId;
     if (!isUuid(receiptEventId)) throw input();
