@@ -1,10 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import {
-  normalizeSchedulerConfig, normalizeWakeConfig, schedulerFieldError, assertRelativeSchedulerPath,
-} from './mission-scheduler-config.mjs';
-import { createRunStore } from './runs/run-store.mjs';
+import { normalizeSchedulerConfig } from './mission-scheduler-config.mjs';
 import { openCodeSessionId, openCodeMessageId } from './opencode-observer.mjs';
 import { redactSecrets } from './redact.mjs';
 import { resolveTelemetryEmitter } from './telemetry.mjs';
@@ -24,18 +21,22 @@ import {
 import {
   uuid, token, session, sha256Hex, variantKeyPattern, syncNodeIdPattern, syncNodeHolderPattern,
   fail, input, integer, hash, assertUuid, variantBudgetOf, RUN_ROLES, variantBaseKey, variantIdempotencyKey,
-  recordOf,
+  recordOf, unavailable, sameVariantBudget, fields, position,
 } from './runs/run-primitives.mjs';
 import { writerOf, assertWriter, seedWriter } from './runs/writer-lineage.mjs';
 import { syncConflict, syncFollowupClass, validateSyncPacket } from './runs/sync-validation.mjs';
 import {
   PRESENCE_TTL_MS, heldError, holderParts, storedHolderId, holderLive, assertHolder,
+  prunePresence, presenceView,
 } from './runs/holder-identity.mjs';
+import { runRoleRank, callerOf, effectiveOf, grantsOf, assertRole } from './runs/run-roles.mjs';
+import { haltViewOf } from './runs/halt-view.mjs';
+import { createStoreCore, setupOf, queueDotMessage } from './runs/store-core.mjs';
+import { createSchedulerMethods } from './runs/scheduler-methods.mjs';
 import {
   RUN_MEMORY_SUMMARY_MAX_BYTES, memoryFactId, memoryScopePattern, lexicalTokens, memorySource,
   parseMemorySource, cleanActorScope, isSuperseded, supersededByOf, deriveRunSummary,
 } from './runs/memory-text.mjs';
-import { schedulerConfigOf, schedulerStateOf } from './runs/scheduler-helpers.mjs';
 import {
   approvalView, expireApprovalRow, approvalTargetHash, approvalRequestKey, approvalBlocked, throwApprovalBlocked,
 } from './runs/approvals.mjs';
@@ -45,7 +46,6 @@ import { budgetStateOf, markBudgetPausedInTx, emitBudgetMarking } from './runs/s
 export { RUN_ROLES, variantBaseKey, variantIdempotencyKey, PRESENCE_TTL_MS, RUN_MEMORY_SUMMARY_MAX_BYTES };
 
 const terminal = new Set(['completed', 'failed', 'cancelled']);
-const unavailable = () => fail('E_NOT_FOUND', 'Run not available.');
 const sleepMs = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 
@@ -77,50 +77,7 @@ export const DEFAULT_APPROVAL_TTL_MS = 15 * 60 * 1000;
 export const APPROVAL_KINDS = Object.freeze([
   'delegate', 'send', 'publish', 'merge', 'spend', 'shell', 'file-write',
 ]);
-const runRoleRank = { viewer: 0, editor: 1, coordinator: 2, owner: 3 };
 
-const sameVariantBudget = (a, b) => JSON.stringify(a ?? {}) === JSON.stringify(b ?? {});
-
-
-function fields(args, allow, required = allow) {
-  if (!args || typeof args !== 'object' || Array.isArray(args)
-      || Object.keys(args).some((key) => !allow.includes(key))
-      || required.some((key) => !Object.hasOwn(args, key))) throw input();
-}
-// Process-local change registry, keyed by resolved store directory: any
-// instance in this process notifies every subscriber for the same directory.
-// This is NOT a cross-process signal (see watch-wake.mjs for the fs.watch
-// topology that covers the separate watcher/bridge processes). Listeners run
-// synchronously after the file lock is released and after the durable
-// commit (either backend); a throwing listener never breaks the mutation.
-const changeListenersByDirectory = new Map();
-function changeListenersFor(directory) {
-  const key = path.resolve(directory);
-  let listeners = changeListenersByDirectory.get(key);
-  if (!listeners) {
-    listeners = new Set();
-    changeListenersByDirectory.set(key, listeners);
-  }
-  return listeners;
-}
-function notifyRunsChanged(directory) {
-  const listeners = changeListenersByDirectory.get(path.resolve(directory));
-  if (!listeners) return;
-  for (const listener of [...listeners]) {
-    try { listener(); } catch { /* a listener must never break a committed tx */ }
-  }
-}
-
-function position(after, id, count) {
-  if (after === undefined) return 0;
-  if (typeof after !== 'string' || after.length > 96) throw input();
-  const value = Buffer.from(after, 'base64url').toString('utf8');
-  const [bound, sequence] = value.split(':');
-  const n = Number(sequence);
-  if (bound !== id || !integer(n) || n < 0 || n > count
-      || Buffer.from(id + ':' + n).toString('base64url') !== after) throw input();
-  return n;
-}
 
 export function createPersistentRuns({ directory, authorize, observe, observeOpenCode, completionTarget, findRackSession, resumeWorker, actor, telemetry, onChange, memoryWorkspaceFor, selfEditWorkspaceFor, runSelfEvals, defaultBudget, nodeId, runStore, now = () => new Date().toISOString() }) {
   // Optional node identity for cross-node sync (run-sync.mjs): when unset the
@@ -138,30 +95,12 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   // Opt-in injected sink (default shared no-op emitter: one enabled check per
   // instrumented step, no now()/I/O when unset). See telemetry.mjs.
   const emit = resolveTelemetryEmitter(telemetry, { now });
-  if (onChange !== undefined) {
-    if (typeof onChange !== 'function') throw input();
-    changeListenersFor(directory).add(onChange);
-  }
-  // Persistence backend (see runs/run-store.mjs for the contract): the file
-  // backend is the default and byte-identical to the pre-log store; the log
-  // backend is opt-in via the `runStore` factory option or SILKA_RUN_STORE=log.
-  // Listeners fire from onCommit: after the lock is released and the durable
-  // commit done, never on failed writes, never before commit.
-  const store = createRunStore({
-    directory,
-    ...(runStore !== undefined ? { runStore } : {}),
-    onCommit: () => notifyRunsChanged(directory),
-  });
-  function tx(fn) {
-    return store.transact(fn);
-  }
-  function runOf(db, id) {
-    assertUuid(id);
-    const run = recordOf(db.runs, id);
-    if (!run) throw unavailable();
-    authorize(run.projectId);
-    return run;
-  }
+  // Store core (runs/store-core.mjs): tx/run lookup/journal append+once and
+  // the change-listener registry live there behind this one context object;
+  // the methods below consume it only as core.* and method-domain factories
+  // receive it explicitly. Construction order is preserved (see store-core).
+  const core = createStoreCore({ directory, authorize, actor, now, localNodeId, runStore, onChange });
+  const schedulerMethods = createSchedulerMethods(core);
   // Run-memory helpers. Workspace resolution happens BEFORE the write tx
   // (the resolver may take the project registry lock; lock order is always
   // runs -> memory, never nested the other way). The memory append/mark
@@ -180,7 +119,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     return workspace;
   }
   function projectOfRun(runId) {
-    return tx((db) => ({ value: runOf(db, runId).projectId }));
+    return core.tx((db) => ({ value: core.runOf(db, runId).projectId }));
   }
   function authorizeProjectOrNull(projectSessionId) {
     try { authorize(projectSessionId); return true; }
@@ -190,45 +129,6 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     }
   }
   const unavailableSearch = () => ({ state: 'unavailable', items: [], dangling: [] });
-  // --- Multiplayer identity/roles/holder helpers (see PRESENCE_TTL_MS note).
-  // Provenance honesty: the session ACTOR (this instance's configured actor —
-  // the connector id through MCP) is the authorization identity whenever it
-  // exists. A claimed participantId arg is a display claim: it is recorded
-  // verbatim next to the actor (selfAsserted when they differ, or when no
-  // actor is configured at all) and NEVER grants rights by itself. With no
-  // configured actor, the claimed id becomes the effective id — self-asserted
-  // library/CLI identity, weaker proof, stated as a residual.
-  function callerOf(claimed) {
-    if (claimed !== undefined && (typeof claimed !== 'string' || !token.test(claimed))) throw input();
-    const sessionActor = actor ?? null;
-    if (sessionActor !== null) {
-      const valid = typeof sessionActor === 'string' && token.test(sessionActor);
-      return {
-        id: valid ? sessionActor : null, actor: sessionActor,
-        claimed: claimed ?? (valid ? sessionActor : null),
-        selfAsserted: claimed !== undefined && claimed !== sessionActor,
-      };
-    }
-    return { id: claimed ?? null, actor: null, claimed: claimed ?? null, selfAsserted: claimed !== undefined };
-  }
-  const effectiveOf = (caller) => caller.id ?? caller.claimed;
-  function grantsOf(db, runId) {
-    return Object.values(db.grants).filter((row) => row.runId === runId);
-  }
-  function roleOf(db, run, caller) {
-    const grants = grantsOf(db, run.id);
-    if (!grants.length) return { mode: 'legacy', role: 'owner', grants };
-    const grant = caller.id ? grants.find((row) => row.participantId === caller.id) : undefined;
-    return { mode: 'enforced', role: grant?.role ?? 'viewer', grant, grants };
-  }
-  function assertRole(db, run, caller, minRole) {
-    const { mode, role } = roleOf(db, run, caller);
-    if (mode === 'legacy') return role;
-    if ((runRoleRank[role] ?? 0) < runRoleRank[minRole]) {
-      throw fail('E_FORBIDDEN', `Participant ${caller.id ?? 'unknown'} (${role}) cannot perform this action; ${minRole} is required.`);
-    }
-    return role;
-  }
   // --- Self-improving slice (§7.5 smallest honest slice): proposals to patch
   // OWN prompts/tools/harness CONFIG only (allowlist in self-edit.mjs), gated
   // by the eval suite, applied versioned against the live value (baseHash)
@@ -311,7 +211,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   }
   function assertCanEvaluate(db, run, evalArgs) {
     if (evalArgs.system === true && evalArgs.participantId === undefined && actor == null) return 'system';
-    const caller = callerOf(evalArgs.participantId);
+    const caller = callerOf(evalArgs.participantId, actor);
     assertRole(db, run, caller, 'coordinator');
     return effectiveOf(caller);
   }
@@ -326,7 +226,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     row.rollbackOf = row.previousProposalId ?? null;
     const run = recordOf(db.runs, row.runId);
     if (run) {
-      row.rollbackEventId = append(db, run, { source: 'participant', to: 'coordinator',
+      row.rollbackEventId = core.append(db, run, { source: 'participant', to: 'coordinator',
         text: `self-edit:rolled-back:${row.id}:${row.target}` });
     }
   }
@@ -430,75 +330,17 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         error: redactSecrets(String(err?.message ?? err)).slice(0, 200) };
     }
   }
-  function prunePresence(db, projectSessionId, atMs, expired) {
-    if (!Number.isFinite(atMs)) return;
-    for (const [key, row] of Object.entries(db.presence)) {
-      if (row.projectSessionId !== projectSessionId) continue;
-      const seen = Date.parse(row.lastSeenAt ?? '');
-      if (Number.isFinite(seen) && (atMs - seen) > PRESENCE_TTL_MS) {
-        delete db.presence[key];
-        expired?.push({ ...row });
-      }
-    }
-  }
-  function presenceView(row) {
-    return {
-      participantId: row.participantId, effectiveParticipantId: row.effectiveParticipantId,
-      actor: row.actor ?? null, selfAsserted: Boolean(row.selfAsserted),
-      projectSessionId: row.projectSessionId, runId: row.runId ?? null,
-      role: row.role ?? null, lastSeenAt: row.lastSeenAt,
-      ...(row.meta ? { meta: { ...row.meta } } : {}),
-    };
-  }
-  function append(db, run, view, receipt) {
-    const eventId = randomUUID();
-    db.events[eventId] = { runId: run.id, at: now(), actor: view.source === 'runtime' ? (receipt.binding.adapter === 'opencode' ? 'opencode' : 'rack') : actor, view: { eventId, ...view }, receipt };
-    run.events.push(eventId);
-    return eventId;
-  }
-  function once(db, id, method, operation, args, apply) {
-    if (operation === undefined) return apply();
-    if (typeof operation !== 'string' || !token.test(operation)) throw input();
-    const key = hash([actor, id, method, operation]), fingerprint = hash(args);
-    const old = recordOf(db.operations, key);
-    if (old) {
-      if (old.fingerprint !== fingerprint) throw fail('E_CONFLICT', 'The operation already has different content.');
-      return { value: old.value };
-    }
-    const result = apply();
-    db.operations[key] = { fingerprint, value: result.value };
-    return result;
-  }
-  function setupOf(db, projectSessionId) {
-    const setup = recordOf(db.setups, projectSessionId);
-    if (!setup) return undefined;
-    const run = recordOf(db.runs, setup.runId);
-    const event = recordOf(db.events, setup.eventId);
-    if (run?.projectId !== projectSessionId || event?.runId !== setup.runId
-        || event.view?.source !== 'system' || event.view?.kind !== 'project-ready') {
-      throw fail('E_STATE', 'Invalid project setup binding.');
-    }
-    return setup;
-  }
-  function queueDotMessage(db, run, eventId) {
-    if (completionTarget?.wakeOnMessages !== true || completionTarget.projectSessionId !== run.projectId) return false;
-    const { projectSessionId, repo, pr } = completionTarget;
-    const id = hash(['dot-message', projectSessionId, run.id, eventId]);
-    if (recordOf(db.followups, id)) return false; // Keep the original destination.
-    db.followups[id] = { id, runId: run.id, projectSessionId, repo, pr, eventId };
-    return true;
-  }
   function registerFollowup(runId, target, event, minRole) {
     if (!completionTarget) throw fail('E_POLICY', 'The local profile has no follow-up target.');
     const { projectSessionId, repo, pr } = completionTarget;
     const startedAt = emit.enabled ? performance.now() : 0;
     let createdRow = false;
-    const value = tx((db) => {
-      const run = runOf(db, runId);
+    const value = core.tx((db) => {
+      const run = core.runOf(db, runId);
       // Delegation/send-turn reservations are the editor-gated delegate path
       // (multiplayer matrix); OpenCode follow() passes no minRole (system).
       // A configured non-writer node cannot reserve new work (single writer).
-      if (minRole) { assertRole(db, run, callerOf(undefined), minRole); assertWriter(run, localNodeId); }
+      if (minRole) { assertRole(db, run, callerOf(undefined, actor), minRole); assertWriter(run, localNodeId); }
       if (run.projectId !== projectSessionId) throw unavailable();
       const id = hash([projectSessionId, target]);
       const row = recordOf(db.followups, id);
@@ -537,47 +379,36 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   // (`budgetPause` + one journal event). A pause never touches receipts;
   // resume is a coordinator+ setBudget raise that no longer exhausts, which
   // clears the pause and appends the resume event in the same tx.
-  function haltViewOf(run) {
-    return {
-      runId: run.id, projectSessionId: run.projectId, halted: Boolean(run.halted),
-      halt: run.halted
-        ? { at: run.halted.at ?? null, by: run.halted.by ?? null, reason: run.halted.reason ?? null }
-        : null,
-    };
-  }
   return {
     // Process-local change subscription for this store directory (any
     // instance in this process writing commits notifies). Returns an
     // unsubscribe function. See watch-wake.mjs for cross-process wakeups.
     subscribe(listener) {
-      if (typeof listener !== 'function') throw input();
-      const listeners = changeListenersFor(directory);
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
+      return core.subscribe(listener);
     },
     // Durable log sequence of this store (log backend only; null for the
     // file backend, which has no sequence). Read-only recovery load.
     runStoreSeq() {
-      return store.load().seq;
+      return core.runStoreSeq();
     },
     setup(args) {
       fields(args, ['projectSessionId']);
       const { projectSessionId } = args;
       assertUuid(projectSessionId);
       authorize(projectSessionId);
-      return tx((db) => {
+      return core.tx((db) => {
         const old = setupOf(db, projectSessionId);
         if (old) {
-          const queued = queueDotMessage(db, db.runs[old.runId], old.eventId);
+          const queued = queueDotMessage(db, db.runs[old.runId], old.eventId, completionTarget);
           return { value: old, changed: queued };
         }
         const runId = randomUUID();
         const run = db.runs[runId] = { id: runId, projectId: projectSessionId, events: [], createdAt: now() };
         seedWriter(run, localNodeId);
-        const eventId = append(db, run, { source: 'system', kind: 'project-ready', to: 'dot',
+        const eventId = core.append(db, run, { source: 'system', kind: 'project-ready', to: 'dot',
           text: 'Persistent Runs is configured for this project.' });
         const setup = db.setups[projectSessionId] = { runId, eventId };
-        queueDotMessage(db, run, eventId);
+        queueDotMessage(db, run, eventId, completionTarget);
         return { value: setup, changed: true };
       });
     },
@@ -586,7 +417,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const { projectSessionId } = args;
       assertUuid(projectSessionId);
       authorize(projectSessionId);
-      return tx((db) => ({ value: setupOf(db, projectSessionId) ?? null }));
+      return core.tx((db) => ({ value: setupOf(db, projectSessionId) ?? null }));
     },
     reserveDelegation(runId, projectSessionId, idempotencyKey) {
       if (projectSessionId !== completionTarget?.projectSessionId) throw unavailable();
@@ -624,10 +455,10 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           || variantIdempotencyKey(baseKey, 7).length > 128) throw input();
       const { repo, pr } = completionTarget;
       const startedAt = emit.enabled ? performance.now() : 0;
-      const value = tx((db) => {
-        const run = runOf(db, runId);
+      const value = core.tx((db) => {
+        const run = core.runOf(db, runId);
         if (run.projectId !== projectSessionId) throw unavailable();
-        assertRole(db, run, callerOf(args.participantId), 'editor');
+        assertRole(db, run, callerOf(args.participantId, actor), 'editor');
         assertWriter(run, localNodeId);
         const existing = variantRowsOf(db, runId, checkpointIndex);
         if (existing.length) {
@@ -689,8 +520,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const { runId, checkpointIndex } = args;
       assertUuid(runId);
       if (!integer(checkpointIndex) || checkpointIndex < 0) throw input();
-      const { variants, selection } = tx((db) => {
-        const run = runOf(db, runId);
+      const { variants, selection } = core.tx((db) => {
+        const run = core.runOf(db, runId);
         return { value: {
           variants: variantRowsOf(db, runId, checkpointIndex).map((row) => ({ ...row, budget: { ...row.budget } })),
           selection: variantSelectionOf(db, runId, checkpointIndex) ? { ...variantSelectionOf(db, runId, checkpointIndex) } : null,
@@ -727,8 +558,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           || (wallMs !== undefined && (!integer(wallMs) || wallMs < 0))) throw input();
       const startedAt = emit.enabled ? performance.now() : 0;
       let marking;
-      const value = tx((db) => {
-        const run = runOf(db, runId);
+      const value = core.tx((db) => {
+        const run = core.runOf(db, runId);
         if (run.projectId !== projectSessionId) throw unavailable();
         const row = variantRowsOf(db, runId, checkpointIndex).find((r) => r.index === index);
         if (!row) throw unavailable();
@@ -764,7 +595,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     // plain delegation/send-turn row) passes untouched.
     assertVariantSendable(followupId) {
       if (typeof followupId !== 'string') return true;
-      return tx((db) => {
+      return core.tx((db) => {
         const row = recordOf(db.variants, followupId);
         if (row?.exhaustedAt) {
           throw fail('E_BUDGET_EXHAUSTED', 'This variant exhausted its budget and cannot receive further turns.');
@@ -786,11 +617,11 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           || !integer(winnerIndex) || winnerIndex < 0 || winnerIndex > 7) throw input();
       const startedAt = emit.enabled ? performance.now() : 0;
       let claimed;
-      const value = tx((db) => {
-        const run = runOf(db, runId);
+      const value = core.tx((db) => {
+        const run = core.runOf(db, runId);
         if (run.projectId !== projectSessionId) throw unavailable();
         // Variant selection is a coordinator claim: role + live-holder gate.
-        const caller = callerOf(args.participantId);
+        const caller = callerOf(args.participantId, actor);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()), localNodeId);
         assertWriter(run, localNodeId);
@@ -836,7 +667,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (!completionTarget) throw fail('E_POLICY', 'The local profile has no follow-up target.');
       const { projectSessionId, repo, pr } = completionTarget;
       authorize(projectSessionId);
-      const rows = tx((db) => ({ value: Object.values(db.followups).filter((row) =>
+      const rows = core.tx((db) => ({ value: Object.values(db.followups).filter((row) =>
         row.projectSessionId === projectSessionId && row.repo === repo && row.pr === pr
         && (!row.eventId || completionTarget.wakeOnMessages === true)) }));
       // Destination reporting (connectors slice, additive): the listing
@@ -871,7 +702,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       // injected at construction (connector settings.defaultBudget).
       const budget = args.budget !== undefined
         ? normalizeBudget(args.budget) : { ...defaultRunBudget };
-      return tx((db) => once(db, projectSessionId, 'open', operation, [], () => {
+      return core.tx((db) => core.once(db, projectSessionId, 'open', operation, [], () => {
         const runId = randomUUID();
         const run = { id: runId, projectId: projectSessionId, events: [], createdAt: now() };
         seedWriter(run, localNodeId);
@@ -881,57 +712,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         return { value: { runId }, changed: true };
       }));
     },
-    // Discovery for the multi-mission scheduler: every run of one authorized
-    // project with its stored scheduler config + state (read-only tx: no
-    // write, no notification). Runs without a stored config report defaults
-    // with hasConfig=false so callers can apply explicit-config fallbacks.
-    listSchedulerRuns(args) {
-      fields(args, ['projectSessionId']);
-      const { projectSessionId } = args;
-      assertUuid(projectSessionId);
-      authorize(projectSessionId);
-      return tx((db) => ({
-        value: {
-          projectSessionId,
-          runs: Object.values(db.runs)
-            .filter((run) => run.projectId === projectSessionId)
-            .sort((a, b) => String(a.id).localeCompare(String(b.id)))
-            .map((run) => {
-              const config = schedulerConfigOf(run);
-              return {
-                runId: run.id, projectSessionId,
-                priority: config?.priority ?? 0,
-                wake: config?.wake ?? normalizeWakeConfig(undefined),
-                hasConfig: Boolean(config),
-                state: schedulerStateOf(run),
-              };
-            }),
-        },
-      }));
-    },
-    // Seed/replace one run's scheduler config (the seed path for runs opened
-    // before open() carried priority/wake). Whole-config replace with the
-    // same normalization as open(); unchanged rewrites do not write.
-    setSchedulerConfig(args) {
-      fields(args, ['runId', 'priority', 'wake', 'participantId'], ['runId']);
-      assertUuid(args.runId);
-      if (args.priority === undefined && args.wake === undefined) {
-        throw schedulerFieldError('priority', 'setSchedulerConfig requires priority and/or wake');
-      }
-      const config = normalizeSchedulerConfig({ priority: args.priority, wake: args.wake });
-      const stored = { priority: config.priority, wake: config.wake };
-      return tx((db) => {
-        const run = runOf(db, args.runId);
-        // Scheduler config is a coordinator action: role + live-holder gate.
-        const caller = callerOf(args.participantId);
-        assertRole(db, run, caller, 'coordinator');
-        assertHolder(db, run, caller, Date.parse(now()), localNodeId);
-        assertWriter(run, localNodeId);
-        const changed = JSON.stringify(run.schedulerConfig ?? null) !== JSON.stringify(stored);
-        if (changed) run.schedulerConfig = stored;
-        return { value: { runId: run.id, priority: stored.priority, wake: stored.wake }, changed };
-      });
-    },
+    listSchedulerRuns(args) { return schedulerMethods.listSchedulerRuns(args); },
+    setSchedulerConfig(args) { return schedulerMethods.setSchedulerConfig(args); },
     // --- Per-run budgets (COST-BUDGETS). budgetState is a live derivation
     // from journal receipts (see budgetStateOf); setBudget is coordinator+
     // with the holder gate (mirror setSchedulerConfig) and is the resume op:
@@ -941,17 +723,17 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     budgetState(args) {
       fields(args, ['runId'], ['runId']);
       assertUuid(args.runId);
-      return tx((db) => ({ value: budgetStateOf(db, runOf(db, args.runId), now) }));
+      return core.tx((db) => ({ value: budgetStateOf(db, core.runOf(db, args.runId), now) }));
     },
     setBudget(args) {
       fields(args, ['runId', 'budget', 'participantId'], ['runId', 'budget']);
       assertUuid(args.runId);
       const budget = normalizeBudget(args.budget);
-      const caller = callerOf(args.participantId);
+      const caller = callerOf(args.participantId, actor);
       const startedAt = emit.enabled ? performance.now() : 0;
       let resumedInfo;
-      const value = tx((db) => {
-        const run = runOf(db, args.runId);
+      const value = core.tx((db) => {
+        const run = core.runOf(db, args.runId);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()), localNodeId);
         assertWriter(run, localNodeId);
@@ -964,7 +746,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         let changed = changedBudget;
         if (run.budgetPause && !view.exhausted) {
           delete run.budgetPause;
-          append(db, run, { source: 'participant', to: 'coordinator',
+          core.append(db, run, { source: 'participant', to: 'coordinator',
             text: `budget:resumed:${previousReason ?? 'turns'}` });
           resumed = true;
           changed = true;
@@ -987,14 +769,14 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (args.projectSessionId !== undefined) assertUuid(args.projectSessionId);
       const startedAt = emit.enabled ? performance.now() : 0;
       let marking;
-      const value = tx((db) => {
-        const run = runOf(db, args.runId);
+      const value = core.tx((db) => {
+        const run = core.runOf(db, args.runId);
         if (args.projectSessionId !== undefined && run.projectId !== args.projectSessionId) throw unavailable();
         const view = budgetStateOf(db, run, now);
         if (!view.exhausted) {
           return { value: { ...view, paused: view.paused, alreadyPaused: view.paused } };
         }
-        marking = markBudgetPausedInTx(db, run, view, now, append);
+        marking = markBudgetPausedInTx(db, run, view, now, core.append);
         const after = budgetStateOf(db, run, now);
         return { value: { ...after, alreadyPaused: !marking }, changed: Boolean(marking) };
       });
@@ -1016,7 +798,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     haltState(args) {
       fields(args, ['runId'], ['runId']);
       assertUuid(args.runId);
-      return tx((db) => ({ value: haltViewOf(runOf(db, args.runId)) }));
+      return core.tx((db) => ({ value: haltViewOf(core.runOf(db, args.runId)) }));
     },
     setHalted(args) {
       fields(args, ['runId', 'halted', 'participantId', 'reason'], ['runId', 'halted']);
@@ -1028,11 +810,11 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
             || /[\u0000-\u001f\u007f]/.test(args.reason)) throw input();
         reason = args.reason.trim();
       }
-      const caller = callerOf(args.participantId);
+      const caller = callerOf(args.participantId, actor);
       const startedAt = emit.enabled ? performance.now() : 0;
       let transition = null;
-      const value = tx((db) => {
-        const run = runOf(db, args.runId);
+      const value = core.tx((db) => {
+        const run = core.runOf(db, args.runId);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()), localNodeId);
         assertWriter(run, localNodeId);
@@ -1041,12 +823,12 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         }
         if (args.halted) {
           run.halted = { at: now(), by: effectiveOf(caller), ...(reason ? { reason } : {}) };
-          append(db, run, { source: 'participant', to: 'coordinator',
+          core.append(db, run, { source: 'participant', to: 'coordinator',
             text: `run:halted:${reason ?? 'operator'}` });
         } else {
           const previousReason = run.halted?.reason;
           delete run.halted;
-          append(db, run, { source: 'participant', to: 'coordinator',
+          core.append(db, run, { source: 'participant', to: 'coordinator',
             text: `run:resumed:${previousReason ?? 'operator'}` });
         }
         transition = { projectSessionId: run.projectId };
@@ -1072,14 +854,14 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       let marking;
       let result;
       try {
-        result = tx((db) => {
+        result = core.tx((db) => {
           const followup = recordOf(db.followups, followupId);
           if (!followup?.runId) return { value: { allowed: true } };
           const run = recordOf(db.runs, followup.runId);
           if (!run || !hasBudget(run.budget)) return { value: { allowed: true } };
           const view = budgetStateOf(db, run, now);
           if (!view.exhausted) return { value: { allowed: true } };
-          marking = markBudgetPausedInTx(db, run, view, now, append);
+          marking = markBudgetPausedInTx(db, run, view, now, core.append);
           return { value: { allowed: false, reason: view.exhaustReason, runId: run.id,
             projectSessionId: run.projectId }, changed: Boolean(marking) };
         });
@@ -1118,7 +900,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const key = semanticCacheKey({ projectSessionId, task, access, role });
       const startedAt = emit.enabled ? performance.now() : 0;
       let emitInfo;
-      const value = tx((db) => {
+      const value = core.tx((db) => {
         const row = recordOf(db.semanticCache, key);
         const miss = (reason) => {
           emitInfo = { hit: false, reason };
@@ -1159,10 +941,10 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
             && (typeof args.artifactHash !== 'string' || !sha256Hex.test(args.artifactHash)))
           || (args.ttlMs !== undefined && (!integer(args.ttlMs) || args.ttlMs < 1))) throw input();
       const key = semanticCacheKey({ projectSessionId, task, access, role });
-      return tx((db) => {
+      return core.tx((db) => {
         const event = recordOf(db.events, args.eventId);
         if (!event) throw unavailable();
-        const run = runOf(db, event.runId);
+        const run = core.runOf(db, event.runId);
         if (run.projectId !== projectSessionId) throw unavailable();
         const receipt = event.receipt;
         if (event.view?.source !== 'runtime' || !receipt
@@ -1181,65 +963,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           artifactRef: row.artifactRef, expiresAt: row.expiresAt }, changed: true };
       });
     },
-    // Atomic scheduler-state patch inside the existing tx: merges the given
-    // fields (fileSnapshots merge per path), and only writes/notifies when a
-    // value actually changes — scheduler ticks evaluate state every pass,
-    // so unchanged patches must stay free of store writes.
-    updateSchedulerState(args) {
-      fields(args, ['runId', 'lastAdvancedAt', 'readySince', 'fileSnapshots', 'lastCronFireMinute', 'lastMessageEventId'],
-        ['runId']);
-      assertUuid(args.runId);
-      const timestamp = (value, field) => {
-        if (value === null) return null;
-        if (typeof value !== 'string' || value.length > 64 || !Number.isFinite(Date.parse(value))) {
-          throw schedulerFieldError(field, 'must be an ISO timestamp or null');
-        }
-        return value;
-      };
-      const patch = {};
-      if (Object.hasOwn(args, 'lastAdvancedAt')) patch.lastAdvancedAt = timestamp(args.lastAdvancedAt, 'lastAdvancedAt');
-      if (Object.hasOwn(args, 'readySince')) patch.readySince = timestamp(args.readySince, 'readySince');
-      if (Object.hasOwn(args, 'lastCronFireMinute')) {
-        const value = args.lastCronFireMinute;
-        if (value !== null && (!integer(value) || value < 0)) {
-          throw schedulerFieldError('lastCronFireMinute', 'must be a non-negative integer minute timestamp or null');
-        }
-        patch.lastCronFireMinute = value;
-      }
-      if (Object.hasOwn(args, 'lastMessageEventId')) {
-        const value = args.lastMessageEventId;
-        if (value !== null && (typeof value !== 'string' || !uuid.test(value))) {
-          throw schedulerFieldError('lastMessageEventId', 'must be an event id or null');
-        }
-        patch.lastMessageEventId = value;
-      }
-      if (Object.hasOwn(args, 'fileSnapshots')) {
-        const snapshots = args.fileSnapshots;
-        if (!snapshots || typeof snapshots !== 'object' || Array.isArray(snapshots)
-            || Object.keys(snapshots).length > 64) {
-          throw schedulerFieldError('fileSnapshots', 'must be an object of relative path -> mtimeMs|null');
-        }
-        for (const [entryPath, mtime] of Object.entries(snapshots)) {
-          assertRelativeSchedulerPath(entryPath, 'fileSnapshots');
-          if (mtime !== null && (!Number.isFinite(mtime) || mtime < 0)) {
-            throw schedulerFieldError('fileSnapshots', 'mtime values must be non-negative numbers or null');
-          }
-        }
-        patch.fileSnapshots = { ...snapshots };
-      }
-      return tx((db) => {
-        const run = runOf(db, args.runId);
-        const current = schedulerStateOf(run);
-        const next = { ...current, fileSnapshots: { ...current.fileSnapshots } };
-        for (const [key, value] of Object.entries(patch)) {
-          if (key === 'fileSnapshots') Object.assign(next.fileSnapshots, value);
-          else next[key] = value;
-        }
-        const changed = JSON.stringify(next) !== JSON.stringify(current);
-        if (changed) run.schedulerState = next;
-        return { value: { runId: run.id, state: next }, changed };
-      });
-    },
+    updateSchedulerState(args) { return schedulerMethods.updateSchedulerState(args); },
     // --- Multiplayer: presence / grants / takeover (see slice note above).
     // Presence rows are ephemeral-by-TTL (PRESENCE_TTL_MS=60s, expiry from the
     // injected now()) and live in this store's `presence` table; expiry is
@@ -1270,16 +994,16 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           meta.cursor = bag.cursor;
         }
       }
-      const caller = callerOf(args.participantId);
+      const caller = callerOf(args.participantId, actor);
       const effective = effectiveOf(caller);
       if (!effective) throw input();
       authorize(projectSessionId); // write: foreign project fails typed, like runs
       const startedAt = emit.enabled ? performance.now() : 0;
       const expired = [];
       let firstSeen = false;
-      const value = tx((db) => {
+      const value = core.tx((db) => {
         if (args.runId !== undefined) {
-          const run = runOf(db, args.runId);
+          const run = core.runOf(db, args.runId);
           if (run.projectId !== projectSessionId) throw unavailable();
         }
         const at = now();
@@ -1324,7 +1048,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (!authorizeProjectOrNull(projectSessionId)) return none;
       if (runId !== undefined) {
         let run;
-        try { run = tx((db) => ({ value: runOf(db, runId) })); }
+        try { run = core.tx((db) => ({ value: core.runOf(db, runId) })); }
         catch (err) {
           if (['E_NOT_FOUND', 'E_SCOPE'].includes(err?.code)) return none;
           throw err;
@@ -1333,7 +1057,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       }
       const startedAt = emit.enabled ? performance.now() : 0;
       const expired = [];
-      const value = tx((db) => {
+      const value = core.tx((db) => {
         prunePresence(db, projectSessionId, Date.parse(now()), expired);
         const participants = Object.values(db.presence)
           .filter((row) => row.projectSessionId === projectSessionId
@@ -1365,12 +1089,12 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       assertUuid(runId);
       if (typeof participantId !== 'string' || !token.test(participantId)
           || !RUN_ROLES.includes(role)) throw input();
-      const caller = callerOf(args.byParticipantId);
+      const caller = callerOf(args.byParticipantId, actor);
       const startedAt = emit.enabled ? performance.now() : 0;
       let granted;
-      const value = tx((db) => {
-        const run = runOf(db, runId);
-        return once(db, runId, 'grant', operation, [participantId, role, caller.id ?? caller.claimed ?? null], () => {
+      const value = core.tx((db) => {
+        const run = core.runOf(db, runId);
+        return core.once(db, runId, 'grant', operation, [participantId, role, caller.id ?? caller.claimed ?? null], () => {
           const grants = grantsOf(db, runId);
           let seededOwner = false;
           if (!grants.length) {
@@ -1414,12 +1138,12 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const { runId, participantId } = args;
       assertUuid(runId);
       if (typeof participantId !== 'string' || !token.test(participantId)) throw input();
-      const caller = callerOf(args.byParticipantId);
+      const caller = callerOf(args.byParticipantId, actor);
       const startedAt = emit.enabled ? performance.now() : 0;
       let revokedInfo;
-      const value = tx((db) => {
-        const run = runOf(db, runId);
-        return once(db, runId, 'revoke', operation, [participantId, caller.id ?? caller.claimed ?? null], () => {
+      const value = core.tx((db) => {
+        const run = core.runOf(db, runId);
+        return core.once(db, runId, 'revoke', operation, [participantId, caller.id ?? caller.claimed ?? null], () => {
           const grants = grantsOf(db, runId);
           const key = hash(['grant', runId, participantId]);
           const target = recordOf(db.grants, key);
@@ -1448,8 +1172,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     listGrants(args) {
       fields(args, ['runId'], ['runId']);
       assertUuid(args.runId);
-      return tx((db) => {
-        const run = runOf(db, args.runId);
+      return core.tx((db) => {
+        const run = core.runOf(db, args.runId);
         return { value: {
           runId: run.id, projectSessionId: run.projectId,
           grants: grantsOf(db, run.id)
@@ -1476,16 +1200,16 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const expected = args.expectedHolderId ?? null;
       if (expected !== null && (typeof expected !== 'string'
           || (!token.test(expected) && !syncNodeHolderPattern.test(expected)))) throw input();
-      const caller = callerOf(args.participantId);
+      const caller = callerOf(args.participantId, actor);
       const effective = effectiveOf(caller);
       if (!effective) throw input();
       const startedAt = emit.enabled ? performance.now() : 0;
       let claimed;
       let value;
       try {
-        value = tx((db) => {
-          const run = runOf(db, runId);
-          return once(db, runId, 'takeover', operation, [effective, expected], () => {
+        value = core.tx((db) => {
+          const run = core.runOf(db, runId);
+          return core.once(db, runId, 'takeover', operation, [effective, expected], () => {
             assertRole(db, run, caller, 'owner');
             const at = now();
             const current = run.holderId ?? null;
@@ -1501,7 +1225,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
             run.holderSince = at;
             let eventId = null;
             if (!alreadyHolder) {
-              eventId = append(db, run, { source: 'participant', to: 'coordinator',
+              eventId = core.append(db, run, { source: 'participant', to: 'coordinator',
                 text: `takeover:${current ?? '-'}->${stored}` });
             }
             claimed = { previousHolderId: current, alreadyHolder, storedHolderId: stored, projectSessionId: run.projectId };
@@ -1528,8 +1252,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       fields(args, ['runId', 'after', 'limit'], ['runId']);
       const { runId, after, limit = 12 } = args;
       if (!integer(limit) || limit < 1) throw input();
-      return tx((db) => {
-        const run = runOf(db, runId);
+      return core.tx((db) => {
+        const run = core.runOf(db, runId);
         const from = position(after, run.id, run.events.length);
         const end = Math.min(run.events.length, from + Math.min(limit, 100));
         return { value: {
@@ -1558,8 +1282,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       fields(args, ['runId', 'eventId'], ['runId']);
       assertUuid(args.runId);
       if (args.eventId !== undefined) assertUuid(args.eventId);
-      return tx((db) => {
-        const run = runOf(db, args.runId);
+      return core.tx((db) => {
+        const run = core.runOf(db, args.runId);
         let end = run.events.length;
         if (args.eventId !== undefined) {
           const idx = run.events.indexOf(args.eventId);
@@ -1608,11 +1332,11 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (args.projectSessionId !== undefined) assertUuid(args.projectSessionId);
       const config = (args.priority !== undefined || args.wake !== undefined)
         ? normalizeSchedulerConfig({ priority: args.priority, wake: args.wake }) : null;
-      const caller = callerOf(args.participantId);
+      const caller = callerOf(args.participantId, actor);
       const startedAt = emit.enabled ? performance.now() : 0;
       let createdInfo;
-      const value = tx((db) => {
-        const source = runOf(db, args.sourceRunId);
+      const value = core.tx((db) => {
+        const source = core.runOf(db, args.sourceRunId);
         if (args.projectSessionId !== undefined && args.projectSessionId !== source.projectId) throw unavailable();
         assertRole(db, source, caller, 'coordinator');
         const idx = source.events.indexOf(args.atEventId);
@@ -1625,7 +1349,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         });
         const stateHash = stateHashForEvents(
           prefixRecords.map((r) => JSON.parse(JSON.stringify(r))), source.projectId);
-        return once(db, args.sourceRunId, 'fork', operation,
+        return core.once(db, args.sourceRunId, 'fork', operation,
           [args.atEventId, args.projectSessionId ?? null,
             caller.id ?? caller.claimed ?? null, config], () => {
             const newRunId = randomUUID();
@@ -1698,8 +1422,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     writerState(args) {
       fields(args, ['runId'], ['runId']);
       assertUuid(args.runId);
-      return tx((db) => {
-        const run = runOf(db, args.runId);
+      return core.tx((db) => {
+        const run = core.runOf(db, args.runId);
         const writer = writerOf(run);
         return { value: {
           runId: run.id, projectSessionId: run.projectId,
@@ -1718,8 +1442,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     syncPacketState(args) {
       fields(args, ['runId'], ['runId']);
       assertUuid(args.runId);
-      return tx((db) => {
-        const run = runOf(db, args.runId);
+      return core.tx((db) => {
+        const run = core.runOf(db, args.runId);
         const events = run.events.map((key) => {
           const record = recordOf(db.events, key);
           if (!record) throw fail('E_STATE', 'The run store is invalid.');
@@ -1802,10 +1526,10 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (args.nodeId !== undefined && args.nodeId !== null
           && (typeof args.nodeId !== 'string' || !syncNodeIdPattern.test(args.nodeId))) throw input();
       const packet = validateSyncPacket(args.packet);
-      const caller = callerOf(args.participantId);
+      const caller = callerOf(args.participantId, actor);
       const packetEpoch = packet.sync.writeEpoch;
       const packetWriterNodeId = packet.sync.writerNodeId ?? null;
-      return tx((db) => {
+      return core.tx((db) => {
         authorize(packet.projectSessionId);
         let run = recordOf(db.runs, packet.runId);
         const fresh = !run;
@@ -1963,7 +1687,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
               ...(record.actor !== undefined ? { actor: record.actor } : {}),
               view: newView,
             };
-            if (newView.source === 'participant' && newView.to === 'dot') queueDotMessage(db, run, targetId);
+            if (newView.source === 'participant' && newView.to === 'dot') queueDotMessage(db, run, targetId, completionTarget);
           }
           run.events.push(targetId);
           idMap.set(targetId, targetId);
@@ -2129,9 +1853,9 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (!integer(args.expectedEpoch) || args.expectedEpoch < 0) throw input();
       if (args.expectedWriterNodeId !== undefined && args.expectedWriterNodeId !== null
           && (typeof args.expectedWriterNodeId !== 'string' || !syncNodeIdPattern.test(args.expectedWriterNodeId))) throw input();
-      const caller = callerOf(args.participantId);
-      return tx((db) => {
-        const run = runOf(db, args.runId);
+      const caller = callerOf(args.participantId, actor);
+      return core.tx((db) => {
+        const run = core.runOf(db, args.runId);
         assertRole(db, run, caller, 'coordinator');
         const current = writerOf(run);
         if (args.expectedWriterNodeId !== undefined && args.expectedWriterNodeId !== null
@@ -2153,7 +1877,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const previousEpoch = current.writeEpoch;
         run.writerNodeId = args.toNodeId;
         run.writeEpoch = previousEpoch + 1;
-        const eventId = append(db, run, { source: 'participant', to: 'coordinator',
+        const eventId = core.append(db, run, { source: 'participant', to: 'coordinator',
           text: `sync:failover:${current.writerNodeId ?? '-'}->${args.toNodeId}:epoch${run.writeEpoch}` });
         return { value: { runId: run.id, projectSessionId: run.projectId, writerNodeId: run.writerNodeId,
           previousWriterNodeId: current.writerNodeId, writeEpoch: run.writeEpoch, previousEpoch,
@@ -2169,17 +1893,17 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const startedAt = emit.enabled ? performance.now() : 0;
       let sentEventId;
       let sentProjectId;
-      const value = tx((db) => {
-        const run = runOf(db, runId);
+      const value = core.tx((db) => {
+        const run = core.runOf(db, runId);
         sentProjectId = run.projectId;
-        assertRole(db, run, callerOf(args.participantId), 'editor');
+        assertRole(db, run, callerOf(args.participantId, actor), 'editor');
         assertWriter(run, localNodeId);
         if (replyTo !== undefined && recordOf(db.events, replyTo)?.runId !== runId) throw unavailable();
-        return once(db, runId, 'send', operation, [text, to ?? null, replyTo ?? null], () => {
-          const eventId = append(db, run, { source: 'participant', text: redactSecrets(text),
+        return core.once(db, runId, 'send', operation, [text, to ?? null, replyTo ?? null], () => {
+          const eventId = core.append(db, run, { source: 'participant', text: redactSecrets(text),
             ...(to ? { to } : {}), ...(replyTo ? { replyTo } : {}) });
           sentEventId = eventId;
-          if (to === 'dot') queueDotMessage(db, run, eventId);
+          if (to === 'dot') queueDotMessage(db, run, eventId, completionTarget);
           return { value: { eventId }, changed: true };
         });
       });
@@ -2216,12 +1940,12 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       };
       const startedAt = emit.enabled ? performance.now() : 0;
       let acceptance;
-      const value = tx((db) => {
-        const run = runOf(db, runId);
+      const value = core.tx((db) => {
+        const run = core.runOf(db, runId);
         const target = recordOf(db.events, eventId);
         if (!target || target.runId !== runId || target.view?.source !== 'runtime' || !target.receipt) throw unavailable();
         // Acceptance is the coordinator action the holder claim protects.
-        const caller = callerOf(args.participantId);
+        const caller = callerOf(args.participantId, actor);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()), localNodeId);
         assertWriter(run, localNodeId);
@@ -2237,7 +1961,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           return { value: { ...old.value, alreadyAccepted: true } };
         }
         const decision = { commentId, draftSha256, ...stored, acceptedAt: now() };
-        const acceptanceEventId = append(db, run, { source: 'participant', to: 'coordinator',
+        const acceptanceEventId = core.append(db, run, { source: 'participant', to: 'coordinator',
           replyTo: eventId, text: stored.criterion, decision });
         const accepted = { eventId: acceptanceEventId, accepted: true, alreadyAccepted: false, queued: false };
         db.operations[key] = { fingerprint, value: accepted };
@@ -2268,11 +1992,11 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         }
         return value;
       };
-      const claim = tx((db) => {
+      const claim = core.tx((db) => {
         const question = recordOf(db.events, eventId);
         if (question?.view.source !== 'participant' || question.view.to !== 'dot') throw unavailable();
-        const run = runOf(db, question.runId);
-        assertRole(db, run, callerOf(undefined), 'editor');
+        const run = core.runOf(db, question.runId);
+        assertRole(db, run, callerOf(undefined, actor), 'editor');
         assertWriter(run, localNodeId);
         const origin = recordOf(db.events, question.view.replyTo);
         const receipt = origin?.receipt;
@@ -2294,7 +2018,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           if (old.fingerprint !== fingerprint) throw fail('E_CONFLICT', 'This turn already has a different reply.');
           return { value: { result: old.value } };
         }
-        const answer = append(db, run, { source: 'participant', text, to: 'worker', replyTo: eventId });
+        const answer = core.append(db, run, { source: 'participant', text, to: 'worker', replyTo: eventId });
         const result = { eventId: answer, state: 'dispatch_unknown' };
         db.operations[key] = { fingerprint, value: result };
         return { value: { key, projectId: run.projectId, runId: run.id, sessionId, turn, result }, changed: true };
@@ -2309,13 +2033,13 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       } catch (err) {
         // This specific error is raised before dispatch by the existing send path.
         if (err?.code !== 'E_STALE_TURN') return finish(claim.result, claim.result.state);
-        return finish(tx((db) => {
+        return finish(core.tx((db) => {
           const value = { ...claim.result, state: 'stale' };
           db.operations[claim.key].value = value;
           return { value, changed: true };
         }), 'stale');
       }
-      return finish(tx((db) => {
+      return finish(core.tx((db) => {
         const value = { ...claim.result, state: 'sent' };
         db.operations[claim.key].value = value;
         return { value, changed: true };
@@ -2343,8 +2067,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const workspace = resolveMemoryWorkspace(projectSessionId);
       const startedAt = emit.enabled ? performance.now() : 0;
       let createdInfo;
-      const value = tx((db) => {
-        const run = runOf(db, runId);
+      const value = core.tx((db) => {
+        const run = core.runOf(db, runId);
         if (run.projectId !== projectSessionId) throw unavailable();
         let sourceEvent;
         if (eventId !== undefined) {
@@ -2356,7 +2080,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         // resolvable through that event).
         const actorValue = cleanActorScope(actorArg ?? actor ?? sourceEvent?.actor ?? 'tú');
         const scopeValue = args.scope !== undefined ? args.scope.trim() : actorValue;
-        return once(db, runId, 'memory-write', operation,
+        return core.once(db, runId, 'memory-write', operation,
           [text, type, eventId ?? null, actorValue, scopeValue, args.tags ?? []], () => {
             const at = now();
             const entry = addMemory(workspace, {
@@ -2404,7 +2128,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       let onlyRun = null;
       if (runId !== undefined) {
         let run;
-        try { run = tx((db) => ({ value: runOf(db, runId) })); }
+        try { run = core.tx((db) => ({ value: core.runOf(db, runId) })); }
         catch (err) {
           if (['E_NOT_FOUND', 'E_SCOPE'].includes(err?.code)) return unavailableSearch();
           throw err;
@@ -2418,7 +2142,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       }
       if (!memoryWorkspaceFor) return unavailableSearch();
 
-      const rowsAll = tx((db) => ({ value: Object.values(db.memory).map((row) => ({ ...row })) }));
+      const rowsAll = core.tx((db) => ({ value: Object.values(db.memory).map((row) => ({ ...row })) }));
       let rows;
       if (onlyRun) rows = rowsAll.filter((row) => row.runId === onlyRun);
       else if (onlyProject) rows = rowsAll.filter((row) => row.projectSessionId === onlyProject);
@@ -2502,7 +2226,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (typeof factId !== 'string' || !memoryFactId.test(factId)) throw input();
       if (projectSessionId !== undefined && (typeof projectSessionId !== 'string' || !uuid.test(projectSessionId))) throw input();
       if (runId !== undefined && (typeof runId !== 'string' || !uuid.test(runId))) throw input();
-      const row = tx((db) => ({ value: recordOf(db.memory, factId) }));
+      const row = core.tx((db) => ({ value: recordOf(db.memory, factId) }));
       if (!row) return { state: 'unavailable', factId };
       if (projectSessionId !== undefined && projectSessionId !== row.projectSessionId) {
         return { state: 'unavailable', factId };
@@ -2536,7 +2260,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (typeof factId !== 'string' || !memoryFactId.test(factId)
           || typeof supersededBy !== 'string' || !memoryFactId.test(supersededBy)) throw input();
       const by = args.by !== undefined ? cleanActorScope(args.by) : undefined;
-      const existing = tx((db) => ({ value: recordOf(db.memory, factId) }));
+      const existing = core.tx((db) => ({ value: recordOf(db.memory, factId) }));
       if (!existing) throw unavailable();
       let workspace;
       try { workspace = resolveMemoryWorkspace(existing.projectSessionId); }
@@ -2546,7 +2270,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       }
       const startedAt = emit.enabled ? performance.now() : 0;
       let marked;
-      const value = tx((db) => {
+      const value = core.tx((db) => {
         const row = recordOf(db.memory, factId);
         if (!row) throw unavailable();
         authorize(row.projectSessionId);
@@ -2589,8 +2313,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const workspace = resolveMemoryWorkspace(projectSessionId);
       const startedAt = emit.enabled ? performance.now() : 0;
       let outcome;
-      const value = tx((db) => {
-        const run = runOf(db, runId);
+      const value = core.tx((db) => {
+        const run = core.runOf(db, runId);
         const records = run.events.map((id) => recordOf(db.events, id)).filter(Boolean);
         const stateHash = hash([runId, run.projectId, records.map((r) => [
           r.view.eventId, r.view.source, r.view.kind ?? null, r.view.text ?? null,
@@ -2666,7 +2390,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         throw unavailable();
       }
       const workspace = resolveMemoryWorkspace(projectSessionId);
-      const rows = tx((db) => ({ value: Object.values(db.memory)
+      const rows = core.tx((db) => ({ value: Object.values(db.memory)
         .filter((row) => row.runId === runId).map((row) => ({ ...row })) }));
       const entries = new Map(readMemory(workspace).map((e) => [e.id, e]));
       let factsCount = 0;
@@ -2705,16 +2429,16 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (Buffer.byteLength(JSON.stringify(value), 'utf8') > SELF_EDIT_VALUE_MAX_BYTES) throw input();
       const rationale = validateSelfEditRationale(args.rationale);
       if (args.supersedes !== undefined && (typeof args.supersedes !== 'string' || !uuid.test(args.supersedes))) throw input();
-      const caller = callerOf(args.participantId);
+      const caller = callerOf(args.participantId, actor);
       const effective = effectiveOf(caller);
       if (!effective) throw input();
       const startedAt = emit.enabled ? performance.now() : 0;
       let createdInfo;
-      const valueOut = tx((db) => {
-        const run = runOf(db, runId);
+      const valueOut = core.tx((db) => {
+        const run = core.runOf(db, runId);
         if (args.projectSessionId !== undefined && args.projectSessionId !== run.projectId) throw unavailable();
         assertRole(db, run, caller, 'editor');
-        return once(db, runId, 'self-edit-propose', operation,
+        return core.once(db, runId, 'self-edit-propose', operation,
           [kind, target, value, rationale, args.supersedes ?? null, effective], () => {
             if (args.supersedes !== undefined) {
               const prior = recordOf(db.selfEdits, args.supersedes);
@@ -2758,9 +2482,9 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (args.projectSessionId !== undefined) assertUuid(args.projectSessionId);
       if (args.state !== undefined && !['proposed', 'evaluating', 'accepted', 'rejected', 'rolled-back'].includes(args.state)) throw input();
       let resolvedProject = args.projectSessionId ?? null;
-      return tx((db) => {
+      return core.tx((db) => {
         if (args.runId !== undefined) {
-          const run = runOf(db, args.runId);
+          const run = core.runOf(db, args.runId);
           if (resolvedProject !== null && resolvedProject !== run.projectId) throw unavailable();
           resolvedProject = run.projectId;
         } else {
@@ -2780,12 +2504,12 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       authorize(projectSessionId);
       const def = selfEditDefForTarget(target);
       const workspace = resolveSelfEditWorkspace(projectSessionId, def);
-      return tx((db) => ({ value: cloneSelfEditValue(effectiveAt(db, def, projectSessionId, workspace).value) }));
+      return core.tx((db) => ({ value: cloneSelfEditValue(effectiveAt(db, def, projectSessionId, workspace).value) }));
     },
     effectiveSelfEditConfig(projectSessionId) {
       assertUuid(projectSessionId);
       authorize(projectSessionId);
-      return tx((db) => ({ value: Object.fromEntries(
+      return core.tx((db) => ({ value: Object.fromEntries(
         Object.entries(db.selfEditConfig[projectSessionId] ?? {})
           .map(([key, entry]) => [key, cloneSelfEditValue(entry.value)])) }));
     },
@@ -2810,20 +2534,20 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (inflight) {
         // Shared with the in-flight caller only after this caller's own
         // role check (a claim without running the runner again).
-        tx((db) => {
+        core.tx((db) => {
           const row = recordOf(db.selfEdits, proposalId);
           if (!row) throw unavailable();
-          assertCanEvaluate(db, runOf(db, row.runId), args);
+          assertCanEvaluate(db, core.runOf(db, row.runId), args);
           return { value: true };
         });
         return inflight;
       }
       const promise = (async () => {
         const token = randomUUID();
-        const claim = tx((db) => {
+        const claim = core.tx((db) => {
           const row = recordOf(db.selfEdits, proposalId);
           if (!row) throw unavailable();
-          const run = runOf(db, row.runId);
+          const run = core.runOf(db, row.runId);
           const evaluator = assertCanEvaluate(db, run, args);
           if (row.state === 'accepted' || row.state === 'rejected') {
             return { value: { kind: 'done', view: viewOf(row, { alreadyEvaluated: true }) } };
@@ -2848,7 +2572,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           // instead of running the evals a second time.
           const deadline = Date.now() + 10_000;
           for (;;) {
-            const current = tx((db) => {
+            const current = core.tx((db) => {
               const row = recordOf(db.selfEdits, proposalId);
               if (!row) throw unavailable();
               return { value: viewOf(row, {
@@ -2865,7 +2589,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const outcome = await runEvalOutcome({ candidate: claim.candidate, runEvals: args.runEvals,
           suite: args.suite, minScore });
         let finalized;
-        const valueOut = tx((db) => {
+        const valueOut = core.tx((db) => {
           const row = recordOf(db.selfEdits, proposalId);
           if (!row) throw unavailable();
           if (row.evalClaimId !== token || row.state !== 'evaluating') {
@@ -2897,8 +2621,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       fields(args, ['proposalId', 'participantId'], ['proposalId']);
       const { proposalId } = args;
       assertUuid(proposalId);
-      const caller = callerOf(args.participantId);
-      const meta = tx((db) => {
+      const caller = callerOf(args.participantId, actor);
+      const meta = core.tx((db) => {
         const row = recordOf(db.selfEdits, proposalId);
         if (!row) throw unavailable();
         return { value: { projectSessionId: row.projectSessionId, runId: row.runId, kind: row.kind, target: row.target } };
@@ -2907,10 +2631,10 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const workspace = resolveSelfEditWorkspace(meta.projectSessionId, def);
       const startedAt = emit.enabled ? performance.now() : 0;
       let appliedInfo;
-      const valueOut = tx((db) => {
+      const valueOut = core.tx((db) => {
         const row = recordOf(db.selfEdits, proposalId);
         if (!row) throw unavailable();
-        const run = runOf(db, row.runId);
+        const run = core.runOf(db, row.runId);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()), localNodeId);
         if (row.appliedAt) {
@@ -2935,7 +2659,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         row.appliedAt = at;
         row.appliedBy = effectiveOf(caller);
         row.appliedFromHash = hash(row.patch.value);
-        row.applyEventId = append(db, run, { source: 'participant', to: 'coordinator',
+        row.applyEventId = core.append(db, run, { source: 'participant', to: 'coordinator',
           text: `self-edit:applied:${row.id}:${row.target}` });
         appliedInfo = { projectSessionId: row.projectSessionId, runId: row.runId, kind: row.kind, target: row.target };
         return { value: { proposalId: row.id, runId: row.runId, projectSessionId: row.projectSessionId,
@@ -2954,8 +2678,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const { proposalId } = args;
       assertUuid(proposalId);
       if (args.reason !== undefined && (typeof args.reason !== 'string' || args.reason.length > 256)) throw input();
-      const caller = callerOf(args.participantId);
-      const meta = tx((db) => {
+      const caller = callerOf(args.participantId, actor);
+      const meta = core.tx((db) => {
         const row = recordOf(db.selfEdits, proposalId);
         if (!row) throw unavailable();
         return { value: { projectSessionId: row.projectSessionId, runId: row.runId, kind: row.kind, target: row.target } };
@@ -2964,10 +2688,10 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const workspace = resolveSelfEditWorkspace(meta.projectSessionId, def);
       const startedAt = emit.enabled ? performance.now() : 0;
       let rolledInfo;
-      const valueOut = tx((db) => {
+      const valueOut = core.tx((db) => {
         const row = recordOf(db.selfEdits, proposalId);
         if (!row) throw unavailable();
-        const run = runOf(db, row.runId);
+        const run = core.runOf(db, row.runId);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()), localNodeId);
         if (row.state === 'rolled-back' && row.rolledBackAt) {
@@ -3011,14 +2735,14 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (inflight) return inflight;
       const promise = (async () => {
         const token = randomUUID();
-        const meta = tx((db) => ({ value: recordOf(db.selfEdits, proposalId) ?? null }));
+        const meta = core.tx((db) => ({ value: recordOf(db.selfEdits, proposalId) ?? null }));
         if (!meta) throw unavailable();
         const def = parseSelfEditTarget(meta.kind, meta.target);
         const workspace = resolveSelfEditWorkspace(meta.projectSessionId, def);
-        const claim = tx((db) => {
+        const claim = core.tx((db) => {
           const row = recordOf(db.selfEdits, proposalId);
           if (!row) throw unavailable();
-          const run = runOf(db, row.runId);
+          const run = core.runOf(db, row.runId);
           const evaluator = assertCanEvaluate(db, run, args);
           if (row.state === 'rolled-back') {
             return { value: { kind: 'rolled-back', view: {
@@ -3047,7 +2771,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
             minScore: SELF_EDIT_DEFAULT_MIN_SCORE,
           });
         } catch (err) {
-          tx((db) => {
+          core.tx((db) => {
             const row = recordOf(db.selfEdits, proposalId);
             if (row?.reevalClaimId === token) { row.reevalClaimId = null; return { value: true, changed: true }; }
             return { value: true };
@@ -3056,7 +2780,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         }
         const startedAt = emit.enabled ? performance.now() : 0;
         let rolledInfo;
-        const valueOut = tx((db) => {
+        const valueOut = core.tx((db) => {
           const row = recordOf(db.selfEdits, proposalId);
           if (!row) throw unavailable();
           const acceptanceScore = row.evalResult?.score ?? claim.acceptanceScore;
@@ -3103,16 +2827,16 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const ttlMs = args.ttlMs ?? DEFAULT_APPROVAL_TTL_MS;
       if (!integer(ttlMs) || ttlMs < 1 || ttlMs > 24 * 60 * 60 * 1000) throw input();
       const targetKeyHash = approvalTargetHash(args.targetKey);
-      const caller = callerOf(args.participantId);
+      const caller = callerOf(args.participantId, actor);
       const requester = effectiveOf(caller);
       if (!requester) throw fail('E_POLICY', 'An approval request requires an identified requester.');
       authorize(projectSessionId);
       const startedAt = emit.enabled ? performance.now() : 0;
       let created = false;
-      const value = tx((db) => {
+      const value = core.tx((db) => {
         let run = null;
         if (args.runId != null) {
-          run = runOf(db, args.runId);
+          run = core.runOf(db, args.runId);
           if (run.projectId !== projectSessionId) throw unavailable();
           assertRole(db, run, caller, 'editor');
         }
@@ -3155,16 +2879,16 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       fields(args, ['approvalId', 'decision', 'participantId'], ['approvalId', 'decision']);
       assertUuid(args.approvalId);
       if (!['approved', 'denied'].includes(args.decision)) throw input();
-      const caller = callerOf(args.participantId);
+      const caller = callerOf(args.participantId, actor);
       const startedAt = emit.enabled ? performance.now() : 0;
       let decidedNow = null;
-      const value = tx((db) => {
+      const value = core.tx((db) => {
         const row = recordOf(db.approvals, args.approvalId);
         if (!row) throw unavailable();
         authorize(row.projectSessionId);
         let run = null;
         if (row.runId) {
-          run = runOf(db, row.runId);
+          run = core.runOf(db, row.runId);
           assertRole(db, run, caller, 'coordinator');
         } else if (!effectiveOf(caller)) {
           throw fail('E_POLICY', 'Deciding a project approval requires an identified coordinator.');
@@ -3206,14 +2930,14 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (!authorizeProjectOrNull(projectSessionId)) return none;
       if (runId !== undefined) {
         let run;
-        try { run = tx((db) => ({ value: runOf(db, runId) })); }
+        try { run = core.tx((db) => ({ value: core.runOf(db, runId) })); }
         catch (err) {
           if (['E_NOT_FOUND', 'E_SCOPE'].includes(err?.code)) return none;
           throw err;
         }
         if (run.projectId !== projectSessionId) return none;
       }
-      return tx((db) => {
+      return core.tx((db) => {
         const atMs = Date.parse(now());
         let changed = false;
         for (const row of Object.values(db.approvals)) {
@@ -3241,13 +2965,13 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (args.followupId != null && (typeof args.followupId !== 'string' || !args.followupId)) throw input();
       if (!APPROVAL_KINDS.includes(actionKind)) throw input();
       const targetKeyHash = approvalTargetHash(args.targetKey);
-      const caller = callerOf(args.participantId);
+      const caller = callerOf(args.participantId, actor);
       const requester = effectiveOf(caller);
       if (!requester) throw fail('E_POLICY', 'Consuming an approval requires an identified requester.');
       authorize(projectSessionId);
       const startedAt = emit.enabled ? performance.now() : 0;
       let consumedNow = null;
-      const value = tx((db) => {
+      const value = core.tx((db) => {
         let resolvedRunId = args.runId ?? null;
         if (args.followupId != null) {
           const followup = recordOf(db.followups, args.followupId);
@@ -3256,7 +2980,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           }
         }
         if (resolvedRunId) {
-          const run = runOf(db, resolvedRunId);
+          const run = core.runOf(db, resolvedRunId);
           if (run.projectId !== projectSessionId) return { value: { ...approvalBlocked('required') } };
           assertRole(db, run, caller, 'editor');
         }
@@ -3300,11 +3024,11 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const { eventId, detail = 'both' } = args;
       assertUuid(eventId);
       if (!['execution', 'verification', 'both'].includes(detail)) throw input();
-      return tx((db) => {
+      return core.tx((db) => {
         const event = recordOf(db.events, eventId);
         const none = { value: { state: 'unavailable', eventId } };
         if (!event) return none;
-        try { runOf(db, event.runId); }
+        try { core.runOf(db, event.runId); }
         catch (err) { if (['E_NOT_FOUND', 'E_SCOPE'].includes(err.code)) return none; throw err; }
         if (!event.receipt) return none;
         const { receipt } = event;
@@ -3335,7 +3059,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         ?? (receipt.rackStatus === 'completed' && integer(receipt.exitCode) && receipt.exitCode !== 0 ? 'failed' : receipt.rackStatus);
       const resultOf = (old) => ({ state: 'terminal', eventId: old.view.eventId, status: statusOf(old.receipt) });
       function binding(db) {
-        const run = runOf(db, runId);
+        const run = core.runOf(db, runId);
         if (run.projectId !== projectSessionId) throw unavailable();
         const attempt = recordOf(db.attempts, key);
         if (attempt && attempt.runId !== runId) throw fail('E_CONFLICT', 'That turn already belongs to another run.');
@@ -3344,7 +3068,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         return { run, attempt, old };
       }
       const startedAt = emit.enabled ? performance.now() : 0;
-      const existing = tx((db) => ({ value: binding(db).old }));
+      const existing = core.tx((db) => ({ value: binding(db).old }));
       if (existing) {
         if (emit.enabled) {
           emit('run.observe_terminal', { runId, projectSessionId, sessionId, ...(external ? {} : { turn }),
@@ -3379,7 +3103,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const effective = observed.status === 'completed' && exitCode !== null && exitCode !== 0 ? 'failed' : observed.status;
       const execution = exitCode === null ? 'terminal_unknown' : 'exited';
       let observedOutcome;
-      const value = tx((db) => {
+      const value = core.tx((db) => {
         const { run, attempt: bound, old } = binding(db);
         if (old) {
           if (emit.enabled) {
@@ -3414,7 +3138,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           + (exitCode === null ? '; exit code not confirmed.' : '; exit code ' + exitCode + '.');
         // Minting a new receipt is a journal write: only the writer node may.
         assertWriter(run, localNodeId);
-        const eventId = append(db, run, { source: 'runtime', text,
+        const eventId = core.append(db, run, { source: 'runtime', text,
           receipt: { execution, exitCode, verification: 'not_verified' } }, receipt);
         db.attempts[key] = { ...attempt, eventId };
         if (emit.enabled) observedOutcome = { kind: 'terminal', eventId, status: effective, execution, exitCode };

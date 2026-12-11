@@ -17,7 +17,7 @@ export async function resolve(specifier, context, nextResolve) {
     let pathname = '';
     try { pathname = decodeURIComponent(new URL(url).pathname); } catch { pathname = ''; }
     const normalized = pathname.replaceAll('\\', '/');
-    if (/\/src\/silka\/[^/]+\.mjs$/.test(normalized)) {
+    if (/\/src\/silka\/(?:[^/]+\/)?[^/]+\.mjs$/.test(normalized)) {
       try { fs.appendFileSync(traceFile, normalized + '\n'); } catch { /* trace is best-effort evidence */ }
     }
   }

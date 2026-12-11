@@ -49,3 +49,23 @@ export function assertHolder(db, run, caller, atMs, localNodeId) {
   if (!holderLive(db, run, atMs)) return;
   throw heldError(run);
 }
+export function prunePresence(db, projectSessionId, atMs, expired) {
+  if (!Number.isFinite(atMs)) return;
+  for (const [key, row] of Object.entries(db.presence)) {
+    if (row.projectSessionId !== projectSessionId) continue;
+    const seen = Date.parse(row.lastSeenAt ?? '');
+    if (Number.isFinite(seen) && (atMs - seen) > PRESENCE_TTL_MS) {
+      delete db.presence[key];
+      expired?.push({ ...row });
+    }
+  }
+}
+export function presenceView(row) {
+  return {
+    participantId: row.participantId, effectiveParticipantId: row.effectiveParticipantId,
+    actor: row.actor ?? null, selfAsserted: Boolean(row.selfAsserted),
+    projectSessionId: row.projectSessionId, runId: row.runId ?? null,
+    role: row.role ?? null, lastSeenAt: row.lastSeenAt,
+    ...(row.meta ? { meta: { ...row.meta } } : {}),
+  };
+}

@@ -316,14 +316,29 @@ test('trace: connector construction+keep exercise with flags off loads no sync/s
   });
   assert.equal(result.status, 0, `trace child must exit clean: ${result.stderr}`);
   const report = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
-  for (const absent of ['run-sync.mjs', 'run-sync-server.mjs', 'run-sync-loop.mjs', 'a2a-protocol.mjs', 'mission-scheduler.mjs']) {
+  const absentWhileOff = ['run-sync.mjs', 'run-sync-server.mjs', 'run-sync-loop.mjs', 'a2a-protocol.mjs', 'mission-scheduler.mjs'];
+  for (const absent of absentWhileOff) {
     assert.ok(!report.atConstruction.includes(absent), `${absent} must not load while flags are off`);
     assert.ok(!report.afterUse.includes(absent), `${absent} must not load on first keep-path use while off`);
   }
   // Residuals, stated not hidden: persistent-runs statically imports these
-  // helper modules, so they load with the store (storage-layer split is a
-  // later package). Their presence also proves the trace is live.
-  for (const residual of ['persistent-runs.mjs', 'run-snapshots.mjs', 'self-edit.mjs', 'memory.mjs', 'mission-scheduler-config.mjs']) {
+  // helper modules, so they load with the store even while their owning
+  // feature flags are off (corrected enumeration: report section (j),
+  // JUDGE-A2-FIX). This list names every runs/ leaf persistent-runs loads
+  // statically — waves 1-3: run-primitives, writer-lineage, sync-validation,
+  // holder-identity, memory-text, scheduler-helpers (via scheduler-methods),
+  // approvals, spend-marking, run-roles, halt-view, store-core (+ run-store),
+  // scheduler-methods — so import drift in either direction fails here.
+  // The absent list above deliberately names only the separable gated
+  // modules; none of the residuals may appear in it (asserted disjoint).
+  const storeResiduals = [
+    'persistent-runs.mjs', 'run-snapshots.mjs', 'self-edit.mjs', 'memory.mjs', 'mission-scheduler-config.mjs',
+    'run-primitives.mjs', 'writer-lineage.mjs', 'sync-validation.mjs', 'holder-identity.mjs', 'memory-text.mjs',
+    'scheduler-helpers.mjs', 'approvals.mjs', 'spend-marking.mjs', 'run-roles.mjs', 'halt-view.mjs',
+    'store-core.mjs', 'run-store.mjs', 'scheduler-methods.mjs',
+  ];
+  for (const residual of storeResiduals) {
+    assert.ok(!absentWhileOff.includes(residual), `${residual} is a store residual, never an absent-while-off module`);
     assert.ok(report.atConstruction.includes(residual), `${residual} is the documented store residual load`);
   }
   assert.ok(!report.tools.includes('silka_run_sync_export'), 'child tool list confirms sync off');

@@ -52,3 +52,24 @@ export function assertUuid(id) {
 export function recordOf(table, key) {
   return Object.hasOwn(table, key) ? table[key] : undefined;
 }
+
+export const unavailable = () => fail('E_NOT_FOUND', 'Run not available.');
+
+export const sameVariantBudget = (a, b) => JSON.stringify(a ?? {}) === JSON.stringify(b ?? {});
+
+export function fields(args, allow, required = allow) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)
+      || Object.keys(args).some((key) => !allow.includes(key))
+      || required.some((key) => !Object.hasOwn(args, key))) throw input();
+}
+
+export function position(after, id, count) {
+  if (after === undefined) return 0;
+  if (typeof after !== 'string' || after.length > 96) throw input();
+  const value = Buffer.from(after, 'base64url').toString('utf8');
+  const [bound, sequence] = value.split(':');
+  const n = Number(sequence);
+  if (bound !== id || !integer(n) || n < 0 || n > count
+      || Buffer.from(id + ':' + n).toString('base64url') !== after) throw input();
+  return n;
+}

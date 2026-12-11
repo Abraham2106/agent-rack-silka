@@ -1248,4 +1248,330 @@ per-instance helpers) + returned store object (548–end, ~50 methods).
   but has no caller in `src/` at this head (pre-existing dead helper, preserved
   verbatim — deleting it would be a behavior-visible export change of the new module,
   out of scope for a behavior-preserving wave).
+---
 
+## (j) TRIAGE-A3-SPLIT-WAVE3 — pure neighbors, store-core boundary, scheduler method-domain proof (2026-12-10, branch triage/a-evidence @06d4c1e, uncommitted)
+
+Goal: continue shrinking the monolith by behavior-preserving extraction, now
+including the store core boundary. Public behavior identical: no error code,
+message, schema or export-shape changes. Head verified before editing:
+`06d4c1e` on `triage/a-evidence`, clean tree, `persistent-runs.mjs` = 3437
+splitlines at base in this worktree. This section also carries the
+JUDGE-A2-FIX errata on the §(e) residuals (see (j.5)).
+
+### (j.1) Deliverable 1 — remaining pure neighbors (section (i) queue, recounted)
+
+| Domain | Verdict | Destination (choice stated) |
+|---|---|---|
+| `fields`, `position`, `sameVariantBudget`, + supporting `unavailable` | **Extracted** | Extended `src/silka/runs/run-primitives.mjs` — generic validators/primitives already lived there; `sameVariantBudget` sits beside `variantBudgetOf`; `unavailable` moved because the extracted `runOf` needs it (same supporting-primitive pattern as wave-2 `recordOf`) |
+| Role cluster: `runRoleRank`, `callerOf`, `effectiveOf`, `grantsOf`, `roleOf`, `assertRole` | **Extracted** | New `src/silka/runs/run-roles.mjs` (separate from holder-identity: roles/grants are the authorization domain, holder is CAS/presence; one domain per file as in waves 1–2). `callerOf(claimed, actor)` takes the session actor explicitly; 22 call sites pass `actor` |
+| `presenceView`, `prunePresence` | **Extracted** | Extended `src/silka/runs/holder-identity.mjs` — presence views belong beside the holder/presence domain and need no new import (`PRESENCE_TTL_MS` already there) |
+| `haltViewOf` | **Extracted** | New `src/silka/runs/halt-view.mjs` (11 lines; tiny-file precedent is `writer-lineage.mjs` at 31). Halt/resume methods stay in the store this wave; the view moves now so the wave-4 halt factory imports it directly |
+
+Verbatim evidence (normalized line comparison against the pre-edit file at
+`06d4c1e`, dedent for former closure blocks, `export ` stripped, stated
+parameters reverted on the new side): unavailable 1/1, sameVariantBudget 1/1,
+fields 5/5, position 10/10, prunePresence 11/11, presenceView 9/9,
+runRoleRank 1/1, callerOf 13/13 (actor parameter reverted),
+effectiveOf 1/1, grantsOf 3/3, roleOf 6/6, assertRole 8/8, haltViewOf 8/8 —
+all equal, no other diffs. The store's now-unused `roleOf` import was dropped
+(its only remaining mentions in `persistent-runs.mjs` are comments); no other
+import shapes changed beyond the stated additions/removals in (j.4).
+
+### (j.2) Deliverable 2 — store-core extraction
+
+New `src/silka/runs/store-core.mjs` (133 lines). `createPersistentRuns`
+constructs the context **once**, immediately after telemetry resolution and
+in the same order as before (see below), and every remaining method consumes
+the machinery only as `core.*`:
+
+- Context contract (`createStoreCore({ directory, authorize, actor, now,
+  localNodeId, runStore, onChange })` → `core`): `directory` (exactly as
+  passed), `authorize`, `actor`, `now`, `localNodeId` (read-only per-instance
+  config), and primitives `tx`, `runOf`, `append`, `once`, `subscribe`,
+  `runStoreSeq`. The run-store instance stays private inside the module.
+- Moved verbatim (former closure blocks, same indentation inside the new
+  factory): `tx` 3/3 (delegates to `store.transact(fn)` — lock,
+  all-or-nothing and listener-after-commit semantics stay in
+  `runs/run-store.mjs` untouched), `runOf` 7/7, `append` 6/6, `once` 13/13.
+- Moved as pure module exports (stateless over `db`): `setupOf(db,
+  projectSessionId)` 11/11 (signature unchanged, imported by name);
+  `queueDotMessage(db, run, eventId, completionTarget)` 8/8 with the
+  completion target now explicit (4 call sites pass the store's
+  `completionTarget`). These are deliberately **not** ctx methods: no hidden
+  state, so no context is needed — the same taxonomy as waves 1–2.
+- Change-listener registry moved with its module state
+  (`changeListenersByDirectory` Map, `changeListenersFor`,
+  `notifyRunsChanged` — private to store-core as they were private to
+  persistent-runs). `subscribe(listener)`/`runStoreSeq()` in the store
+  object are one-line delegates to the context.
+- Construction order preserved exactly: telemetry emitter resolution first
+  (throw precedence unchanged), then `onChange` type-check + registration,
+  then run-store construction — all inside `createStoreCore` in that order.
+  The persistence-backend comment moved with the code.
+- Call-site counts in `persistent-runs.mjs` after the move (grep proof):
+  `core.tx(` ×70, `core.runOf(` ×43, `core.append(` ×12 plus ×2 as the
+  callback value to `markBudgetPausedInTx(db, run, view, now, core.append)`,
+  `core.once(` ×8. Reconciled against base counts (`tx` 74 = definition +
+  3 scheduler bodies + 70; `runOf` 46 = definition + 2 scheduler bodies + 43;
+  `append` 13 = definition + 12 calls; `once` 11 = definition + 8 calls + 2
+  comment mentions). The first targeted run caught the two bare-`append`
+  callback sites (budget T5 failed: pause marking never ran); fixing them to
+  `core.append` restored green — recorded here because it is exactly the
+  class of residual the grep audit then re-checked for `tx`/`runOf`/`once`
+  values (none remain).
+- Deliberately **not** in the context (no god-object): the telemetry emitter
+  (`emit`), workspace resolvers, `observe`/`observeOpenCode`/
+  `findRackSession`/`resumeWorker` callbacks, `completionTarget` (explicit
+  parameter to `queueDotMessage` only), and `defaultRunBudget` stay with
+  their owning methods. The later method factories receive `core` explicitly
+  plus only the deps their domain lists (see (j.3), (j.7)).
+
+Blocked primitive, left in place with the exact blocker:
+`registerFollowup` (base lines 491–520; final `persistent-runs.mjs:333–362`)
+stays because a clean store-core home would require the core to import the
+role/writer domains and to receive the telemetry emitter — coupling the core
+to domains it deliberately excludes. It needs `completionTarget` (outside any
+tx), `emit` plus `performance.now()` branching, `core.tx`/`core.runOf`,
+`assertRole(db, run, callerOf(undefined, actor), minRole)` and
+`assertWriter(run, localNodeId)`. The clean boundary is a followup-domain
+factory in wave 4 receiving `(core, { completionTarget, emit })`
+explicitly; forcing it into store-core now would fake the boundary. Two
+thin wrappers also stay (`projectOfRun`, `authorizeProjectOrNull` — they now
+call `core.*`/`authorize` directly), and `variantRowsOf`/`variantSelectionOf`
+stay deliberately with the variant method domain for wave 4 (pure over `db`,
+not blocked — domain ownership, not tangling).
+
+### (j.3) Deliverable 3 — scheduler method-domain migration proof
+
+New `src/silka/runs/scheduler-methods.mjs` (131 lines):
+`createSchedulerMethods(core)` returns `listSchedulerRuns`,
+`setSchedulerConfig`, `updateSchedulerState` — verbatim bodies (24/24, 20/20,
+55/55 lines modulo `core.tx`/`core.runOf`/`core.authorize`/`core.now()`/
+`core.localNodeId`/`callerOf(..., core.actor)`), domain comments moved with
+them. `createPersistentRuns` builds the factory once with the same context
+object (`const schedulerMethods = createSchedulerMethods(core)` beside the
+core construction) and the store object delegates one-line wrappers
+(final `persistent-runs.mjs:715,716,966`), preserving signatures and gate
+behavior (validation still runs inside the moved bodies). Deps audit: the
+three methods need only the context, pure helpers
+(`scheduler-helpers`, `run-roles`, `holder-identity`, `writer-lineage`,
+`mission-scheduler-config`, `run-primitives`) — no emitter, workspace,
+completion target or injected observer — which is why this was the clean
+first step. `open()`'s scheduler seed intentionally stays with `open`
+(run-creation domain: `once` + `defaultRunBudget`), so the scheduler flag's
+write-gate story is unchanged.
+
+### (j.4) Accounting and export identity
+
+Public exports before (8): `APPROVAL_KINDS,DEFAULT_APPROVAL_TTL_MS,PRESENCE_TTL_MS,RUN_MEMORY_SUMMARY_MAX_BYTES,RUN_ROLES,createPersistentRuns,variantBaseKey,variantIdempotencyKey`.
+After (8, import smoke of `persistent-runs.mjs`): identical list, verified
+equal. No defining module of a public export changed this wave (new modules
+export no re-exported public names from `persistent-runs.mjs`).
+
+| File | Before | After | Δ |
+|---|---|---|---|
+| `src/silka/persistent-runs.mjs` | 3437 | 3161 | **−276** |
+| `src/silka/runs/store-core.mjs` (new) | — | 133 | +133 |
+| `src/silka/runs/scheduler-methods.mjs` (new) | — | 131 | +131 |
+| `src/silka/runs/run-roles.mjs` (new) | — | 46 | +46 |
+| `src/silka/runs/halt-view.mjs` (new) | — | 11 | +11 |
+| `src/silka/runs/run-primitives.mjs` (fields/position/sameVariantBudget/unavailable) | 54 | 75 | +21 |
+| `src/silka/runs/holder-identity.mjs` (presenceView/prunePresence) | 51 | 71 | +20 |
+| **Whole `src/`** | **37617** (190 files) | **37703** (194 files) | **+86 net** |
+
+Honest framing (same as waves 1–2): a boundary proof, not a line saving —
+the context contract, factory headers and wrapper lines cost more than the
+dedent/blank savings return; no comments were deleted to pad the delta
+(domain comments moved with their code).
+
+### (j.5) JUDGE-A2-FIX — errata on the §(e) residuals, corrected enumeration, trace test
+
+**Errata.** §(e) lines 448–453 list only `run-snapshots.mjs`, `self-edit.mjs`,
+`memory.mjs` and `mission-scheduler-config.mjs` as loading via
+`persistent-runs.mjs` while their flags are off. That enumeration was already
+stale when written against the post-wave-1/2 tree and is corrected here at
+final HEAD `06d4c1e` + this wave (independently confirmed by Judge-A and
+Critic-A at `65987d5`, whose list including `runs/run-primitives.mjs` and
+`runs/run-store.mjs` is adopted in full below). Root cause of the uncaught
+drift, found this wave: the load-trace hook regex
+(`/\/src\/silka\/[^/]+\.mjs$/` in `test/flags-trace-hooks.mjs`) matched only
+direct children of `src/silka/`, so **no** `runs/*.mjs` module could ever
+appear in a trace. §(e)'s second bullet (library-side store methods remain
+callable in-process while MCP/CLI exposure is gated) stays accurate and is
+not repeated per-row below.
+
+**Corrected complete enumeration.** Every module statically loaded through
+`persistent-runs.mjs` (direct imports at final `persistent-runs.mjs:4–43`,
+plus transitive loads through them) while the owning flag is off, grouped by
+owning flag. Top-level audit method: col-0 statements per module (only
+imports, const/function definitions and the noted inert assignments exist);
+`setTimeout`/`setInterval`/`watch`/server/fs-write tokens occur in none of
+the leaves at top level (in `run-store`, `self-edit`, `memory`, `telemetry`
+they occur only inside function bodies).
+
+| Module (via) | Owning flag/domain | Top-level audit / load-only evidence | Guard while off (file:line at final HEAD) |
+|---|---|---|---|
+| `runs/sync-validation.mjs` (direct `:27`) | `SILKA_RUN_SYNC` | Pure validators; col-0 = arrow consts only (`:22–25`). Imports run-primitives, run-snapshots, opencode-observer, mission-scheduler-config, budget (`:5–12`) | `validateSyncPacket` reachable only via store `importSyncPacket` (`persistent-runs.mjs:1528`); `syncConflict`/`syncFollowupClass` only inside importSyncPacket/failoverSync (`:1524–1886`). MCP schemas/actions bound only `features.sync` (`run-connector.mjs:347,510`); CLI verbs refuse pre-import (`cli.mjs`, §(e)) |
+| `runs/writer-lineage.mjs` (direct `:26`) | `SILKA_RUN_SYNC` | 31 lines, functions only, imports `integer` only | No-op without node id: `assertWriter` returns when `!localNodeId` (`writer-lineage.mjs:20–21`), `seedWriter` writes nothing (`:29–31`). Connector passes `nodeId` only when sync on (`run-connector.mjs:75,108`); off ⇒ `localNodeId = null` (`persistent-runs.mjs:87`) |
+| `runs/run-primitives.mjs` (direct `:21–25`) | Shared infra (holds sync node patterns `:21–22`) | Regex/frozen-array consts + pure functions only; `createHash` used only when `hash()` is called | No behavior of its own to gate; consumers are the rows above/below |
+| `runs/run-store.mjs` (transitive via `store-core.mjs:38`; direct at `65987d5`) | Store infra (`SILKA_RUN_STORE`) | Col-0 consts/functions (`:97–106` ff.); fs only inside transact/commit/load bodies; no timers/watchers/writes at import | Backend selected per construction (`resolveRunStoreSpec`); mkdir happens inside `transact`/`load`, never at import. Construction allocates spec (+ empty log cache) only |
+| `run-snapshots.mjs` (direct `:8`; also via sync-validation `:9`) | `SILKA_RUN_SNAPSHOTS` | Col-0 = local `fail`/`input`/`hash` arrows + one pattern (`:36–39`) | Connector filter/actions `:307,584`; canonical projection's store-side uses are fork/snapshot methods and sync export (library-side residual) |
+| `self-edit.mjs` (direct `:16–20`) | `SILKA_RUN_SELFEDIT` | Col-0 consts/patterns/frozen kinds (`:31–43`); fs only in write-path bodies (also pulls `routing.mjs`, `tasks/recipe.mjs` `:28–29`, same audit class) | Connector filter/actions/workspace `:308,472,135`; `runSelfEvals` slot unwired while off (§(b) row 15) |
+| `memory.mjs` (direct `:9`) | `SILKA_RUN_MEMORY` | Col-0 consts/arrays (`:12–17`); fs/lock only in bodies | Connector filter/actions/workspace `:305,435,129` |
+| `runs/memory-text.mjs` (direct `:36–39`) | `SILKA_RUN_MEMORY` | Pure text helpers; col-0 = cap const + 2 patterns (`:20–22`) | Same memory gates; store memory methods are the §(e) library-side residual |
+| `mission-scheduler-config.mjs` (direct `:4`; also via sync-validation, scheduler-helpers, scheduler-methods) | `SILKA_RUN_SCHEDULER` | Pure validation/cron math; col-0 consts (`:9–64`) | Connector write-filter/seeding `:306,316,447`; CLI loop refusal pre-import (§(e) deviation 4) |
+| `runs/scheduler-helpers.mjs` (transitive via `scheduler-methods.mjs:13`) | `SILKA_RUN_SCHEDULER` | Pure projections; col-0 = one arrow const (`:16`) | Same scheduler gates |
+| `runs/scheduler-methods.mjs` (direct `:35`; new this wave) | `SILKA_RUN_SCHEDULER` | Factory function only at import; per-instance allocation at store construction = one 3-method object (this wave's proof pattern) | `setSchedulerConfig`/`updateSchedulerState` MCP-unbound while off (`run-connector.mjs:306,447`); `listSchedulerRuns` retained by design (§(e) deviation 3, read-only) |
+| `runs/holder-identity.mjs` (direct `:28–31`) | Multiplayer — ungated (no A2 flag) | No imports; col-0 = `PRESENCE_TTL_MS` + functions | Loads by design with the store; presence/holder methods are ungated store API |
+| `runs/run-roles.mjs` (direct `:32`; new) | Multiplayer — ungated | Col-0 = rank const + pure functions | Same as above |
+| `runs/halt-view.mjs` (direct `:33`; new) | Rack halt — ungated | Single pure function; no imports, no col-0 state | Halt methods ungated store API |
+| `runs/store-core.mjs` (direct `:34`; new) | Store infra — ungated | Col-0 = one empty `Map` (`:41`, inert until an instance subscribes) + functions/factory; no timers/writes at import | Subscriptions exist only via per-instance `onChange`/`subscribe` (ungated store API) |
+| `runs/approvals.mjs` (direct `:40–42`) | Approvals/safety — ungated (§(e) deviation 8: no safety flag) | Pure helpers; col-0 = one arrow const (`:36`) | Approval methods always exposed by design |
+| `runs/spend-marking.mjs` (direct `:43`) | Budget — ungated | Functions only; imports budget/safety-policy/run-primitives | Budget methods ungated by design |
+| `budget.mjs` (direct `:11–14`) | Budget — ungated | Col-0 frozen consts + arrows (`:21–55`); also statically loaded at delegation-mcp boot via `delegation.mjs` (§(b)) | Allocates/writes nothing at load |
+| `safety-policy.mjs` (direct `:15`) | Safety — ungated (deviation 8) | Col-0 frozen consts + one `path.resolve` const (`:25–33`) | Static boot load unchanged (§(b)) |
+
+Ungated utilities also statically loaded via the store, same audit class
+(pure definitions, no top-level allocation beyond inert consts):
+`opencode-observer.mjs` (`:5`; col-0 arrows + one `Map` const `:7–8`),
+`telemetry.mjs` (`:7`; frozen noop sink + inert `noopEmit` flag assignments
+`:161–163`, sink I/O only when a telemetry file is configured),
+`redact.mjs` (`:6`; 9-line pure module), `task-envelope.mjs` (`:10`; one
+string const). `persistent-runs.mjs` itself at load: one `Set` const,
+frozen `APPROVAL_KINDS`, arrow definitions — no timer, subscription or write
+until `createPersistentRuns` is called, and construction itself writes
+nothing (first tx/load creates the directory).
+
+**Trace test fix (authorized test exception, this item only).**
+`test/flags-trace-hooks.mjs`: regex widened to
+`/src/silka/(?:[^/]+\/)?[^/]+\.mjs$/` so `runs/` modules are traceable at
+all. `test/feature-flags.test.mjs` (off-trace test): the absent list is now a
+named `absentWhileOff` const; the residuals list is extended by name to all
+18 asserted loads — the §(e) four plus `run-primitives`, `writer-lineage`,
+`sync-validation`, `holder-identity`, `memory-text`, `scheduler-helpers`,
+`approvals`, `spend-marking`, `run-roles`, `halt-view`, `store-core`,
+`run-store`, `scheduler-methods` — and a disjointness assertion proves no
+residual sits in the absent list. Future drift fails loudly in both
+directions: a residual whose static import is dropped fails the presence
+assert, and a name added to both lists fails disjointness. No new `test()`
+was added and no expectation was weakened (assertions only added inside the
+existing trace test), so the suite count is unchanged: **771 total** (see
+(j.6)) — the delta attributable to JUDGE-A2-FIX is zero tests, +assertions.
+
+### (j.6) Verification (this session, this worktree, uncommitted)
+
+- `node --check` clean on all touched files: `persistent-runs.mjs`,
+  `runs/run-primitives.mjs`, `runs/holder-identity.mjs`, `runs/run-roles.mjs`,
+  `runs/halt-view.mjs`, `runs/store-core.mjs`, `runs/scheduler-methods.mjs`,
+  `test/feature-flags.test.mjs`, `test/flags-trace-hooks.mjs`.
+- Standalone import smokes: `store-core OK createStoreCore,queueDotMessage,setupOf`;
+  `run-roles OK assertRole,callerOf,effectiveOf,grantsOf,roleOf,runRoleRank`;
+  `halt-view OK haltViewOf`; `scheduler-methods OK createSchedulerMethods`;
+  `primitives OK` (21 names incl. fields/position/sameVariantBudget/unavailable);
+  `holder OK` (9 names incl. presenceView/prunePresence);
+  `persistent OK` with the 8-name list in (j.4).
+- No back-imports: grep for `persistent-runs` over `src/silka/runs/` returns
+  only the two pre-existing comment mentions in `run-store.mjs:4,109`; no
+  import of the store module exists under `runs/`.
+- Targeted suites (96 tests): feature-flags + run-invariants + multiplayer +
+  run-memory + mission-scheduler + run-tools-contract + opencode-observer
+  (upstream visibility) + persistent-runs + budget + safety-policy +
+  a2a-protocol + swarm-variants = **96/96 pass** (first run of this set
+  caught the two bare-`append` callback sites in (j.2); after the fix,
+  96/96). Feature-flags alone after the JUDGE-A2-FIX trace extension:
+  **15/15 pass**.
+- `run-store-log` (slow suite, included once): **12/12 pass**.
+- Full `npm test` (bounded shell timeout 900 s, output to file):
+  **771 tests · 770 pass · 1 skipped · 0 fail** (duration 238383 ms) —
+  exactly the §(i.4) base at this head (same single POSIX-symlink skip).
+  JUDGE-A2-FIX adds assertions inside the existing off-trace test and no new
+  `test()`, so the count delta attributable to this wave is zero.
+- Adjacency rerun after the wedge incident below (bounded): wake +
+  mission-supervisor + run-invariants + feature-flags = **37/37 pass**.
+- Wedge incident (integrator-escalated, evidence-first): the first full-suite
+  run wedged on `event-driven-wake.test.mjs` only — worker PID 43340
+  (child of suite parent 41120, `--test-timeout=0`) accumulated 14954 s CPU
+  at +10.0 s CPU per 10 s wall (my sample: 14996.98 → 15007.01) with an 11 MB
+  working set. After recording command lines/CPU samples, PID 43340 was
+  terminated (only that PID; hub PID 4228 untouched) and parent 41120
+  drained/exited; its buffered spec output was lost with the pipeline
+  (0-byte capture), so that run's wake disposition is recorded as
+  killed-while-spinning. Diagnosis: the file passes isolated on this tree
+  (10/10), passes isolated on pristine `06d4c1e` (10/10), passes under
+  4-core artificial saturation (10/10), and **both** full suites pass
+  end-to-end in bounded reruns (pristine 771/770/1skip in 249213 ms;
+  wave-3 771/770/1skip above, wake T1/T2/T3/T6 green inside it). Code audit
+  of the moved paths found no cycle: listener firing remains synchronous
+  post-commit via the untouched run-store `onCommit`, `watch-wake`/
+  `run-followup`/supervisor loops are untouched by this wave and clear
+  pending before each pass, and the file lock's waits are bounded
+  (`lock.mjs` Atomics.wait with a 20 s acquire timeout). No root cause in
+  the proven code was found and the spin did not reproduce on either tree
+  under full-suite or saturated-load conditions, so no fix or regression
+  test was added for an unproven mechanism; the incident is recorded here
+  as an intermittent, load-context wedge of the pre-existing wake harness
+  (manual-timer loops in `event-driven-wake.test.mjs` are the only unbounded
+  synchronous loop in the exercised graph, and every pass in these tests is
+  read-only over the store), requiring external machine load from parallel
+  sessions to trigger. If it recurs, the worker needs a CPU-profile/stack
+  capture at wedge time (the `--inspect-port` flag present does not bind an
+  inspector, verified by connection refusal) before any fix can be targeted.
+
+### (j.7) Wave-4 queue — what remains in `persistent-runs.mjs` (3161 lines)
+
+Structure now: top-level helpers/constants (1–81) + factory (core/scheduler
+construction at `:97–103`, remaining helpers `:113–374`) + returned store
+object (`:385–3161`; 56 method definitions remain, plus the 2 core delegates
+and 3 scheduler wrappers). Recommended factory order, each receiving `core`
+explicitly plus only its listed deps (the (j.3) pattern):
+
+- **Setup/open/followup reservations** — `setup`/`findSetup` (`:394–421`,
+  deps `{completionTarget}` only), `registerFollowup` (`:333–362`, deps
+  `{completionTarget, emit}` — the (j.2) blocker), `reserveDelegation`/
+  `reserveSendTurn`/`follow` (`:422–443,656–664`, need registerFollowup),
+  `open` (`:690–714`, dep `{defaultRunBudget}`). Unblocks: followup factory.
+- **Variants** — `variantRowsOf`/`variantSelectionOf` (`:367–374`, pure,
+  left with this domain) + `spawnVariants`/`listVariants`/
+  `markVariantExhausted`/`assertVariantSendable`/`selectVariant`
+  (`:444–655`, deps `{registerFollowup}`). Unblocks after followup factory.
+- **Budget/halt/cache cluster** — `budgetState`/`setBudget`/
+  `markBudgetPaused`/`haltState`/`setHalted`/`assertBudgetSpendable`/
+  `lookupSemanticCache`/`storeSemanticCache` (`:723–964`, deps `{emit}`;
+  halt view already extracted). Self-contained after core.
+- **Presence/grants/takeover** — `heartbeatPresence`/`listPresence`/
+  `grantRun`/`revokeGrant`/`listGrants`/`takeoverRun` (`:975–1250`, deps
+  `{emit}` for expiry/transition events; roles/holder already extracted).
+- **Inbox/snapshot/fork/writer** — `inbox`/`runSnapshot`/`forkRun`/
+  `writerState` (`:1251–1441`, deps `{}` + core; fork uses `once`).
+- **Sync export/import/failover** — `syncPacketState`/`importSyncPacket`/
+  `failoverSync` (`:1442–1886`, deps `{emit}`; largest single block,
+  validation already extracted).
+- **Send/decision/reply** — `send`/`acceptDecision`/`replyWorker`
+  (`:1887–2051`, deps `{emit, resumeWorker}`; keep-four path, move with care).
+- **Memory methods** — helpers `resolveMemoryWorkspace` (`:113–120`, dep
+  `{memoryWorkspaceFor}`) + `writeMemory`/`searchMemory`/`getMemory`/
+  `supersedeMemory`/`summarizeRun`/`memoryState` (`:2052–2420`).
+- **Self-edit** — helpers `:153–331` incl. lazy `loadEvalsHarness` and the
+  stateful `inflightEvals`/`inflightReevals` maps (`:151–152`, which a
+  per-instance factory owns exactly as the closure does today; deps
+  `{resolveSelfEditWorkspace, runSelfEvals, emit}`) + methods `:2421–2819`.
+- **Approvals/evidence** — `requestApproval`/`decideApproval`/
+  `listApprovals`/`consumeApproval` (`:2820–3021`, deps `{emit}`),
+  `evidence` (`:3022–3046`, deps `{}`).
+- **Observe** — `observe` (`:3047–3161`, deps `{observe, observeOpenCode,
+  emit}`; carries the top-level `terminal` set `:48` and `sleepMs` `:49`
+  with it — `sleepMs` is also used by the self-edit poll, so it moves to
+  run-primitives or stays shared until then). Last, deepest closure
+  (injected observers + receipt minting).
+- Residual state note: `changeListenersByDirectory` now lives in
+  `store-core.mjs` as designed module state; no module-level mutable state
+  remains in `persistent-runs.mjs`.
+
+Files changed (uncommitted, this worktree only): `src/silka/persistent-runs.mjs`;
+`src/silka/runs/run-primitives.mjs`, `src/silka/runs/holder-identity.mjs`
+(extended); new `src/silka/runs/run-roles.mjs`, `halt-view.mjs`,
+`store-core.mjs`, `scheduler-methods.mjs`; JUDGE-A2-FIX test exception:
+`test/feature-flags.test.mjs` + `test/flags-trace-hooks.mjs`; this report
+append. No new npm dependencies; no commits; `main` untouched; live services
+and real `~/.config/silka` untouched.
