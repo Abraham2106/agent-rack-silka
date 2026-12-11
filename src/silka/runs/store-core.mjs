@@ -39,7 +39,27 @@ import { randomUUID } from 'node:crypto';
 import { createRunStore } from './run-store.mjs';
 import { assertUuid, fail, hash, input, recordOf, token, unavailable } from './run-primitives.mjs';
 
+/**
+ * @typedef {() => void} ChangeListener
+ * @typedef {{ id: string, projectId: string, events: string[] }} StoreRun
+ * @typedef {{ runId: string, at: string, actor: unknown, view: { eventId: string, source: string, kind?: string }, receipt?: unknown }} StoreEvent
+ * @typedef {{ runId: string, eventId: string }} StoreSetup
+ * @typedef {{ id: string, runId: string, projectSessionId: string, repo: unknown, pr: unknown, eventId: string }} StoreFollowup
+ * @typedef {{ fingerprint: string, value: unknown }} StoreOperation
+ * @typedef {{ setups: Record<string, StoreSetup>, runs: Record<string, StoreRun>, events: Record<string, StoreEvent>, followups: Record<string, StoreFollowup>, operations: Record<string, StoreOperation> } & Record<string, unknown>} StoreDb
+ * @typedef {{ projectSessionId: string, repo: string, pr: number, wakeOnMessages?: boolean }} CompletionTarget
+ * @typedef {{ seq: number, snapshotFile: string, logFile: string }} CompactionStepInfo
+ * @typedef {string|{ backend?: string, compactionThresholdBytes?: number, onCompactionStep?: (step: string, info: CompactionStepInfo) => void, cache?: boolean }} RunStoreOption
+ * @typedef {{ directory: string, authorize: (projectSessionId: string) => void, actor: string|null|undefined, now: () => string, localNodeId: string|null, runStore?: RunStoreOption, onChange?: ChangeListener }} StoreCoreOptions
+ * @typedef {{ directory: string, authorize: (projectSessionId: string) => void, actor: string|null|undefined, now: () => string, localNodeId: string|null, tx: (<T>(fn: (db: StoreDb) => { value: T, changed?: boolean }) => T), runOf: (db: StoreDb, id: string) => StoreRun, append: (db: StoreDb, run: StoreRun, view: { source: string } & Record<string, unknown>, receipt?: { binding: { adapter: string } }) => string, once: (<T>(db: StoreDb, id: string, method: string, operation: string|undefined, args: unknown, apply: () => { value: T, changed?: boolean }) => { value: T, changed?: boolean }), subscribe: (listener: ChangeListener) => () => void, runStoreSeq: () => number|null }} StoreCore
+ */
+
+/** @type {Map<string, Set<ChangeListener>>} */
 const changeListenersByDirectory = new Map();
+/**
+ * @param {string} directory
+ * @returns {Set<ChangeListener>}
+ */
 function changeListenersFor(directory) {
   const key = path.resolve(directory);
   let listeners = changeListenersByDirectory.get(key);
@@ -49,6 +69,10 @@ function changeListenersFor(directory) {
   }
   return listeners;
 }
+/**
+ * @param {string} directory
+ * @returns {void}
+ */
 function notifyRunsChanged(directory) {
   const listeners = changeListenersByDirectory.get(path.resolve(directory));
   if (!listeners) return;
@@ -57,6 +81,11 @@ function notifyRunsChanged(directory) {
   }
 }
 
+/**
+ * @param {StoreDb} db
+ * @param {string} projectSessionId
+ * @returns {StoreSetup|undefined}
+ */
 export function setupOf(db, projectSessionId) {
   const setup = recordOf(db.setups, projectSessionId);
   if (!setup) return undefined;
@@ -68,6 +97,13 @@ export function setupOf(db, projectSessionId) {
   }
   return setup;
 }
+/**
+ * @param {StoreDb} db
+ * @param {StoreRun} run
+ * @param {string} eventId
+ * @param {CompletionTarget|null|undefined} completionTarget
+ * @returns {boolean}
+ */
 export function queueDotMessage(db, run, eventId, completionTarget) {
   if (completionTarget?.wakeOnMessages !== true || completionTarget.projectSessionId !== run.projectId) return false;
   const { projectSessionId, repo, pr } = completionTarget;
@@ -77,6 +113,10 @@ export function queueDotMessage(db, run, eventId, completionTarget) {
   return true;
 }
 
+/**
+ * @param {StoreCoreOptions} options
+ * @returns {StoreCore}
+ */
 export function createStoreCore({ directory, authorize, actor, now, localNodeId, runStore, onChange }) {
   if (onChange !== undefined) {
     if (typeof onChange !== 'function') throw input();
@@ -92,9 +132,19 @@ export function createStoreCore({ directory, authorize, actor, now, localNodeId,
     ...(runStore !== undefined ? { runStore } : {}),
     onCommit: () => notifyRunsChanged(directory),
   });
+  /**
+   * @template T
+   * @param {(db: StoreDb) => { value: T, changed?: boolean }} fn
+   * @returns {T}
+   */
   function tx(fn) {
     return store.transact(fn);
   }
+  /**
+   * @param {StoreDb} db
+   * @param {string} id
+   * @returns {StoreRun}
+   */
   function runOf(db, id) {
     assertUuid(id);
     const run = recordOf(db.runs, id);
@@ -102,12 +152,29 @@ export function createStoreCore({ directory, authorize, actor, now, localNodeId,
     authorize(run.projectId);
     return run;
   }
+  /**
+   * @param {StoreDb} db
+   * @param {StoreRun} run
+   * @param {{ source: string } & Record<string, unknown>} view
+   * @param {{ binding: { adapter: string } }|undefined} [receipt]
+   * @returns {string}
+   */
   function append(db, run, view, receipt) {
     const eventId = randomUUID();
-    db.events[eventId] = { runId: run.id, at: now(), actor: view.source === 'runtime' ? (receipt.binding.adapter === 'opencode' ? 'opencode' : 'rack') : actor, view: { eventId, ...view }, receipt };
+    db.events[eventId] = { runId: run.id, at: now(), actor: view.source === 'runtime' ? ((/** @type {{ binding: { adapter: string } }} */ (receipt)).binding.adapter === 'opencode' ? 'opencode' : 'rack') : actor, view: { eventId, ...view }, receipt };
     run.events.push(eventId);
     return eventId;
   }
+  /**
+   * @template T
+   * @param {StoreDb} db
+   * @param {string} id
+   * @param {string} method
+   * @param {string|undefined} operation
+   * @param {unknown} args
+   * @param {() => { value: T, changed?: boolean }} apply
+   * @returns {{ value: T, changed?: boolean }}
+   */
   function once(db, id, method, operation, args, apply) {
     if (operation === undefined) return apply();
     if (typeof operation !== 'string' || !token.test(operation)) throw input();
@@ -121,12 +188,17 @@ export function createStoreCore({ directory, authorize, actor, now, localNodeId,
     db.operations[key] = { fingerprint, value: result.value };
     return result;
   }
+  /**
+   * @param {ChangeListener} listener
+   * @returns {() => void}
+   */
   function subscribe(listener) {
     if (typeof listener !== 'function') throw input();
     const listeners = changeListenersFor(directory);
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   }
+  /** @returns {number|null} */
   function runStoreSeq() {
     return store.load().seq;
   }
