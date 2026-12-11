@@ -112,7 +112,12 @@ export function compare(baseline, now) {
   up('eslintTotal', baseline.eslintTotal, now.eslintTotal);
   up('importCycles', baseline.importCycles, now.importCycles);
   up('suppressions', baseline.suppressions, now.suppressions);
-  for (const [file, n] of Object.entries(now.tscPerFile)) up(`tsc ${file}`, baseline.tscPerFile[file] ?? 0, n);
+  // Per file: a file that was clean (absent from the baseline) must stay clean.
+  // Files with errors may shift errors between each other: typing a module makes
+  // its importers see real types, so their counts can rise while the total falls.
+  for (const [file, n] of Object.entries(now.tscPerFile)) {
+    if (!(file in baseline.tscPerFile)) failures.push(`tsc ${file}: 0 -> ${n} (file was clean)`);
+  }
   for (const [rule, n] of Object.entries(now.eslintPerRule)) up(`eslint ${rule}`, baseline.eslintPerRule[rule] ?? 0, n);
   return failures;
 }
