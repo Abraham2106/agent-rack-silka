@@ -1,6 +1,15 @@
 import path from 'node:path';
 import { createReviewService } from './service.mjs';
 
+/**
+ * @typedef {import('./service.mjs').CallHubFn} CallHubFn
+ * @typedef {{ version?: number, callHub?: CallHubFn }} ReviewCliOptions
+ */
+
+/**
+ * @param {string} [workspace]
+ * @returns {import('./inbox.mjs').InboxItem[]}
+ */
 export function reviewList(workspace = process.cwd()) {
   const svc = createReviewService(path.resolve(workspace), { actor: 'human' });
   const items = svc.inbox();
@@ -14,6 +23,12 @@ export function reviewList(workspace = process.cwd()) {
   return items;
 }
 
+/**
+ * @param {string} taskId
+ * @param {string} [workspace]
+ * @param {ReviewCliOptions} [opts]
+ * @returns {import('./service.mjs').ApproveResult}
+ */
 export function reviewApprove(taskId, workspace = process.cwd(), opts = {}) {
   const svc = createReviewService(path.resolve(workspace), { actor: 'human' });
   const version = Number(opts.version);
@@ -22,6 +37,13 @@ export function reviewApprove(taskId, workspace = process.cwd(), opts = {}) {
   return res;
 }
 
+/**
+ * @param {string} taskId
+ * @param {string} note
+ * @param {string} [workspace]
+ * @param {ReviewCliOptions} [opts]
+ * @returns {Promise<import('./service.mjs').RejectResult>}
+ */
 export async function reviewReject(taskId, note, workspace = process.cwd(), opts = {}) {
   const svc = createReviewService(path.resolve(workspace), { actor: 'human', callHub: opts.callHub });
   const version = Number(opts.version);
@@ -30,6 +52,12 @@ export async function reviewReject(taskId, note, workspace = process.cwd(), opts
   return res;
 }
 
+/**
+ * @param {string} taskId
+ * @param {string} [workspace]
+ * @param {ReviewCliOptions} [opts]
+ * @returns {import('./service.mjs').DiscardResult}
+ */
 export function reviewDiscard(taskId, workspace = process.cwd(), opts = {}) {
   const svc = createReviewService(path.resolve(workspace), { actor: 'human' });
   const version = Number(opts.version);

@@ -3,15 +3,32 @@ import { readTaskStore } from '../tasks/store.mjs';
 import { listPlans } from '../integration/store.mjs';
 import { escapeAgentText } from './escape.mjs';
 
+/**
+ * @typedef {{ severity?: string, file?: string, motivo?: string, reason?: string, [key: string]: unknown }} ReviewFinding
+ * @typedef {{ status?: string, reviewer?: string | null, model?: string | null, reason?: string, findings?: ReviewFinding[], worktreeAlterado?: boolean, sessionId?: string, startedAt?: string, timeoutMs?: number, snapshot?: string, implementer?: string, finishedAt?: string, dropped?: number, [key: string]: unknown }} ReviewRecord
+ * @typedef {{ severity: string | undefined, file: string | undefined, motivo: string | undefined }} ReviewSummaryFinding
+ * @typedef {{ status: string, sinRevision: boolean, reviewer: string | null, model: string | null, reason: string, findings: ReviewSummaryFinding[], worktreeAlterado: boolean }} ReviewSummary
+ * @typedef {{ level: string, reasons: string[], sensitiveFiles: string[], deniedFiles: string[], requiresHuman: boolean | undefined }} RiskDetail
+ * @typedef {{ id: string, title: string, state: string | undefined, declared: string, agentSays: string, agentSaysFrom: string, agentNotes: string, evidence: import('../integration/store.mjs').IntegrationEvidenceItem[], verifySource: string, files: string[], filesAll?: string[], outOfScope: string[], verify: { ok: boolean, ref: string | null | undefined }, diff: { added: number, removed: number, summary: string }, openQuestions: string[], routing: unknown, risk: string, riskDetail: RiskDetail, review: ReviewRecord | null, gates: string, version: number | undefined, baseCommit: string | null | undefined, worktreePath: string | null | undefined }} DeliveryCard
+ * @typedef {{ notes: string, from: string, openQuestions: string[] }} AgentSaid
+ * @typedef {{ id: string, title: string, state: string | undefined, version: number | undefined, risk: string | undefined, gates: string | undefined, declared: string | string[] | undefined, agentSaid: AgentSaid, evidence: import('../integration/store.mjs').IntegrationEvidenceItem[], verifySource: string | undefined, files: string[], outOfScope: string[], diffStats: { added: number, removed: number }, verifyRef: string | null | undefined, review?: ReviewSummary | null, enteredAt: string | undefined, sessionId: string | null, planId?: string, wave?: number }} InboxItem
+ */
+
+/** @type {Record<string, number>} */
 const RISK_ORDER = { alto: 0, medio: 1, bajo: 2 };
 
+/** @type {Set<string | undefined>} */
 const INBOX_STATES = new Set([STATES.READY_FOR_REVIEW, STATES.VERIFICATION_FAILED]);
 
+/**
+ * @param {import('../tasks/store.mjs').TaskRecord} task
+ * @returns {string | undefined}
+ */
 function enteredAt(task) {
   const transitions = task.transitions || [];
   for (let i = transitions.length - 1; i >= 0; i -= 1) {
     const t = transitions[i];
-    if (t.to === STATES.READY_FOR_REVIEW || t.to === STATES.VERIFICATION_FAILED || t.to === STATES.REPAIRING) {
+    if (t && (t.to === STATES.READY_FOR_REVIEW || t.to === STATES.VERIFICATION_FAILED || t.to === STATES.REPAIRING)) {
       return t.at || task.createdAt;
     }
   }
@@ -21,6 +38,8 @@ function enteredAt(task) {
 /**
  * review-guardrails: automatic review for the inbox. No review (disabled or never
  * launched) is null; a failure is marked "without automatic review" and does not carry findings.
+ * @param {ReviewRecord | null | undefined} review
+ * @returns {ReviewSummary | null}
  */
 export function reviewSummary(review) {
   if (!review) return null;
@@ -37,12 +56,16 @@ export function reviewSummary(review) {
   };
 }
 
-/** Review inbox card without the full diff (FR-RV-05). */
+/**
+ * Review inbox card without the full diff (FR-RV-05).
+ * @param {import('../tasks/store.mjs').TaskRecord | null | undefined} task
+ * @returns {InboxItem | null}
+ */
 export function inboxItemFromTask(task) {
   if (!task?.card) return null;
   const mergeRepair = task.state === STATES.REPAIRING && task.mergeFailure;
   if (!INBOX_STATES.has(task.state) && !mergeRepair) return null;
-  const card = task.card;
+  const card = /** @type {DeliveryCard} */ (task.card);
   return {
     id: task.id,
     title: task.title,
@@ -71,7 +94,12 @@ export function inboxItemFromTask(task) {
   };
 }
 
+/**
+ * @param {string} repoRoot
+ * @returns {InboxItem[]}
+ */
 function waveInboxItems(repoRoot) {
+  /** @type {InboxItem[]} */
   const items = [];
   for (const plan of listPlans(repoRoot)) {
     for (const ws of plan.wavesState || []) {
@@ -101,18 +129,24 @@ function waveInboxItems(repoRoot) {
   return items;
 }
 
+/**
+ * @param {string} repoRoot
+ * @returns {InboxItem[]}
+ */
 export function listInbox(repoRoot) {
   const store = readTaskStore(repoRoot);
-  const items = store.tasks
+  /** @type {InboxItem[]} */
+  const taskItems = /** @type {InboxItem[]} */ (store.tasks
     .map(inboxItemFromTask)
-    .filter(Boolean)
+    .filter(Boolean));
+  const items = taskItems
     .concat(waveInboxItems(repoRoot))
     .sort((a, b) => {
-      const ra = RISK_ORDER[a.risk] ?? 9;
-      const rb = RISK_ORDER[b.risk] ?? 9;
+      const ra = RISK_ORDER[a.risk || ''] ?? 9;
+      const rb = RISK_ORDER[b.risk || ''] ?? 9;
       if (ra !== rb) return ra - rb;
-      const ta = Date.parse(a.enteredAt) || 0;
-      const tb = Date.parse(b.enteredAt) || 0;
+      const ta = Date.parse(a.enteredAt || '') || 0;
+      const tb = Date.parse(b.enteredAt || '') || 0;
       return ta - tb;
     });
   return items;

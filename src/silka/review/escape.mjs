@@ -1,4 +1,8 @@
-/** SEC-09: the agent text is shown as a data, without terminal sequences. */
+/**
+ * SEC-09: the agent text is shown as a data, without terminal sequences.
+ * @param {unknown} text
+ * @returns {string}
+ */
 export function escapeAgentText(text) {
   let s = String(text ?? '');
   // OSC … BEL o ST
