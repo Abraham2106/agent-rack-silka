@@ -6,6 +6,19 @@ import { auditBlocked, taskScopeViolation } from './containment.mjs';
 import { DEFAULT_SECRET_DENYLIST, isDeniedPath } from './tasks/denylist.mjs';
 import { redactSecrets } from './redact.mjs';
 
+/**
+ * @typedef {{ args?: string[], [key: string]: unknown }} CodexTemplate
+ * @typedef {{ ownTaskId?: string, method?: string, args?: unknown[] }} SafetyScopeCheck
+ * @typedef {{ kind?: string, agent?: string, template?: CodexTemplate | null, agentConfig?: CodexTemplate | null, codexConfig?: CodexTemplate | null, shim?: string, access?: string, accessMode?: string, executionPolicy?: unknown, markerOnly?: boolean, targetPath?: string, path?: string, targetPaths?: string[], homeDir?: string, scopeCheck?: SafetyScopeCheck | null, ownTaskId?: string, method?: string, methodArgs?: unknown[], targetTaskId?: string, hasStandingApproval?: boolean, standingApproval?: boolean, backendHint?: string, backend?: string, templateVerified?: boolean, planLauncherVerified?: boolean, projectSessionId?: unknown, runId?: unknown, sessionId?: unknown, taskId?: string, followupId?: unknown, target?: unknown, targetKey?: unknown, participantId?: unknown }} SafetyAction
+ * @typedef {{ template?: CodexTemplate | null, agentConfig?: CodexTemplate | null, codexConfig?: CodexTemplate | null, shim?: string, secretDenylist?: string[], homeDir?: string, access?: string, executionPolicy?: unknown, templateVerified?: boolean, planLauncherVerified?: boolean, acceptUnsandboxedAgentWorkspaceWriteRisk?: boolean, hasStandingApproval?: boolean, standingApproval?: boolean }} SafetyProfile
+ * @typedef {{ decision: string, reasons: string[], backend: string, enforcement: string, silkaGuarantee?: string, approvalId?: unknown, approvalConsumed?: boolean }} SafetyDecision
+ * @typedef {((name: string, payload: Record<string, unknown>, startedAt?: number) => void) & { enabled?: boolean }} SafetyEmit
+ * @typedef {(entry: { taskId: string, action: string, rule: string, message: string, now: Date }) => unknown} BlockedFn
+ * @typedef {(() => unknown) | Date | undefined} SafetyNow
+ * @typedef {Error & { code: string, safetyReasons?: string[], safetyDecision?: SafetyDecision, cause?: unknown }} SafetyError
+ * @typedef {(args: { projectSessionId: unknown, runId: unknown, followupId: unknown, actionKind: string | undefined, targetKey: unknown, participantId: unknown }) => Promise<{ approvalId?: unknown } | null | undefined>} ConsumeApprovalFn
+ */
+
 // Sandbox safety policy (§7.10 smallest honest slice): a pure evaluator over
 // the isolation that already exists. No new isolation tech lives here — the
 // output names, per backend, who actually enforces what:
@@ -30,22 +43,48 @@ export const SAFETY_BACKENDS = Object.freeze([
 ]);
 const DEFAULT_SHIM = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'shims', 'agent-shim.mjs');
+/**
+ * @type {(code: string, message: string) => Error & { code: string }}
+ */
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
-/** Hash a target identifier for storage/telemetry: ids and codes only, never raw targets. */
+/**
+ * Hash a target identifier for storage/telemetry: ids and codes only, never raw targets.
+ * @param {unknown} value
+ * @returns {string}
+ */
 export function safetyTargetKeyHash(value) {
   return createHash('sha256').update(String(value ?? '')).digest('hex');
 }
 
+/**
+ * @param {string} decision
+ * @param {string[]} reasons
+ * @param {string} backend
+ * @param {string} enforcement
+ * @param {{ [key: string]: unknown }} [extra]
+ * @returns {SafetyDecision}
+ */
 function decisionOf(decision, reasons, backend, enforcement, extra = {}) {
-  return { decision, reasons, backend, enforcement, ...extra };
+  return /** @type {SafetyDecision} */ ({ decision, reasons, backend, enforcement, ...extra });
 }
 
+/**
+ * @param {SafetyAction} action
+ * @param {SafetyProfile} profile
+ * @returns {CodexTemplate | null}
+ */
 function templateConfigOf(action, profile) {
   return action.template ?? action.agentConfig ?? action.codexConfig
     ?? profile.template ?? profile.agentConfig ?? profile.codexConfig ?? null;
 }
 
+/**
+ * @param {SafetyAction} action
+ * @param {SafetyProfile} profile
+ * @param {CodexTemplate | null} template
+ * @returns {boolean}
+ */
 function mentionsDangerFullAccess(action, profile, template) {
   const fields = [action.access, action.accessMode, action.executionPolicy, profile.access, profile.executionPolicy];
   if (fields.some((value) => typeof value === 'string' && value.toLowerCase().includes('danger-full-access'))) return true;
@@ -65,6 +104,9 @@ function mentionsDangerFullAccess(action, profile, template) {
  * asserted by the host (profile, or the host-built dispatch descriptor —
  * delegation descriptors are built by Silka code, never by the agent);
  * this slice issues no standing approvals itself (see persistent-runs).
+ * @param {SafetyAction} [action]
+ * @param {SafetyProfile} [profile]
+ * @returns {SafetyDecision}
  */
 export function evaluateSafetyPolicy(action = {}, profile = {}) {
   action = action && typeof action === 'object' ? action : {};
@@ -79,9 +121,9 @@ export function evaluateSafetyPolicy(action = {}, profile = {}) {
   }
 
   const patterns = Array.isArray(profile?.secretDenylist) ? profile.secretDenylist : DEFAULT_SECRET_DENYLIST;
-  const paths = [action?.targetPath, action?.path,
+  const paths = /** @type {string[]} */ ([action?.targetPath, action?.path,
     ...(Array.isArray(action?.targetPaths) ? action.targetPaths : [])]
-    .filter((value) => typeof value === 'string' && value);
+    .filter((value) => typeof value === 'string' && value));
   if (paths.some((entry) => isDeniedPath(entry, patterns, { homeDir: profile?.homeDir ?? action?.homeDir }))) {
     return decisionOf('deny', ['secret-path-denied'], 'none', 'silka-check');
   }
@@ -165,6 +207,12 @@ export function evaluateSafetyPolicy(action = {}, profile = {}) {
   return decisionOf('approve-required', ['human-approval-required', 'unsandboxed-workspace-write'], 'worktree-only', 'none');
 }
 
+/**
+ * @param {SafetyDecision} decision
+ * @param {SafetyAction} action
+ * @param {SafetyEmit | undefined} emit
+ * @returns {void}
+ */
 function emitDecision(decision, action, emit) {
   if (typeof emit !== 'function' || emit.enabled === false) return;
   try {
@@ -184,11 +232,19 @@ function emitDecision(decision, action, emit) {
   } catch { /* telemetry can never break dispatch */ }
 }
 
+/**
+ * @param {SafetyDecision} decision
+ * @param {SafetyAction} action
+ * @param {BlockedFn | undefined} blocked
+ * @param {SafetyNow} now
+ * @param {string | undefined} taskId
+ * @returns {void}
+ */
 function containDecision(decision, action, blocked, now, taskId) {
   if (decision.decision === 'allow' || typeof blocked !== 'function') return;
   const rule = decision.reasons.includes('secret-path-denied') ? 'SEC-17'
     : decision.reasons.includes('cross-task-access-denied') ? 'SEC-16' : 'SAFETY';
-  const at = typeof now === 'function' ? new Date(now()) : (now instanceof Date ? now : new Date());
+  const at = typeof now === 'function' ? new Date(/** @type {string | number | Date} */ (now())) : (now instanceof Date ? now : new Date());
   try {
     blocked({
       taskId: taskId ?? action?.taskId ?? action?.ownTaskId ?? '',
@@ -207,16 +263,28 @@ function containDecision(decision, action, blocked, now, taskId) {
  * auditBlocked (jsonl + manager note) for non-allow outcomes. No second
  * audit store, and no target text — codes and backend labels only.
  */
+/**
+ * @param {SafetyDecision} decision
+ * @param {SafetyAction} [action]
+ * @param {{ emit?: SafetyEmit, blocked?: BlockedFn, now?: SafetyNow, taskId?: string }} [options]
+ * @returns {SafetyDecision}
+ */
 export function auditSafetyDecision(decision, action = {}, { emit, blocked = auditBlocked, now, taskId } = {}) {
   emitDecision(decision, action, emit);
   containDecision(decision, action, blocked, now, taskId);
   return decision;
 }
 
+/**
+ * @param {string} code
+ * @param {SafetyDecision} decision
+ * @param {unknown} [cause]
+ * @returns {SafetyError}
+ */
 function safetyError(code, decision, cause) {
-  const err = fail(code, code === 'E_POLICY'
+  const err = /** @type {SafetyError} */ (fail(code, code === 'E_POLICY'
     ? `Safety policy denied (${decision.reasons.join(', ')}).`
-    : `Safety approval required (${decision.reasons.join(', ')}).`);
+    : `Safety approval required (${decision.reasons.join(', ')}).`));
   err.safetyReasons = [...decision.reasons];
   err.safetyDecision = decision;
   if (cause) err.cause = cause;
@@ -229,6 +297,8 @@ function safetyError(code, decision, cause) {
  * `consumeApproval` ({projectSessionId, runId, followupId, actionKind,
  * targetKey, participantId}) is supplied by the host bound to the
  * persistent-runs store; without it, approve-required fails closed.
+ * @param {{ profile?: SafetyProfile | ((descriptor: SafetyAction) => SafetyProfile), profileFn?: (descriptor: SafetyAction) => SafetyProfile, projectSessionId?: unknown, consumeApproval?: ConsumeApprovalFn, emit?: SafetyEmit, blocked?: BlockedFn, now?: SafetyNow }} [options]
+ * @returns {(descriptor?: SafetyAction) => Promise<SafetyDecision>}
  */
 export function createSafetyAssertion({ profile = {}, profileFn, projectSessionId,
   consumeApproval, emit, blocked = auditBlocked, now } = {}) {
@@ -259,9 +329,10 @@ export function createSafetyAssertion({ profile = {}, profileFn, projectSessionI
         });
       } catch (err) {
         containDecision(decision, action, blocked, now, descriptor.taskId ?? descriptor.ownTaskId);
-        if (err && typeof err === 'object' && !Array.isArray(err.safetyReasons)) {
-          err.safetyReasons = [...decision.reasons, String(err.code ?? 'E_APPROVAL_REQUIRED')];
-          err.safetyDecision = decision;
+        const errRecord = /** @type {{ safetyReasons?: string[], safetyDecision?: SafetyDecision, code?: unknown }} */ (err);
+        if (err && typeof err === 'object' && !Array.isArray(errRecord.safetyReasons)) {
+          errRecord.safetyReasons = [...decision.reasons, String(errRecord.code ?? 'E_APPROVAL_REQUIRED')];
+          errRecord.safetyDecision = decision;
         }
         throw err;
       }
