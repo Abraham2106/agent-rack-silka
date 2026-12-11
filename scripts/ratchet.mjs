@@ -83,6 +83,18 @@ export function measureCycles() {
   return count;
 }
 
+// Double casts through `object`/`unknown` (`/** @type {object} */ (fn)` wrapped in a
+// second @type) are the JSDoc equivalent of `as unknown as`: they silence tsc without
+// typing the callee. They are tolerated only as counted debt that must reach zero.
+export function measureTypeEscapes() {
+  const files = trackedFiles(['src/**/*.mjs', 'shims/**/*.mjs']);
+  let count = 0;
+  for (const file of files) {
+    count += (fs.readFileSync(path.join(root, file), 'utf8').match(/@type \{(?:object|unknown)\}\s*\*\/\s*\(/g) ?? []).length;
+  }
+  return count;
+}
+
 export function measureSuppressions() {
   const files = [...new Set(trackedFiles(['src/**/*.mjs', 'shims/**/*.mjs', 'scripts/**/*.mjs', 'test/*.mjs', 'test/**/*.mjs']))];
   const re = /eslint-disable|@ts-ignore|@ts-expect-error|@ts-nocheck/g;
@@ -101,7 +113,7 @@ export function measureAll() {
   const eslintPerRule = measureEslint();
   return {
     tscErrors: sum(tscPerFile), tscPerFile, eslintTotal: sum(eslintPerRule), eslintPerRule,
-    importCycles: measureCycles(), suppressions: measureSuppressions(),
+    importCycles: measureCycles(), suppressions: measureSuppressions(), typeEscapes: measureTypeEscapes(),
   };
 }
 
@@ -112,6 +124,7 @@ export function compare(baseline, now) {
   up('eslintTotal', baseline.eslintTotal, now.eslintTotal);
   up('importCycles', baseline.importCycles, now.importCycles);
   up('suppressions', baseline.suppressions, now.suppressions);
+  up('typeEscapes', baseline.typeEscapes ?? 0, now.typeEscapes);
   // Per file: a file that was clean (absent from the baseline) must stay clean.
   // Files with errors may shift errors between each other: typing a module makes
   // its importers see real types, so their counts can rise while the total falls.
@@ -132,11 +145,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       if (worse.length) { console.error('Refusing to raise the baseline:\n  ' + worse.join('\n  ')); process.exit(1); }
     }
     fs.writeFileSync(baselineFile, JSON.stringify(now, null, 2) + '\n');
-    console.log(`baseline written: tsc ${now.tscErrors}, eslint ${now.eslintTotal}, cycles ${now.importCycles}, suppressions ${now.suppressions}`);
+    console.log(`baseline written: tsc ${now.tscErrors}, eslint ${now.eslintTotal}, cycles ${now.importCycles}, suppressions ${now.suppressions}, typeEscapes ${now.typeEscapes}`);
     process.exit(0);
   }
   const baseline = JSON.parse(fs.readFileSync(baselineFile, 'utf8'));
   const failures = compare(baseline, now);
-  console.log(`ratchet: tsc ${baseline.tscErrors}->${now.tscErrors}, eslint ${baseline.eslintTotal}->${now.eslintTotal}, cycles ${baseline.importCycles}->${now.importCycles}, suppressions ${baseline.suppressions}->${now.suppressions}`);
+  console.log(`ratchet: tsc ${baseline.tscErrors}->${now.tscErrors}, eslint ${baseline.eslintTotal}->${now.eslintTotal}, cycles ${baseline.importCycles}->${now.importCycles}, suppressions ${baseline.suppressions}->${now.suppressions}, typeEscapes ${baseline.typeEscapes ?? 0}->${now.typeEscapes}`);
   if (failures.length) { console.error('RATCHET FAILED (a number went up):\n  ' + failures.join('\n  ')); process.exit(1); }
 }
