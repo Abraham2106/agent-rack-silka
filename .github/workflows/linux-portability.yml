@@ -11,6 +11,8 @@ permissions:
 jobs:
   synthetic-delegation:
     runs-on: ubuntu-latest
+    # A hung test must fail the job, never park it for the 6 h default.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:

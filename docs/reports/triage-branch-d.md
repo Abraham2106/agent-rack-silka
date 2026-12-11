@@ -760,7 +760,7 @@ refreeze/probe history and D5 stdin-fix/probe/health-check history above stay un
 
 Worktree `triage-d` (branch `triage/d-ablation` @ `23bb1c5abd6c745fa33db83bc553df12ab559232`),
 all pre-existing uncommitted D3–D5 work preserved. Recompute method: standalone script
-`C:\Users\solan\AppData\Local\Temp\opencode\ablation-closeout-recompute.mjs` (written under the
+`%TEMP%\opencode\ablation-closeout-recompute.mjs` (written under the
 approved Temp dir, no repo imports, no repo writes, no network): own Wilson score z=1.9599639845,
 own median over finite reported values, own task-clustered paired bootstrap (seed 42, 10000
 resamples, percentile 2.5/97.5, both repetitions of each task kept together). It reads only the
@@ -829,7 +829,7 @@ cost coverage only; the median values are correct, the sample-size label is not.
 ### Binding verification
 
 - `node evals/ablation-fixtures/generate.mjs --check` →
-  `manifest OK: C:\Users\solan\AppData\Local\silka\wt\agent-rack-ab4a0bc3\triage-d\evals\ablation-fixtures\manifest.json`, exit `0`.
+  `manifest OK: <worktree triage-d>\evals\ablation-fixtures\manifest.json`, exit `0`.
 - Independent `Get-FileHash -Algorithm SHA256`:
   `scripts/benchmark/run.mjs` = `2c36a2797003733aa3b52519c1cbeb1933da3ab7204fe6d41d92c21953be0ffe`
   and `evals/ablation-run.mjs` = `4bf40f89ca74c98377a269b67b11e5bf8e5acaaa263db5625931c6344ecc8f60`
