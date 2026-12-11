@@ -30,6 +30,7 @@
     "setup:native": "node scripts/setup-native.mjs",
     "smoke": "node scripts/smoke.mjs",
     "test": "node --test --test-timeout=120000 --test-force-exit --import ./test/setup-env.mjs \"test/*.test.mjs\"",
+    "test:contract": "node --test --test-timeout=300000 --test-force-exit --import ./test/setup-env.mjs \"test/contract/*.contract.test.mjs\"",
     "silka": "node src/silka/cli.mjs",
     "spec:validate": "openspec validate --specs --strict",
     "e2e:worktree": "node scripts/e2e-worktree-session.mjs",

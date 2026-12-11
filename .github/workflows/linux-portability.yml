@@ -35,4 +35,5 @@ jobs:
       - run: npm run spec:validate
       - run: npm run setup:native
       - run: npm test
-      - run: node scripts/e2e-delegation.mjs
+      # Frozen beta contract (includes scripts/e2e-delegation.mjs).
+      - run: npm run test:contract
