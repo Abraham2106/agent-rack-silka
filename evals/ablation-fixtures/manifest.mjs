@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 export const FIXTURES_ROOT = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_MANIFEST_PATH = join(FIXTURES_ROOT, 'manifest.json');
 export const RUNNER_PATH = resolve(join(FIXTURES_ROOT, '..', 'ablation-run.mjs'));
+export const BENCHMARK_HARNESS_PATH = resolve(join(FIXTURES_ROOT, '..', '..', 'scripts', 'benchmark', 'run.mjs'));
 
 export const PROTOCOL_SOURCE_SHA = 'f3f021535d374f936e57899a3fa044938d135f3d';
 export const PLANNED_MODEL_ID = 'opencode/hy4-flash-free';
@@ -214,6 +215,7 @@ export function buildManifest({
   fixturesRoot = FIXTURES_ROOT,
   promptBuilder = null,
   runnerPath = RUNNER_PATH,
+  benchmarkHarnessPath = BENCHMARK_HARNESS_PATH,
   freezeDate = FREEZE_DATE,
 } = {}) {
   return {
@@ -222,6 +224,8 @@ export function buildManifest({
     protocolSourceSha: PROTOCOL_SOURCE_SHA,
     runnerFile: 'evals/ablation-run.mjs',
     runnerDigest: digestFile(runnerPath),
+    benchmarkHarnessFile: 'scripts/benchmark/run.mjs',
+    benchmarkHarnessDigest: digestFile(benchmarkHarnessPath),
     plannedModelId: PLANNED_MODEL_ID,
     runsPerArmPerTask: RUNS_PER_ARM_PER_TASK,
     orderSeed: ORDER_SEED,
@@ -233,6 +237,7 @@ export function buildManifest({
 
 const TOP_LEVEL_FIELDS = [
   'version', 'freezeDate', 'protocolSourceSha', 'runnerFile', 'runnerDigest',
+  'benchmarkHarnessFile', 'benchmarkHarnessDigest',
   'plannedModelId', 'runsPerArmPerTask', 'orderSeed', 'timeoutMs', 'digestDefinition',
 ];
 
@@ -249,6 +254,7 @@ export function checkManifest({
   fixturesRoot = FIXTURES_ROOT,
   promptBuilder = null,
   runnerPath = RUNNER_PATH,
+  benchmarkHarnessPath = BENCHMARK_HARNESS_PATH,
 } = {}) {
   const drifts = [];
   let actual;
@@ -259,7 +265,7 @@ export function checkManifest({
   }
   let expected;
   try {
-    expected = buildManifest({ fixturesRoot, promptBuilder, runnerPath, freezeDate: actual.freezeDate ?? FREEZE_DATE });
+    expected = buildManifest({ fixturesRoot, promptBuilder, runnerPath, benchmarkHarnessPath, freezeDate: actual.freezeDate ?? FREEZE_DATE });
   } catch (error) {
     return { ok: false, drifts: [`fixture recomputation failed: ${error.message}`] };
   }

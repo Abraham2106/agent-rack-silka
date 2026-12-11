@@ -1,0 +1,313 @@
+{
+  "generatedAt": "2026-12-10T22:34:14.129Z",
+  "mode": "real",
+  "model": "opencode/hy4-flash-free",
+  "seed": 42,
+  "timeoutMs": 900000,
+  "runsPerArm": 2,
+  "arms": [
+    "M",
+    "G"
+  ],
+  "tasks": [
+    {
+      "id": "chg-01",
+      "category": "small-change"
+    },
+    {
+      "id": "chg-02",
+      "category": "small-change"
+    },
+    {
+      "id": "chg-03",
+      "category": "small-change"
+    },
+    {
+      "id": "chg-04",
+      "category": "small-change"
+    }
+  ],
+  "rows": [
+    {
+      "arm": "M",
+      "taskId": "chg-01",
+      "category": "small-change",
+      "runIndex": 1,
+      "orderIndex": 1,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 36531.59,
+      "success": true,
+      "tokensReported": 141559,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "chg-01",
+      "category": "small-change",
+      "runIndex": 1,
+      "orderIndex": 2,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 95335.94,
+      "success": true,
+      "tokensReported": 326709,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "chg-01",
+      "category": "small-change",
+      "runIndex": 2,
+      "orderIndex": 3,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 54960.58,
+      "success": true,
+      "tokensReported": 210257,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "chg-01",
+      "category": "small-change",
+      "runIndex": 2,
+      "orderIndex": 4,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 40256.18,
+      "success": true,
+      "tokensReported": 101264,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "chg-02",
+      "category": "small-change",
+      "runIndex": 1,
+      "orderIndex": 5,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 182704.05,
+      "success": true,
+      "tokensReported": 182273,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "chg-02",
+      "category": "small-change",
+      "runIndex": 1,
+      "orderIndex": 6,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 43653.01,
+      "success": true,
+      "tokensReported": 149408,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "chg-02",
+      "category": "small-change",
+      "runIndex": 2,
+      "orderIndex": 7,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 50832.93,
+      "success": true,
+      "tokensReported": 191602,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "chg-02",
+      "category": "small-change",
+      "runIndex": 2,
+      "orderIndex": 8,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 137053.16,
+      "success": true,
+      "tokensReported": 389647,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "chg-03",
+      "category": "small-change",
+      "runIndex": 1,
+      "orderIndex": 9,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 44380.78,
+      "success": true,
+      "tokensReported": 165492,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "chg-03",
+      "category": "small-change",
+      "runIndex": 1,
+      "orderIndex": 10,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 902795.49,
+      "success": false,
+      "tokensReported": 58488,
+      "costUsd": 0,
+      "failureReason": "timeout after 900000 ms"
+    },
+    {
+      "arm": "M",
+      "taskId": "chg-03",
+      "category": "small-change",
+      "runIndex": 2,
+      "orderIndex": 11,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 902195.87,
+      "success": false,
+      "tokensReported": null,
+      "costUsd": null,
+      "failureReason": "timeout after 900000 ms"
+    },
+    {
+      "arm": "G",
+      "taskId": "chg-03",
+      "category": "small-change",
+      "runIndex": 2,
+      "orderIndex": 12,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 903147.23,
+      "success": false,
+      "tokensReported": null,
+      "costUsd": null,
+      "failureReason": "timeout after 900000 ms"
+    },
+    {
+      "arm": "G",
+      "taskId": "chg-04",
+      "category": "small-change",
+      "runIndex": 1,
+      "orderIndex": 13,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 903068.83,
+      "success": false,
+      "tokensReported": null,
+      "costUsd": null,
+      "failureReason": "timeout after 900000 ms"
+    },
+    {
+      "arm": "M",
+      "taskId": "chg-04",
+      "category": "small-change",
+      "runIndex": 1,
+      "orderIndex": 14,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 905012.27,
+      "success": false,
+      "tokensReported": null,
+      "costUsd": null,
+      "failureReason": "timeout after 900000 ms"
+    },
+    {
+      "arm": "M",
+      "taskId": "chg-04",
+      "category": "small-change",
+      "runIndex": 2,
+      "orderIndex": 15,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 907245.3,
+      "success": false,
+      "tokensReported": null,
+      "costUsd": null,
+      "failureReason": "timeout after 900000 ms"
+    },
+    {
+      "arm": "G",
+      "taskId": "chg-04",
+      "category": "small-change",
+      "runIndex": 2,
+      "orderIndex": 16,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 902490.04,
+      "success": false,
+      "tokensReported": null,
+      "costUsd": null,
+      "failureReason": "timeout after 900000 ms"
+    }
+  ],
+  "aggregates": [
+    {
+      "arm": "M",
+      "runs": 8,
+      "excluded": 0,
+      "successes": 4,
+      "proportion": 0.5,
+      "wilson95": [
+        0.21521606221387757,
+        0.7847839377861224
+      ],
+      "medianTokensReported": 141559,
+      "nTokensReported": 5,
+      "tokensReportedSum": 675186,
+      "medianWallMs": 542449.96,
+      "nWallReported": 8,
+      "costUsdSumReported": 0,
+      "nCostReported": 5,
+      "costCoverage": 0.625
+    },
+    {
+      "arm": "G",
+      "runs": 8,
+      "excluded": 0,
+      "successes": 5,
+      "proportion": 0.625,
+      "wilson95": [
+        0.30574239460262737,
+        0.8631557141764026
+      ],
+      "medianTokensReported": 210257,
+      "nTokensReported": 5,
+      "tokensReportedSum": 1241513,
+      "medianWallMs": 116194.55,
+      "nWallReported": 8,
+      "costUsdSumReported": 0,
+      "nCostReported": 5,
+      "costCoverage": 0.625
+    }
+  ],
+  "paired": {
+    "pairs": 8,
+    "gWins": 1,
+    "mWins": 0,
+    "ties": 7,
+    "netVerifiedGminusM": 1,
+    "meanDiff": 0.125,
+    "bootstrap95": [
+      0,
+      0.375
+    ],
+    "bootstrap": {
+      "seed": 42,
+      "resamples": 10000,
+      "cluster": "task"
+    }
+  }
+}

@@ -1,0 +1,313 @@
+{
+  "generatedAt": "2026-12-10T20:36:56.898Z",
+  "mode": "real",
+  "model": "opencode/hy4-flash-free",
+  "seed": 42,
+  "timeoutMs": 900000,
+  "runsPerArm": 2,
+  "arms": [
+    "M",
+    "G"
+  ],
+  "tasks": [
+    {
+      "id": "bug-01",
+      "category": "bug-functional"
+    },
+    {
+      "id": "bug-02",
+      "category": "bug-functional"
+    },
+    {
+      "id": "bug-03",
+      "category": "bug-functional"
+    },
+    {
+      "id": "bug-04",
+      "category": "bug-functional"
+    }
+  ],
+  "rows": [
+    {
+      "arm": "M",
+      "taskId": "bug-01",
+      "category": "bug-functional",
+      "runIndex": 1,
+      "orderIndex": 1,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 31193.85,
+      "success": true,
+      "tokensReported": 119308,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "bug-01",
+      "category": "bug-functional",
+      "runIndex": 1,
+      "orderIndex": 2,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 49289.65,
+      "success": true,
+      "tokensReported": 213114,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "bug-01",
+      "category": "bug-functional",
+      "runIndex": 2,
+      "orderIndex": 3,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 36000.39,
+      "success": true,
+      "tokensReported": 141537,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "bug-01",
+      "category": "bug-functional",
+      "runIndex": 2,
+      "orderIndex": 4,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 38385.84,
+      "success": true,
+      "tokensReported": 153372,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "bug-02",
+      "category": "bug-functional",
+      "runIndex": 1,
+      "orderIndex": 5,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 35819.85,
+      "success": true,
+      "tokensReported": 140616,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "bug-02",
+      "category": "bug-functional",
+      "runIndex": 1,
+      "orderIndex": 6,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 32501.73,
+      "success": true,
+      "tokensReported": 102911,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "bug-02",
+      "category": "bug-functional",
+      "runIndex": 2,
+      "orderIndex": 7,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 37162.36,
+      "success": true,
+      "tokensReported": 159065,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "bug-02",
+      "category": "bug-functional",
+      "runIndex": 2,
+      "orderIndex": 8,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 51952.67,
+      "success": true,
+      "tokensReported": 173804,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "bug-03",
+      "category": "bug-functional",
+      "runIndex": 1,
+      "orderIndex": 9,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 174260.3,
+      "success": true,
+      "tokensReported": 237304,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "bug-03",
+      "category": "bug-functional",
+      "runIndex": 1,
+      "orderIndex": 10,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 41926.22,
+      "success": true,
+      "tokensReported": 165625,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "bug-03",
+      "category": "bug-functional",
+      "runIndex": 2,
+      "orderIndex": 11,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 44270.16,
+      "success": true,
+      "tokensReported": 168305,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "bug-03",
+      "category": "bug-functional",
+      "runIndex": 2,
+      "orderIndex": 12,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 165237.31,
+      "success": true,
+      "tokensReported": 161579,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "bug-04",
+      "category": "bug-functional",
+      "runIndex": 1,
+      "orderIndex": 13,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 67057.23,
+      "success": true,
+      "tokensReported": 246039,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "bug-04",
+      "category": "bug-functional",
+      "runIndex": 1,
+      "orderIndex": 14,
+      "pairOrder": "G>M",
+      "excluded": false,
+      "wallMs": 47281.47,
+      "success": true,
+      "tokensReported": 171082,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "M",
+      "taskId": "bug-04",
+      "category": "bug-functional",
+      "runIndex": 2,
+      "orderIndex": 15,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 43705.17,
+      "success": true,
+      "tokensReported": 166482,
+      "costUsd": 0,
+      "failureReason": null
+    },
+    {
+      "arm": "G",
+      "taskId": "bug-04",
+      "category": "bug-functional",
+      "runIndex": 2,
+      "orderIndex": 16,
+      "pairOrder": "M>G",
+      "excluded": false,
+      "wallMs": 107763.03,
+      "success": true,
+      "tokensReported": 350222,
+      "costUsd": 0,
+      "failureReason": null
+    }
+  ],
+  "aggregates": [
+    {
+      "arm": "M",
+      "runs": 8,
+      "excluded": 0,
+      "successes": 8,
+      "proportion": 1,
+      "wilson95": [
+        0.6755924351161198,
+        1
+      ],
+      "medianTokensReported": 162345,
+      "nTokensReported": 8,
+      "tokensReportedSum": 1243855,
+      "medianWallMs": 40156.03,
+      "nWallReported": 8,
+      "costUsdSumReported": 0,
+      "nCostReported": 8,
+      "costCoverage": 1
+    },
+    {
+      "arm": "G",
+      "runs": 8,
+      "excluded": 0,
+      "successes": 8,
+      "proportion": 1,
+      "wilson95": [
+        0.6755924351161198,
+        1
+      ],
+      "medianTokensReported": 193459,
+      "nTokensReported": 8,
+      "tokensReportedSum": 1626510,
+      "medianWallMs": 59504.95,
+      "nWallReported": 8,
+      "costUsdSumReported": 0,
+      "nCostReported": 8,
+      "costCoverage": 1
+    }
+  ],
+  "paired": {
+    "pairs": 8,
+    "gWins": 0,
+    "mWins": 0,
+    "ties": 8,
+    "netVerifiedGminusM": 0,
+    "meanDiff": 0,
+    "bootstrap95": [
+      0,
+      0
+    ],
+    "bootstrap": {
+      "seed": 42,
+      "resamples": 10000,
+      "cluster": "task"
+    }
+  }
+}

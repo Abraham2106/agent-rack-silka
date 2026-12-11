@@ -58,6 +58,12 @@ test('frozen fixture set is exactly the 12 pre-registered tasks (4 per category)
     assert.equal(manifest.tasks.filter((t) => t.category === category).length, 4, category);
   }
   assert.equal(manifest.protocolSourceSha, 'f3f021535d374f936e57899a3fa044938d135f3d');
+  assert.equal(manifest.benchmarkHarnessFile, 'scripts/benchmark/run.mjs');
+  assert.equal(
+    manifest.benchmarkHarnessDigest,
+    createHash('sha256').update(readFileSync(join(REPO, 'scripts', 'benchmark', 'run.mjs'))).digest('hex'),
+    'benchmarkHarnessDigest must be the sha256 of the actual harness file',
+  );
   assert.equal(manifest.plannedModelId, 'opencode/hy4-flash-free');
   assert.equal(manifest.runsPerArmPerTask, 2);
   assert.equal(manifest.orderSeed, 42);
@@ -138,6 +144,7 @@ test('manifest check passes on the committed manifest and fails on a tampered te
   const tampered = loadManifest(MANIFEST);
   tampered.tasks[0].seedDigest = '0'.repeat(64);
   tampered.timeoutMs = 123;
+  tampered.benchmarkHarnessDigest = '0'.repeat(64);
   writeFileSync(tamperedPath, `${JSON.stringify(tampered, null, 2)}\n`, 'utf8');
 
   const badRun = runNode([GENERATOR, '--check', '--manifest', tamperedPath], REPO);
@@ -146,6 +153,7 @@ test('manifest check passes on the committed manifest and fails on a tampered te
   assert.equal(result.ok, false);
   assert.ok(result.drifts.some((d) => d.includes('bug-01 seedDigest')), result.drifts.join('; '));
   assert.ok(result.drifts.some((d) => d.includes('timeoutMs')), result.drifts.join('; '));
+  assert.ok(result.drifts.some((d) => d.includes('benchmarkHarnessDigest')), result.drifts.join('; '));
 });
 
 test('runner refuses a drifted manifest in real mode (precondition error, model never called)', async (t) => {

@@ -12,6 +12,7 @@ import {
   restoreRepo,
   runBenchmark,
   runLimits,
+  runProcess,
   OPENCODE_TIMEOUT_MS,
 } from '../scripts/benchmark/run.mjs';
 import { writeReport } from '../scripts/benchmark/report.mjs';
@@ -37,18 +38,135 @@ test('processes: taskkill closes the full tree of the Node PID', () => {
   assert.deepEqual(killTreeArgs(4321), ['/PID', '4321', '/T', '/F']);
 });
 
-test('OpenCode: the solo path only runs with --standalone and an isolated config', () => {
-  const inv = opencodeInvocation({ model: 'opencode/hy4-flash-free', silka: false, title: 'bench-T1-solo', prompt: 'Hola "mundo"', configDir: '/cfg' });
-  assert.match(inv.cmd, /--standalone/);
-  assert.match(inv.cmd, /-m opencode\/hy4-flash-free/);
-  assert.match(inv.cmd, /"Hola \\"mundo\\""/, 'las comillas del prompt se escapan');
-  assert.equal(inv.env.XDG_CONFIG_HOME, '/cfg');
-  assert.equal(inv.mode, 'standalone-config-aislada');
+/** Fake child mirroring opencode 1.19.6 `run`: emits output only after stdin EOF. */
+function writeEofGatedFake(dir) {
+  const script = path.join(dir, 'eof-gated-fake.mjs');
+  fs.writeFileSync(script, [
+    'const chunks = [];',
+    "process.stdin.on('data', (d) => chunks.push(d));",
+    "process.stdin.on('end', () => {",
+    "  process.stdout.write(JSON.stringify({ argv: process.argv.slice(2), stdin: Buffer.concat(chunks).toString('utf8') }));",
+    '});',
+    '',
+  ].join('\n'), 'utf8');
+  return script;
+}
+
+test('processes: runProcess ends stdin after writing input so an EOF-gated child completes', async () => {
+  const dir = tmp('silka-bench-test-eof-');
+  try {
+    const script = writeEofGatedFake(dir);
+    const payload = 'payload-ñ-123\nsecond line';
+    const run = await runProcess(`node "${script}" gated-arg`, { timeoutMs: 3000, input: payload });
+    assert.equal(run.timedOut, false, 'EOF-gated child must not hit the timeout');
+    assert.equal(run.status, 0);
+    const seen = JSON.parse(run.stdout);
+    assert.equal(seen.stdin, payload, 'stdin received byte-identical content');
+    assert.deepEqual(seen.argv, ['gated-arg'], 'argv intact');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('processes: runProcess with no stdin input still ends stdin cleanly', async () => {
+  const dir = tmp('silka-bench-test-eof-');
+  try {
+    const script = writeEofGatedFake(dir);
+    const run = await runProcess(`node "${script}"`, { timeoutMs: 3000 });
+    assert.equal(run.timedOut, false);
+    assert.equal(run.status, 0);
+    assert.equal(JSON.parse(run.stdout).stdin, '');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('processes: runProcess ending stdin for an already-exited child does not throw', async () => {
+  const dir = tmp('silka-bench-test-eof-');
+  try {
+    const script = path.join(dir, 'exit-now-fake.mjs');
+    fs.writeFileSync(script, 'process.exit(0);\n', 'utf8');
+    const run = await runProcess(`node "${script}"`, { timeoutMs: 3000, input: 'x'.repeat(100000) });
+    assert.equal(run.timedOut, false);
+    assert.equal(run.status, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('processes: runProcess timeout kill still works when the child ignores EOF and hangs', async () => {
+  const dir = tmp('silka-bench-test-eof-');
+  try {
+    const script = path.join(dir, 'hang-fake.mjs');
+    fs.writeFileSync(script, [
+      "process.stdin.on('end', () => {});",
+      'setInterval(() => {}, 1000);',
+      '',
+    ].join('\n'), 'utf8');
+    const run = await runProcess(`node "${script}"`, { timeoutMs: 900, input: 'ignored' });
+    assert.equal(run.timedOut, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('OpenCode: solo path includes --standalone only when the CLI help advertises it', () => {
+  const withoutFlag = opencodeInvocation({
+    model: 'opencode/hy4-flash-free', silka: false, title: 'bench-T1-solo', prompt: 'Hola "mundo"', configDir: '/cfg',
+    helpRunner: () => 'opencode run [message..]\nOptions:\n  -m, --model  model to use\n',
+  });
+  assert.doesNotMatch(withoutFlag.cmd, /--standalone/);
+  assert.equal(
+    withoutFlag.cmd,
+    'opencode run --format json --auto --title "bench-T1-solo" -m opencode/hy4-flash-free "Hola \\"mundo\\""',
+  );
+
+  const withFlag = opencodeInvocation({
+    model: 'opencode/hy4-flash-free', silka: false, title: 'bench-T1-solo', prompt: 'Hola "mundo"', configDir: '/cfg',
+    helpRunner: () => 'Options:\n      --standalone  run without the background service\n',
+  });
+  assert.equal(
+    withFlag.cmd,
+    'opencode run --format json --auto --standalone --title "bench-T1-solo" -m opencode/hy4-flash-free "Hola \\"mundo\\""',
+    '--standalone stays in its historical position when supported',
+  );
+  for (const inv of [withoutFlag, withFlag]) {
+    assert.match(inv.cmd, /-m opencode\/hy4-flash-free/);
+    assert.match(inv.cmd, /"Hola \\"mundo\\""/, 'las comillas del prompt se escapan');
+    assert.equal(inv.env.XDG_CONFIG_HOME, '/cfg');
+    assert.equal(inv.mode, 'standalone-config-aislada');
+  }
+});
+
+test('OpenCode: --standalone detection runs at most once per help runner (cached per process)', () => {
+  let calls = 0;
+  const helpRunner = () => { calls += 1; return '--standalone\n'; };
+  const base = { model: 'opencode/hy4-flash-free', silka: false, title: 'bench-T1-solo', prompt: 'x', configDir: '/cfg', helpRunner };
+  opencodeInvocation(base);
+  opencodeInvocation(base);
+  opencodeInvocation({ ...base, title: 'bench-T2-solo' });
+  assert.equal(calls, 1);
+});
+
+test('OpenCode: detection failure (help unobtainable or throwing) omits --standalone', () => {
+  const throwing = opencodeInvocation({
+    model: 'opencode/hy4-flash-free', silka: false, title: 'bench-T1-solo', prompt: 'x', configDir: '/cfg',
+    helpRunner: () => { throw new Error('spawn failed'); },
+  });
+  assert.doesNotMatch(throwing.cmd, /--standalone/);
+  const empty = opencodeInvocation({
+    model: 'opencode/hy4-flash-free', silka: false, title: 'bench-T1-solo', prompt: 'x', configDir: '/cfg',
+    helpRunner: () => '',
+  });
+  assert.doesNotMatch(empty.cmd, /--standalone/);
 });
 
 test('OpenCode: the Silka path uses the global service (without --standalone, without an isolated config)', () => {
-  const inv = opencodeInvocation({ model: 'opencode/hy4-flash-free', silka: true, title: 'bench-T1-silka', prompt: 'x' });
+  let calls = 0;
+  const helpRunner = () => { calls += 1; return '--standalone\n'; };
+  const inv = opencodeInvocation({ model: 'opencode/hy4-flash-free', silka: true, title: 'bench-T1-silka', prompt: 'x', helpRunner });
   assert.doesNotMatch(inv.cmd, /--standalone/);
+  assert.equal(calls, 0, 'the Silka path must not probe for --standalone');
   assert.equal(inv.env.XDG_CONFIG_HOME, process.env.XDG_CONFIG_HOME);
   assert.equal(inv.mode, 'servicio-global');
 });
