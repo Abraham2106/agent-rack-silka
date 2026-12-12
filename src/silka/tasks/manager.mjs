@@ -36,7 +36,7 @@ import { createTaskWorktree, isValidWorktree, removeTaskWorktree } from './workt
 import { silkaSecretDenylist } from './denylist.mjs';
 import { assertVerifyDeclared, runVerifyWithEvidence } from './verify.mjs';
 import { lockfileHash, runSetupWithEvidence, setupForTask } from './setup.mjs';
-import { integrationBlockedReason } from '../integration/runner.mjs';
+import { integrationBlockedReason } from '../integration/blocked.mjs';
 import { recordDeliveryMetricIfClosed } from '../metrics/task-close.mjs';
 import { deleteSessionNotes } from '../notes.mjs';
 import { memoryPrefix, noteTaskFailure, seedMemory } from '../memory.mjs';

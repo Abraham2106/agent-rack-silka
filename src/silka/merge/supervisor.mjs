@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { loadSilkaConfig } from '../hub.mjs';
+import { loadSilkaConfig } from '../hub-config.mjs';
 import { createJobRunner } from '../tasks/jobs.mjs';
 import { listTaskRepos } from '../tasks/repo-registry.mjs';
 import { findGitRoot } from '../tasks/git.mjs';

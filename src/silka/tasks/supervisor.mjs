@@ -1,5 +1,5 @@
 import { isBusy } from '../format.mjs';
-import { loadSilkaConfig } from '../hub.mjs';
+import { loadSilkaConfig } from '../hub-config.mjs';
 import { findGitRoot } from './git.mjs';
 import { createHubCallAdapter } from './hub-call.mjs';
 import { createJobRunner } from './jobs.mjs';

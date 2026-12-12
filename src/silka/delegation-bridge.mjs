@@ -17,7 +17,9 @@ import { pathsEqual, silkaConfigDir } from './paths.mjs';
 import { stampPrompt } from './mark.mjs';
 import { redactSecrets } from './redact.mjs';
 import { readTrustedVerification } from './evidence.mjs';
-import { createSafetyAssertion } from './safety-policy.mjs';
+import { createSafetyAssertion, supportsSandboxedCodex } from './safety-policy.mjs';
+// Re-exported: callers and tests import it from here.
+export { supportsSandboxedCodex };
 import { silkaSecretDenylist } from './tasks/denylist.mjs';
 
 /**
@@ -255,21 +257,6 @@ export function registerDelegationTools(server, delegation, projects, runTools) 
     if (!isError && runActions?.has(params.name)) return { content: [], structuredContent: /** @type {Record<string, unknown>} */ (result) };
     return { content: [{ type: 'text', text: JSON.stringify(result) }], ...(isError ? { isError } : {}) };
   });
-}
-
-/**
- * @param {import('./safety-policy.mjs').CodexTemplate | null | undefined} config
- * @param {string} shim
- * @returns {boolean}
- */
-export function supportsSandboxedCodex(config, shim) {
-  if (config?.transport !== 'codex_exec_json' || !Array.isArray(config?.args)) return false;
-  const args = config.args;
-  // Require the shipped shim; it preserves sandbox and delegation depth on resume.
-  const tail = path.resolve(String(args[0] ?? '')) === shim && args[1] === 'codex'
-    && /^(?:node|node\.exe)$/i.test(path.basename(String(config.command))) ? args.slice(2) : [];
-  return tail[0] === 'exec' && tail.includes('--json')
-    && tail.slice(1).every((flag) => ['--json', '--skip-git-repo-check'].includes(flag));
 }
 
 // The local operator owns the isolation of this launcher. Do not trust a

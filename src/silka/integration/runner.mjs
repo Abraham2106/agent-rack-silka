@@ -6,6 +6,9 @@ import { getTask, mutateTaskStore } from '../tasks/store.mjs';
 import { STATES } from '../tasks/states.mjs';
 import { appendIntegrationJournal, lastOpenIntegrationRun } from './journal.mjs';
 import { getPlan, upsertPlan, waveState } from './store.mjs';
+import { integrationBlockedReason } from './blocked.mjs';
+// Re-exported for existing importers of runner.mjs.
+export { integrationBlockedReason };
 import { withDetachedWorktree } from './worktree.mjs';
 import { runIntegrationChecks } from './verify.mjs';
 
@@ -69,32 +72,6 @@ function runAtCommit(repoRoot, plan, commitSha, opts = {}) {
   return withDetachedWorktree(repoRoot, commitSha, (cwd) => {
     return runIntegrationChecks(repoRoot, cwd, plan.integration, opts);
   }, { tag: plan.id });
-}
-
-/**
- * @param {string} repoRoot
- * @param {import('../tasks/store.mjs').TaskRecord | null | undefined} task
- * @returns {string | null}
- */
-export function integrationBlockedReason(repoRoot, task) {
-  if (!task?.planId) return null;
-  const plan = getPlan(repoRoot, task.planId);
-  if (!plan) return null;
-  const wave = Number(task.wave) || 0;
-  if (wave > 0) {
-    const prev = plan.wavesState?.[wave - 1];
-    if (prev?.status !== 'passed') {
-      return prev?.blockedReason || `wave ${wave - 1} has not passed integration`;
-    }
-  }
-  const cur = plan.wavesState?.[wave];
-  if (cur?.status === 'failed' && cur?.waveCard) {
-    return 'Wave integration failed; human review required';
-  }
-  if (cur?.status === 'running') {
-    return 'wave integration in progress';
-  }
-  return null;
 }
 
 /**

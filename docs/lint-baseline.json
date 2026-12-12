@@ -14,7 +14,7 @@
   },
   "eslintTotal": 0,
   "eslintPerRule": {},
-  "importCycles": 59,
+  "importCycles": 0,
   "suppressions": 0,
   "typeEscapes": 0
 }

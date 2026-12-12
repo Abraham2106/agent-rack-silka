@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { silkaError } from '../codemode/errors.mjs';
-import { harnessFreeEnv } from '../hub.mjs';
+import { harnessFreeEnv } from '../hub-config.mjs';
 import { writeTaskLog } from './log-store.mjs';
 import { expandCommand, shellInvocation } from './recipe.mjs';
 

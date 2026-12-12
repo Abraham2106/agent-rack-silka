@@ -1,10 +1,24 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { supportsSandboxedCodex } from './delegation-bridge.mjs';
 import { auditBlocked, taskScopeViolation } from './containment.mjs';
 import { DEFAULT_SECRET_DENYLIST, isDeniedPath } from './tasks/denylist.mjs';
 import { redactSecrets } from './redact.mjs';
+
+/**
+ * @param {import('./safety-policy.mjs').CodexTemplate | null | undefined} config
+ * @param {string} shim
+ * @returns {boolean}
+ */
+export function supportsSandboxedCodex(config, shim) {
+  if (config?.transport !== 'codex_exec_json' || !Array.isArray(config?.args)) return false;
+  const args = config.args;
+  // Require the shipped shim; it preserves sandbox and delegation depth on resume.
+  const tail = path.resolve(String(args[0] ?? '')) === shim && args[1] === 'codex'
+    && /^(?:node|node\.exe)$/i.test(path.basename(String(config.command))) ? args.slice(2) : [];
+  return tail[0] === 'exec' && tail.includes('--json')
+    && tail.slice(1).every((flag) => ['--json', '--skip-git-repo-check'].includes(flag));
+}
 
 /**
  * @typedef {{ args?: string[], [key: string]: unknown }} CodexTemplate

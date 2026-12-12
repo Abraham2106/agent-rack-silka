@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { harnessFreeEnv } from '../hub.mjs';
+import { harnessFreeEnv } from '../hub-config.mjs';
 import { worktreesBase } from '../paths.mjs';
 import { withFileLock } from '../lock.mjs';
 import { gitRun } from './git.mjs';

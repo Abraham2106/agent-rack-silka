@@ -1,6 +1,6 @@
 import { getTask } from '../tasks/store.mjs';
 import { getPlan, listPlans } from './store.mjs';
-import { integrationBlockedReason } from './runner.mjs';
+import { integrationBlockedReason } from './blocked.mjs';
 
 /**
  * @typedef {import('../tasks/store.mjs').TaskRecord & { mergeCommit?: string | null }} TaskWithMergeCommit

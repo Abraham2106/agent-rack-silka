@@ -1,4 +1,4 @@
-import { pidAlive } from '../hub.mjs';
+import { pidAlive } from '../hub-config.mjs';
 import { readJsonRetry, readProcessStartMs, withFileLock, writeAtomic } from '../lock.mjs';
 import { silkaError } from '../codemode/errors.mjs';
 import { mergeOwnerPath } from './paths.mjs';

@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pidAlive } from '../hub.mjs';
+import { pidAlive } from '../hub-config.mjs';
 import { readProcessStartMs } from '../lock.mjs';
 
 const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'job-worker.mjs');
