@@ -491,10 +491,12 @@ test('T6 cross-process: a child process mutating runs.json wakes the watcher via
   child.stderr.on('data', (chunk) => { stderr += chunk; });
   const exit = await Promise.race([
     new Promise((resolve) => child.on('exit', (code) => resolve(code))),
-    settle(2000).then(() => 'timeout'),
+    // The child alone needs ~1 s just to import persistent-runs; under a loaded
+    // full-suite run 2 s was not enough. The assertions below are unchanged.
+    settle(10_000).then(() => 'timeout'),
   ]);
   assert.equal(exit, 0, 'child writer failed: ' + stderr);
-  await waitUntil(() => state.followupCalls === 2, 'fs.watch wake pass', 2000);
+  await waitUntil(() => state.followupCalls === 2, 'fs.watch wake pass', 5000);
   await settle(80);
   assert.equal(state.followupCalls, 2, 'exactly one wake pass for the child mutation');
   assert.equal(seenRows[1].length, 1, 'wake pass observes the child-written row');
