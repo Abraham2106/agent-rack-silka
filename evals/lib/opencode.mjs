@@ -8,7 +8,18 @@ import { spawn, spawnSync } from 'node:child_process';
 
 export const DEFAULT_TIMEOUT_MS = 180_000;
 
-/** Close the process tree of a PID. Return true if taskkill did it. */
+/**
+ * @typedef {{ tokens_entrada: number, tokens_salida: number, usd: number }} TokenUsage
+ * @typedef {{ texto: string, uso: TokenUsage | null }} OpenCodeOutput
+ * @typedef {{ stdout: string, texto: string, uso: TokenUsage | null }} OpenCodeRunResult
+ * @typedef {{ modelo?: string, tiempoMs?: number }} RunOpenCodeOptions
+ */
+
+/**
+ * Close the process tree of a PID. Return true if taskkill did it.
+ * @param {number | undefined} pid
+ * @returns {boolean}
+ */
 function stopProcessTree(pid) {
   if (!pid) return false;
   if (process.platform === 'win32') {
@@ -25,6 +36,8 @@ function stopProcessTree(pid) {
 /**
  * Interprets JSON output from `opencode run --format json`: text in `part.text` of `text` events,
  * and usage in `part.tokens` / `part.cost` of the `step_finish`. If there is none, return null (no data).
+ * @param {unknown} stdout
+ * @returns {OpenCodeOutput}
  */
 export function parseOpenCodeOutput(stdout) {
   let text = '';
@@ -55,6 +68,9 @@ export function parseOpenCodeOutput(stdout) {
 /**
  * Run OpenCode with a prompt and return {stdout, text, use}.
  * if it comes out with a code other than zero or if time is over (in that case it closes the process tree).
+ * @param {unknown} prompt
+ * @param {RunOpenCodeOptions} [options]
+ * @returns {Promise<OpenCodeRunResult>}
  */
 export function runOpenCode(prompt, { modelo: model, tiempoMs: timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   return new Promise((resolve, reject) => {

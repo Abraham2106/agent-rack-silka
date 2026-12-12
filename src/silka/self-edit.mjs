@@ -169,7 +169,7 @@ export function readRoutingLeaf(workspace, def) {
   /** @type {{ rules?: RoutingRules }} */
   let routing;
   try {
-    routing = loadRouting(workspace);
+    routing = loadRouting(/** @type {string} */ (workspace));
   } catch {
     throw fail('E_STATE', 'The workspace routing table is invalid.');
   }
@@ -190,7 +190,7 @@ export function writeRoutingLeaf(workspace, def, value) {
   /** @type {{ rules?: RoutingRules }} */
   let routing;
   try {
-    routing = loadRouting(workspace);
+    routing = loadRouting(/** @type {string} */ (workspace));
   } catch {
     throw fail('E_STATE', 'The workspace routing table is invalid.');
   }
@@ -211,7 +211,7 @@ export function writeRoutingLeaf(workspace, def, value) {
     rules[role][size] ??= { models: [] };
     rules[role][size][field] = cloneSelfEditValue(value);
   }
-  const file = routingFile(workspace);
+  const file = routingFile(/** @type {string} */ (workspace));
   if (!Object.keys(rules).length) {
     fs.rmSync(file, { force: true });
     return;

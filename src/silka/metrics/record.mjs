@@ -70,6 +70,7 @@ export function appendMetric(workspace, record) {
   if (Buffer.byteLength(line, 'utf8') > 4096) {
     return withFileLock(path.join(silkaDir(workspace), '.metrics.lock'), () => {
       fs.appendFileSync(file, line);
+      return row;
     });
   }
   fs.appendFileSync(file, line);
