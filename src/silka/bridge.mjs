@@ -291,7 +291,7 @@ export function performSilkaSend({ from, manager, session, origins, text, now })
     throw new Error('silka_send cannot be used on other people\'s sessions.');
   }
   const author = resolveSendAuthor({ from, sessionId: session.sessionId, origins });
-  const sendArg = { text, author, now: now === true };
+  const sendArg = { text: /** @type {string | undefined} */ (text), author, now: now === true };
   return sendToSession(session, sendArg);
 }
 

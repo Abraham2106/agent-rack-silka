@@ -1,5 +1,5 @@
 /**
- * @typedef {{ sessionId: string, agentId: string, status: string, createdAt?: string, finishedAt?: string, summary?: string, workspace?: string }} FormatSession
+ * @typedef {{ sessionId: string, agentId?: string, status?: string, createdAt?: string, finishedAt?: string, summary?: string, workspace?: string }} FormatSession
  * @typedef {{ type?: string, toolName?: string, content?: unknown, input?: unknown }} FormatEvent
  * @typedef {{ from?: unknown, depth?: unknown, parentSessionId?: string }} FormatOrigin
  * @typedef {{ steeredFrom?: string }} FormatMeta
