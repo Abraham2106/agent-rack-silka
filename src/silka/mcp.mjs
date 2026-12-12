@@ -16,18 +16,20 @@ export async function startMcp() {
     },
   }, async ({ sessionId, markRead }) => {
     const body = sessionId
-      ? managerNotes({ sessionId, markRead: markRead !== false })
+      ? managerNotes(/** @type {{ sessionId: string, markRead: boolean }} */ ({ sessionId, markRead: markRead !== false }))
       : notesSummary();
     return { content: [{ type: 'text', text: JSON.stringify(body) }] };
   });
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  await new Promise((resolve) => {
+  /** @type {Promise<void>} */
+  const stopped = new Promise((resolve) => {
     const done = () => resolve();
     transport.onclose = done;
     process.stdin.on('end', done);
     process.stdin.on('close', done);
   });
+  await stopped;
 }
 
 function isDirectRun() {

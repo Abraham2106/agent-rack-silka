@@ -2,8 +2,17 @@ import { charTokens } from '../codemode/token-metrics.mjs';
 import { measureNfrTok01 } from '../codemode/token-metrics.mjs';
 
 /**
+ * @typedef {{ id?: string, legacyTokens?: number | null, contextTokens?: number | null, codeModeTokens?: number | null, verifyBaseline?: number | null, verifyWithContext?: number | null, verifyRun?: number | null }} BaselineCase
+ * @typedef {{ pr: string, legacyTokens: number | null, runTokens: number | null, tokenDelta: number | null, verifyBaseline: number | null, verifyRun: number | null, verifyOk: boolean | null }} BaselineRow
+ * @typedef {{ mode: string, nfrTok01: ReturnType<typeof measureNfrTok01>, estimatedContextOverheadTokens: number, rows: BaselineRow[], avgTokenReduction: number | null }} BaselineTable
+ */
+
+/**
  * Comparable table for N pull requests (FR-ME-04 / T-ME-02).
  * Each case has measured token usage or null when unavailable.
+ * @param {BaselineCase[]} cases
+ * @param {{ withContext?: boolean }} [opts]
+ * @returns {BaselineTable}
  */
 export function baselineComparisonTable(cases, { withContext = true } = {}) {
   const tok = measureNfrTok01();
@@ -26,7 +35,7 @@ export function baselineComparisonTable(cases, { withContext = true } = {}) {
   });
   const savings = rows.filter((r) => r.tokenDelta != null);
   const avgSave = savings.length
-    ? savings.reduce((n, r) => n + r.tokenDelta, 0) / savings.length
+    ? savings.reduce((n, r) => n + (r.tokenDelta ?? 0), 0) / savings.length
     : null;
   return {
     mode: withContext ? 'with-context' : 'without-context',

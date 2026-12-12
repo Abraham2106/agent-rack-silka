@@ -12,29 +12,48 @@ import path from 'node:path';
 import { silkaError } from './codemode/errors.mjs';
 import { unavailableModels } from './models.mjs';
 
+/**
+ * @typedef {{ agent?: string, models: string[] }} RoutingRule
+ * @typedef {{ version: number, rules: Record<string, Record<string, RoutingRule>> }} RoutingTable
+ * @typedef {{ role?: string, size?: string, agent?: string, model?: string, [key: string]: unknown }} RoutingTask
+ * @typedef {{ routing?: RoutingTable | null, defaultAgent?: string, defaultModel?: string, attempt?: number }} ResolveRoutingOpts
+ * @typedef {{ from: string, to: string, reason: string }} RoutingFallback
+ * @typedef {{ role: string, size: string, agent: string | undefined, model: string | undefined, rule: string, agentRule: string, fallback: RoutingFallback | null, attempt?: number }} RoutingResult
+ */
+
 export const ROLES = ['planificar', 'implementar', 'revisar'];
 export const SIZES = ['chica', 'media', 'grande'];
 export const DEFAULT_ROLE = 'implementar';
 export const DEFAULT_SIZE = 'media';
 
+/**
+ * @param {string} repoRoot
+ * @returns {string}
+ */
 export const routingFile = (repoRoot) => path.join(repoRoot, '.silka', 'routing.json');
 
-/** Valid and normalize the content of routing.json. Throw E_TASK_INVALID if something does not fit. */
+/**
+ * Valid and normalize the content of routing.json. Throw E_TASK_INVALID if something does not fit.
+ * @param {unknown} raw
+ * @returns {RoutingTable}
+ */
 export function parseRouting(raw) {
   if (raw == null) return { version: 1, rules: {} };
   if (typeof raw !== 'object' || Array.isArray(raw)) {
     throw silkaError('E_TASK_INVALID', 'routing.json must be an object with a "rules" key.');
   }
-  const rules = raw.rules ?? {};
+  const rawRecord = /** @type {{ rules?: unknown }} */ (raw);
+  const rules = /** @type {Record<string, unknown>} */ (rawRecord.rules ?? {});
   if (typeof rules !== 'object' || Array.isArray(rules)) {
     throw silkaError('E_TASK_INVALID', 'routing.json: "rules" must map roles to rule objects.');
   }
+  /** @type {Record<string, Record<string, RoutingRule>>} */
   const out = {};
   for (const role of Object.keys(rules)) {
     if (!ROLES.includes(role)) {
       throw silkaError('E_TASK_INVALID', `routing.json: unknown role "${role}" (use ${ROLES.join(', ')}).`);
     }
-    const bySize = rules[role] ?? {};
+    const bySize = /** @type {Record<string, unknown>} */ (rules[role] ?? {});
     if (typeof bySize !== 'object' || Array.isArray(bySize)) {
       throw silkaError('E_TASK_INVALID', `routing.json: role "${role}" must map sizes to rules.`);
     }
@@ -43,15 +62,18 @@ export function parseRouting(raw) {
       if (!SIZES.includes(size)) {
         throw silkaError('E_TASK_INVALID', `routing.json: unknown size "${size}" for role "${role}" (use ${SIZES.join(', ')}).`);
       }
-      const rule = bySize[size] ?? {};
+      const rule = /** @type {{ models?: unknown, agent?: unknown }} */ (bySize[size] ?? {});
       const models = rule.models == null ? [] : rule.models;
-      if (!Array.isArray(models) || models.some((m) => typeof m !== 'string' || !m.trim())) {
+      if (!Array.isArray(models) || models.some(
+        /** @param {unknown} m @returns {boolean} */
+        (m) => typeof m !== 'string' || !m.trim())) {
         throw silkaError('E_TASK_INVALID', `routing.json: ${role}/${size}.models must be an array of strings.`);
       }
       if (rule.agent != null && (typeof rule.agent !== 'string' || !rule.agent.trim())) {
         throw silkaError('E_TASK_INVALID', `routing.json: ${role}/${size}.agent must be a string.`);
       }
-      out[role][size] = {
+      const sizeOut = /** @type {Record<string, RoutingRule>} */ (out[role]);
+      sizeOut[size] = {
         agent: rule.agent ? String(rule.agent).trim() : undefined,
         models: models.map((m) => m.trim()),
       };
@@ -60,7 +82,11 @@ export function parseRouting(raw) {
   return { version: 1, rules: out };
 }
 
-/** Load the repo table. Without file returns the empty table (current behavior). */
+/**
+ * Load the repo table. Without file returns the empty table (current behavior).
+ * @param {string} repoRoot
+ * @returns {RoutingTable}
+ */
 export function loadRouting(repoRoot) {
   const file = routingFile(repoRoot);
   if (!fs.existsSync(file)) return parseRouting(null);
@@ -68,7 +94,8 @@ export function loadRouting(repoRoot) {
   try {
     raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (err) {
-    throw silkaError('E_TASK_INVALID', `Invalid JSON in routing.json: ${err.message}`);
+    const record = /** @type {{ message?: unknown } | null | undefined} */ (err);
+    throw silkaError('E_TASK_INVALID', `Invalid JSON in routing.json: ${record?.message}`);
   }
   return parseRouting(raw);
 }
@@ -77,6 +104,9 @@ export function loadRouting(repoRoot) {
  * Resolves agent and model of a task. Order of precedence: explicit task, table rule
  * for its role and size, and finally the default. A model of the table marked not available
  * (models.mjs) falls to the next of your list and is recorded in `fallback`.
+ * @param {RoutingTask} task
+ * @param {ResolveRoutingOpts} [opts]
+ * @returns {RoutingResult}
  */
 export function resolveRouting(task, { routing, defaultAgent = 'codex', defaultModel = '', attempt = 0 } = {}) {
   // Escalation hint (cheap-first routing): attempt 0 is the historical pick
@@ -90,6 +120,7 @@ export function resolveRouting(task, { routing, defaultAgent = 'codex', defaultM
   const size = task.size || DEFAULT_SIZE;
   const rule = routing?.rules?.[role]?.[size] || null;
   const unavailable = unavailableModels();
+  /** @type {RoutingResult} */
   const out = {
     role,
     size,
@@ -117,7 +148,7 @@ export function resolveRouting(task, { routing, defaultAgent = 'codex', defaultM
     return out;
   }
   if (rule && rule.models.length) {
-    const bad = unavailable[agentForModel] || {};
+    const bad = unavailable[/** @type {string} */ (agentForModel)] || {};
     const first = rule.models[0];
     const available = rule.models.filter((m) => !bad[m]);
     const pick = available[Math.min(attempt, available.length - 1)];
@@ -127,15 +158,15 @@ export function resolveRouting(task, { routing, defaultAgent = 'codex', defaultM
       if (attempt > 0) out.attempt = attempt;
       if (pick !== first) {
         out.fallback = pick === available[0]
-          ? { from: first, to: pick, reason: 'not available with your account' }
-          : { from: first, to: pick, reason: `escalated after verification failure (attempt ${attempt})` };
+          ? { from: /** @type {string} */ (first), to: pick, reason: 'not available with your account' }
+          : { from: /** @type {string} */ (first), to: pick, reason: `escalated after verification failure (attempt ${attempt})` };
       }
       return out;
     }
     // No model in the rule works: the default is used and the card notes it.
     out.model = defaultModel || undefined;
     out.rule = 'defecto';
-    out.fallback = { from: first, to: defaultModel || '(no default model)', reason: 'no model of the rule is available' };
+    out.fallback = { from: /** @type {string} */ (first), to: defaultModel || '(no default model)', reason: 'no model of the rule is available' };
     return out;
   }
   if (rule) {
@@ -146,10 +177,16 @@ export function resolveRouting(task, { routing, defaultAgent = 'codex', defaultM
   return out;
 }
 
-/** Text for `silka routing show`: the effective table, with defaults if there is no file. */
+/**
+ * Text for `silka routing show`: the effective table, with defaults if there is no file.
+ * @param {string} repoRoot
+ * @param {{ defaultAgent?: string, defaultModel?: string }} [opts]
+ * @returns {string}
+ */
 export function formatRoutingTable(repoRoot, { defaultAgent = 'codex', defaultModel = '' } = {}) {
   const routing = loadRouting(repoRoot);
   const file = routingFile(repoRoot);
+  /** @type {string[]} */
   const lines = [
     `Routing table (${fs.existsSync(file) ? file : 'no .silka/routing.json; using defaults'})`,
     `Default: agent=${defaultAgent} model=${defaultModel || '(agent default)'}`,

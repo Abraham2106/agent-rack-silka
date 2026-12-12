@@ -450,7 +450,7 @@ function buildBudget(descriptor, records, nowMs) {
 }
 
 /**
- * @typedef {{ nextAction?: { state?: string, action?: string, checkpointIndex?: number } | null, settledCount: number, pendingParticipantEvents: Array<{ to?: string, [key: string]: unknown }> }} DerivedRunState
+ * @typedef {{ nextAction?: { state?: string, action?: string, checkpointIndex?: number } | null, settledCount: number, pendingParticipantEvents: Array<{ to?: string | null, [key: string]: unknown }> }} DerivedRunState
  * @param {DerivedRunState | null | undefined} derived
  * @param {LooseObject[] | null} followupRows
  * @returns {string}
@@ -482,7 +482,7 @@ function buildMission(descriptor, ctx) {
   const receipts = buildReceipts(records);
   const checkpointCount = checkpointCountOf(descriptor, runId, ctx.checkpointCounts);
   const derived = (records.length || checkpointCount !== null)
-    ? deriveRunState(records, { runId, projectSessionId, checkpointCount, verify: ctx.verify })
+    ? deriveRunState(records, { runId, projectSessionId, checkpointCount: /** @type {number | undefined} */ (checkpointCount), verify: /** @type {import('./run-snapshots.mjs').VerifyFn | undefined} */ (ctx.verify) })
     : null;
   const followupRows = followupRowsOf(descriptor);
   const { spend, budget } = buildBudget(descriptor, records, ctx.nowMs);

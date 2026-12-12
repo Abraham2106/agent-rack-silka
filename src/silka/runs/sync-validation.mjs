@@ -195,7 +195,7 @@ export function validateSyncVariants(variants) {
         || !integer(variant.count) || variant.count < 2 || variant.count > 8) throw input();
     if (typeof variant.baseKey !== 'string' || !variantKeyPattern.test(variant.baseKey)
         || variantIdempotencyKey(variant.baseKey, 7).length > 128) throw input();
-    variantBudgetOf(variant.budget);
+    variantBudgetOf(/** @type {import('./run-primitives.mjs').VariantBudget} */ (variant.budget));
     if (variant.spawnedAt !== undefined && variant.spawnedAt !== null && !isoStamp(variant.spawnedAt)) throw input();
     if (variant.exhausted !== undefined) {
       if (!Array.isArray(variant.exhausted) || variant.exhausted.length > 8) throw input();

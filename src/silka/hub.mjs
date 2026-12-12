@@ -285,7 +285,7 @@ export async function ensureHub() {
   const current = hubStatus();
   if (current.alive && current.runtime?.token) return current;
   // BUG-04: under lock, a single client launches the hub; the others wait for it to appear.
-  const spawnIt = shouldSpawnHub(current.port, /** @type {Parameters<typeof shouldSpawnHub>[0]} */ ({ isAlive: () => hubStatus().alive }));
+  const spawnIt = shouldSpawnHub(current.port, /** @type {Parameters<typeof shouldSpawnHub>[1]} */ ({ isAlive: () => hubStatus().alive }));
   if (spawnIt) {
     const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
     const env = harnessFreeEnv(process.env);

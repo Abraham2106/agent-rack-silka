@@ -28,7 +28,10 @@ import { recordOf } from './run-primitives.mjs';
  * @returns {SpendEventRecord[]}
  */
 export function budgetRecordsOf(db, run) {
-  return run.events.map((id) => recordOf(db.events, id)).filter(Boolean);
+  return run.events.map((id) => recordOf(db.events, id)).filter(
+    /** @param {SpendEventRecord | undefined} record @returns {record is SpendEventRecord} */
+    (record) => record !== undefined,
+  );
 }
 
 /**

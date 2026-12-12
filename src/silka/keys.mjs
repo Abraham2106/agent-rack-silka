@@ -2,6 +2,16 @@
 
 const HOLD_RE = /^\u001b(?:$|\[[\d;<]*$|\[<[\d;]*$)/;
 
+/**
+ * @typedef {{ return: boolean, ctrl: boolean, meta: boolean, shift: boolean }} KeyChord
+ * @typedef {{ out: string, held: string }} TranslatedInput
+ * @typedef {NodeJS.ReadStream & { __silkaInput?: boolean }} InputFixStream
+ */
+
+/**
+ * @param {unknown} sequence
+ * @returns {KeyChord | null}
+ */
 export function parseChord(sequence) {
   const s = String(sequence ?? '');
   let match = /^\u001b\[(\d+)(?::\d+)?(?:;(\d+))?u$/.exec(s);
@@ -31,7 +41,11 @@ export function parseChord(sequence) {
   return null;
 }
 
-/** `now` sends now. `queue` is Enter to dry. */
+/**
+ * `now` sends now. `queue` is Enter to dry.
+ * @param {unknown} sequence
+ * @returns {'now' | 'queue' | null}
+ */
 export function chordAction(sequence) {
   const key = parseChord(sequence);
   if (!key?.return) return null;
@@ -39,6 +53,11 @@ export function chordAction(sequence) {
   return 'queue';
 }
 
+/**
+ * @param {unknown} _input
+ * @param {KeyChord | null | undefined} key
+ * @returns {boolean}
+ */
 export function isSendNowKey(_input, key) {
   return Boolean(key?.return && (key.ctrl || key.meta));
 }
@@ -46,6 +65,11 @@ export function isSendNowKey(_input, key) {
 /**
  * Translate modifyOtherKeys and wheel (SGR) to sequences that Ink already understands
  * (CSI u and PgUp/PgDn). The rest of the CSI passes the same, including the kitty response.
+ */
+/**
+ * @param {string} text
+ * @param {string} [held]
+ * @returns {TranslatedInput}
  */
 export function translateInputChunk(text, held = '') {
   let raw = `${held}${text}`;
@@ -94,17 +118,22 @@ export const MODIFY_OTHER_KEYS_OFF = '\u001b[>4;0m';
 export const MOUSE_ON = '\u001b[?1000h\u001b[?1006h';
 export const MOUSE_OFF = '\u001b[?1006l\u001b[?1000l';
 
-/** The wheel and Ctrl + Enter arrive as PgUp/PgDn and CSI or before Ink reads them. */
+/**
+ * The wheel and Ctrl + Enter arrive as PgUp/PgDn and CSI or before Ink reads them.
+ * @param {InputFixStream | null | undefined} stdin
+ * @returns {() => void}
+ */
 export function installInputFix(stdin) {
   if (!stdin || typeof stdin.read !== 'function' || stdin.__silkaInput) return () => {};
   const orig = stdin.read.bind(stdin);
   let held = '';
   let flush = '';
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let timer = null;
   // An Esc is only kept waiting to see if a sequence (\x1b [...]. If in 40 more
   // Nothing else comes, it was the Esc key: we let her go for Ink to see.
   const armFlush = () => {
-    clearTimeout(timer);
+    clearTimeout(timer ?? undefined);
     if (!held) return;
     timer = setTimeout(() => {
       if (!held) return;

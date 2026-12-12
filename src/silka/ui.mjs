@@ -61,7 +61,7 @@ import { createReviewService } from './review/service.mjs';
  * @typedef {{ rows?: number, columns?: number, on?: (event: string, listener: () => void) => unknown, off?: (event: string, listener: () => void) => unknown }} StdoutLike
  */
 /**
- * @typedef {{ callTool: (name: string, args: Record<string, unknown>) => Promise<unknown>, createSession: (agent: string | undefined, prompt: string | undefined, workspace: string | undefined, model?: string) => Promise<{ sessionId?: string } | null>, getSessionStatus: (sessionId: string | undefined) => Promise<UiSession>, listSessions: () => Promise<UiSession[]>, cancelSession: (sessionId: string | undefined) => Promise<unknown>, sendInput: (sessionId: string | undefined, message: string | undefined) => Promise<unknown>, getSessionLogTail: (sessionId: string | undefined, count: number) => Promise<import('./tasks/hub-call.mjs').HubLogPage>, getSessionLogs: (sessionId: string | undefined, cursor?: number, limit?: number) => Promise<import('./tasks/hub-call.mjs').HubLogPage>, close: () => Promise<void> }} UiClient
+ * @typedef {{ createSession: (agent: string, prompt: string, workspace: string, model?: string) => Promise<{ sessionId?: string } | null>, getSessionStatus: (sessionId: string) => Promise<UiSession>, listSessions: () => Promise<UiSession[]>, cancelSession: (sessionId: string) => Promise<unknown>, sendInput: (sessionId: string, message: string) => Promise<unknown>, getSessionLogTail: (sessionId: string, count: number) => Promise<import('./tasks/hub-call.mjs').HubLogPage>, getSessionLogs: (sessionId: string, cursor?: number, limit?: number) => Promise<import('./tasks/hub-call.mjs').HubLogPage>, close: () => Promise<void> }} UiClient
  */
 /**
  * @typedef {{ agent?: string, error?: string, total?: number, models: import('./ui/entry.mjs').PickerItem[], loading?: boolean }} ModelCatalog
@@ -133,7 +133,7 @@ export function uiRenderOptions(env = process.env) {
  * @returns {QueueItem[]}
  */
 function pendingQueue(sessionId) {
-  return listQueue(sessionId).filter((/** @type {QueueItem} */ item) => item.status === 'pending');
+  return /** @type {QueueItem[]} */ (listQueue(/** @type {string} */ (sessionId)).filter((item) => item.status === 'pending'));
 }
 
 const FLASH_MS = 2400;
@@ -259,7 +259,7 @@ export function App({ client, port, agents, models = {} }) {
     /** @type {Record<string, QueueItem[]>} */
     const next = {};
     for (const session of sessionsNow) {
-      const items = /** @type {QueueItem[]} */ (listQueue(session.sessionId).filter((/** @type {QueueItem} */ item) => item.status !== 'delivered'));
+      const items = /** @type {QueueItem[]} */ (listQueue(session.sessionId).filter((item) => item.status !== 'delivered'));
       if (items.length) next[session.sessionId] = items;
     }
     return next;
@@ -1126,7 +1126,7 @@ export function App({ client, port, agents, models = {} }) {
   const bodyH = frame.body;
   pageRef.current = Math.max(1, bodyH - 3);
   const ordered = nestSessions(sessions, origins, meta);
-  orderRef.current = ordered;
+  orderRef.current = /** @type {import('./ui/list.mjs').OrderedSession[]} */ (ordered);
 
   const chatInner = Math.max(8, (listHidden ? columns : rightWidth) - 3);
   const flatRows = flattenChatRows(buildChatRows(events, queued, query), expanded, chatInner);
@@ -1144,7 +1144,7 @@ export function App({ client, port, agents, models = {} }) {
         Box,
         { flexGrow: 1, height: bodyH, overflow: 'hidden' },
         listHidden ? null : renderSessionList(h, Box, Text, {
-          ordered, selectedId: selected?.sessionId, meta, models: defaults, origins, noted, hotIds, queues,
+          ordered: /** @type {import('./ui/list.mjs').OrderedSession[]} */ (ordered), selectedId: selected?.sessionId, meta, models: defaults, origins, noted, hotIds, queues,
           width: leftWidth, height: bodyH, frame: frameTick, flashes,
         }),
         renderChat(h, Box, Text, {
@@ -1167,7 +1167,7 @@ export function App({ client, port, agents, models = {} }) {
     const label = `${statusIcon(session.status)} ${session.agentId}`;
     if (tabRoom < label.length + 3) { tabs.push({ text: ' …', color: palette.muted }); break; }
     tabRoom -= label.length + 3;
-    tabs.push({ text: '  ' }, { text: ` ${label} `, color: on ? '#0d0c11' : statusTone(session.status), backgroundColor: on ? palette.prompt : undefined, bold: on });
+    tabs.push({ text: '  ' }, { text: ` ${label} `, color: on ? '#0d0c11' : statusTone(/** @type {string} */ (session.status)), backgroundColor: on ? palette.prompt : undefined, bold: on });
   }
   const header = frame.header
     ? h(

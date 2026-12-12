@@ -30,12 +30,25 @@ export function readMarkSecret() {
   }
 }
 
+/**
+ * @typedef {{ prompt: string, depth: number | null, from: string | null }} SilkaMark
+ */
+
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
 export function sanitizeFrom(value) {
   const clean = String(value ?? '').replace(/[\u0000-\u001f]/g, '').replace(/[\[\]]/g, '').trim();
   return originLabel(clean);
 }
 
-/** It only accepts the mark if the nonce is that of the hub. Otherwise, the text is intact. */
+/**
+ * It only accepts the mark if the nonce is that of the hub. Otherwise, the text is intact.
+ * @param {unknown} text
+ * @param {string} [secret]
+ * @returns {SilkaMark}
+ */
 export function readSilkaMark(text, secret = readMarkSecret()) {
   const raw = String(text ?? '');
   const match = raw.match(MARK);
@@ -47,13 +60,21 @@ export function readSilkaMark(text, secret = readMarkSecret()) {
   };
 }
 
+/**
+ * @param {unknown} text
+ * @returns {string}
+ */
 export function stripSilkaMark(text) {
   return String(text ?? '').replace(ANY_MARK, '');
 }
 
 export const FINISH_IN_TURN_INSTRUCTION = 'Finish the complete deliverable within this turn and end with the final report as the last message; never end a turn with a progress-only message, because synchronous callers receive that text as the final result.';
 
-/** Append the finish-in-turn rule once. Empty text stays empty (callers validate emptiness themselves). */
+/**
+ * Append the finish-in-turn rule once. Empty text stays empty (callers validate emptiness themselves).
+ * @param {unknown} prompt
+ * @returns {string}
+ */
 export function withFinishInTurnInstruction(prompt) {
   const text = String(prompt ?? '');
   if (!text.trim()) return text;
@@ -61,6 +82,13 @@ export function withFinishInTurnInstruction(prompt) {
   return `${text}\n\n${FINISH_IN_TURN_INSTRUCTION}`;
 }
 
+/**
+ * @param {unknown} prompt
+ * @param {unknown} depth
+ * @param {unknown} from
+ * @param {string} [secret]
+ * @returns {string}
+ */
 export function stampPrompt(prompt, depth, from, secret = readMarkSecret()) {
   const clean = withFinishInTurnInstruction(stripSilkaMark(prompt));
   const n = Number.isFinite(Number(depth)) ? Math.max(0, Math.floor(Number(depth))) : 0;
