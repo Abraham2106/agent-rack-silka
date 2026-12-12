@@ -1,6 +1,13 @@
 import { silkaError } from './errors.mjs';
 import { MAX_IPC_MESSAGE_BYTES } from './limits.mjs';
 
+/** @typedef {{path: string[], args?: unknown[], [key: string]: unknown}} IpcPayload */
+
+/**
+ * @param {unknown} value
+ * @param {string} name
+ * @returns {string}
+ */
 function assertString(value, name) {
   if (typeof value !== 'string' || !value.trim()) {
     throw silkaError('E_POLICY', `Argument '${name}' must be a non-empty string.`);
@@ -8,33 +15,51 @@ function assertString(value, name) {
   return value.trim();
 }
 
+/**
+ * @param {unknown} value
+ * @param {string} name
+ * @returns {string | undefined}
+ */
 function assertOptionalString(value, name) {
   if (value == null) return undefined;
   return assertString(value, name);
 }
 
+/**
+ * @param {unknown} value
+ * @returns {Record<string, unknown> & {version: number}}
+ */
 function assertReviewOpts(value) {
   if (value == null || typeof value !== 'object') {
     throw silkaError('E_POLICY', 'Provide the version number from the task card as { version }.');
   }
-  const version = Number(value.version);
+  const version = Number((/** @type {{version?: unknown}} */ (value)).version);
   if (!Number.isFinite(version) || version < 1) {
     throw silkaError('E_POLICY', 'Provide the version number from the task card as { version }.');
   }
-  return { ...value, version };
+  return { ...(/** @type {Record<string, unknown>} */ (value)), version };
 }
 
+/**
+ * @param {unknown} payload
+ * @returns {IpcPayload}
+ */
 export function validateIpcPayload(payload) {
   const raw = JSON.stringify(payload ?? {});
   if (Buffer.byteLength(raw, 'utf8') > MAX_IPC_MESSAGE_BYTES) {
     throw silkaError('E_LIMIT', 'IPC message is too large.', { limit: 'ipcMessageBytes', max: MAX_IPC_MESSAGE_BYTES });
   }
-  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.path)) {
+  if (!payload || typeof payload !== 'object' || !Array.isArray((/** @type {{path?: unknown}} */ (payload)).path)) {
     throw silkaError('E_POLICY', 'Llamada IPC mal formada.');
   }
-  return payload;
+  return /** @type {IpcPayload} */ (payload);
 }
 
+/**
+ * @param {string[]} path
+ * @param {unknown} args
+ * @returns {unknown[]}
+ */
 export function validateApiArgs(path, args) {
   const method = path.join('.');
   const list = Array.isArray(args) ? args : [];
@@ -76,7 +101,8 @@ export function validateApiArgs(path, args) {
     case 'memory.add': {
       const opts = list[0];
       if (!opts || typeof opts !== 'object') throw silkaError('E_POLICY', 'memory.add requiere { type, text, tags? }.');
-      return [{ ...opts, text: assertString(opts.text, 'text'), type: assertString(opts.type, 'type') }];
+      const record = /** @type {{text?: unknown, type?: unknown, [key: string]: unknown}} */ (opts);
+      return [{ ...record, text: assertString(record.text, 'text'), type: assertString(record.type, 'type') }];
     }
     case 'memory.confirm':
     case 'memory.expire':

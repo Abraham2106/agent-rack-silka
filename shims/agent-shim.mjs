@@ -67,33 +67,76 @@ const RESULT_NOTE = '…(recortado; ver agent_session_logs)';
 // deliverable may exist in the worktree and the caller decides.
 export const INCOMPLETE_NO_FINAL_RESULT = 'Worker ended without a final answer after its last tool call.';
 
+/**
+ * @typedef {{[key: string]: string | undefined}} ShimOpts
+ * @typedef {{opts: ShimOpts, positionals: string[], prompt: string}} ParsedShimArgs
+ * @typedef {{[key: string]: unknown}} LooseObject
+ * @typedef {{type?: string, command?: string, cmd?: string, server?: string, mcp?: string, tool?: string, name?: string, tool_name?: string, changes?: Array<{path?: string}>, query?: string, id?: string, call_id?: string, text?: string, [key: string]: unknown}} CodexItem
+ * @typedef {{type?: string, item?: CodexItem, thread_id?: string, message?: string, [key: string]: unknown}} CodexEvent
+ * @typedef {{keep: boolean, step: string, final?: boolean}} CodexClassification
+ * @typedef {{seq: number, lastToolSeq: number, lastTextSeq: number, seenToolIds: Set<string>, toolCalls: number, heldSeq: number, heldText: string}} CodexSequenceState
+ * @typedef {{calls: Set<string> | string[], seenCallIds: Set<string>, toolCallCount: number, texts: string[], errors: string[], session_id: string | undefined, result: string | undefined, is_error: boolean, acc: string, at: number, last: string, seq: number, lastTextSeq: number, lastToolSeq: number, finalTextFrom?: number, finalAccFrom?: number, model?: string}} ShimState
+ * @typedef {{cmd: string, pre: string[]}} Launcher
+ * @typedef {{prompt: string, turnId: string, author: string, userText: string}} TurnAttachment
+ * @typedef {{turnId?: string, author?: string, userText?: string}} TurnLike
+ * @typedef {{kind: string, cmd: string, args: string[], stdinText?: string, env?: Record<string, string>, turnId?: string, author?: string, userText?: string, promptText?: string, model?: string}} TranslatedSpec
+ * @typedef {{kind?: string, cmd: string, args?: string[], promptText?: string}} LogSpec
+ * @typedef {{is_error: boolean, result: string, session_id: string | undefined}} FinishOutcome
+ * @typedef {{incomplete: boolean, isError: boolean, toolCalls: number, text: string}} CodexFinalOutcomeResult
+ * @typedef {{type?: string, text?: string, id?: string, callID?: string, callId?: string, tool?: string, name?: string, state?: {status?: string, input?: unknown}, input?: unknown, [key: string]: unknown}} OpencodePart
+ * @typedef {{type?: string, sessionID?: string, session_id?: string, chatId?: string, part?: OpencodePart, result?: string, text?: string, is_error?: boolean, subtype?: string, call_id?: string, callId?: string, tool_call_id?: string, tool_call?: unknown, name?: string, input?: unknown, args?: unknown, message?: {content?: unknown, [key: string]: unknown}, content?: unknown, delta?: unknown, error?: unknown, data?: {message?: unknown, [key: string]: unknown}, [key: string]: unknown}} StreamEvent
+ * @typedef {ReturnType<typeof createToolGate>} ToolGate
+ * @typedef {ReturnType<typeof trackDescendants>} DescendantTracker
+ * @typedef {import('node:child_process').ChildProcess} ShimChildProcess
+ * @typedef {{tool: (info: {name: string, target: string, detail: string, line: string}) => void, agent: (text: string) => void, conversation: (kind: string, id: string) => void, interrupt: (text: string) => void, finish: (text: string) => Promise<string>}} TurnLog
+ */
+
 // ---- parseo de args estilo Claude Code --------------------------------------
 const VALUE_FLAGS = new Set(['--model', '--resume', '--permission-mode', '--output-format']);
 
+/**
+ * @param {string[] | null | undefined} [argv]
+ * @returns {ParsedShimArgs}
+ */
 export function parseShimArgs(argv) {
+  /** @type {ShimOpts} */
   const opts = {};
+  /** @type {string[]} */
   const positionals = [];
   const list = argv || [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
+    if (a === undefined) continue;
     if (VALUE_FLAGS.has(a)) { opts[a.slice(2)] = list[++i]; continue; }
     const eq = a.match(/^--(model|resume|permission-mode|output-format)=(.*)$/s);
-    if (eq) { opts[eq[1]] = eq[2]; continue; }
+    if (eq && eq[1] !== undefined) { opts[eq[1]] = eq[2]; continue; }
     positionals.push(a);
   }
   return { opts, positionals, prompt: positionals.at(-1) ?? '' };
 }
 
+/** @type {ShimOpts} */
 let opts = {};
 let prompt = '';
+/** @type {string | undefined} */
 let target = '';
 let userStop = false;
 
-/** The waiting that uses the interruption channel: release the tool, with a cap. */
+/**
+ * The waiting that uses the interruption channel: release the tool, with a cap.
+ * @param {ToolGate} gate
+ * @param {number} [timeoutMs]
+ * @returns {Promise<string>}
+ */
 export function waitOutTool(gate, timeoutMs) {
   return holdForCurrentTool(gate, timeoutMs);
 }
 
+/**
+ * @param {string} agent
+ * @param {string} rawPrompt
+ * @returns {Record<string, string>}
+ */
 function silkaChildEnv(agent, rawPrompt) {
   const mark = readSilkaMark(rawPrompt);
   const base = mark.depth == null ? Number(process.env.SILKA_DEPTH || 0) : mark.depth;
@@ -102,6 +145,11 @@ function silkaChildEnv(agent, rawPrompt) {
   return { SILKA_DEPTH: String(depth), SILKA_AGENT: agent, SILKA_TASK_ID: taskIdFromWorktree(process.cwd()) };
 }
 
+/**
+ * @param {string} agent
+ * @param {string} rawPrompt
+ * @returns {TurnAttachment}
+ */
 function attachTurn(agent, rawPrompt) {
   const mark = readSilkaMark(rawPrompt);
   const trusted = mark.depth != null;
@@ -123,6 +171,12 @@ function attachTurn(agent, rawPrompt) {
   }
 }
 
+/**
+ * @param {string | undefined} turnId
+ * @param {string} status
+ * @param {unknown} summary
+ * @returns {void}
+ */
 function closeTurn(turnId, status, summary) {
   if (!turnId) return;
   try {
@@ -130,6 +184,10 @@ function closeTurn(turnId, status, summary) {
   } catch { /* the registration must not bring the agent down */ }
 }
 
+/**
+ * @param {CodexItem} item
+ * @returns {string}
+ */
 export function codexStep(item) {
   const itemType = String(item?.type || '');
   if (itemType === 'command_execution' || itemType === 'shell') {
@@ -156,7 +214,11 @@ export function codexStep(item) {
   return '';
 }
 
-/** The stdout of Codex is left with the thread and the final message. The rest comes as a step. */
+/**
+ * The stdout of Codex is left with the thread and the final message. The rest comes as a step.
+ * @param {CodexEvent | null | undefined} data
+ * @returns {CodexClassification}
+ */
 export function classifyCodexEvent(data) {
   if (!data || typeof data !== 'object') return { keep: false, step: '' };
   const type = String(data.type || '');
@@ -185,13 +247,23 @@ export function classifyCodexEvent(data) {
  * lastTextSeq and becomes the held candidate. Non-tool items (reasoning,
  * unknown) move neither sequence.
  */
+/**
+ * @returns {CodexSequenceState}
+ */
 export function freshCodexSequence() {
-  return {
+  /** @type {CodexSequenceState} */
+  const state = {
     seq: 0, lastToolSeq: 0, lastTextSeq: 0,
     seenToolIds: new Set(), toolCalls: 0, heldSeq: 0, heldText: '',
   };
+  return state;
 }
 
+/**
+ * @param {CodexSequenceState | null | undefined} state
+ * @param {CodexEvent | null | undefined} data
+ * @returns {void}
+ */
 export function noteCodexSequence(state, data) {
   if (!state || !data || typeof data !== 'object') return;
   const type = String(data.type || '');
@@ -223,6 +295,10 @@ export function noteCodexSequence(state, data) {
  * with the counted tool items; isError only when no tool item is counted
  * (the tools>0 rule, unreachable by construction here but kept explicit).
  */
+/**
+ * @param {CodexSequenceState | null | undefined} state
+ * @returns {CodexFinalOutcomeResult}
+ */
 export function codexFinalOutcome(state) {
   const toolCalls = state?.toolCalls || 0;
   const incomplete = (state?.lastToolSeq || 0) > (state?.heldSeq || 0);
@@ -234,20 +310,36 @@ export function codexFinalOutcome(state) {
   };
 }
 
-/** @returns {never} */
+/**
+ * @param {LooseObject | FinishOutcome} obj
+ * @param {number} code
+ * @returns {never}
+ */
 function emit(obj, code) {
   process.stdout.write(JSON.stringify({ type: 'result', ...obj }) + '\n');
   process.exit(code);
 }
-/** @returns {never} */
+/**
+ * @param {string} msg
+ * @returns {never}
+ */
 function fail(msg) { return emit({ is_error: true, result: msg }, 1); }
 
+/**
+ * @param {unknown} line
+ * @returns {void}
+ */
 function activity(line) {
   const text = String(line ?? '').replace(/\s+/g, ' ').trim();
   if (!text) return;
   process.stderr.write(`${text}\n`);
 }
 
+/**
+ * @param {unknown} value
+ * @param {number} [max]
+ * @returns {string}
+ */
 function clipStep(value, max = 88) {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim();
   if (text.length <= max) return text;
@@ -255,7 +347,11 @@ function clipStep(value, max = 88) {
 }
 
 // ---- binary resolution -------------------------------------------------
-/** Convert a binary path to {cmd, pre}: direct .exe/executable, .js with node. */
+/**
+ * Convert a binary path to {cmd, pre}: direct .exe/executable, .js with node.
+ * @param {string} bin
+ * @returns {Launcher}
+ */
 function launcher(bin) {
   if (/\.(c|m)?js$/i.test(bin)) return { cmd: process.execPath, pre: [bin] };
   if (IS_WIN && !/\.(exe|com)$/i.test(bin)) {
@@ -265,21 +361,29 @@ function launcher(bin) {
   return { cmd: bin, pre: [] };
 }
 
-/** Windows: Read `<name>.cmd` of npm on the PATH and return the actual .exe/.js it runs. */
+/**
+ * Windows: Read `<name>.cmd` of npm on the PATH and return the actual .exe/.js it runs.
+ * @param {string} name
+ * @returns {string | undefined}
+ */
 function binFromCmdShim(name) {
   for (const dir of (process.env.PATH || '').split(path.delimiter)) {
     if (!dir) continue;
     const cmd = path.join(dir, `${name}.cmd`);
     if (!fs.existsSync(cmd)) continue;
     const text = fs.readFileSync(cmd, 'utf8');
-    const hits = [...text.matchAll(/"%dp0%\\([^"]+)"/g)].map((m) => path.join(dir, m[1]));
+    const hits = [...text.matchAll(/"%dp0%\\([^"]+)"/g)].map((m) => path.join(dir, m[1] ?? ''));
     const found = hits.reverse().find((p) => fs.existsSync(p));
     if (found) return found;
   }
   return undefined;
 }
 
-/** Unix: primer ejecutable `<name>` en el PATH. */
+/**
+ * Unix: primer ejecutable `<name>` en el PATH.
+ * @param {string} name
+ * @returns {string | undefined}
+ */
 function binFromPath(name) {
   for (const dir of (process.env.PATH || '').split(path.delimiter)) {
     if (!dir) continue;
@@ -289,7 +393,10 @@ function binFromPath(name) {
   return undefined;
 }
 
-/** Cursor in Windows uses a launcher .ps1 → we look for the latest installed version. */
+/**
+ * Cursor in Windows uses a launcher .ps1 → we look for the latest installed version.
+ * @returns {Launcher | undefined}
+ */
 function cursorFromVersions() {
   const base = process.env.CURSOR_AGENT_HOME
     || (IS_WIN ? path.join(process.env.LOCALAPPDATA || '', 'cursor-agent')
@@ -297,7 +404,8 @@ function cursorFromVersions() {
   const vdir = path.join(base, 'versions');
   let dirs = [];
   try { dirs = fs.readdirSync(vdir).filter((d) => /^\d{4}\.\d{1,2}\.\d{1,2}(-\d{2}-\d{2}-\d{2})?-[a-f0-9]+$/.test(d)); } catch { return undefined; }
-  const key = (d) => { const [y, m, dd] = d.split('-')[0].split('.'); return Number(y + m.padStart(2, '0') + dd.padStart(2, '0')); };
+  /** @type {(d: string) => number} */
+  const key = (d) => { const [y = '', m = '', dd = ''] = (d.split('-')[0] || '').split('.'); return Number(y + m.padStart(2, '0') + dd.padStart(2, '0')); };
   dirs.sort((a, b) => key(b) - key(a) || b.localeCompare(a));
   for (const d of dirs) {
     const js = path.join(vdir, d, 'index.js');
@@ -308,6 +416,11 @@ function cursorFromVersions() {
   return undefined;
 }
 
+/**
+ * @param {string} name
+ * @param {string} envVar
+ * @returns {Launcher | undefined}
+ */
 function resolve(name, envVar) {
   const override = process.env[envVar];
   if (override && fs.existsSync(override)) return launcher(override);
@@ -322,6 +435,10 @@ function resolve(name, envVar) {
 }
 
 // ---- actividad en vivo ------------------------------------------------------
+/**
+ * @param {unknown} name
+ * @returns {string}
+ */
 function verbFromName(name) {
   const low = String(name || '').replace(/ToolCall$/, '').toLowerCase();
   if (/shell|bash|command|terminal/.test(low)) return '$';
@@ -334,6 +451,10 @@ function verbFromName(name) {
   return low || 'tool';
 }
 
+/**
+ * @param {unknown} file
+ * @returns {string}
+ */
 function prettyPath(file) {
   const cwd = process.cwd().replaceAll('\\', '/').replace(/\/$/, '');
   const norm = String(file ?? '').replaceAll('\\', '/');
@@ -343,56 +464,82 @@ function prettyPath(file) {
   return norm;
 }
 
+/**
+ * @param {unknown} obj
+ * @returns {unknown}
+ */
 function fileOf(obj) {
   if (!obj || typeof obj !== 'object') return '';
-  return obj.path || obj.filePath || obj.file_path || obj.target_file || obj.target
-    || obj.file || obj.uri || obj.targetDirectory || obj.target_directory || '';
+  const rec = /** @type {LooseObject} */ (obj);
+  return rec.path || rec.filePath || rec.file_path || rec.target_file || rec.target
+    || rec.file || rec.uri || rec.targetDirectory || rec.target_directory || '';
 }
 
+/**
+ * @param {unknown} obj
+ * @returns {string}
+ */
 function commandOf(obj) {
   if (!obj || typeof obj !== 'object') return '';
-  const command = obj.command || obj.cmd || '';
+  const rec = /** @type {LooseObject} */ (obj);
+  const command = rec.command || rec.cmd || '';
   return typeof command === 'string' ? command : '';
 }
 
+/**
+ * @param {unknown} name
+ * @param {unknown} args
+ * @returns {string}
+ */
 export function stepFromTool(name, args) {
   const verb = verbFromName(name);
   const file = fileOf(args);
   const command = commandOf(args);
+  const rec = args && typeof args === 'object' ? /** @type {LooseObject} */ (args) : null;
   if (verb === '$' || command) {
     const cmd = clipStep(command);
     return cmd ? `→ $ ${cmd}` : '';
   }
   if (file) {
-    const glob = args && typeof args === 'object' ? (args.globPattern || args.glob || '') : '';
+    const glob = rec ? (rec.globPattern || rec.glob || '') : '';
     const suffix = glob && glob !== '*' && glob !== '**/*' ? ` ${clipStep(glob, 24)}` : '';
     return `→ ${verb} ${clipStep(prettyPath(file))}${suffix}`;
   }
-  const extra = args && typeof args === 'object'
-    ? (args.pattern || args.query || args.globPattern || args.glob || args.search || args.title || '')
+  const extra = rec
+    ? (rec.pattern || rec.query || rec.globPattern || rec.glob || rec.search || rec.title || '')
     : '';
   const bit = clipStep(extra, 70);
   if (bit) return `→ ${verb} ${bit}`;
   return verb && verb !== 'tool' ? `→ ${verb}` : '';
 }
 
+/**
+ * @param {unknown} toolCall
+ * @returns {string}
+ */
 function cursorToolLine(toolCall) {
   if (!toolCall || typeof toolCall !== 'object') return '';
-  if (typeof toolCall.name === 'string') {
-    return stepFromTool(toolCall.name, toolCall.args || toolCall.arguments || toolCall.input || {});
+  const rec = /** @type {LooseObject} */ (toolCall);
+  if (typeof rec.name === 'string') {
+    return stepFromTool(rec.name, rec.args || rec.arguments || rec.input || {});
   }
-  for (const [key, val] of Object.entries(toolCall)) {
+  for (const [key, val] of Object.entries(rec)) {
     if (!val || typeof val !== 'object' || Array.isArray(val) || key === 'result') continue;
-    if (!/toolcall$/i.test(key) && !val.args && !val.input && !val.arguments) continue;
-    const args = val.args || val.arguments || val.input || {};
+    const entry = /** @type {LooseObject} */ (val);
+    if (!/toolcall$/i.test(key) && !entry.args && !entry.input && !entry.arguments) continue;
+    const args = entry.args || entry.arguments || entry.input || {};
     const line = stepFromTool(key, args);
     if (line) return line;
   }
   return '';
 }
 
+/**
+ * @returns {ShimState}
+ */
 function freshState() {
-  return {
+  /** @type {ShimState} */
+  const state = {
     calls: new Set(),
     seenCallIds: new Set(),
     toolCallCount: 0,
@@ -408,13 +555,22 @@ function freshState() {
     lastTextSeq: 0,
     lastToolSeq: 0,
   };
+  return state;
 }
 
+/**
+ * @param {ShimState} state
+ * @returns {void}
+ */
 function noteTextSeq(state) {
   state.seq = (state.seq || 0) + 1;
   state.lastTextSeq = state.seq;
 }
 
+/**
+ * @param {ShimState} state
+ * @returns {void}
+ */
 function noteToolSeq(state) {
   state.seq = (state.seq || 0) + 1;
   state.lastToolSeq = state.seq;
@@ -439,6 +595,11 @@ function noteToolSeq(state) {
  * without an id cannot be deduped: they bump the sequence per event (and
  * count per event only when they produce an activity line, as before).
  */
+/**
+ * @param {ShimState} state
+ * @param {unknown} id
+ * @returns {void}
+ */
 function noteToolFirstSight(state, id) {
   const key = String(id || '');
   if (!key) { noteToolSeq(state); return; }
@@ -446,12 +607,20 @@ function noteToolFirstSight(state, id) {
   if (!state.seenCallIds.has(key)) noteToolSeq(state);
 }
 
+/**
+ * @param {ShimState} state
+ * @returns {boolean}
+ */
 function noFinalAfterTools(state) {
   const tool = state.lastToolSeq || 0;
   return tool > 0 && tool > (state.lastTextSeq || 0);
 }
 
-/** Distinct counted tool calls; falls back to remembered activity lines for hand-built states. */
+/**
+ * Distinct counted tool calls; falls back to remembered activity lines for hand-built states.
+ * @param {ShimState} state
+ * @returns {number}
+ */
 function toolCallCountOf(state) {
   if (Number.isFinite(state.toolCallCount)) return state.toolCallCount;
   if (state.calls instanceof Set) return state.calls.size;
@@ -465,9 +634,13 @@ function toolCallCountOf(state) {
  * does `text += part.text`); hand-built states without a recorded boundary
  * fall back to last-block-only after a tool, all blocks without one.
  */
+/**
+ * @param {ShimState} state
+ * @returns {{pre: string[], post: string[]}}
+ */
 function textSplit(state) {
   const texts = Array.isArray(state.texts) ? state.texts : [];
-  if (Number.isInteger(state.finalTextFrom)) {
+  if (state.finalTextFrom !== undefined && Number.isInteger(state.finalTextFrom)) {
     const from = Math.max(0, Math.min(state.finalTextFrom, texts.length));
     return { pre: texts.slice(0, from), post: texts.slice(from) };
   }
@@ -475,19 +648,33 @@ function textSplit(state) {
   return { pre: [], post: texts };
 }
 
-/** Marker line plus the preserved progress text, verbatim (outer trim as on success paths). */
+/**
+ * Marker line plus the preserved progress text, verbatim (outer trim as on success paths).
+ * @param {number} toolCalls
+ * @param {unknown} progress
+ * @returns {string}
+ */
 function incompleteResult(toolCalls, progress) {
   const head = `${INCOMPLETE_NO_FINAL_RESULT} Tool calls run: ${toolCalls}.`;
   const body = String(progress ?? '').trim();
   return body ? `${head}\n${body}` : head;
 }
 
+/**
+ * @param {unknown} text
+ * @returns {string[]}
+ */
 function pencilLine(text) {
   const clean = String(text ?? '').replace(/[ \t]+/g, ' ').trim();
   return clean ? [`✎ ${clean}`] : [];
 }
 
-/** Gather the deltas up to a line jump. The half-word cut is left for the flush of the pause. */
+/**
+ * Gather the deltas up to a line jump. The half-word cut is left for the flush of the pause.
+ * @param {ShimState} state
+ * @param {string} chunk
+ * @returns {string[]}
+ */
 function takeText(state, chunk) {
   if (!chunk) return [];
   if (state.acc && chunk.startsWith(state.acc)) state.acc = chunk;
@@ -504,12 +691,22 @@ function takeText(state, chunk) {
   return lines;
 }
 
+/**
+ * @param {ShimState} state
+ * @returns {string[]}
+ */
 function flushText(state) {
   const lines = pencilLine(state.acc.slice(state.at));
   state.at = state.acc.length;
   return lines;
 }
 
+/**
+ * @param {ShimState} state
+ * @param {unknown} id
+ * @param {string} line
+ * @returns {string[]}
+ */
 function rememberCall(state, id, line) {
   const key = String(id || '');
   if (key) {
@@ -522,12 +719,17 @@ function rememberCall(state, id, line) {
     state.toolCallCount = (state.toolCallCount || 0) + 1;
   }
   if (!line) return [];
-  if (key && state.calls.has(key)) return [];
-  if (key) state.calls.add(key);
+  if (key && state.calls instanceof Set && state.calls.has(key)) return [];
+  if (key && state.calls instanceof Set) state.calls.add(key);
   return [line];
 }
 
-/** Translate a stream-json event from Cursor to activity lines. */
+/**
+ * Translate a stream-json event from Cursor to activity lines.
+ * @param {StreamEvent | null | undefined} ev
+ * @param {ShimState} state
+ * @returns {string[]}
+ */
 export function onCursorEvent(ev, state) {
   if (!ev || typeof ev !== 'object') return [];
   if (typeof ev.session_id === 'string' && ev.session_id) state.session_id = ev.session_id;
@@ -575,7 +777,12 @@ export function onCursorEvent(ev, state) {
   return [];
 }
 
-/** Translates JSONL's OpenCode event to activity lines and accumulates the final text. */
+/**
+ * Translates JSONL's OpenCode event to activity lines and accumulates the final text.
+ * @param {StreamEvent | null | undefined} ev
+ * @param {ShimState} state
+ * @returns {string[]}
+ */
 export function onOpencodeEvent(ev, state) {
   if (!ev || typeof ev !== 'object') return [];
   state.session_id ||= ev.sessionID || ev.session_id;
@@ -585,7 +792,7 @@ export function onOpencodeEvent(ev, state) {
     return takeText(state, ev.part.text);
   }
   if (ev.type === 'tool_use' || ev.type === 'tool') {
-    const part = ev.part || ev;
+    const part = /** @type {OpencodePart} */ (ev.part || ev);
     const status = part.state?.status;
     const id = String(part.id || part.callID || part.callId || '');
     noteToolFirstSight(state, id);
@@ -608,6 +815,10 @@ export function onOpencodeEvent(ev, state) {
   return [];
 }
 
+/**
+ * @param {unknown} stdout
+ * @returns {string}
+ */
 function scanCursorResult(stdout) {
   const lines = String(stdout || '').split(/\r?\n/).filter((line) => line.trim()).reverse();
   for (const line of lines) {
@@ -621,25 +832,39 @@ function scanCursorResult(stdout) {
   return '';
 }
 
+/**
+ * @param {StreamEvent | null | undefined} ev
+ * @returns {string}
+ */
 function opencodeErrorText(ev) {
   const err = ev?.error;
+  /** @type {string[]} */
   const found = [];
+  /** @type {(value: unknown) => void} */
   const push = (value) => {
     if (typeof value === 'string' && value.trim()) found.push(value.trim());
   };
   if (typeof err === 'string') push(err);
   if (err && typeof err === 'object') {
-    push(err.data?.message);
-    push(err.message);
-    if (typeof err.data === 'string') push(err.data);
-    if (typeof err.name === 'string' && !/^error$/i.test(err.name)) push(err.name);
+    const errRec = /** @type {LooseObject} */ (err);
+    const errData = /** @type {{message?: unknown} | undefined} */ (errRec.data);
+    push(errData?.message);
+    push(errRec.message);
+    if (typeof errRec.data === 'string') push(errRec.data);
+    if (typeof errRec.name === 'string' && !/^error$/i.test(errRec.name)) push(errRec.name);
   }
   push(ev?.message);
   push(ev?.data?.message);
   return found.find((item) => !/^error$/i.test(item)) || found[0] || 'error';
 }
 
-/** A peeled "error" with the requested model is said to be clear. You don't stick the stream. */
+/**
+ * A peeled "error" with the requested model is said to be clear. You don't stick the stream.
+ * @param {string} agent
+ * @param {string | undefined} model
+ * @param {unknown} text
+ * @returns {string}
+ */
 export function clarifyErrorText(agent, model, text) {
   const raw = String(text ?? '').replace(/\s+/g, ' ').trim();
   const vague = !raw || /^error\.?$/i.test(raw);
@@ -650,19 +875,30 @@ export function clarifyErrorText(agent, model, text) {
   return raw || `error de ${agent}`;
 }
 
+/**
+ * @param {unknown} text
+ * @returns {string}
+ */
 export function capResult(text) {
   const clean = String(text ?? '').trim();
   if (clean.length <= RESULT_LIMIT) return clean;
   return `${clean.slice(0, RESULT_LIMIT - RESULT_NOTE.length)}${RESULT_NOTE}`;
 }
 
+/**
+ * @param {ShimState} state
+ * @param {unknown} stdout
+ * @param {unknown} err
+ * @param {string | undefined} [model]
+ * @returns {FinishOutcome}
+ */
 export function finishCursor(state, stdout, err, model = '') {
   // Accumulated text splits at the last tool call (finalAccFrom): the
   // post-tool segment is the final candidate, the pre-tool segment is the
   // progress an incomplete finish preserves. No recorded boundary (hand-built
   // states) keeps the whole accumulation on both sides, as before.
   const accRaw = String(state.acc || '');
-  const accFrom = Number.isInteger(state.finalAccFrom)
+  const accFrom = state.finalAccFrom !== undefined && Number.isInteger(state.finalAccFrom)
     ? Math.max(0, Math.min(state.finalAccFrom, accRaw.length))
     : null;
   const accPost = (accFrom == null ? accRaw : accRaw.slice(accFrom)).replace(/\s+/g, ' ').trim();
@@ -705,6 +941,11 @@ export function finishCursor(state, stdout, err, model = '') {
   };
 }
 
+/**
+ * @param {ShimState} state
+ * @param {string | undefined} [model]
+ * @returns {FinishOutcome}
+ */
 export function finishOpencode(state, model = '') {
   // OpenCode text blocks are disjoint fragments: the final answer is the
   // plain concatenation of every post-last-tool block (as the evals parser
@@ -739,6 +980,9 @@ export function finishOpencode(state, model = '') {
 }
 
 // ---- adaptadores ------------------------------------------------------------
+/**
+ * @returns {TranslatedSpec}
+ */
 function opencodeSpec() {
   const l = resolve('opencode', 'OPENCODE_BIN');
   if (!l) fail('I did not find OpenCode in the PATH (install it or define OPENCODE_BIN).');
@@ -802,6 +1046,9 @@ function executionPolicy() {
   }
 }
 
+/**
+ * @returns {TranslatedSpec}
+ */
 function cursorSpec() {
   const l = resolve('cursor-agent', 'CURSOR_AGENT_BIN');
   if (!l) fail('I did not find cursor-agent (install it with https://cursor.com/cli or define CURSOR_AGENT_BIN).');
@@ -838,19 +1085,27 @@ function cursorSpec() {
 // agent-rack already stop JSONL from `codex exec --json`. We only solve the binary and
 // We reorder `resume exec ...` - > `exec resume ...` (so weapon agent-rack the summary
 // when the first arg configured is this script).
-/** `exec resume` of this Codex does not accept `--sandbox`; the thread already has its own. */
+/**
+ * `exec resume` of this Codex does not accept `--sandbox`; the thread already has its own.
+ * @param {string[]} argv
+ * @returns {string[]}
+ */
 export function normalizeCodexArgs(argv) {
   const args = argv[0] === 'resume' && argv[1] === 'exec' ? ['exec', 'resume', ...argv.slice(2)] : [...argv];
   if (args[0] !== 'exec' || args[1] !== 'resume') return args;
   // `exec resume` rejects --sandbox, but accepts -c. We translated it so that the turn
   // resumed keep the same sandbox and do not run with the user's config.toml.
+  /** @type {string[]} */
   const next = [];
   for (let i = 0; i < args.length; i += 1) {
+    const currentArg = args[i];
+    if (currentArg === undefined) continue;
+    /** @type {string | undefined} */
     let mode;
-    if (args[i] === '--sandbox') { mode = args[i + 1]; i += 1; }
-    else if (String(args[i] || '').startsWith('--sandbox=')) mode = String(args[i]).slice('--sandbox='.length);
+    if (currentArg === '--sandbox') { mode = args[i + 1]; i += 1; }
+    else if (String(currentArg || '').startsWith('--sandbox=')) mode = String(currentArg).slice('--sandbox='.length);
     if (mode !== undefined) { if (mode) next.push('-c', `sandbox_mode="${mode}"`); continue; }
-    next.push(args[i]);
+    next.push(currentArg);
   }
   return next;
 }
@@ -861,6 +1116,11 @@ export function normalizeCodexArgs(argv) {
  * of the overall user config. It is an override by execution (-c), not a change of config; the
  * effect is verified with `codex mcp list --json` (enabled: false).
  * major, the server remains and the bridge itself hides the tools they delegate.
+ */
+/**
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {number | null} [childDepth]
+ * @returns {string[]}
  */
 export function codexSubagentArgs(env = process.env, childDepth = null) {
   const depth = childDepth ?? Number(env.SILKA_DEPTH || 0) + 1;
@@ -875,11 +1135,19 @@ export function codexSubagentArgs(env = process.env, childDepth = null) {
  * tools that delegate (verified with real opencode: depth 0 exposes agent_*, depth 1 only silka_state,
  * silka_changes y silka_decisions).
  */
+/**
+ * @param {boolean} [supportsStandalone]
+ * @returns {string[]}
+ */
 export function opencodeSubagentArgs(supportsStandalone = true) {
   return supportsStandalone ? ['--standalone'] : [];
 }
 
-/** Versions of OpenCode without service in the background do not support --standalone: it is detected in their help. */
+/**
+ * Versions of OpenCode without service in the background do not support --standalone: it is detected in their help.
+ * @param {Launcher} l
+ * @returns {boolean}
+ */
 function opencodeHasStandalone(l) {
   try {
     const r = spawnSync(l.cmd, [...l.pre, 'run', '--help'], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
@@ -889,6 +1157,10 @@ function opencodeHasStandalone(l) {
   }
 }
 
+/**
+ * @param {string[]} argv
+ * @returns {void}
+ */
 function runCodex(argv) {
   const l = resolve('codex', 'CODEX_BIN');
   if (!l) { process.stderr.write('I did not find Codex in the PATH (npm install -g @openai/codex or define CODEX_BIN).\n'); process.exit(127); }
@@ -910,16 +1182,18 @@ function runCodex(argv) {
     windowsHide: true,
     env: { ...harnessFreeEnv(process.env), ...silkaChildEnv('codex', rawPrompt) },
   });
-  child.stdin.on('error', () => {});
-  child.stdin.end(turned.prompt);
+  child.stdin?.on('error', () => {});
+  child.stdin?.end(turned.prompt);
   const held = { final: '', text: '' };
   const seqState = freshCodexSequence();
   let out = '';
   let err = '';
   let buf = '';
+  /** @type {(line: string) => void} */
   const take = (line) => {
     let trimmed = line.replace(/\r$/, '');
     if (!trimmed.trim()) return;
+    /** @type {CodexEvent} */
     let data;
     try { data = JSON.parse(trimmed); } catch {
       const step = clipStep(trimmed, 120);
@@ -960,7 +1234,7 @@ function runCodex(argv) {
       noteActivity(kind.step);
     }
   };
-  child.stdout.on('data', (chunk) => {
+  child.stdout?.on('data', (chunk) => {
     buf += chunk.toString('utf8');
     let nl = buf.indexOf('\n');
     while (nl >= 0) {
@@ -969,7 +1243,7 @@ function runCodex(argv) {
       nl = buf.indexOf('\n');
     }
   });
-  child.stderr.on('data', (chunk) => {
+  child.stderr?.on('data', (chunk) => {
     const text = chunk.toString('utf8');
     err += text;
     for (const line of text.split(/\n/)) {
@@ -1023,12 +1297,24 @@ function runCodex(argv) {
   });
 }
 
+/**
+ * @param {unknown} text
+ * @param {number} [max]
+ * @returns {string}
+ */
 function clipLog(text, max = 700_000) {
   const raw = String(text ?? '');
   if (raw.length <= max) return raw;
   return `…(log rotado, ${raw.length} caracteres)\n${raw.slice(-max)}`;
 }
 
+/**
+ * @param {LogSpec} spec
+ * @param {number | null | undefined} code
+ * @param {string} out
+ * @param {string} err
+ * @returns {void}
+ */
 function writeLog(spec, code, out, err) {
   if (process.env.AGENT_SHIM_NO_LOG) return;
   try {
@@ -1059,18 +1345,24 @@ function writeLog(spec, code, out, err) {
   } catch { /* el log es opcional */ }
 }
 
+/** @type {TurnLog} */
 const noopLog = {
   tool() {},
   agent() {},
   conversation() {},
+  interrupt() {},
   finish() { return Promise.resolve(''); },
 };
-// turnLog is re-bound per turn to createTurnLog(...) (transcript.mjs, not yet
-// in the typecheck scope); the noopLog method arities are a subset, so plain
-// inference would reject every real call. Typed loosely until transcript.mjs
-// enters the scoped set (see docs/reports/triage-types-lint.md burn-down).
-let turnLog = /** @type {any} */ (noopLog);
+// turnLog is re-bound per turn to createTurnLog(...) (transcript.mjs). Its
+// methods match TurnLog above; noopLog is the no-turn fallback.
+/** @type {TurnLog} */
+let turnLog = noopLog;
 
+/**
+ * @param {string} agent
+ * @param {TurnLike | null | undefined} turned
+ * @returns {TurnLog}
+ */
 function openTurnLog(agent, turned) {
   if (!turned?.turnId) return noopLog;
   return createTurnLog({
@@ -1082,6 +1374,10 @@ function openTurnLog(agent, turned) {
   });
 }
 
+/**
+ * @param {string} line
+ * @returns {void}
+ */
 function noteActivity(line) {
   const text = String(line || '');
   if (text.startsWith('✎')) turnLog.agent(text.slice(1).trim());
@@ -1095,18 +1391,33 @@ function noteActivity(line) {
   }
 }
 
+/** @type {WeakMap<ShimChildProcess, DescendantTracker>} */
 const trackers = new WeakMap();
+/**
+ * @param {ShimChildProcess} child
+ * @returns {DescendantTracker}
+ */
 function trackerFor(child) {
-  if (!trackers.has(child)) trackers.set(child, trackDescendants(child.pid));
-  return trackers.get(child);
+  const existing = trackers.get(child);
+  if (existing) return existing;
+  const created = trackDescendants(child.pid);
+  trackers.set(child, created);
+  return created;
 }
 
+/**
+ * @param {ShimChildProcess} child
+ * @param {ToolGate} gate
+ * @param {string | undefined} turnId
+ * @returns {void}
+ */
 function watchInterrupt(child, gate, turnId) {
   const id = String(turnId || '').trim();
   if (!id) return;
   let stopped = false;
   const timer = setInterval(() => {
     if (stopped || userStop) return;
+    /** @type {{turnId?: unknown} | null} */
     let order;
     try {
       if (!fs.existsSync(interruptPath(id))) return;
@@ -1134,6 +1445,12 @@ function watchInterrupt(child, gate, turnId) {
   });
 }
 
+/**
+ * @param {ShimChildProcess} child
+ * @param {ToolGate | null} gate
+ * @param {string | undefined} turnId
+ * @returns {void}
+ */
 function listenStop(child, gate, turnId) {
   trackerFor(child);
   if (gate) watchInterrupt(child, gate, turnId);
@@ -1147,9 +1464,15 @@ function listenStop(child, gate, turnId) {
   if (IS_WIN) process.on('SIGBREAK', stop);
 }
 
-/** The end is `exit` plus a short margin. `close` may not arrive if a child leaves stdout open. */
+/**
+ * The end is `exit` plus a short margin. `close` may not arrive if a child leaves stdout open.
+ * @param {ShimChildProcess} child
+ * @param {(code: number | null | undefined) => void} after
+ * @returns {void}
+ */
 function whenAgentExits(child, after) {
   let armed = false;
+  /** @type {(code: number | null | undefined) => void} */
   const arm = (code) => {
     if (armed) return;
     armed = true;
@@ -1163,6 +1486,11 @@ function whenAgentExits(child, after) {
   child.on('close', (code) => arm(code));
 }
 
+/**
+ * @param {ShimState} state
+ * @param {string[]} lines
+ * @returns {void}
+ */
 function publish(state, lines) {
   for (const line of lines) {
     if (!line || line === state.last) continue;
@@ -1171,6 +1499,10 @@ function publish(state, lines) {
   }
 }
 
+/**
+ * @param {TranslatedSpec} spec
+ * @returns {void}
+ */
 function runTranslated(spec) {
   turnLog = openTurnLog(spec.kind, spec);
   const gate = createToolGate();
@@ -1182,15 +1514,17 @@ function runTranslated(spec) {
     stdio: [spec.stdinText !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
-  if (spec.stdinText !== undefined) {
-    child.stdin.on('error', () => {});
-    child.stdin.end(spec.stdinText);
+  if (spec.stdinText !== undefined && child.stdin) {
+    const stdin = child.stdin;
+    stdin.on('error', () => {});
+    stdin.end(spec.stdinText);
   }
   const state = freshState();
   state.model = spec.model || '';
   let out = '';
   let err = '';
   let buf = '';
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
   let pause;
   const armPause = () => {
     clearTimeout(pause);
@@ -1198,8 +1532,10 @@ function runTranslated(spec) {
     pause = setTimeout(() => publish(state, flushText(state)), 450);
     pause.unref?.();
   };
+  /** @type {(line: string) => void} */
   const feed = (line) => {
     if (!line.trim()) return;
+    /** @type {StreamEvent} */
     let ev;
     try { ev = JSON.parse(line); } catch { return; }
     gate.observe(spec.kind === 'cursor' ? cursorToolPhase(ev) : opencodeToolPhase(ev));
@@ -1209,12 +1545,13 @@ function runTranslated(spec) {
     if (state.session_id) {
       turnLog.conversation(spec.kind === 'cursor' ? 'chat' : 'session', state.session_id);
       try {
-        writeSessionTurnLink(/** @type {any} */ ({ sessionId: state.session_id, turnId: spec.turnId, workspace: process.cwd() }));
+        const linkArg = { sessionId: state.session_id, turnId: spec.turnId, workspace: process.cwd() };
+        writeSessionTurnLink(linkArg);
       } catch { /* the link should not lie to the shim */ }
     }
     armPause();
   };
-  child.stdout.on('data', (chunk) => {
+  child.stdout?.on('data', (chunk) => {
     const text = chunk.toString('utf8');
     out += text;
     buf += text;
@@ -1226,7 +1563,7 @@ function runTranslated(spec) {
     }
   });
   // The CLI stderr is not sent back: ours is only short activity.
-  child.stderr.on('data', (chunk) => { err += chunk.toString('utf8'); });
+  child.stderr?.on('data', (chunk) => { err += chunk.toString('utf8'); });
   listenStop(child, gate, spec.turnId);
   child.on('error', (e) => fail(`No pude iniciar ${target}: ${e.message}`));
   whenAgentExits(child, (code) => {
@@ -1261,9 +1598,14 @@ function isDirectRun() {
 }
 
 // ---- main -------------------------------------------------------------------
+/**
+ * @param {string[]} args
+ * @returns {string}
+ */
 function modelFromArgs(args) {
   for (let i = 0; i < args.length; i++) {
-    if ((args[i] === '--model' || args[i] === '-m') && args[i + 1] && !String(args[i + 1]).startsWith('-')) return args[i + 1];
+    const nextArg = args[i + 1];
+    if ((args[i] === '--model' || args[i] === '-m') && nextArg && !String(nextArg).startsWith('-')) return nextArg;
     const eq = String(args[i] || '').match(/^--model=(.*)$/);
     if (eq?.[1]) return eq[1];
   }

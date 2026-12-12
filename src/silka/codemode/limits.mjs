@@ -7,6 +7,10 @@ export const SEARCH_MAX_BYTES = 4 * 1024;
 export const OUTPUT_INLINE_MAX_BYTES = 8 * 1024;
 export const OUTPUT_PREVIEW_CHARS = 512;
 
+/**
+ * @param {number | undefined} [timeoutSeconds]
+ * @returns {number}
+ */
 export function wallMs(timeoutSeconds) {
   const base = Number(timeoutSeconds);
   const seconds = Number.isFinite(base) && base > 0 ? base : DEFAULT_WALL_SECONDS;

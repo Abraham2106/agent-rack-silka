@@ -6,6 +6,10 @@ import { SILKA_API_VERSION } from './version.mjs';
 
 const DTS_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'silka.d.ts');
 
+/**
+ * @param {unknown} query
+ * @returns {string[]}
+ */
 function tokenizeQuery(query) {
   return String(query ?? '')
     .toLowerCase()
@@ -13,6 +17,11 @@ function tokenizeQuery(query) {
     .filter((w) => w.length > 1);
 }
 
+/**
+ * @param {string} block
+ * @param {string[]} words
+ * @returns {number}
+ */
 function scoreBlock(block, words) {
   if (!words.length) return 1;
   const hay = block.toLowerCase();
@@ -23,6 +32,10 @@ function scoreBlock(block, words) {
   return score;
 }
 
+/**
+ * @param {string} line
+ * @returns {number}
+ */
 function braceDelta(line) {
   let delta = 0;
   for (const ch of line) {
@@ -33,9 +46,15 @@ function braceDelta(line) {
 }
 
 /** Extracts blocks (JSDoc comment + signature, or full interface/type body) from the .d.ts. */
+/**
+ * @param {unknown} source
+ * @returns {string[]}
+ */
 export function extractSignatureBlocks(source) {
   const lines = String(source).split(/\r?\n/);
+  /** @type {string[]} */
   const blocks = [];
+  /** @type {string[]} */
   let current = [];
   /** @type {'interface' | 'type' | null} */
   let mode = null;
@@ -89,6 +108,11 @@ export function extractSignatureBlocks(source) {
   return blocks;
 }
 
+/**
+ * @param {unknown} query
+ * @param {{source?: string}} [opts]
+ * @returns {{version: string, query: string, fragments: string, bytes: number}}
+ */
 export function searchSignatures(query, { source = fs.readFileSync(DTS_PATH, 'utf8') } = {}) {
   const words = tokenizeQuery(query);
   const blocks = extractSignatureBlocks(source)
@@ -96,6 +120,7 @@ export function searchSignatures(query, { source = fs.readFileSync(DTS_PATH, 'ut
     .filter((item) => item.score > 0)
     .sort((a, b) => b.score - a.score);
 
+  /** @type {string[]} */
   const picked = [];
   let bytes = 0;
   for (const item of blocks) {

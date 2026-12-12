@@ -18,16 +18,35 @@ import { getContextRef } from '../context/ref-store.mjs';
 import { aggregateAgentStats } from '../metrics/stats.mjs';
 import { enrichWaitCard } from './wait-result.mjs';
 
+/** @typedef {{workspace: string, callHub: import('./bridge-context.mjs').HubCaller, callBridgeTool: import('./bridge-context.mjs').BridgeToolCaller, listSessions: () => Promise<import('./bridge-context.mjs').SessionSummary[]>, ownTaskId?: string}} ApiDispatcherContext */
+/** @typedef {(path: string[], args: unknown[]) => Promise<unknown>} DispatchFn */
+/** @typedef {{status?: string, [key: string]: unknown}} SessionCardLike */
+/** @typedef {{isolate?: string, workspace?: string, maxConcurrentTasks?: number, agent?: string, model?: string, mode?: string, timeoutSeconds?: number, replaceDiscarded?: boolean, [key: string]: unknown}} LaunchOpts */
+/** @typedef {{prompt?: unknown, title?: unknown, agent?: string, workspace?: string, model?: string, [key: string]: unknown}} TaskLike */
+
+/**
+ * @param {number} ms
+ * @returns {Promise<void>}
+ */
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * @param {unknown} result
+ * @returns {string}
+ */
 function hubText(result) {
-  const text = result?.content?.find((item) => item.type === 'text')?.text ?? '';
-  if (result?.isError) throw silkaError('E_HUB', text || 'The hub returned an error.');
+  const hubResult = /** @type {import('./bridge-context.mjs').HubToolResult | null | undefined} */ (result);
+  const text = hubResult?.content?.find((item) => item.type === 'text')?.text ?? '';
+  if (hubResult?.isError) throw silkaError('E_HUB', text || 'The hub returned an error.');
   return text;
 }
 
+/**
+ * @param {string} text
+ * @returns {unknown}
+ */
 function parseJson(text) {
   try {
     return JSON.parse(text);
@@ -36,37 +55,58 @@ function parseJson(text) {
   }
 }
 
+/**
+ * @param {import('./bridge-context.mjs').HubCaller} callHub
+ * @param {string} sessionId
+ * @returns {Promise<import('./wait-result.mjs').AgentEvent[]>}
+ */
 async function sessionLogEvents(callHub, sessionId) {
   try {
-    const page = parseJson(hubText(await callHub('agent_session_logs', { sessionId, tail: 2000 })));
-    return Array.isArray(page?.events) ? page.events : [];
+    const page = /** @type {{events?: unknown} | null | undefined} */ (parseJson(hubText(await callHub('agent_session_logs', { sessionId, tail: 2000 }))));
+    return Array.isArray(page?.events) ? /** @type {import('./wait-result.mjs').AgentEvent[]} */ (page.events) : [];
   } catch {
     return [];
   }
 }
 
+/**
+ * @param {ApiDispatcherContext} ctx
+ * @param {string} sessionId
+ * @param {SessionCardLike} card
+ * @returns {Promise<Record<string, unknown> & {turn: number, lastMessage: string, noText: boolean}>}
+ */
 async function finishWaitCard(ctx, sessionId, card) {
   const events = await sessionLogEvents(ctx.callHub, sessionId);
   return enrichWaitCard(card, events);
 }
 
+/**
+ * @param {unknown} planOrTask
+ * @returns {unknown[]}
+ */
 function normalizeTasks(planOrTask) {
   return Array.isArray(planOrTask) ? planOrTask : [planOrTask];
 }
 
+/**
+ * @param {{prompt?: unknown, title?: unknown}} task
+ * @returns {string}
+ */
 function taskPrompt(task) {
   return String(task.prompt || task.title || '').trim();
 }
 
 /**
- * @param {object} ctx
- * @param {string} ctx.workspace
- * @param {(name: string, args: object) => Promise<any>} ctx.callHub
- * @param {(name: string, args: object) => Promise<any>} ctx.callBridgeTool
- * @param {() => Promise<any[]>} ctx.listSessions
+ * @param {ApiDispatcherContext} ctx
+ * @returns {DispatchFn}
  */
 export function createApiDispatcher(ctx) {
-  return async function dispatchApi(path, args) {
+  /**
+   * @param {string[]} path
+   * @param {unknown[]} args
+   * @returns {Promise<unknown>}
+   */
+  async function dispatchApi(path, args) {
     const method = path.join('.');
     const validated = validateApiArgs(path, args);
     // SEC-16: a task only touches its own state; the attempt is audited and the manager is informed.
@@ -79,21 +119,21 @@ export function createApiDispatcher(ctx) {
     if (method === 'get') {
       const ref = validated[0];
       if (String(ref).startsWith('log:')) {
-        return readTaskLogRef(ref, ctx.workspace);
+        return readTaskLogRef(String(ref), ctx.workspace);
       }
       if (String(ref).startsWith('ctx:')) {
-        return getContextRef(ref, ctx.workspace);
+        return getContextRef(String(ref), ctx.workspace);
       }
       return getStoredRef(ref);
     }
 
     if (method === 'plan.fromFile') {
       const ws = nodePath.resolve(ctx.workspace);
-      return planFromFile(validated[0], ws);
+      return planFromFile(String(validated[0]), ws);
     }
 
     if (method === 'plan.fromList') {
-      return planFromList(validated[0], nodePath.resolve(ctx.workspace));
+      return planFromList(/** @type {import('../tasks/model.mjs').TaskInput[]} */ (validated[0]), nodePath.resolve(ctx.workspace));
     }
 
     if (method === 'card') {
@@ -105,14 +145,15 @@ export function createApiDispatcher(ctx) {
       const mgr = createTaskManager(ctx.workspace);
       const [taskId, name] = validated;
       if (method === 'workspace.run') return mgr.startTaskRun(taskId, name);
-      if (method === 'workspace.stop') return mgr.stopTaskRun(taskId, name ?? null);
+      if (method === 'workspace.stop') return mgr.stopTaskRun(taskId, /** @type {null} */ (name ?? null));
       if (method === 'workspace.runs') return mgr.listTaskRuns(taskId);
       if (method === 'workspace.archive') return mgr.archiveTaskWorkspace(taskId);
       throw silkaError('E_NOT_FOUND', `Method not available: ${method}`);
     }
 
     if (method === 'launch') {
-      const [planOrTask, opts = {}] = validated;
+      const [planOrTask, rawOpts = {}] = validated;
+      const opts = /** @type {LaunchOpts} */ (rawOpts);
       const tasks = normalizeTasks(planOrTask);
       if (opts.isolate === 'worktree') {
         const ws = nodePath.resolve(opts.workspace || ctx.workspace);
@@ -132,14 +173,15 @@ export function createApiDispatcher(ctx) {
       }
       const launched = [];
       for (const task of tasks) {
-        const prompt = taskPrompt(task);
+        const taskLike = /** @type {TaskLike} */ (task);
+        const prompt = taskPrompt(taskLike);
         if (!prompt) throw silkaError('E_POLICY', 'Each task requires a title or prompt.');
         const payload = {
-          agent: task.agent || opts.agent || 'codex',
+          agent: taskLike.agent || opts.agent || 'codex',
           prompt: withFinishInTurnInstruction(prompt),
-          workspace: task.workspace || opts.workspace || ctx.workspace,
+          workspace: taskLike.workspace || opts.workspace || ctx.workspace,
           mode: opts.mode,
-          model: task.model || opts.model,
+          model: taskLike.model || opts.model,
           timeoutSeconds: opts.timeoutSeconds,
         };
         const text = hubText(await ctx.callHub('agent_session_create', payload));
@@ -159,26 +201,30 @@ export function createApiDispatcher(ctx) {
     }
 
     if (method === 'wait') {
-      const [sessionId, opts = {}] = validated;
+      const [sessionId, rawOpts = {}] = validated;
+      const opts = /** @type {{timeoutSeconds?: number, [key: string]: unknown}} */ (rawOpts);
       const timeoutMs = (Number(opts.timeoutSeconds) > 0 ? Number(opts.timeoutSeconds) : 900) * 1000;
       const started = Date.now();
       while (Date.now() - started < timeoutMs) {
-        const card = await dispatchApi(['status'], [sessionId]);
-        if (!isBusy(card?.status)) return finishWaitCard(ctx, sessionId, card);
+        const card = /** @type {SessionCardLike} */ (await dispatchApi(['status'], [sessionId]));
+        if (!isBusy(card?.status)) return finishWaitCard(ctx, String(sessionId), card);
         await sleep(1500);
       }
       throw silkaError('E_LIMIT', 'Tiempo de espera agotado en wait.', { limit: 'timeoutSeconds', value: opts.timeoutSeconds || 900 });
     }
 
     if (method === 'waitAll') {
-      const [ids, opts = {}] = validated;
+      const [rawIds, rawOpts = {}] = validated;
+      const ids = /** @type {unknown[]} */ (rawIds);
+      const opts = /** @type {{timeoutSeconds?: number, [key: string]: unknown}} */ (rawOpts);
       const timeoutMs = (Number(opts.timeoutSeconds) > 0 ? Number(opts.timeoutSeconds) : 900) * 1000;
       const started = Date.now();
       const pending = new Set(ids.map(String));
+      /** @type {Map<string, SessionCardLike>} */
       const out = new Map();
       while (pending.size && Date.now() - started < timeoutMs) {
         for (const id of [...pending]) {
-          const card = await dispatchApi(['status'], [id]);
+          const card = /** @type {SessionCardLike} */ (await dispatchApi(['status'], [id]));
           out.set(id, card);
           if (!isBusy(card?.status)) pending.delete(id);
         }
@@ -187,15 +233,16 @@ export function createApiDispatcher(ctx) {
       if (pending.size) {
         throw silkaError('E_LIMIT', 'Tiempo de espera agotado en waitAll.', { limit: 'timeoutSeconds', value: opts.timeoutSeconds || 900 });
       }
-      const cards = await Promise.all(ids.map((id) => finishWaitCard(ctx, String(id), out.get(String(id)))));
+      const cards = await Promise.all(ids.map((id) => finishWaitCard(ctx, String(id), /** @type {SessionCardLike} */ (out.get(String(id))) )));
       return cards;
     }
 
     if (method === 'send') {
-      const [sessionId, text, opts = {}] = validated;
+      const [sessionId, text, rawOpts = {}] = validated;
+      const opts = /** @type {{now?: boolean, [key: string]: unknown}} */ (rawOpts);
       if (opts.now === true) {
         const sessions = await ctx.listSessions();
-        const session = matchSession(sessions, sessionId);
+        const session = matchSession(sessions, String(sessionId));
         return hubText(await ctx.callBridgeTool('silka_send', {
           sessionId: session.sessionId,
           text,
@@ -220,10 +267,10 @@ export function createApiDispatcher(ctx) {
     }
 
     if (method === 'memory.list') {
-      return listMemory(ctx.workspace, validated[0] || {});
+      return listMemory(ctx.workspace, (/** @type {{all?: boolean, scope?: string}} */ (validated[0])) || {});
     }
     if (method === 'memory.add') {
-      return addMemory(ctx.workspace, { author: 'manager', ...validated[0] });
+      return addMemory(ctx.workspace, { author: 'manager', ...(/** @type {Record<string, unknown>} */ (validated[0])) });
     }
     if (method === 'memory.confirm') {
       return confirmMemory(ctx.workspace, validated[0], { by: 'manager' });
@@ -232,7 +279,7 @@ export function createApiDispatcher(ctx) {
       return expireMemory(ctx.workspace, validated[0], { by: 'manager' });
     }
     if (method === 'memory.replace') {
-      return replaceMemory(ctx.workspace, validated[0], validated[1], { by: 'manager' });
+      return replaceMemory(ctx.workspace, validated[0], String(validated[1]), { by: 'manager' });
     }
 
     if (method === 'agents.list') {
@@ -242,6 +289,7 @@ export function createApiDispatcher(ctx) {
 
     if (method === 'agents.models') {
       const agent = validated[0];
+      /** @type {{length?: number, [key: string]: unknown} | unknown[]} */
       let models = cachedModels(agent);
       if (!models?.length) {
         try {
@@ -261,7 +309,7 @@ export function createApiDispatcher(ctx) {
     if (method === 'review.approve') {
       const [taskId, opt = {}] = validated;
       const svc = createReviewService(ctx.workspace, { actor: 'manager' });
-      return svc.approve(taskId, opt);
+      return svc.approve(taskId, /** @type {Record<string, unknown>} */ (opt));
     }
 
     if (method === 'review.reject') {
@@ -270,13 +318,13 @@ export function createApiDispatcher(ctx) {
         actor: 'manager',
         callHub: ctx.callHub,
       });
-      return svc.reject(taskId, note, opt);
+      return svc.reject(taskId, note, /** @type {Record<string, unknown>} */ (opt));
     }
 
     if (method === 'review.discard') {
       const [taskId, opt = {}] = validated;
       const svc = createReviewService(ctx.workspace, { actor: 'manager' });
-      return svc.discard(taskId, opt);
+      return svc.discard(taskId, /** @type {Record<string, unknown>} */ (opt));
     }
 
     if (method === 'merge.queue') {
@@ -301,5 +349,7 @@ export function createApiDispatcher(ctx) {
     }
 
     throw silkaError('E_NOT_IMPLEMENTED', `Unknown API method: ${method}`);
-  };
+  }
+
+  return dispatchApi;
 }

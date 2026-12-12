@@ -1,9 +1,21 @@
 import { groupActivity } from '../format.mjs';
 
+/** @typedef {{type?: string, content?: unknown, metadata?: {type?: unknown, [key: string]: unknown} | null, [key: string]: unknown}} AgentEvent */
+/** @typedef {{turnCount?: number, [key: string]: unknown}} WaitCardInput */
+
+/**
+ * @param {unknown} text
+ * @returns {string}
+ */
 function cleanInline(text) {
   return String(text ?? '').replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * @param {unknown} prev
+ * @param {unknown} next
+ * @returns {boolean}
+ */
 function continuesFragment(prev, next) {
   const p = String(prev).trim();
   const n = String(next).trim();
@@ -14,7 +26,12 @@ function continuesFragment(prev, next) {
 }
 
 /** Unite bursts of the sim stderr (Cursor deltas). */
+/**
+ * @param {unknown[]} parts
+ * @returns {string[]}
+ */
 export function mergePencilParts(parts) {
+  /** @type {string[]} */
   const out = [];
   let buf = '';
   let last = '';
@@ -40,6 +57,10 @@ export function mergePencilParts(parts) {
 }
 
 /** End of turn at the hub buffer (shim → claude_stream_json). */
+/**
+ * @param {AgentEvent | null | undefined} event
+ * @returns {boolean}
+ */
 export function isTurnResultEvent(event) {
   if (!event || event.type !== 'text') return false;
   const kind = String(event.metadata?.type || '');
@@ -55,19 +76,29 @@ export function isTurnResultEvent(event) {
 }
 
 /** Events of the `turnCount` (the most recent if already completed or still in progress). */
+/**
+ * @param {AgentEvent[]} events
+ * @param {number | undefined} turnCount
+ * @returns {AgentEvent[]}
+ */
 export function eventsForTurn(events, turnCount) {
   const list = Array.isArray(events) ? events : [];
   const turn = Math.max(1, Number(turnCount) || 1);
   if (turn <= 1) return list;
+  /** @type {number[]} */
   const ends = [];
   for (let i = 0; i < list.length; i++) {
     if (isTurnResultEvent(list[i])) ends.push(i);
   }
-  if (ends.length >= turn - 1) return list.slice(ends[turn - 2] + 1);
-  if (ends.length > 0) return list.slice(ends[ends.length - 1] + 1);
+  if (ends.length >= turn - 1) return list.slice((ends[turn - 2] ?? -1) + 1);
+  if (ends.length > 0) return list.slice((ends[ends.length - 1] ?? -1) + 1);
   return list;
 }
 
+/**
+ * @param {unknown} content
+ * @returns {string[]}
+ */
 function pencilLinesFromStatus(content) {
   return String(content ?? '')
     .split(/\n/)
@@ -75,8 +106,14 @@ function pencilLinesFromStatus(content) {
     .filter((line) => line.startsWith('✎ '));
 }
 
+/**
+ * @param {AgentEvent[]} events
+ * @returns {string}
+ */
 function textFromAgentEvents(events) {
+  /** @type {string[]} */
   const textBlocks = [];
+  /** @type {string[]} */
   const pencils = [];
   for (const event of events) {
     if (event?.type === 'text') {
@@ -114,8 +151,9 @@ function textFromAgentEvents(events) {
 }
 
 /**
- * @param {object[]} events — full page or tail from agent_session_logs
+ * @param {AgentEvent[]} events — full page or tail from agent_session_logs
  * @param {number} [turnCount]
+ * @returns {{lastMessage: string, noText: boolean}}
  */
 export function lastAgentMessageFromEvents(events, turnCount = 1) {
   const turnEvents = eventsForTurn(events, turnCount);
@@ -130,6 +168,11 @@ export function lastAgentMessageFromEvents(events, turnCount = 1) {
 }
 
 /** Add lastMessage, noText and turn to the session card (wait / waitAll). */
+/**
+ * @param {WaitCardInput} card
+ * @param {AgentEvent[]} events
+ * @returns {Record<string, unknown> & {turn: number, lastMessage: string, noText: boolean}}
+ */
 export function enrichWaitCard(card, events) {
   const turn = Math.max(1, Number(card?.turnCount) || 1);
   const { lastMessage, noText } = lastAgentMessageFromEvents(events, turn);
