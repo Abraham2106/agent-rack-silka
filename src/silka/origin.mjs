@@ -11,7 +11,7 @@ import { silkaConfigDir } from './paths.mjs';
 /**
  * @returns {string}
  */
-export function originsFile() {
+function originsFile() {
   return path.join(silkaConfigDir(), 'sessions.json');
 }
 

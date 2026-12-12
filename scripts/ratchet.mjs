@@ -22,7 +22,7 @@ function trackedFiles(globs) {
   return r.stdout.split(/\r?\n/).filter(Boolean).map(norm);
 }
 
-export function measureTsc() {
+function measureTsc() {
   const r = run(bin('tsc'), ['-p', 'tsconfig.ratchet.json', '--noEmit', '--pretty', 'false']);
   const perFile = {};
   for (const line of (r.stdout + r.stderr).split(/\r?\n/)) {
@@ -32,7 +32,7 @@ export function measureTsc() {
   return perFile;
 }
 
-export function measureEslint() {
+function measureEslint() {
   const r = run(bin('eslint'), ['-c', 'eslint.ratchet.config.mjs', 'src', 'shims', 'scripts', '-f', 'json']);
   const perRule = {};
   const files = JSON.parse(r.stdout || '[]');
@@ -62,7 +62,7 @@ function importGraph() {
 
 // Elementary cycles of the static import graph (Johnson-style DFS, each cycle
 // counted once, rooted at its lexicographically smallest node).
-export function measureCycles() {
+function measureCycles() {
   const graph = importGraph();
   const nodes = [...graph.keys()].sort();
   let count = 0;
@@ -86,7 +86,7 @@ export function measureCycles() {
 // Double casts through `object`/`unknown` (`/** @type {object} */ (fn)` wrapped in a
 // second @type) are the JSDoc equivalent of `as unknown as`: they silence tsc without
 // typing the callee. They are tolerated only as counted debt that must reach zero.
-export function measureTypeEscapes() {
+function measureTypeEscapes() {
   const files = trackedFiles(['src/**/*.mjs', 'shims/**/*.mjs']);
   let count = 0;
   for (const file of files) {
@@ -95,8 +95,8 @@ export function measureTypeEscapes() {
   return count;
 }
 
-export function measureSuppressions() {
-  const files = [...new Set(trackedFiles(['src/**/*.mjs', 'shims/**/*.mjs', 'scripts/**/*.mjs', 'test/*.mjs', 'test/**/*.mjs']))];
+function measureSuppressions() {
+  const files = [...new Set(trackedFiles(['src/**/*.mjs', 'shims/**/*.mjs', 'scripts/*.mjs', 'scripts/**/*.mjs', 'test/*.mjs', 'test/**/*.mjs']))];
   const re = /eslint-disable|@ts-ignore|@ts-expect-error|@ts-nocheck/g;
   let count = 0;
   for (const file of files) {
@@ -108,7 +108,7 @@ export function measureSuppressions() {
 
 const sum = (o) => Object.values(o).reduce((a, b) => a + b, 0);
 
-export function measureAll() {
+function measureAll() {
   const tscPerFile = measureTsc();
   const eslintPerRule = measureEslint();
   return {
@@ -117,7 +117,7 @@ export function measureAll() {
   };
 }
 
-export function compare(baseline, now) {
+function compare(baseline, now) {
   const failures = [];
   const up = (label, a, b) => { if (b > a) failures.push(`${label}: ${a} -> ${b}`); };
   up('tscErrors', baseline.tscErrors, now.tscErrors);

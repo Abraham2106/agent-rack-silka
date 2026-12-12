@@ -44,12 +44,12 @@ const modelPattern = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const agentPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const routingTarget = /^routing\.([a-z]+)\.([a-z]+)\.(models|agent)$/;
 
-export const SELF_EDIT_KINDS = Object.freeze(['prompt', 'tool-config', 'harness-config']);
-export const PROMPT_RESULT_FORMAT_TARGET = 'prompt.resultFormat';
-export const AUTOMATIC_MEMORY_TARGET = 'automaticMemory';
+const SELF_EDIT_KINDS = Object.freeze(['prompt', 'tool-config', 'harness-config']);
+const PROMPT_RESULT_FORMAT_TARGET = 'prompt.resultFormat';
+const AUTOMATIC_MEMORY_TARGET = 'automaticMemory';
 export const SELF_EDIT_VALUE_MAX_BYTES = 4096;
-export const SELF_EDIT_PROMPT_MAX_CHARS = 4000;
-export const SELF_EDIT_RATIONALE_MAX_CHARS = 512;
+const SELF_EDIT_PROMPT_MAX_CHARS = 4000;
+const SELF_EDIT_RATIONALE_MAX_CHARS = 512;
 export const SELF_EDIT_DEFAULT_EPSILON = 0.05;
 export const SELF_EDIT_DEFAULT_MIN_SCORE = 0.9;
 
@@ -57,7 +57,7 @@ export const SELF_EDIT_DEFAULT_MIN_SCORE = 0.9;
  * @param {unknown} target
  * @returns {boolean}
  */
-export function isForbiddenSelfEditTarget(target) {
+function isForbiddenSelfEditTarget(target) {
   if (typeof target !== 'string') return false;
   const norm = target.toLowerCase().replaceAll('\\', '/');
   return /(^|\/)evals(\/|$)/.test(norm)

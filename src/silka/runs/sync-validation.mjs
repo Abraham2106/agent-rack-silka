@@ -53,7 +53,7 @@ const closedKeys = (obj, allow) => isPlainObject(obj) && Object.keys(obj).every(
 const isoStamp = (value) => typeof value === 'string' && value.length >= 1 && value.length <= 64
   && Number.isFinite(Date.parse(value));
 /** @param {SyncDecision} decision @returns {void} */
-export function validateSyncDecision(decision) {
+function validateSyncDecision(decision) {
   if (!closedKeys(decision, ['commentId', 'draftSha256', 'criterion', 'rationale', 'reference', 'verification', 'acceptedAt'])) throw input();
   if (!integer(decision.commentId) || decision.commentId < 1
       || typeof decision.draftSha256 !== 'string' || !sha256Hex.test(decision.draftSha256)
@@ -72,7 +72,7 @@ export function validateSyncDecision(decision) {
 // as `spentTokensReported`. Same derivation source, different layer —
 // never conflate the per-turn receipt field with the run-level spend.
 /** @param {SyncViewReceipt} receipt @returns {void} */
-export function validateSyncViewReceipt(receipt) {
+function validateSyncViewReceipt(receipt) {
   if (!closedKeys(receipt, ['execution', 'exitCode', 'verification', 'scope', 'tokensReported'])) throw input();
   if (!['not_observed', 'exited', 'signaled', 'blocked', 'terminal_unknown'].includes(receipt.execution)) throw input();
   if (!(receipt.exitCode === null || integer(receipt.exitCode))) throw input();
@@ -117,7 +117,7 @@ export function validateSyncReceipt(receipt) {
     && !(receipt.tokensReported === null || (integer(receipt.tokensReported) && receipt.tokensReported >= 0))) throw input();
 }
 /** @param {SyncEventRecord} record @param {string} runId @returns {void} */
-export function validateSyncEventRecord(record, runId) {
+function validateSyncEventRecord(record, runId) {
   if (!closedKeys(record, ['runId', 'at', 'actor', 'view', 'receipt'])) throw input();
   if (record.runId !== runId || !isoStamp(record.at)) throw input();
   if (record.actor !== undefined && record.actor !== null
@@ -176,7 +176,7 @@ export function syncFollowupClass(followup) {
   throw input();
 }
 /** @param {SyncGrant[]} grants @returns {void} */
-export function validateSyncGrants(grants) {
+function validateSyncGrants(grants) {
   if (!Array.isArray(grants) || grants.length > 1000) throw input();
   for (const grant of grants) {
     if (!closedKeys(grant, ['participantId', 'role', 'grantedBy', 'grantedAt'])) throw input();
@@ -187,7 +187,7 @@ export function validateSyncGrants(grants) {
   }
 }
 /** @param {SyncVariant[]} variants @returns {void} */
-export function validateSyncVariants(variants) {
+function validateSyncVariants(variants) {
   if (!Array.isArray(variants) || variants.length > 64) throw input();
   for (const variant of variants) {
     if (!closedKeys(variant, ['checkpointIndex', 'count', 'baseKey', 'budget', 'spawnedAt', 'exhausted', 'selection'])) throw input();

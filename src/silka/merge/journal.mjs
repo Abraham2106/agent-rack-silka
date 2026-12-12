@@ -23,7 +23,7 @@ export function appendJournal(repoRoot, row) {
  * @param {string} repoRoot
  * @returns {MergeJournalRow[]}
  */
-export function readJournal(repoRoot) {
+function readJournal(repoRoot) {
   const file = mergeJournalPath(repoRoot);
   if (!fs.existsSync(file)) return [];
   return /** @type {MergeJournalRow[]} */ (fs

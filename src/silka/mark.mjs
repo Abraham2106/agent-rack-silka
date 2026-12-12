@@ -7,12 +7,12 @@ import { silkaConfigDir } from './paths.mjs';
 const MARK = /^\[silka depth=(\d+) from=([^\]]*) nonce=([a-f0-9]{32})\]\s*/;
 const ANY_MARK = /^\[silka depth=\d+ from=[^\]]*\]\s*/;
 
-export function markSecretFile() {
+function markSecretFile() {
   return path.join(silkaConfigDir(), 'mark.secret');
 }
 
 /** Secret of the hub. Without it, a mark on the user's prompt does not count. */
-export function readMarkSecret() {
+function readMarkSecret() {
   const file = markSecretFile();
   try {
     const text = fs.readFileSync(file, 'utf8').trim();
@@ -38,7 +38,7 @@ export function readMarkSecret() {
  * @param {unknown} value
  * @returns {string}
  */
-export function sanitizeFrom(value) {
+function sanitizeFrom(value) {
   const clean = String(value ?? '').replace(/[\u0000-\u001f]/g, '').replace(/[\[\]]/g, '').trim();
   return originLabel(clean);
 }

@@ -20,9 +20,9 @@ import { spawnSync } from 'node:child_process';
  */
 
 export const RECIPE_FILE = 'silka.json';
-export const DEFAULT_PORT_COUNT = 10;
-export const RUN_MODES = Object.freeze(['concurrent', 'exclusive']);
-export const SHELLS = Object.freeze(['pwsh', 'cmd', 'bash']);
+const DEFAULT_PORT_COUNT = 10;
+const RUN_MODES = Object.freeze(['concurrent', 'exclusive']);
+const SHELLS = Object.freeze(['pwsh', 'cmd', 'bash']);
 const KEYS = Object.freeze(['setup', 'run', 'archive', 'copy', 'ports', 'runMode', 'shell', 'automaticMemory']);
 const NAME_RE = /^[A-Za-z0-9][\w-]{0,40}$/;
 
@@ -276,16 +276,6 @@ export function shellInvocation(shell, cmd, platform = process.platform) {
     throw new Error(`shell ${chosen} solo existe en Windows en esta receta`);
   }
   return { file: 'bash', args: ['-c', cmd], verbatim: false };
-}
-
-/** The effective Shell of the recipe (the declared or the platform).
- * @param {{ shell?: string | null } | null | undefined} recipe
- * @param {string} [platform]
- * @returns {string}
- */
-export function effectiveShell(recipe, platform = process.platform) {
-  if (recipe?.shell) return recipe.shell;
-  return platform === 'win32' ? 'cmd' : 'bash';
 }
 
 /**

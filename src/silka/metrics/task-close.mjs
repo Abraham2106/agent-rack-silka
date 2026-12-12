@@ -32,7 +32,7 @@ function taskDurationMs(task) {
  * @param {MetricTask} task
  * @returns {import('./record.mjs').MetricInput}
  */
-export function buildDeliveryMetricInput(task) {
+function buildDeliveryMetricInput(task) {
   const verifyOk = task.card?.verify?.ok ?? null;
   const repairs = Number(task.repairCount) || 0;
   const turns = countAgentTurns(task);
@@ -71,7 +71,7 @@ export function buildDeliveryMetricInput(task) {
  * @param {MetricTask} task
  * @returns {import('./record.mjs').NormalizedMetric | null}
  */
-export function recordDeliveryMetric(workspace, task) {
+function recordDeliveryMetric(workspace, task) {
   if (!task?.id) return null;
   return appendMetric(workspace, buildDeliveryMetricInput(task));
 }
@@ -95,7 +95,7 @@ export function recordDeliveryMetricIfClosed(workspace, taskId) {
  * @param {MergeOutcome} [outcome]
  * @returns {import('./record.mjs').NormalizedMetric | null}
  */
-export function recordMergeMetric(workspace, task, { mergeBroke, verify } = {}) {
+function recordMergeMetric(workspace, task, { mergeBroke, verify } = {}) {
   if (!task?.id) return null;
   const repairs = Number(task.repairCount) || 0;
   const cardOk = task.card?.verify?.ok;

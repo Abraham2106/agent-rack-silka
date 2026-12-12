@@ -17,7 +17,7 @@ function globToRegex(glob) {
  * @param {readonly string[] | null | undefined} scopes
  * @returns {boolean}
  */
-export function pathInScope(file, scopes) {
+function pathInScope(file, scopes) {
   const norm = file.replace(/\\/g, '/');
   for (const scope of scopes || []) {
     const s = scope.replace(/\\/g, '/');

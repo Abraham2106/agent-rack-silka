@@ -30,7 +30,7 @@ function continuesFragment(prev, next) {
  * @param {unknown[]} parts
  * @returns {string[]}
  */
-export function mergePencilParts(parts) {
+function mergePencilParts(parts) {
   /** @type {string[]} */
   const out = [];
   let buf = '';
@@ -61,7 +61,7 @@ export function mergePencilParts(parts) {
  * @param {AgentEvent | null | undefined} event
  * @returns {boolean}
  */
-export function isTurnResultEvent(event) {
+function isTurnResultEvent(event) {
   if (!event || event.type !== 'text') return false;
   const kind = String(event.metadata?.type || '');
   if (kind === 'result' || kind === 'summary') return true;

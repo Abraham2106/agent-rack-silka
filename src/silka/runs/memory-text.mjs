@@ -34,7 +34,7 @@ export const memoryScopePattern = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
  * @param {number} [max]
  * @returns {string}
  */
-export function oneLine(value, max = 120) {
+function oneLine(value, max = 120) {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim();
   return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`;
 }
@@ -43,7 +43,7 @@ export function oneLine(value, max = 120) {
  * @param {number} max
  * @returns {string}
  */
-export function truncateBytes(text, max) {
+function truncateBytes(text, max) {
   if (Buffer.byteLength(text, 'utf8') <= max) return text;
   let out = '';
   let bytes = 0;

@@ -28,6 +28,8 @@
 // Do not uncomment aspirational rules here until the checker is adopted and
 // the scoped set above is green under them.
 
+import importX from "eslint-plugin-import-x";
+
 const nodeGlobals = {
   AbortController: "readonly",
   AbortSignal: "readonly",
@@ -90,6 +92,8 @@ const warnRules = {
   "no-shadow": "warn",
   "consistent-return": "warn",
   "prefer-const": "warn",
+  "import-x/no-cycle": "warn",
+  "import-x/no-unused-modules": ["warn", { unusedExports: true, src: ["src", "shims", "scripts", "evals", "test"], ignoreUnusedTypeExports: true }],
   // Deliberately NOT enabled: no-control-regex. The codebase intentionally
   // matches \x00-\x1f in sanitizers (26 tree-wide hits at adoption, e.g.
   // bridge.mjs, runs/approvals.mjs); rewriting them is churn, not a fix.
@@ -128,6 +132,7 @@ export default [
     },
     // All tracked source is at zero for these rules (scripts/ratchet.mjs),
     // so they are errors tree-wide, not advisory.
+    plugins: { "import-x": importX },
     rules: errorRules,
   },
   {
@@ -137,6 +142,7 @@ export default [
       sourceType: "module",
       globals: nodeGlobals,
     },
+    plugins: { "import-x": importX },
     rules: errorRules,
   },
   {

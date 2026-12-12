@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const GOAL_SAVINGS = 0.7;
+const GOAL_SAVINGS = 0.7;
 export const LIMITS = [
   'Counts only manager input, output, and cached tokens. Tokens used inside delegated agents are excluded.',
   'Each mode runs once per task; run-to-run variance is not measured.',

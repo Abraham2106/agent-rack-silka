@@ -19,19 +19,10 @@ export function mergeDestBranch(repoRoot) {
 }
 
 /**
- * @deprecated alias
- * @param {string} repoRoot
- * @returns {string}
- */
-export function targetBranch(repoRoot) {
-  return mergeDestBranch(repoRoot);
-}
-
-/**
  * @param {string} repoRoot
  * @returns {string | null}
  */
-export function headSymbolicRef(repoRoot) {
+function headSymbolicRef(repoRoot) {
   const r = gitRun(repoRoot, ['symbolic-ref', '-q', 'HEAD'], { repoRoot });
   if (!r.ok || !r.stdout.trim()) return null;
   return r.stdout.trim();
@@ -41,7 +32,7 @@ export function headSymbolicRef(repoRoot) {
  * @param {string} repoRoot
  * @returns {string | null}
  */
-export function headBranchName(repoRoot) {
+function headBranchName(repoRoot) {
   const r = gitRun(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD'], { repoRoot });
   const name = r.stdout.trim();
   if (r.ok && name && name !== 'HEAD') return name;
@@ -53,7 +44,7 @@ export function headBranchName(repoRoot) {
  * @param {string} dest
  * @returns {boolean}
  */
-export function destCheckedOutInBuilder(repoRoot, dest) {
+function destCheckedOutInBuilder(repoRoot, dest) {
   return headSymbolicRef(repoRoot) === `refs/heads/${dest}`;
 }
 
@@ -72,7 +63,7 @@ export function refSha(repoRoot, ref) {
  * @param {string} repoRoot
  * @returns {boolean}
  */
-export function builderTreeDirty(repoRoot) {
+function builderTreeDirty(repoRoot) {
   const st = gitRun(repoRoot, ['status', '--porcelain'], { repoRoot });
   const lines = st.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   return lines.some((line) => {

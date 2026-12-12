@@ -1,5 +1,4 @@
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { auditBlocked, taskScopeViolation } from './containment.mjs';
 import { DEFAULT_SECRET_DENYLIST, isDeniedPath } from './tasks/denylist.mjs';
@@ -49,11 +48,8 @@ export function supportsSandboxedCodex(config, shim) {
 // publishes, merges and spends always require approval (or standing approval
 // asserted by trusted host profile config — never by the agent descriptor).
 
-export const SAFETY_KINDS = Object.freeze([
+const SAFETY_KINDS = Object.freeze([
   'delegate', 'send', 'publish', 'merge', 'spend', 'shell', 'file-write',
-]);
-export const SAFETY_BACKENDS = Object.freeze([
-  'codex-sandbox', 'plan-launcher', 'codemode-permissions', 'worktree-only', 'none',
 ]);
 const DEFAULT_SHIM = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'shims', 'agent-shim.mjs');
@@ -61,15 +57,6 @@ const DEFAULT_SHIM = path.resolve(
  * @type {(code: string, message: string) => Error & { code: string }}
  */
 const fail = (code, message) => Object.assign(new Error(message), { code });
-
-/**
- * Hash a target identifier for storage/telemetry: ids and codes only, never raw targets.
- * @param {unknown} value
- * @returns {string}
- */
-export function safetyTargetKeyHash(value) {
-  return createHash('sha256').update(String(value ?? '')).digest('hex');
-}
 
 /**
  * @param {string} decision

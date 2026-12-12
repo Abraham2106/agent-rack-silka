@@ -53,7 +53,7 @@ export function coversPath(allowed, target) {
  * Live processes with your command line. In Windows, PowerShell; in the rest, ps.
  * @returns {DoctorProcess[]}
  */
-export function listProcesses() {
+function listProcesses() {
   if (process.platform === 'win32') {
     try {
       const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
@@ -86,7 +86,7 @@ export function listProcesses() {
  * @param {DoctorRole} role
  * @returns {DoctorProcess[]}
  */
-export function findRoleProcesses(procs, role) {
+function findRoleProcesses(procs, role) {
   const re = { hub: HUB_RE, bridge: BRIDGE_RE, 'delegation-mcp': DELEGATION_MCP_RE }[role];
   if (!re) return [];
   return procs.filter((p) => /^node(\.exe)?$/i.test(p.name) && re.test(p.commandLine || ''));
@@ -97,7 +97,7 @@ export function findRoleProcesses(procs, role) {
  * @param {string} root
  * @returns {number | null}
  */
-export function lastSilkaChangeMs(root) {
+function lastSilkaChangeMs(root) {
   try {
     const out = execFileSync('git', ['log', '-1', '--format=%ct', '--', 'src/silka'], {
       cwd: root, encoding: 'utf8', timeout: 8_000, stdio: ['ignore', 'pipe', 'ignore'],
@@ -115,7 +115,7 @@ export function lastSilkaChangeMs(root) {
  * @param {number} [timeoutMs]
  * @returns {Promise<boolean>}
  */
-export function probePort(port, timeoutMs = 1500) {
+function probePort(port, timeoutMs = 1500) {
   return new Promise((resolve) => {
     const sock = net.connect({ host: '127.0.0.1', port });
     /**
@@ -135,7 +135,7 @@ export function probePort(port, timeoutMs = 1500) {
  * @param {number} [depth]
  * @returns {number}
  */
-export function dirBytes(dir, depth = 6) {
+function dirBytes(dir, depth = 6) {
   let total = 0;
   let entries;
   try {
@@ -244,7 +244,7 @@ export function checkNode(ctx) {
  * @param {DoctorContext} ctx
  * @returns {import('./result.mjs').DoctorPoint | import('./result.mjs').DoctorPoint[]}
  */
-export function checkAgentRack(ctx) {
+function checkAgentRack(ctx) {
   /** @type {import('./result.mjs').DoctorPoint[]} */
   const out = [];
   /** @type {string | null} */

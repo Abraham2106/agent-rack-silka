@@ -56,7 +56,7 @@ export function grantsOf(db, runId) {
  * @param {Caller} caller
  * @returns {{ mode: 'legacy', role: RunRole, grants: RunGrant[] } | { mode: 'enforced', role: RunRole, grant: RunGrant|undefined, grants: RunGrant[] }}
  */
-export function roleOf(db, run, caller) {
+function roleOf(db, run, caller) {
   const grants = grantsOf(db, run.id);
   if (!grants.length) return { mode: 'legacy', role: 'owner', grants };
   const grant = caller.id ? grants.find((row) => row.participantId === caller.id) : undefined;

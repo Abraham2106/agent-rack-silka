@@ -97,13 +97,11 @@ import { resolveTelemetryEmitter } from './telemetry.mjs';
  * @typedef {{ id: string, emit: TelemetryEmitterFn, deliveryDirectory?: string, dirName: string, capabilities: readonly string[], bindingParts: (target: ConnectorTarget | undefined) => string[], sendViaTransport: (signal: string, parsed: ParsedSignal, target: ConnectorTarget | undefined) => Promise<ReceiptId>, findViaTransport: (signal: string, parsed: ParsedSignal, target: ConnectorTarget | undefined) => Promise<ReceiptId | undefined>, checkTargetHere: (target: ConnectorTarget | undefined) => (Promise<unknown> | unknown), validateTargetHere: (target: ConnectorTarget | undefined) => boolean, forTargetHere: (target: ConnectorTarget) => Connector, extra?: { transcribe?: (input: { audioRef: string }) => Promise<{ text: string, confidence?: number }> } }} ClaimedConnectorOpts
  */
 
-export const DEFAULT_CONNECTOR_ID = 'github';
+const DEFAULT_CONNECTOR_ID = 'github';
 // Built-in registration order (documented): github (historical default),
 // webhook, chat, voice — ids are appended, never reordered.
 export const BUILTIN_CONNECTOR_IDS = Object.freeze(['github', 'webhook', 'chat', 'voice']);
-export const CHAT_TOKEN_ENV = 'SILKA_CHAT_TOKEN';
-export const VOICE_TOKEN_ENV = 'SILKA_VOICE_TOKEN';
-export const CONNECTOR_CAPABILITIES = Object.freeze(['deliver', 'find', 'checkTarget']);
+const CONNECTOR_CAPABILITIES = Object.freeze(['deliver', 'find', 'checkTarget']);
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const connectorIdPattern = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -122,7 +120,7 @@ const inputError = (message) => fail('E_INPUT', message);
  * @param {Connector | null | undefined} connector
  * @returns {string[]}
  */
-export function capabilitiesOf(connector) {
+function capabilitiesOf(connector) {
   if (Array.isArray(connector?.capabilities)) {
     return connector.capabilities.filter((cap) => CONNECTOR_CAPABILITIES.includes(/** @type {'deliver' | 'find' | 'checkTarget'} */ (cap)));
   }
@@ -172,7 +170,7 @@ function receiptIdOf(result) {
  * @param {unknown} url
  * @returns {string}
  */
-export function validateWebhookUrl(url) {
+function validateWebhookUrl(url) {
   if (typeof url !== 'string' || !url || url.length > 2048 || /[\s\u0000-\u001f\u007f]/.test(url)) {
     throw inputError('webhook connectorOptions.url must be a valid URL.');
   }
@@ -198,7 +196,7 @@ export function validateWebhookUrl(url) {
  * @param {unknown} value
  * @returns {string}
  */
-export function validateChatChannelId(value) {
+function validateChatChannelId(value) {
   if (typeof value !== 'string' || !chatChannelPattern.test(value)) {
     throw inputError('chat connectorOptions.channelId must be a bounded channel token.');
   }
@@ -216,7 +214,7 @@ export function validateChatChannelId(value) {
  * @param {unknown} options
  * @returns {VoiceOptions}
  */
-export function normalizeVoiceOptions(options) {
+function normalizeVoiceOptions(options) {
   const opts = /** @type {LooseObject} */ (options ?? {});
   if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
     throw inputError('connectorOptions must be an object.');
@@ -423,21 +421,6 @@ async function sendViaFetch(fetchFn, env, timeoutMs, url, payload) {
     throw fail('E_DELIVERY_UNKNOWN', 'webhook delivery is pending without a receipt; no retry was sent.');
   }
   return id;
-}
-
-/**
- * Explicit real-transport builder for composition roots (the watcher):
- * returns a send(payload) that POSTs to payload URL binding. Library/tests
- * inject fakes instead; nothing here runs unless a caller injects fetch.
- * @param {{ fetch?: FetchFn, env?: Record<string, string | undefined>, timeoutMs?: number }} [opts]
- * @returns {WebhookSendFn}
- */
-export function createWebhookFetchSend({ fetch: fetchFn, env = process.env, timeoutMs = 15_000 } = {}) {
-  if (typeof fetchFn !== 'function') throw inputError('a fetch function must be injected explicitly.');
-  return /** @type {WebhookSendFn} */ (async (payload, { url } = {}) => {
-    if (!url) throw fail('E_CONNECTOR_TARGET', 'webhook fetch transport requires a target URL.');
-    return sendViaFetch(fetchFn, env, timeoutMs, validateWebhookUrl(url), payload);
-  });
 }
 
 /**

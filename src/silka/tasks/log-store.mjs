@@ -8,7 +8,7 @@ import { tasksRoot } from './store.mjs';
  * @param {string} [tag]
  * @returns {string}
  */
-export function logRef(taskId, tag = 'verify') {
+function logRef(taskId, tag = 'verify') {
   return `log:${taskId}#${tag}`;
 }
 

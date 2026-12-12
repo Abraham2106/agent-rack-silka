@@ -54,10 +54,3 @@ export function getStoredRef(ref) {
   if (text == null) throw silkaError('E_NOT_FOUND', `No output found for ${raw}.`);
   return JSON.parse(text);
 }
-
-/**
- * @returns {number}
- */
-export function outputStoreSize() {
-  return store.size;
-}

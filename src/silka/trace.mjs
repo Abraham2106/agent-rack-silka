@@ -67,7 +67,7 @@ function roundMs(value) {
  * @param {unknown} name
  * @returns {TraceCategory}
  */
-export function categoryOf(name) {
+function categoryOf(name) {
   const prefix = typeof name === 'string' ? /** @type {string} */ (name.split('.')[0]) : '';
   return TRACE_CATEGORIES.includes(/** @type {TraceCategory} */ (prefix)) ? /** @type {TraceCategory} */ (prefix) : 'other';
 }

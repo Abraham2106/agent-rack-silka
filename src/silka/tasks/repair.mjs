@@ -10,7 +10,7 @@ const SNIPPET_MAX = 6000;
  * @param {string} [ref]
  * @returns {string}
  */
-export function truncateForRepair(text, ref) {
+function truncateForRepair(text, ref) {
   const s = String(text ?? '');
   if (s.length <= SNIPPET_MAX) return s;
   return `${s.slice(0, SNIPPET_MAX)}\n…[output truncated; full log: ${ref}]`;

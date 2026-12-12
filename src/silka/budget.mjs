@@ -18,8 +18,7 @@ import { createHash } from 'node:crypto';
 //           (delegation.observeRuntime) and stored on the receipt; a partial
 //           usage (input without output) is still unknown, never a total.
 
-export const BUDGET_KEYS = Object.freeze(['maxTurns', 'maxWallMs', 'maxTokensReported']);
-export const BUDGET_DIMENSIONS = Object.freeze(['turns', 'wall-clock', 'tokens-reported']);
+const BUDGET_KEYS = Object.freeze(['maxTurns', 'maxWallMs', 'maxTokensReported']);
 
 /**
  * @typedef {Record<string, number> & { maxTurns?: number, maxWallMs?: number, maxTokensReported?: number }} BudgetConfig
@@ -44,7 +43,7 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
  * @param {string} detail
  * @returns {Error & { code: string }}
  */
-export const budgetFieldError = (field, detail) =>
+const budgetFieldError = (field, detail) =>
   fail('E_INPUT', `Invalid budget field "${field}": ${detail}.`);
 
 /**

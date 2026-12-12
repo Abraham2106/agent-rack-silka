@@ -19,7 +19,7 @@ import { silkaConfigDir } from './paths.mjs';
 
 const ownStartedAt = Math.round(Date.now() - process.uptime() * 1000);
 /** A newly launched hub has this deadline to register before another client launches another. */
-export const SPAWN_GRACE_MS = 20_000;
+const SPAWN_GRACE_MS = 20_000;
 
 /**
  * @param {unknown} port

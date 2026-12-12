@@ -10,34 +10,11 @@ import { logoRows, palette } from './theme.mjs';
  */
 
 /**
- * @param {ChatEvent[] | null | undefined} events
- * @returns {number}
- */
-export function interruptCount(events) {
-  return (events || []).filter((event) => event.kind === 'interrupt').length;
-}
-
-/**
  * @param {ChatEvent | undefined} event
  * @returns {boolean}
  */
 function sentNow(event) {
   return Boolean(event?.now) || String(event?.text || '').includes('tiene prioridad sobre instrucciones anteriores');
-}
-
-/**
- * @param {string} status
- * @param {ChatEvent[] | null | undefined} events
- * @returns {string}
- */
-export function agentPhase(status, events) {
-  if (status === 'running' || status === 'cancelling') {
-    const last = [...(events || [])].reverse().find((event) => event.kind === 'tool' || event.kind === 'agent');
-    if (last?.kind === 'tool') return 'using a tool';
-    return 'thinking';
-  }
-  if (status === 'failed' || status === 'cancelled') return 'finished';
-  return 'waiting for turn';
 }
 
 /**
@@ -129,7 +106,7 @@ export function buildChatRows(events, queued, query) {
  * @param {number} width
  * @returns {string[]}
  */
-export function wrapText(text, width) {
+function wrapText(text, width) {
   const w = Math.max(8, width);
   /** @type {string[]} */
   const out = [];
@@ -186,7 +163,7 @@ export function flattenChatRows(rows, expanded, width = 100) {
  * @param {{ height: number, focus: number, pinned: boolean }} opts
  * @returns {{ start: number, cursor: number, rows: ChatRow[] }}
  */
-export function visibleChatRows(rows, { height, focus, pinned }) {
+function visibleChatRows(rows, { height, focus, pinned }) {
   const count = Math.max(1, height);
   const last = Math.max(0, rows.length - 1);
   const cursor = pinned ? last : Math.min(last, Math.max(0, focus));
@@ -255,7 +232,7 @@ function rowSegments(row, { active, selectedQueue, width }) {
  * @param {number} width
  * @returns {ChatRow[]}
  */
-export function bannerRows(session, model, width) {
+function bannerRows(session, model, width) {
   const logo = width >= 90 ? logoRows(64) : width >= 50 ? logoRows(32) : [];
   /** @type {import('./paint.mjs').Seg[][]} */
   const info = [

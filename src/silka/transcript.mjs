@@ -148,7 +148,7 @@ export function associateTurn(task, sessions, claimed = new Map()) {
  * @param {readonly TaskRecord[] | null | undefined} tasks
  * @returns {Map<string, string>}
  */
-export function claimedSessions(tasks) {
+function claimedSessions(tasks) {
   /** @type {Map<string, string>} */
   const map = new Map();
   for (const task of tasks || []) {
@@ -247,7 +247,7 @@ function withTimeout(promise, ms) {
  * @param {() => Promise<HubSession[]>} [listSessions]
  * @returns {Promise<string>}
  */
-export async function flushTurn(ctx, listSessions = defaultListSessions) {
+async function flushTurn(ctx, listSessions = defaultListSessions) {
   if (!ctx?.turnId) return '';
   if (!ctx.sessionId) {
     /** @type {HubSession[]} */

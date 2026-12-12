@@ -49,7 +49,7 @@ export const storedHolderId = (effective, localNodeId) => (localNodeId ? `node:$
  * @param {string | null | undefined} localNodeId
  * @returns {boolean}
  */
-export const isHolderCaller = (run, caller, localNodeId) => {
+const isHolderCaller = (run, caller, localNodeId) => {
   if (!caller.id || !run.holderId) return false;
   const parts = holderParts(run.holderId);
   if (caller.id !== parts.participantId) return false;

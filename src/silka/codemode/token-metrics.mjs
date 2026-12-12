@@ -25,7 +25,7 @@ function serializeTool(tool) {
  * @param {ToolDef[]} toolDefs
  * @returns {string}
  */
-export function simulatedMcpBatchPayload(toolDefs) {
+function simulatedMcpBatchPayload(toolDefs) {
   const byName = new Map(toolDefs.map((t) => [t.name, t]));
   const create = byName.get('agent_session_create') || { name: 'agent_session_create', description: '', inputSchema: {} };
   const status = byName.get('agent_session_status') || { name: 'agent_session_status', description: '', inputSchema: {} };
@@ -98,11 +98,4 @@ export function measureNfrTok01(hubTools = []) {
     meetsNfrTok01Batch: batchSavingsPct >= 70,
     meetsNfrTok01Tools: toolSavingsPct >= 70,
   };
-}
-
-/**
- * @returns {ToolDef[]}
- */
-export function codeModeToolDefinitions() {
-  return CODE_MODE_TOOLS;
 }

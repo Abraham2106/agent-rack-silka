@@ -20,7 +20,7 @@ import { clip } from '../format.mjs';
  * @param {StatusBoard | null} board
  * @returns {string[]}
  */
-export function statusLines(board) {
+function statusLines(board) {
   /** @type {string[]} */
   const lines = [];
   if (!board) {

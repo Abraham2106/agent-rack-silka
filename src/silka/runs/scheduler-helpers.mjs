@@ -20,11 +20,6 @@ import { integer } from './run-primitives.mjs';
 /** @typedef {{ lastAdvancedAt?: unknown, readySince?: unknown, fileSnapshots?: Record<string, number | null>, lastCronFireMinute?: unknown, lastMessageEventId?: unknown }} SchedulerStateRaw */
 /** @typedef {{ lastAdvancedAt: string | null, readySince: string | null, fileSnapshots: Record<string, number | null>, lastCronFireMinute: number | null, lastMessageEventId: string | null }} SchedulerStateView */
 /** @typedef {{ schedulerConfig?: SchedulerConfigInput | null, schedulerState?: SchedulerStateRaw | null }} SchedulerRun */
-/** @returns {SchedulerStateView} */
-export const defaultSchedulerState = () => ({
-  lastAdvancedAt: null, readySince: null, fileSnapshots: {},
-  lastCronFireMinute: null, lastMessageEventId: null,
-});
 /**
  * @param {SchedulerRun} run
  * @returns {SchedulerConfigView | null}

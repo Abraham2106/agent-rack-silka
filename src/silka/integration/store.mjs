@@ -52,7 +52,7 @@ export function getPlan(repoRoot, planId) {
  * @param {(plans: PlanRecord[]) => PlanRecord[] | void} mutator
  * @returns {import('../tasks/store.mjs').TaskStore}
  */
-export function mutatePlanStore(repoRoot, mutator) {
+function mutatePlanStore(repoRoot, mutator) {
   return mutateTaskStore(repoRoot, (store) => {
     /** @type {PlanRecord[]} */
     const plans = /** @type {PlanRecord[]} */ (store.plans || []);

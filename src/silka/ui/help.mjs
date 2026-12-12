@@ -1,7 +1,7 @@
 /**
  * @returns {string[]}
  */
-export function helpLines() {
+function helpLines() {
   return [
     '↑↓        select a session; with empty input, ↑ selects a queued message',
     'enter     queue a message, or open the selected tool call',

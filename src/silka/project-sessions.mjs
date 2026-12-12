@@ -8,7 +8,7 @@ import { redactSecrets } from './redact.mjs';
 import { pathsEqual } from './paths.mjs';
 import { observedDiff, worktreeArtifactIdentity } from './project-evidence.mjs';
 
-export const projectIdPattern = /^[0-9a-f-]{36}$/;
+const projectIdPattern = /^[0-9a-f-]{36}$/;
 const sourcePattern = /^[a-z0-9_.:-]{1,100}$/i;
 /**
  * @typedef {Error & { code: string }} ProjectError

@@ -1,5 +1,5 @@
-export const DEFAULT_WALL_SECONDS = 60;
-export const MAX_WALL_SECONDS = 60 * 60;
+const DEFAULT_WALL_SECONDS = 60;
+const MAX_WALL_SECONDS = 60 * 60;
 export const HEAP_MB = 128;
 export const MAX_IPC_CALLS = 200;
 export const MAX_IPC_MESSAGE_BYTES = 1024 * 1024;

@@ -58,7 +58,7 @@ export function computeEffectivePriority(priority, waitMs, { stepMs = AGING_STEP
  * @param {string} [field]
  * @returns {number}
  */
-export function normalizePriority(value, field = 'priority') {
+function normalizePriority(value, field = 'priority') {
   if (!Number.isSafeInteger(value) || /** @type {number} */ (value) < -1000 || /** @type {number} */ (value) > 1000) {
     throw schedulerFieldError(field, 'priority must be an integer between -1000 and 1000');
   }

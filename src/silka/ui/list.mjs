@@ -25,7 +25,7 @@ import { agentColor, animOn, c, palette, shimmerSegments, SPINNER, statusTone } 
  * @param {number} room
  * @returns {{ start: number, visibleCount: number, rows: OrderedSession[] }}
  */
-export function sessionWindow(ordered, selectedId, room) {
+function sessionWindow(ordered, selectedId, room) {
   const visibleCount = Math.max(1, Math.floor(room / 3));
   let selectedIndex = ordered.findIndex((item) => item.session.sessionId === selectedId);
   if (selectedIndex < 0) selectedIndex = 0;

@@ -39,7 +39,7 @@ export const RECONNECT_DELAY_MS = 1500;
 // both backends: the file backend rewrites runs.json; the log backend
 // appends to runs.log and renames runs.snapshot.json at compaction.
 // (Names imported from runs/run-store.mjs so the layout has one source.)
-export const STORE_WATCH_FILE_NAMES = ['runs.json', LOG_FILE_NAME, SNAPSHOT_FILE_NAME];
+const STORE_WATCH_FILE_NAMES = ['runs.json', LOG_FILE_NAME, SNAPSHOT_FILE_NAME];
 
 /** @type {() => Error & { code: string }} */
 const wakeInput = () => Object.assign(new Error('Invalid wake arguments.'), { code: 'E_INPUT' });

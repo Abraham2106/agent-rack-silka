@@ -48,7 +48,7 @@ function promptLine(h, Text, text, width, color = palette.edge, key = 'in') {
  * @param {number} [rows]
  * @returns {{ start: number, at: number, items: T[] }}
  */
-export function pickerWindow(items, index, rows = PICKER_ROWS) {
+function pickerWindow(items, index, rows = PICKER_ROWS) {
   const at = Math.min(Math.max(0, index), Math.max(0, items.length - 1));
   const start = Math.min(Math.max(0, at - Math.floor(rows / 2)), Math.max(0, items.length - rows));
   return { start, at, items: items.slice(start, start + rows) };

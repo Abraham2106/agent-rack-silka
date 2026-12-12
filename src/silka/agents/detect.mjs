@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 /** Agents that Silka knows: the binary is sought in the shim arguments (e.g. `shim codex exec`). */
-export const KNOWN_AGENT_BINS = ['codex', 'opencode', 'cursor'];
+const KNOWN_AGENT_BINS = ['codex', 'opencode', 'cursor'];
 
 /**
  * @typedef {{ agent: string, bin?: string | string[] | null }} AgentBinEntry
@@ -41,7 +41,7 @@ export function findInPath(name, env = process.env) {
  * @param {DetectOpts} [opts]
  * @returns {string | null}
  */
-export function authFileFor(agent, { env = process.env, home = os.homedir() } = {}) {
+function authFileFor(agent, { env = process.env, home = os.homedir() } = {}) {
   if (agent === 'codex') return path.join(home, '.codex', 'auth.json');
   if (agent === 'opencode') return path.join(env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'opencode', 'auth.json');
   return null;

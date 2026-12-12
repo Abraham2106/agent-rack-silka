@@ -22,7 +22,7 @@ function median(nums) {
  * @param {MetricFilter} [filter]
  * @returns {MetricRow[]}
  */
-export function filterMetrics(rows, { agent, model } = {}) {
+function filterMetrics(rows, { agent, model } = {}) {
   return rows.filter((row) => {
     if (agent && row.agent !== agent) return false;
     if (model && row.model !== model) return false;

@@ -16,8 +16,8 @@ import path from 'node:path';
 import { canonicalJson } from './canonical-json.mjs';
 import { writeAtomic } from './lock.mjs';
 
-export const MAX_KEYRING_BYTES = 1024 * 1024;
-export const MAX_KEYRING_KEYS = 1024;
+const MAX_KEYRING_BYTES = 1024 * 1024;
+const MAX_KEYRING_KEYS = 1024;
 
 const FINGERPRINT_RE = /^[0-9a-f]{64}$/;
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;

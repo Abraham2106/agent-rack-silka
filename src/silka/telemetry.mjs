@@ -216,7 +216,7 @@ function roundMs(value) {
  * @param {unknown} [now]
  * @returns {TelemetryEvent}
  */
-export function buildTelemetryEvent(name, fields = {}, startedAt, now) {
+function buildTelemetryEvent(name, fields = {}, startedAt, now) {
   /** @type {TelemetryEvent} */
   const event = { name: String(name), ts: toIsoTimestamp(now ? /** @type {() => unknown} */ (now)() : undefined) };
   for (const key of TOP_LEVEL_KEYS) {
@@ -373,7 +373,7 @@ export function readTelemetryJsonl(file) {
  * @param {readonly TelemetryEvent[] | null | undefined} events
  * @returns {TelemetrySummary}
  */
-export function summarizeTelemetryEvents(events) {
+function summarizeTelemetryEvents(events) {
   /** @type {Record<string, number>} */
   const counts = {};
   /** @type {Record<string, TelemetryDurationBucket>} */

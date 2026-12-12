@@ -21,7 +21,7 @@ const SENSITIVE = [
  * @param {string} file
  * @returns {boolean}
  */
-export function isSensitivePath(file) {
+function isSensitivePath(file) {
   const norm = String(file).replace(/\\/g, '/');
   return SENSITIVE.some((re) => re.test(norm));
 }

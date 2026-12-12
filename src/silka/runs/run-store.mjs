@@ -95,9 +95,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { withFileLock, writeDurableJson } from '../lock.mjs';
 import { fail } from './run-primitives.mjs';
 
-export const RUN_STORE_ENV = 'SILKA_RUN_STORE';
-export const DEFAULT_COMPACTION_THRESHOLD_BYTES = 4 * 1024 * 1024;
-export const DELTA_SNAPSHOT_FRACTION = 0.5;
+const RUN_STORE_ENV = 'SILKA_RUN_STORE';
+const DEFAULT_COMPACTION_THRESHOLD_BYTES = 4 * 1024 * 1024;
+const DELTA_SNAPSHOT_FRACTION = 0.5;
 export const LOG_FILE_NAME = 'runs.log';
 export const SNAPSHOT_FILE_NAME = 'runs.snapshot.json';
 const FRAME_HEADER_BYTES = 4 + 32;
@@ -141,7 +141,7 @@ const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArr
  * @param {NormalizeRunsStateInput} db
  * @returns {RunStoreState}
  */
-export function normalizeRunsState(db) {
+function normalizeRunsState(db) {
   if (db?.version !== 1 || ['runs', 'events', 'attempts', 'operations'].some((key) =>
     !db[key] || typeof db[key] !== 'object' || Array.isArray(db[key]))) {
     throw fail('E_STATE', 'The run store is invalid.');
@@ -270,7 +270,7 @@ function diffInto(a, b, at, ops) {
  * @param {unknown} post
  * @returns {LogOp[]}
  */
-export function diffState(pre, post) {
+function diffState(pre, post) {
   /** @type {LogOp[]} */
   const ops = [];
   diffInto(pre, post, [], ops);
@@ -313,7 +313,7 @@ function applyOp(state, op) {
  * @param {unknown} ops
  * @returns {unknown}
  */
-export function applyOps(state, ops) {
+function applyOps(state, ops) {
   if (!Array.isArray(ops)) throw new Error('invalid ops');
   for (const op of ops) applyOp(state, op);
   return state;
@@ -380,7 +380,7 @@ function parseFrameAt(buf, offset) {
  * @param {NodeJS.ProcessEnv} [env]
  * @returns {ResolvedRunStoreSpec}
  */
-export function resolveRunStoreSpec(runStore, env = process.env) {
+function resolveRunStoreSpec(runStore, env = process.env) {
   /** @type {RunStoreSpecObject} */
   let spec = {};
   if (typeof runStore === 'string') spec = { backend: runStore };

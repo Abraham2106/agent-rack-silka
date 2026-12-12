@@ -38,7 +38,7 @@ export function segLine(h, Text, segs, key) {
  * @param {string} [text]
  * @returns {Seg[]}
  */
-export function wordmark(text = 'silka') {
+function wordmark(text = 'silka') {
   return gradientSegments(text, palette.edge, palette.gem).map((s) => ({ ...s, bold: true }));
 }
 

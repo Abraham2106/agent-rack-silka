@@ -31,7 +31,7 @@ import { escapeAgentText } from './escape.mjs';
  * @typedef {{ repoRoot?: string, callHub?: CallHubFn, byId?: Map<string, import('../tasks/hub-call.mjs').HubSession>, defaultAgent?: string, defaultModel?: string, log?: (msg: string) => void, now?: number }} RunAutoReviewsOptions
  */
 
-export const REVIEW_SEVERITIES = ['info', 'media', 'grave'];
+const REVIEW_SEVERITIES = ['info', 'media', 'grave'];
 // Keep persisted review status values compatible with existing task stores.
 export const REVIEW_STATUS = {
   PENDING: 'pendiente',
@@ -39,16 +39,16 @@ export const REVIEW_STATUS = {
   FAILED: 'fallida',
   DISABLED: 'desactivada',
 };
-export const REVIEW_CANDIDATES = ['codex', 'cursor', 'opencode'];
-export const REVIEW_DIFF_MAX_BYTES = 60_000;
-export const REVIEW_FINDINGS_MAX = 50;
-export const REVIEW_TIMEOUT_MS = 10 * 60_000;
+const REVIEW_CANDIDATES = ['codex', 'cursor', 'opencode'];
+const REVIEW_DIFF_MAX_BYTES = 60_000;
+const REVIEW_FINDINGS_MAX = 50;
+const REVIEW_TIMEOUT_MS = 10 * 60_000;
 
 /**
  * @param {string} repoRoot
  * @returns {string}
  */
-export const reviewConfigFile = (repoRoot) => path.join(repoRoot, '.silka', 'review.json');
+const reviewConfigFile = (repoRoot) => path.join(repoRoot, '.silka', 'review.json');
 
 /**
  * Automatic review configuration. No file or invalid: disabled (with cause).
@@ -257,7 +257,7 @@ export function worktreeSnapshot(worktreePath) {
  * @param {import('../tasks/hub-call.mjs').HubLogPage | null | undefined} page
  * @returns {{ failed: boolean, text: string }}
  */
-export function reviewOutputFrom(page) {
+function reviewOutputFrom(page) {
   const events = Array.isArray(page?.events) ? page.events : [];
   const result = [...events].reverse().find((e) => e?.metadata?.type === 'result');
   if (result?.metadata?.is_error) return { failed: true, text: String(result.metadata.result || result.content || '') };
@@ -371,7 +371,7 @@ export async function finishReview({ task, card: _card, review, callHub, session
  * @param {string | null | undefined} baseCommit
  * @returns {string}
  */
-export function diffTextFor(worktreePath, baseCommit) {
+function diffTextFor(worktreePath, baseCommit) {
   /**
    * @param {string[]} args
    * @returns {string}
