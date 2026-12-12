@@ -52,7 +52,6 @@ function missionHarness(t, { telemetry } = {}) {
   const hub = { sessions: new Map(), created: [], creates: 0 };
   const artifacts = new Map();
   const ledgerFile = path.join(directory, 'ledger.json');
-  let api;
   const makeRuns = () => createPersistentRuns({
     directory: runsDirectory, completionTarget: target, actor: 'fixture',
     now: fixedNow, telemetry,
@@ -67,7 +66,7 @@ function missionHarness(t, { telemetry } = {}) {
     },
     observe: async (_pid, sid) => api.observeRuntime({ sessionId: sid }),
   });
-  api = createDelegation({
+  const api = createDelegation({
     file: ledgerFile, launchPollMs: 10, launchWaitMs: 250,
     resolveWorkspace: () => directory,
     selectAgent: () => ({ agent: 'codex' }),

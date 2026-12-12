@@ -1,30 +1,49 @@
 // Exact field qualifier. Compare only the fields that the case declares in "expected";
 // the rest of the output is ignored. No network or model: it is pure code.
 
-/** Serialize with ordered keys to compare objects no matter the order of the keys. */
+/**
+ * @typedef {{ campo: string, esperado: unknown, obtenido: unknown }} ExactDifference
+ * @typedef {{ ok: boolean, diferencias: ExactDifference[] }} ExactResult
+ */
+
+/**
+ * Serialize with ordered keys to compare objects no matter the order of the keys.
+ * @param {unknown} value
+ * @returns {unknown}
+ */
 function canonico(value) {
   if (Array.isArray(value)) return value.map(canonico);
   if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.keys(value).sort().map((k) => [k, canonico(value[k])]));
+    const record = /** @type {Record<string, unknown>} */ (value);
+    return Object.fromEntries(Object.keys(record).sort().map((k) => [k, canonico(record[k])]));
   }
   return value;
 }
 
+/**
+ * @param {unknown} a
+ * @param {unknown} b
+ * @returns {boolean}
+ */
 export function iguales(a, b) {
   return JSON.stringify(canonico(a)) === JSON.stringify(canonico(b));
 }
 
 /**
- * @param {object} obtenido  model output (or the reference function)
- * @param {object} esperado  fields that must match exactly
- * @returns {{ ok: boolean, diferencias: Array<{campo: string, esperado: unknown, obtenido: unknown}> }} (field names are the code identifiers)
+ * @param {unknown} obtenido  model output (or the reference function)
+ * @param {unknown} expected  fields that must match exactly
+ * @returns {ExactResult}
  */
 export function exact(obtenido, expected) {
+  /** @type {Record<string, unknown>} */
+  const expectedRecord = /** @type {Record<string, unknown>} */ (expected ?? {});
+  const obtainedRecord = /** @type {Record<string, unknown> | null | undefined} */ (obtenido);
+  /** @type {ExactDifference[]} */
   const differences = [];
-  for (const campo of Object.keys(expected ?? {})) {
-    const value = obtenido?.[campo];
-    if (!iguales(value, expected[campo])) {
-      differences.push({ campo, esperado: expected[campo], obtenido: value });
+  for (const campo of Object.keys(expectedRecord)) {
+    const value = obtainedRecord?.[campo];
+    if (!iguales(value, expectedRecord[campo])) {
+      differences.push({ campo, esperado: expectedRecord[campo], obtenido: value });
     }
   }
   return { ok: differences.length === 0, diferencias: differences };

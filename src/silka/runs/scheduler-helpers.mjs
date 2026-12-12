@@ -14,15 +14,25 @@ import { integer } from './run-primitives.mjs';
 // at open() time (or later via setSchedulerConfig for legacy runs); state
 // is written only by scheduler ticks through updateSchedulerState, inside
 // the existing tx, and only when a value actually changes.
-export const defaultSchedulerState = () => ({
-  lastAdvancedAt: null, readySince: null, fileSnapshots: {},
-  lastCronFireMinute: null, lastMessageEventId: null,
-});
+/** @typedef {{ onMessageToDot: boolean, cron?: string, onFileChange?: string[] }} SchedulerWake */
+/** @typedef {{ priority?: number, wake?: SchedulerWake }} SchedulerConfigInput */
+/** @typedef {{ priority: number, wake: SchedulerWake }} SchedulerConfigView */
+/** @typedef {{ lastAdvancedAt?: unknown, readySince?: unknown, fileSnapshots?: Record<string, number | null>, lastCronFireMinute?: unknown, lastMessageEventId?: unknown }} SchedulerStateRaw */
+/** @typedef {{ lastAdvancedAt: string | null, readySince: string | null, fileSnapshots: Record<string, number | null>, lastCronFireMinute: number | null, lastMessageEventId: string | null }} SchedulerStateView */
+/** @typedef {{ schedulerConfig?: SchedulerConfigInput | null, schedulerState?: SchedulerStateRaw | null }} SchedulerRun */
+/**
+ * @param {SchedulerRun} run
+ * @returns {SchedulerConfigView | null}
+ */
 export function schedulerConfigOf(run) {
   if (!run.schedulerConfig) return null;
   const { priority, wake } = normalizeSchedulerConfig(run.schedulerConfig);
   return { priority, wake };
 }
+/**
+ * @param {SchedulerRun} run
+ * @returns {SchedulerStateView}
+ */
 export function schedulerStateOf(run) {
   const state = run.schedulerState && typeof run.schedulerState === 'object' && !Array.isArray(run.schedulerState)
     ? run.schedulerState : {};
@@ -31,7 +41,7 @@ export function schedulerStateOf(run) {
     readySince: typeof state.readySince === 'string' ? state.readySince : null,
     fileSnapshots: state.fileSnapshots && typeof state.fileSnapshots === 'object'
       && !Array.isArray(state.fileSnapshots) ? { ...state.fileSnapshots } : {},
-    lastCronFireMinute: integer(state.lastCronFireMinute) ? state.lastCronFireMinute : null,
+    lastCronFireMinute: typeof state.lastCronFireMinute === 'number' && integer(state.lastCronFireMinute) ? state.lastCronFireMinute : null,
     lastMessageEventId: typeof state.lastMessageEventId === 'string' ? state.lastMessageEventId : null,
   };
 }

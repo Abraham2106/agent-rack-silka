@@ -2,8 +2,30 @@ import { clip, formatDuration, isBusy, originLabel, promptPreview, shortId, stat
 import { segLine } from './paint.mjs';
 import { agentColor, animOn, c, palette, shimmerSegments, SPINNER, statusTone } from './theme.mjs';
 
-/** List viewport: render only the rows around the selection. */
-export function sessionWindow(ordered, selectedId, room) {
+/**
+ * @typedef {{ session: import('./workspace-worker.mjs').UiSession, depth: number }} OrderedSession
+ */
+/**
+ * @typedef {{ model?: string, prompt?: string, steeredFrom?: string }} SessionMeta
+ */
+/**
+ * @typedef {{ from?: string, depth?: number, parentSessionId?: string }} SessionOrigin
+ */
+/**
+ * @typedef {{ id: string, author?: string, text: string, status?: string, now?: boolean, error?: string }} QueueItem
+ */
+/**
+ * @typedef {{ ok: boolean, until: number }} SessionFlash
+ */
+
+/**
+ * List viewport: render only the rows around the selection.
+ * @param {OrderedSession[]} ordered
+ * @param {string | null | undefined} selectedId
+ * @param {number} room
+ * @returns {{ start: number, visibleCount: number, rows: OrderedSession[] }}
+ */
+function sessionWindow(ordered, selectedId, room) {
   const visibleCount = Math.max(1, Math.floor(room / 3));
   let selectedIndex = ordered.findIndex((item) => item.session.sessionId === selectedId);
   if (selectedIndex < 0) selectedIndex = 0;
@@ -18,6 +40,13 @@ export function sessionWindow(ordered, selectedId, room) {
   };
 }
 
+/**
+ * @param {import('./paint.mjs').InkH} h
+ * @param {import('./paint.mjs').InkComponent} Box
+ * @param {import('./paint.mjs').InkComponent} Text
+ * @param {{ ordered: OrderedSession[], selectedId?: string | null, meta: Record<string, SessionMeta>, models: Record<string, string>, origins: Record<string, SessionOrigin>, noted: Set<string>, hotIds: Set<string>, queues: Record<string, QueueItem[]>, width: number, height: number, frame?: number, flashes?: Record<string, SessionFlash> }} opts
+ * @returns {unknown}
+ */
 export function renderSessionList(h, Box, Text, {
   ordered, selectedId, meta, models, origins, noted, hotIds, queues, width, height,
   frame = 0, flashes = {},
@@ -34,12 +63,12 @@ export function renderSessionList(h, Box, Text, {
     const tone = agentColor(session.agentId);
     const indent = depth ? `${'  '.repeat(Math.min(depth, 3))}↳ ` : '';
     // Status symbols: ⏳ queue · ✉ note · ⚠ conflict.
-    const marks = [
+    const marks = /** @type {import('./paint.mjs').Seg[]} */ ([
       queues[session.sessionId]?.length ? { text: ' ⏳', color: palette.run } : null,
       noted.has(session.sessionId) ? { text: ' ✉', color: palette.edge } : null,
       hotIds.has(session.sessionId) ? { text: ' ⚠', color: palette.bad } : null,
       { text: ' ' },
-    ].filter(Boolean);
+    ].filter(Boolean));
     // Pulse the bar briefly in green on completion or red on failure.
     const flash = flashes[session.sessionId];
     const pulse = flash && anim ? (Math.floor(frame / 2) % 2 === 0) : Boolean(flash);

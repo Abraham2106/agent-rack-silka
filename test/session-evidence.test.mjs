@@ -29,7 +29,7 @@ function initTempRepo() {
 function fakeHub({ writes = true, sessionId = 'sess-se' } = {}) {
   const sessions = new Map();
   const client = {
-    async createSession(agent, prompt, workspace) {
+    async createSession(agent, _prompt, workspace) {
       if (writes) fs.writeFileSync(path.join(workspace, 'entrega.txt'), 'ok');
       sessions.set(sessionId, { sessionId, status: 'running', workspace, agentId: agent });
       return { sessionId, status: 'running' };
@@ -138,7 +138,7 @@ test('BUG-09: what the shim writes in .silka / worktree does not count as delive
   // Found with real agent-rack: the agent's shim leaves .silka/tasks.json in its cwd and, in a repo
   // which does not ignore .silka /, the empty task was "pass" with a changed file.
   const hub = fakeHub({ writes: false });
-  hub.client.createSession = async (agent, prompt, workspace) => {
+  hub.client.createSession = async (_agent, _prompt, workspace) => {
     fs.mkdirSync(path.join(workspace, '.silka'), { recursive: true });
     fs.writeFileSync(path.join(workspace, '.silka', 'tasks.json'), '{"tasks":[]}');
     hub.sessions.set(hub.sessionId, { sessionId: hub.sessionId, status: 'running', workspace });

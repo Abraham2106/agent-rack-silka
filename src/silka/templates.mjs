@@ -32,6 +32,30 @@ import {
 import { writeAtomic } from './lock.mjs';
 import { canonicalJson } from './canonical-json.mjs';
 
+/**
+ * @typedef {Error & { code: string, [key: string]: unknown }} TemplateError
+ * @typedef {{ core: [number, number, number], pre: string[] | null }} ParsedVersion
+ * @typedef {{ path: string, sha256?: string }} SkillRef
+ * @typedef {{ node: string, [key: string]: unknown }} TemplateEngines
+ * @typedef {{ engines?: TemplateEngines, agents?: string[], [key: string]: unknown }} TemplateRequires
+ * @typedef {{ version?: number, rules: Record<string, unknown>, [key: string]: unknown }} TemplateRouting
+ * @typedef {{ schema: number, name: string, version: string, description: string, recipe?: unknown, routing?: TemplateRouting, skills?: SkillRef[], requires?: TemplateRequires }} Template
+ * @typedef {{ schema?: unknown, name?: unknown, version?: unknown, description?: unknown, recipe?: unknown, routing?: unknown, skills?: unknown, requires?: unknown, [key: string]: unknown }} TemplateRaw
+ * @typedef {{ alg: string, keyFingerprint: string, signature: string, [key: string]: unknown }} ManifestSignature
+ * @typedef {{ schema: number, name: string, version: string, templateSha256: string, skills: Record<string, string>, publishedAt: string, publisher: string | null, signature?: ManifestSignature, [key: string]: unknown }} PublishManifest
+ * @typedef {{ privateKeyPem: string, fingerprint?: string }} SigningKey
+ * @typedef {{ fingerprint: string, publicKey: string, addedAt: string, revoked?: boolean }} KeyringEntry
+ * @typedef {{ schema: number, keys: KeyringEntry[] }} Keyring
+ * @typedef {{ cap?: number, code?: string }} ReadJsonOpts
+ * @typedef {{ actor?: string | null, now?: unknown, signingKey?: SigningKey | null }} PublishOpts
+ * @typedef {{ name: string, version: string, dir: string, templateSha256: string, manifest: PublishManifest, alreadyPublished: boolean }} PublishResult
+ * @typedef {(manifest: PublishManifest, signature: unknown) => Promise<unknown> | unknown} VerifySignatureFn
+ * @typedef {{ force?: boolean, verifySignature?: VerifySignatureFn | null, signature?: unknown, requireSignature?: boolean, keyring?: Keyring | null }} InstallOpts
+ * @typedef {{ name: string, version: string, targetDir: string, installed: boolean, alreadyInstalled: boolean, written: string[], skipped: string[], signatureKeyFingerprint: string | null }} InstallResult
+ * @typedef {{ name: string, version: string, publisher: string | null, publishedAt: string | null, templateSha256: string | null, skills: Record<string, string>, signedBy: string | null }} TemplateListEntry
+ * @typedef {{ force?: boolean, json?: boolean, registry?: string, target?: string, actor?: string, out?: string, key?: string, keyring?: string, [key: string]: unknown }} TemplateFlags
+ */
+
 // Re-exported for existing callers/tests; the definition lives in the leaf
 // canonical-json.mjs so release-signing.mjs need not import this module.
 export { canonicalJson };
@@ -47,12 +71,20 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
 const SKILL_PREFIX = '.silka/skills/';
 const TOP_KEYS = new Set(['schema', 'name', 'version', 'description', 'recipe', 'skills', 'routing', 'requires']);
 
+/** @type {(code: string, message: string, extra?: Record<string, unknown>) => TemplateError} */
 const fail = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra);
+/** @type {(message: string) => TemplateError} */
 const input = (message) => fail('E_INPUT', message);
+/** @type {(data: string | Buffer) => string} */
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+/** @type {(value: unknown) => unknown} */
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
-/** Parse a semver-ish version `X.Y.Z[-prerelease]`; return null when malformed. */
+/**
+ * Parse a semver-ish version `X.Y.Z[-prerelease]`; return null when malformed.
+ * @param {unknown} version
+ * @returns {ParsedVersion | null}
+ */
 export function parseVersion(version) {
   if (typeof version !== 'string') return null;
   const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(version);
@@ -68,69 +100,99 @@ export function parseVersion(version) {
  * prerelease segments compare numerically when both are numeric (numeric
  * sorts below alphanumeric), then lexically; a shorter prefix sorts first.
  */
+/**
+ * @param {unknown} a
+ * @param {unknown} b
+ * @returns {number}
+ */
 export function compareVersions(a, b) {
   const pa = parseVersion(a);
   const pb = parseVersion(b);
   if (!pa || !pb) throw input(`Invalid template version: ${a} / ${b}.`);
   for (let i = 0; i < 3; i += 1) {
-    if (pa.core[i] !== pb.core[i]) return pa.core[i] - pb.core[i];
+    const coreA = pa.core[i] ?? 0;
+    const coreB = pb.core[i] ?? 0;
+    if (coreA !== coreB) return coreA - coreB;
   }
   if (!pa.pre && !pb.pre) return 0;
   if (!pa.pre) return 1;
   if (!pb.pre) return -1;
   for (let i = 0; i < Math.max(pa.pre.length, pb.pre.length); i += 1) {
-    if (pa.pre[i] === undefined) return -1;
-    if (pb.pre[i] === undefined) return 1;
-    const na = /^\d+$/.test(pa.pre[i]) ? Number(pa.pre[i]) : null;
-    const nb = /^\d+$/.test(pb.pre[i]) ? Number(pb.pre[i]) : null;
+    const segA = pa.pre[i];
+    const segB = pb.pre[i];
+    if (segA === undefined) return -1;
+    if (segB === undefined) return 1;
+    const na = /^\d+$/.test(segA) ? Number(segA) : null;
+    const nb = /^\d+$/.test(segB) ? Number(segB) : null;
     if (na !== null && nb !== null) { if (na !== nb) return na - nb; continue; }
     if (na !== null) return -1;
     if (nb !== null) return 1;
-    if (pa.pre[i] !== pb.pre[i]) return pa.pre[i] < pb.pre[i] ? -1 : 1;
+    if (segA !== segB) return segA < segB ? -1 : 1;
   }
   return 0;
 }
 
+/**
+ * @param {unknown} name
+ * @param {string} [field]
+ * @returns {void}
+ */
 function assertName(name, field = 'name') {
   if (typeof name !== 'string' || !NAME_RE.test(name)) {
     throw input(`Template ${field} must match ${NAME_RE} (got ${JSON.stringify(name)}).`);
   }
 }
 
-/** Validate a target-relative skill path; return its role dir and file name. */
+/**
+ * Validate a target-relative skill path; return its role dir and file name.
+ * @param {unknown} refPath
+ * @returns {{ role: string, fileName: string }}
+ */
 export function parseSkillPath(refPath) {
+  /** @type {() => never} */
   const bad = () => { throw input(`Invalid skill path: ${JSON.stringify(refPath)} (expected ${SKILL_PREFIX}<role>/<name>.md).`); };
   if (typeof refPath !== 'string' || !refPath || refPath.length > 200) bad();
   if (refPath.includes('\\') || refPath.includes('\0')) bad();
   if (!refPath.startsWith(SKILL_PREFIX)) bad();
   const segments = refPath.slice(SKILL_PREFIX.length).split('/');
   if (segments.length !== 2) bad();
-  const [role, fileName] = segments;
+  const role = /** @type {string} */ (segments[0]);
+  const fileName = /** @type {string} */ (segments[1]);
   if (!SKILL_ROLES.includes(role)) bad();
   const stem = fileName.replace(/\.md$/i, '');
   if (!/\.md$/i.test(fileName) || !/^[\w][\w.-]*$/.test(stem) || stem.includes('..')) bad();
   return { role, fileName };
 }
 
+/**
+ * @param {unknown} ref
+ * @returns {SkillRef}
+ */
 function validateSkillRef(ref) {
   if (!ref || typeof ref !== 'object' || Array.isArray(ref)) throw input('Template skills entries must be objects.');
-  for (const key of Object.keys(ref)) {
+  const skillRef = /** @type {SkillRef} */ (ref);
+  for (const key of Object.keys(skillRef)) {
     if (key !== 'path' && key !== 'sha256') throw input(`Template skill ref: unknown key "${key}".`);
   }
-  parseSkillPath(ref.path);
-  if (ref.sha256 !== undefined && (typeof ref.sha256 !== 'string' || !SHA256_RE.test(ref.sha256))) {
-    throw input(`Template skill ${ref.path}: sha256 must be 64 lowercase hex chars.`);
+  parseSkillPath(skillRef.path);
+  if (skillRef.sha256 !== undefined && (typeof skillRef.sha256 !== 'string' || !SHA256_RE.test(skillRef.sha256))) {
+    throw input(`Template skill ${skillRef.path}: sha256 must be 64 lowercase hex chars.`);
   }
-  return clone(ref);
+  return /** @type {SkillRef} */ (clone(skillRef));
 }
 
+/**
+ * @param {unknown} requires
+ * @returns {TemplateRequires}
+ */
 function validateRequires(requires) {
   if (!requires || typeof requires !== 'object' || Array.isArray(requires)) throw input('Template requires must be an object.');
-  for (const key of Object.keys(requires)) {
+  const req = /** @type {{ engines?: unknown, agents?: unknown, [key: string]: unknown }} */ (requires);
+  for (const key of Object.keys(req)) {
     if (key !== 'engines' && key !== 'agents') throw input(`Template requires: unknown key "${key}".`);
   }
-  if (requires.engines !== undefined) {
-    const engines = requires.engines;
+  if (req.engines !== undefined) {
+    const engines = /** @type {{ node?: unknown, [key: string]: unknown }} */ (req.engines);
     if (!engines || typeof engines !== 'object' || Array.isArray(engines)) throw input('Template requires.engines must be an object.');
     for (const key of Object.keys(engines)) {
       if (key !== 'node') throw input(`Template requires.engines: unknown key "${key}".`);
@@ -139,15 +201,16 @@ function validateRequires(requires) {
       throw input('Template requires.engines.node must be a simple range such as ">=20".');
     }
   }
-  if (requires.agents !== undefined) {
-    const agents = requires.agents;
+  if (req.agents !== undefined) {
+    const agents = req.agents;
+    const templateAgents = /** @type {string[]} */ (TEMPLATE_AGENTS);
     if (!Array.isArray(agents) || !agents.length || agents.length > TEMPLATE_AGENTS.length
-      || agents.some((a) => !TEMPLATE_AGENTS.includes(a)) || new Set(agents).size !== agents.length) {
+      || agents.some((a) => !templateAgents.includes(/** @type {string} */ (a))) || new Set(agents).size !== agents.length) {
       throw input(`Template requires.agents must be a unique subset of ${TEMPLATE_AGENTS.join(', ')}.`);
     }
   }
-  if (requires.engines === undefined && requires.agents === undefined) throw input('Template requires must declare engines and/or agents.');
-  return clone(requires);
+  if (req.engines === undefined && req.agents === undefined) throw input('Template requires must declare engines and/or agents.');
+  return /** @type {TemplateRequires} */ (clone(req));
 }
 
 /**
@@ -155,29 +218,33 @@ function validateRequires(requires) {
  * from tasks/recipe.mjs and routing validation from routing.mjs (not forked);
  * their errors surface here as E_INPUT. A skill ref's sha256 is optional in a
  * source template (publish stamps it) but must be valid hex when present.
+ * @param {unknown} raw
+ * @returns {Template}
  */
 export function validateTemplate(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw input('silka-template.json must contain a JSON object.');
-  for (const key of Object.keys(raw)) {
+  const rawTemplate = /** @type {TemplateRaw} */ (raw);
+  for (const key of Object.keys(rawTemplate)) {
     if (!TOP_KEYS.has(key)) throw input(`Template: unknown top-level key "${key}".`);
   }
-  if (raw.schema !== 1) throw input('Template schema must be 1.');
-  assertName(raw.name);
-  if (!parseVersion(raw.version)) throw input(`Template version must be X.Y.Z[-prerelease] (got ${JSON.stringify(raw.version)}).`);
-  if (typeof raw.description !== 'string' || !raw.description.trim() || raw.description.length > 500) {
+  if (rawTemplate.schema !== 1) throw input('Template schema must be 1.');
+  assertName(rawTemplate.name);
+  if (!parseVersion(rawTemplate.version)) throw input(`Template version must be X.Y.Z[-prerelease] (got ${JSON.stringify(rawTemplate.version)}).`);
+  if (typeof rawTemplate.description !== 'string' || !rawTemplate.description.trim() || rawTemplate.description.length > 500) {
     throw input('Template description must be a non-empty string of at most 500 chars.');
   }
 
-  const out = { schema: 1, name: raw.name, version: raw.version, description: raw.description.trim() };
+  /** @type {Template} */
+  const out = { schema: 1, name: /** @type {string} */ (rawTemplate.name), version: /** @type {string} */ (rawTemplate.version), description: rawTemplate.description.trim() };
 
-  if (raw.recipe !== undefined) {
-    const { errors } = validateRecipe(raw.recipe);
+  if (rawTemplate.recipe !== undefined) {
+    const { errors } = validateRecipe(rawTemplate.recipe);
     if (errors.length) throw input(`Template recipe is invalid: ${errors.join('; ')}.`);
-    out.recipe = clone(raw.recipe);
+    out.recipe = clone(rawTemplate.recipe);
   }
 
-  if (raw.routing !== undefined) {
-    const routing = raw.routing;
+  if (rawTemplate.routing !== undefined) {
+    const routing = /** @type {{ version?: unknown, rules?: unknown, [key: string]: unknown }} */ (rawTemplate.routing);
     if (!routing || typeof routing !== 'object' || Array.isArray(routing)) throw input('Template routing must be an object.');
     for (const key of Object.keys(routing)) {
       if (key !== 'version' && key !== 'rules') throw input(`Template routing: unknown key "${key}".`);
@@ -199,20 +266,21 @@ export function validateTemplate(raw) {
     try {
       parseRouting(routing);
     } catch (err) {
-      throw input(`Template routing is invalid: ${err?.message ?? String(err)}`);
+      const errMessage = /** @type {{ message?: unknown } | null | undefined} */ (err)?.message;
+      throw input(`Template routing is invalid: ${errMessage ?? String(err)}`);
     }
-    out.routing = clone(routing);
+    out.routing = /** @type {TemplateRouting} */ (clone(routing));
   }
 
-  if (raw.skills !== undefined) {
-    if (!Array.isArray(raw.skills) || raw.skills.length > MAX_TEMPLATE_SKILLS) {
+  if (rawTemplate.skills !== undefined) {
+    if (!Array.isArray(rawTemplate.skills) || rawTemplate.skills.length > MAX_TEMPLATE_SKILLS) {
       throw input(`Template skills must be an array of at most ${MAX_TEMPLATE_SKILLS} refs.`);
     }
-    out.skills = raw.skills.map(validateSkillRef);
+    out.skills = rawTemplate.skills.map(validateSkillRef);
     if (new Set(out.skills.map((s) => s.path)).size !== out.skills.length) throw input('Template skills: duplicate paths.');
   }
 
-  if (raw.requires !== undefined) out.requires = validateRequires(raw.requires);
+  if (rawTemplate.requires !== undefined) out.requires = validateRequires(rawTemplate.requires);
 
   if (Buffer.byteLength(canonicalJson(out), 'utf8') > MAX_TEMPLATE_BYTES) {
     throw input(`Template exceeds ${MAX_TEMPLATE_BYTES} bytes.`);
@@ -220,14 +288,23 @@ export function validateTemplate(raw) {
   return out;
 }
 
+/**
+ * @param {unknown} now
+ * @returns {string}
+ */
 function nowIso(now) {
-  const value = typeof now === 'function' ? now() : now;
+  const value = typeof now === 'function' ? /** @type {() => unknown} */ (now)() : now;
   const parsed = value instanceof Date ? value.getTime()
     : typeof value === 'number' ? value
-    : value !== undefined ? Date.parse(value) : NaN;
+    : value !== undefined ? Date.parse(/** @type {string} */ (value)) : NaN;
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : new Date().toISOString();
 }
 
+/**
+ * @param {string} file
+ * @param {ReadJsonOpts} [opts]
+ * @returns {unknown}
+ */
 function readJsonFile(file, { cap = MAX_TEMPLATE_BYTES, code = 'E_INPUT' } = {}) {
   let bytes;
   try {
@@ -239,13 +316,20 @@ function readJsonFile(file, { cap = MAX_TEMPLATE_BYTES, code = 'E_INPUT' } = {})
   try {
     return JSON.parse(bytes.toString('utf8'));
   } catch (err) {
-    throw fail(code, `Invalid JSON in ${file}: ${err.message}`);
+    const errMessage = /** @type {{ message?: unknown } | null | undefined} */ (err)?.message;
+    throw fail(code, `Invalid JSON in ${file}: ${errMessage}`);
   }
 }
 
+/** @type {(message: string) => TemplateError} */
 const hashMismatch = (message) => fail('E_HASH_MISMATCH', message);
 
-/** Resolve `rel` (posix segments) under `root`, refusing escapes. */
+/**
+ * Resolve `rel` (posix segments) under `root`, refusing escapes.
+ * @param {string} root
+ * @param {string} relPosix
+ * @returns {string}
+ */
 function insideRoot(root, relPosix) {
   const resolved = path.resolve(root, ...relPosix.split('/'));
   const base = path.resolve(root);
@@ -253,12 +337,18 @@ function insideRoot(root, relPosix) {
   return resolved;
 }
 
+/**
+ * @param {string} refPath
+ * @param {Buffer} bytes
+ * @returns {void}
+ */
 function checkSkillContent(refPath, bytes) {
   const { role, fileName } = parseSkillPath(refPath);
   try {
     validateSkill({ dirRole: role, fileName, text: bytes.toString('utf8') });
   } catch (err) {
-    throw input(`Skill ${refPath} is not a valid role skill: ${err.message}`);
+    const errMessage = /** @type {{ message?: unknown } | null | undefined} */ (err)?.message;
+    throw input(`Skill ${refPath} is not a valid role skill: ${errMessage}`);
   }
 }
 
@@ -273,6 +363,10 @@ function checkSkillContent(refPath, bytes) {
  * for deterministic tests. `options.signingKey` ({privateKeyPem, fingerprint?})
  * attaches an Ed25519 signature block to the manifest; an invalid or
  * mismatched key refuses before anything is written.
+ * @param {string} dir
+ * @param {string} registryDir
+ * @param {PublishOpts} [opts]
+ * @returns {PublishResult}
  */
 export function publishTemplate(dir, registryDir, { actor = null, now, signingKey = null } = {}) {
   if (typeof dir !== 'string' || !dir || typeof registryDir !== 'string' || !registryDir) {
@@ -285,7 +379,9 @@ export function publishTemplate(dir, registryDir, { actor = null, now, signingKe
   const raw = readJsonFile(path.join(sourceDir, TEMPLATE_FILE));
   const template = validateTemplate(raw);
 
+  /** @type {Array<{ path: string, digest: string, bytes: Buffer }>} */
   const skills = [];
+  /** @type {SkillRef[]} */
   const stampedSkills = [];
   for (const ref of template.skills ?? []) {
     const file = insideRoot(sourceDir, ref.path);
@@ -301,9 +397,11 @@ export function publishTemplate(dir, registryDir, { actor = null, now, signingKe
     stampedSkills.push({ path: ref.path, sha256: digest });
   }
 
+  /** @type {Template} */
   const stamped = { ...template };
   if (template.skills) stamped.skills = stampedSkills;
   const templateSha256 = sha256(canonicalJson(stamped));
+  /** @type {PublishManifest} */
   const manifest = {
     schema: 1,
     name: template.name,
@@ -313,6 +411,7 @@ export function publishTemplate(dir, registryDir, { actor = null, now, signingKe
     publishedAt: nowIso(now),
     publisher: actor ? actor.trim() : null,
   };
+  /** @type {PublishManifest} */
   let manifestForWrite = manifest;
   if (signingKey !== null && signingKey !== undefined) {
     if (!signingKey || typeof signingKey !== 'object' || Array.isArray(signingKey)) {
@@ -323,16 +422,18 @@ export function publishTemplate(dir, registryDir, { actor = null, now, signingKe
 
   const destDir = insideRoot(path.resolve(registryDir), `${template.name}/${template.version}`);
   if (fs.existsSync(destDir)) {
+    /** @type {PublishManifest | null} */
     let existing = null;
     try { existing = JSON.parse(fs.readFileSync(path.join(destDir, 'manifest.json'), 'utf8')); } catch { existing = null; }
     const sameSkills = existing && canonicalJson(existing.skills ?? {}) === canonicalJson(manifest.skills);
     if (existing?.templateSha256 === templateSha256 && sameSkills) {
-      if (signingKey && !existing.signature) {
-        const signed = { ...existing, signature: signManifest(existing, signingKey.privateKeyPem, signingKey.fingerprint) };
+      const existingManifest = /** @type {PublishManifest} */ (existing);
+      if (signingKey && !existingManifest.signature) {
+        const signed = { ...existingManifest, signature: signManifest(existingManifest, signingKey.privateKeyPem, signingKey.fingerprint) };
         writeAtomic(path.join(destDir, 'manifest.json'), `${JSON.stringify(signed, null, 2)}\n`);
         return { name: template.name, version: template.version, dir: destDir, templateSha256, manifest: signed, alreadyPublished: true };
       }
-      return { name: template.name, version: template.version, dir: destDir, templateSha256, manifest: existing, alreadyPublished: true };
+      return { name: template.name, version: template.version, dir: destDir, templateSha256, manifest: existingManifest, alreadyPublished: true };
     }
     throw fail('E_CONFLICT', `Template ${template.name}@${template.version} is already published with different content.`);
   }
@@ -363,13 +464,18 @@ export function publishTemplate(dir, registryDir, { actor = null, now, signingKe
  * entry's manifest.json, written atomically (lock.mjs writeAtomic). With
  * `keyringPath`, the signer's public key is enrolled into that keyring file
  * first. Returns the updated manifest object.
+ * @param {string} entryDir
+ * @param {string} privateKeyPem
+ * @param {{ keyringPath?: string | null }} [opts]
+ * @returns {PublishManifest}
  */
 export function signPublishedTemplate(entryDir, privateKeyPem, { keyringPath = null } = {}) {
   if (typeof entryDir !== 'string' || !entryDir) throw input('signPublishedTemplate requires a published entry directory.');
   const dir = path.resolve(entryDir);
   const manifestFile = path.join(dir, 'manifest.json');
   if (!fs.existsSync(manifestFile)) throw fail('E_NOT_FOUND', `Published template entry not found: ${dir}`);
-  const manifest = readJsonFile(manifestFile);
+  /** @type {PublishManifest} */
+  const manifest = /** @type {PublishManifest} */ (readJsonFile(manifestFile));
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw input('Registry manifest must be a JSON object.');
   const signature = signManifest(manifest, privateKeyPem);
   if (keyringPath) addKey(path.resolve(keyringPath), publicKeyFromPrivate(privateKeyPem));
@@ -378,9 +484,15 @@ export function signPublishedTemplate(entryDir, privateKeyPem, { keyringPath = n
   return updated;
 }
 
+/**
+ * @param {string} registryDir
+ * @param {string} name
+ * @returns {string[]}
+ */
 function registryVersions(registryDir, name) {
   const nameDir = path.join(path.resolve(registryDir), name);
   if (!fs.existsSync(nameDir)) throw fail('E_NOT_FOUND', `Template not found in registry: ${name}`);
+  /** @type {string[]} */
   const versions = [];
   for (const entry of fs.readdirSync(nameDir, { withFileTypes: true })) {
     if (!entry.isDirectory() || !parseVersion(entry.name)) continue;
@@ -407,6 +519,12 @@ function registryVersions(registryDir, name) {
  * manifest carries a signature block; an unsigned manifest with none of
  * those keeps today's hash-only behavior byte-identically. Every signature
  * refusal is E_SIGNATURE before any write.
+ * @param {string} registryDir
+ * @param {string} name
+ * @param {string | null | undefined} version
+ * @param {string} targetDir
+ * @param {InstallOpts} [opts]
+ * @returns {Promise<InstallResult>}
  */
 export async function installTemplate(registryDir, name, version, targetDir, {
   force = false, verifySignature = null, signature = null, requireSignature = false, keyring = null,
@@ -415,16 +533,18 @@ export async function installTemplate(registryDir, name, version, targetDir, {
   if (typeof targetDir !== 'string' || !targetDir) throw input('installTemplate requires a target directory.');
   if (typeof registryDir !== 'string' || !registryDir) throw input('installTemplate requires a registry directory.');
 
+  /** @type {string | null} */
   let chosen = version ?? null;
   if (chosen !== null && !parseVersion(chosen)) throw input(`Invalid template version: ${JSON.stringify(chosen)}.`);
   if (chosen === null) {
     const versions = registryVersions(registryDir, name);
-    chosen = versions[versions.length - 1];
+    chosen = /** @type {string} */ (versions[versions.length - 1]);
   }
   const entryDir = insideRoot(path.resolve(registryDir), `${name}/${chosen}`);
   const manifestFile = path.join(entryDir, 'manifest.json');
   if (!fs.existsSync(manifestFile)) throw fail('E_NOT_FOUND', `Template not found in registry: ${name}@${chosen}.`);
-  const manifest = readJsonFile(manifestFile, { code: 'E_HASH_MISMATCH' });
+  /** @type {PublishManifest} */
+  const manifest = /** @type {PublishManifest} */ (readJsonFile(manifestFile, { code: 'E_HASH_MISMATCH' }));
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)
     || manifest.name !== name || manifest.version !== chosen
     || typeof manifest.templateSha256 !== 'string' || !SHA256_RE.test(manifest.templateSha256)
@@ -434,6 +554,7 @@ export async function installTemplate(registryDir, name, version, targetDir, {
 
   // Signature authentication comes before hash checks (see doc comment):
   // the manifest's own hashes are only trusted once its signature verifies.
+  /** @type {string | null} */
   let signatureKeyFingerprint = null;
   const manifestSignature = manifest.signature ?? null;
   const effectiveSignature = signature ?? manifestSignature;
@@ -447,19 +568,22 @@ export async function installTemplate(registryDir, name, version, targetDir, {
     try {
       signatureKeyFingerprint = verifyManifestSignature(manifest, effectiveSignature, keyring).keyFingerprint;
     } catch (err) {
-      if (err?.code === 'E_SIGNATURE') throw err;
-      throw fail('E_SIGNATURE', `Signature verification failed: ${err?.message ?? String(err)}`);
+      const errObj = /** @type {{ code?: unknown, message?: unknown } | null | undefined} */ (err);
+      if (errObj?.code === 'E_SIGNATURE') throw err;
+      throw fail('E_SIGNATURE', `Signature verification failed: ${errObj?.message ?? String(err)}`);
     }
   } else if (hasHook) {
     if (typeof verifySignature !== 'function') throw input('verifySignature must be a function.');
     if (requireSignature && (effectiveSignature === null || effectiveSignature === undefined)) {
       throw fail('E_SIGNATURE', 'A signature is required but none was supplied.');
     }
+    /** @type {unknown} */
     let verdict;
     try {
       verdict = await verifySignature(manifest, effectiveSignature ?? null);
     } catch (err) {
-      throw fail('E_SIGNATURE', `Signature verification failed: ${err?.message ?? String(err)}`);
+      const errObj = /** @type {{ message?: unknown } | null | undefined} */ (err);
+      throw fail('E_SIGNATURE', `Signature verification failed: ${errObj?.message ?? String(err)}`);
     }
     if (!verdict) throw fail('E_SIGNATURE', 'Signature verification refused this template.');
   } else if (requireSignature || manifestSignature !== null) {
@@ -476,10 +600,12 @@ export async function installTemplate(registryDir, name, version, targetDir, {
     throw hashMismatch(`Registry template for ${name}@${chosen} does not match its manifest sha256.`);
   }
 
+  /** @type {Array<{ rel: string, bytes: Buffer }>} */
   const plan = [];
   if (template.recipe) plan.push({ rel: 'silka.json', bytes: Buffer.from(`${JSON.stringify(template.recipe, null, 2)}\n`) });
   if (template.routing) plan.push({ rel: '.silka/routing.json', bytes: Buffer.from(`${JSON.stringify(template.routing, null, 2)}\n`) });
 
+  /** @type {Set<string>} */
   const templateSkillPaths = new Set();
   for (const ref of template.skills ?? []) {
     templateSkillPaths.add(ref.path);
@@ -501,7 +627,9 @@ export async function installTemplate(registryDir, name, version, targetDir, {
   }
 
   const targetRoot = path.resolve(targetDir);
+  /** @type {Array<{ rel: string, bytes: Buffer, dest: string }>} */
   const writes = [];
+  /** @type {string[]} */
   const skipped = [];
   for (const item of plan) {
     const dest = insideRoot(targetRoot, item.rel);
@@ -527,11 +655,16 @@ export async function installTemplate(registryDir, name, version, targetDir, {
   };
 }
 
-/** List published templates (name/version sorted, versions numeric-ascending). */
+/**
+ * List published templates (name/version sorted, versions numeric-ascending).
+ * @param {string} registryDir
+ * @returns {TemplateListEntry[]}
+ */
 export function listTemplates(registryDir) {
   if (typeof registryDir !== 'string' || !registryDir) throw input('listTemplates requires a registry directory.');
   const root = path.resolve(registryDir);
   if (!fs.existsSync(root)) return [];
+  /** @type {TemplateListEntry[]} */
   const out = [];
   for (const nameEntry of fs.readdirSync(root, { withFileTypes: true })) {
     if (!nameEntry.isDirectory() || nameEntry.name.startsWith('.')) continue;
@@ -540,6 +673,7 @@ export function listTemplates(registryDir) {
       if (!versionEntry.isDirectory() || !parseVersion(versionEntry.name)) continue;
       const manifestFile = path.join(nameDir, versionEntry.name, 'manifest.json');
       if (!fs.existsSync(manifestFile)) continue;
+      /** @type {PublishManifest} */
       let manifest;
       try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); } catch { continue; }
       out.push({
@@ -556,11 +690,17 @@ export function listTemplates(registryDir) {
   return out.sort((a, b) => a.name.localeCompare(b.name) || compareVersions(a.version, b.version));
 }
 
+/**
+ * @param {string[]} argv
+ * @returns {{ positional: string[], flags: TemplateFlags }}
+ */
 function parseTemplateArgs(argv) {
+  /** @type {string[]} */
   const positional = [];
+  /** @type {TemplateFlags} */
   const flags = {};
   for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
+    const arg = /** @type {string} */ (argv[i]);
     if (arg === '--force') flags.force = true;
     else if (arg === '--json') flags.json = true;
     else if (arg === '--require-signature') flags['require-signature'] = true;
@@ -577,16 +717,24 @@ function parseTemplateArgs(argv) {
 
 const TEMPLATE_USAGE = 'Usage: silka template publish <dir> --registry <dir> [--actor <name>] [--key <priv.pem>] [--keyring <ring.json>] | silka template install <name>[@<version>] --registry <dir> --target <dir> [--force] [--keyring <ring.json>] [--require-signature] | silka template list --registry <dir> [--json] | silka template keygen --out <dir> | silka template sign <registryDir>/<name>/<version> --key <priv.pem> [--keyring <ring.json>]';
 
-/** `silka template publish|install|list|keygen|sign` — thin CLI over the library above. Key material enters only as file paths here; the library takes strings/objects. */
+/**
+ * `silka template publish|install|list|keygen|sign` — thin CLI over the library above. Key material enters only as file paths here; the library takes strings/objects.
+ * @param {string[]} argv
+ * @param {string} [cwd]
+ * @returns {Promise<unknown>}
+ */
 export async function templateCommand(argv, cwd = process.cwd()) {
   const [sub, ...rest] = argv;
   const { positional, flags } = parseTemplateArgs(rest);
+  /** @type {(value: string) => string} */
   const resolveFromCwd = (value) => path.resolve(cwd, value);
+  /** @type {(file: string) => string} */
   const readKeyFile = (file) => {
     try {
       return fs.readFileSync(file, 'utf8');
     } catch (err) {
-      if (err?.code === 'ENOENT') throw fail('E_NOT_FOUND', `Signing key file not found: ${file}`);
+      const errObj = /** @type {{ code?: unknown } | null | undefined} */ (err);
+      if (errObj?.code === 'ENOENT') throw fail('E_NOT_FOUND', `Signing key file not found: ${file}`);
       throw err;
     }
   };
@@ -613,7 +761,7 @@ export async function templateCommand(argv, cwd = process.cwd()) {
   }
   if (sub === 'sign') {
     if (positional.length !== 1 || !flags.key) throw new Error(TEMPLATE_USAGE);
-    const entryDir = resolveFromCwd(positional[0]);
+    const entryDir = resolveFromCwd(/** @type {string} */ (positional[0]));
     const privateKeyPem = readKeyFile(resolveFromCwd(flags.key));
     const manifest = signPublishedTemplate(entryDir, privateKeyPem, {
       keyringPath: flags.keyring ? resolveFromCwd(flags.keyring) : null,
@@ -626,15 +774,15 @@ export async function templateCommand(argv, cwd = process.cwd()) {
     if (positional.length !== 1 || !flags.registry) throw new Error(TEMPLATE_USAGE);
     if (flags.keyring && !flags.key) throw new Error(`--keyring requires --key.\n${TEMPLATE_USAGE}`);
     const signingKey = flags.key ? { privateKeyPem: readKeyFile(resolveFromCwd(flags.key)) } : null;
-    const result = publishTemplate(resolveFromCwd(positional[0]), resolveFromCwd(flags.registry), { actor: flags.actor ?? null, signingKey });
-    if (flags.keyring) addKey(resolveFromCwd(flags.keyring), publicKeyFromPrivate(signingKey.privateKeyPem));
+    const result = publishTemplate(resolveFromCwd(/** @type {string} */ (positional[0])), resolveFromCwd(flags.registry), { actor: flags.actor ?? null, signingKey });
+    if (flags.keyring) addKey(resolveFromCwd(flags.keyring), publicKeyFromPrivate(/** @type {SigningKey} */ (signingKey).privateKeyPem));
     console.log(JSON.stringify(result, null, 2));
     return result;
   }
   if (sub === 'install') {
     const at = positional[0]?.lastIndexOf('@') ?? -1;
-    const name = at > 0 ? positional[0].slice(0, at) : positional[0];
-    const version = at > 0 ? positional[0].slice(at + 1) : undefined;
+    const name = at > 0 ? /** @type {string} */ (positional[0]).slice(0, at) : positional[0];
+    const version = at > 0 ? /** @type {string} */ (positional[0]).slice(at + 1) : undefined;
     if (positional.length !== 1 || !name || !flags.registry || !flags.target) throw new Error(TEMPLATE_USAGE);
     const keyring = flags.keyring ? loadKeyring(resolveFromCwd(flags.keyring)) : null;
     const result = await installTemplate(resolveFromCwd(flags.registry), name, version, resolveFromCwd(flags.target), {

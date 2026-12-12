@@ -1,12 +1,12 @@
 import { appendCodeModeAudit, codeLooksSecret } from './audit.mjs';
 import { createApiDispatcher } from './api-dispatch.mjs';
-import { isSilkaError } from './errors.mjs';
 import { storeExecutionResult } from './output-store.mjs';
 import { SandboxRunner } from './runner.mjs';
 import { SILKA_API_VERSION } from './version.mjs';
 
 /**
- * @param {{ code: string, workspace: string, timeoutSeconds?: number, author: string, ctx: object }} params
+ * @param {{ code: string, workspace: string, timeoutSeconds?: number, author: string, ctx: import('./api-dispatch.mjs').ApiDispatcherContext }} params
+ * @returns {Promise<{apiVersion: string, value: unknown, apiCalls: number, durationMs: number}>}
  */
 export async function executeCodeMode({ code, workspace, timeoutSeconds, author, ctx }) {
   const started = Date.now();
@@ -27,6 +27,7 @@ export async function executeCodeMode({ code, workspace, timeoutSeconds, author,
     },
   });
 
+  /** @type {unknown} */
   let raw;
   let ok = true;
   try {
@@ -49,7 +50,7 @@ export async function executeCodeMode({ code, workspace, timeoutSeconds, author,
     try {
       appendCodeModeAudit(workspace, payload);
     } catch {
-      /* audit best-efffort */
+      /* audit best-effort */
     }
   }
 

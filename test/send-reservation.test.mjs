@@ -27,13 +27,12 @@ function harness(t, { withReplyWorker = false } = {}) {
   fs.mkdirSync(deliveryDirectory, { recursive: true });
   const hub = { turnCount: 1, status: 'running', creates: 0, sends: 0 };
   let bound = false;
-  let runs;
   const makeRuns = () => createPersistentRuns({
     directory: runsDirectory,
     completionTarget: target,
     actor: 'fixture',
     authorize: (id) => assert.equal(id, projectSessionId),
-    findRackSession: (id, key) => (bound && key === 'first-key' ? sessionId : null),
+    findRackSession: (_id, key) => (bound && key === 'first-key' ? sessionId : null),
     observe: async (projectId, sid) => {
       assert.equal(projectId, projectSessionId);
       assert.equal(sid, sessionId);
@@ -45,7 +44,7 @@ function harness(t, { withReplyWorker = false } = {}) {
         runId ? (nextTurn, id) => runs.reserveSendTurn(runId, projectId, id, nextTurn) : undefined),
     } : {}),
   });
-  runs = makeRuns();
+  const runs = makeRuns();
   const api = createDelegation({
     file: path.join(directory, 'ledger.json'),
     launchPollMs: 10,

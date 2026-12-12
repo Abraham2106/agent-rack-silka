@@ -4,6 +4,10 @@ import { silkaError } from '../codemode/errors.mjs';
 import { runVerifyCommands } from './verify.mjs';
 import { writeTaskLog } from './log-store.mjs';
 
+/**
+ * @param {string} p
+ * @returns {string}
+ */
 function realPathSafe(p) {
   try {
     if (typeof fs.realpathSync.native === 'function') return fs.realpathSync.native(p);
@@ -13,6 +17,12 @@ function realPathSafe(p) {
   }
 }
 
+/**
+ * @param {string} rootReal
+ * @param {string} targetReal
+ * @param {string | undefined} label
+ * @returns {void}
+ */
 function assertInsideRoot(rootReal, targetReal, label) {
   const rel = path.relative(rootReal, targetReal);
   if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
@@ -20,6 +30,11 @@ function assertInsideRoot(rootReal, targetReal, label) {
   }
 }
 
+/**
+ * @param {string} worktree
+ * @param {string | undefined} relPath
+ * @returns {string}
+ */
 function resolveInWorktree(worktree, relPath) {
   const root = path.resolve(worktree);
   const abs = path.resolve(root, String(relPath));
@@ -35,15 +50,25 @@ function resolveInWorktree(worktree, relPath) {
   return abs;
 }
 
+/**
+ * @param {string} worktree
+ * @param {{ pattern?: string, path?: string, absent?: boolean }} criterion
+ * @returns {{ ok: boolean, detail: string }}
+ */
 function checkGrep(worktree, { pattern, path: relPath, absent } = {}) {
   const abs = resolveInWorktree(worktree, relPath);
   const text = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
-  const re = new RegExp(pattern, 'm');
+  const re = new RegExp(/** @type {string} */ (pattern), 'm');
   const found = re.test(text);
   const ok = absent ? !found : found;
   return { ok, detail: absent ? `no match: ${pattern}` : `grep: ${pattern}` };
 }
 
+/**
+ * @param {string} worktree
+ * @param {{ path?: string, exists?: boolean }} criterion
+ * @returns {{ ok: boolean, detail: string }}
+ */
 function checkFile(worktree, { path: relPath, exists } = {}) {
   const abs = resolveInWorktree(worktree, relPath);
   const present = fs.existsSync(abs);
@@ -54,6 +79,11 @@ function checkFile(worktree, { path: relPath, exists } = {}) {
 
 /**
  * SEC-07: only declared criteria; grep/file checks do not run a shell.
+ * @param {string} repoRoot
+ * @param {string} taskId
+ * @param {string} worktree
+ * @param {import('./model.mjs').AcceptCriterion[] | null | undefined} criteria
+ * @param {{ timeoutMs?: number, env?: Record<string, string> }} [options]
  * @returns {{ ok: boolean, items: object[] }}
  */
 export function runAcceptCriteria(repoRoot, taskId, worktree, criteria, { timeoutMs, env } = {}) {

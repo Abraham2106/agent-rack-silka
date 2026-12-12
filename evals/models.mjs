@@ -10,7 +10,17 @@ import { runOpenCode } from './lib/opencode.mjs';
 import { assessRisk } from '../src/silka/tasks/risk.mjs';
 import { DEFAULT_JUDGE_MODEL } from './graders/rubric.mjs';
 
-/** Text of the request that receives a real model for a case. */
+/**
+ * @typedef {{ salida: unknown, uso: import('./lib/opencode.mjs').TokenUsage | null }} ModelResponse
+ * @typedef {{ nombre: string, coste: string, responder: (testCase: import('./lib/cases.mjs').EvalCase) => Promise<ModelResponse> }} ModelAdapter
+ * @typedef {{ verifyOk: boolean, files?: string[] | null, outOfScope?: string[] | null, diffLines: number, allowNoVerify?: boolean }} RiskEntrada
+ */
+
+/**
+ * Text of the request that receives a real model for a case.
+ * @param {import('./lib/cases.mjs').EvalCase} testCase
+ * @returns {string}
+ */
 export function buildCasePrompt(testCase) {
   if (testCase.suite === 'exact') {
     return [
@@ -26,6 +36,7 @@ export function buildCasePrompt(testCase) {
   ].join('\n');
 }
 
+/** @type {ModelAdapter} */
 const fake = {
   nombre: 'fake',
   coste: 'sin dato',
@@ -34,7 +45,7 @@ const fake = {
       if (testCase.tipo !== 'riesgo') {
         throw new Error(`unsupported exact case type for the fake model: ${testCase.tipo}`);
       }
-      const { level, requiresHuman, reasons } = assessRisk(testCase.entrada);
+      const { level, requiresHuman, reasons } = assessRisk(/** @type {RiskEntrada} */ (testCase.entrada));
       return { salida: { level, requiresHuman, reasons }, uso: null };
     }
     const e = testCase.entrada ?? {};
@@ -44,6 +55,7 @@ const fake = {
   },
 };
 
+/** @type {ModelAdapter} */
 const opencode = {
   nombre: DEFAULT_JUDGE_MODEL,
   coste: 'gratis (modelo de OpenCode)',
@@ -61,9 +73,14 @@ const opencode = {
   },
 };
 
+/** @type {Record<string, ModelAdapter>} */
 export const MODELS = { fake, [DEFAULT_JUDGE_MODEL]: opencode };
 
-/** Returns the adapter for an id. Throws if the id does not exist. */
+/**
+ * Returns the adapter for an id. Throws if the id does not exist.
+ * @param {string} [id]
+ * @returns {ModelAdapter}
+ */
 export function getModel(id = 'fake') {
   const m = MODELS[id];
   if (!m) throw new Error(`unknown model: ${id}. Options: ${Object.keys(MODELS).join(', ')}`);

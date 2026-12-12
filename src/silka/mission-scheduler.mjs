@@ -17,6 +17,39 @@ import {
 import { isSessionLimitError, noteSessionLimit, sessionLimitActive } from './tasks/session-capacity.mjs';
 import { assertRunFeatureEnabled, runFeatureEnabled } from './feature-flags.mjs';
 
+/**
+ * @typedef {{ onMessageToDot: boolean, cron?: string, onFileChange?: string[] }} WakeConfig
+ * @typedef {{ priority: number, wake: WakeConfig, hasConfig: boolean }} NormalizedSchedulerConfig
+ * @typedef {{ expression: string, minute: Set<number>, hour: Set<number>, dayOfMonth: Set<number>, month: Set<number>, dayOfWeek: Set<number>, domRestricted: boolean, dowRestricted: boolean }} ParsedCron
+ * @typedef {{ lastAdvancedAt: string | null, readySince: string | null, fileSnapshots: Record<string, number | null>, lastCronFireMinute: number | null, lastMessageEventId: string | null }} SchedulerState
+ * @typedef {{ readySince?: string | null, lastAdvancedAt?: string, lastCronFireMinute?: number, fileSnapshots?: Record<string, number | null>, lastMessageEventId?: string | null, [key: string]: unknown }} SchedulerPatch
+ * @typedef {{ runId: string, checkpoints?: unknown, priority?: number, wake?: WakeConfig }} MissionEntryInput
+ * @typedef {{ runId: string, checkpoints: unknown, priority: number, wake: WakeConfig, hasExplicitConfig: boolean }} ExplicitMission
+ * @typedef {{ runId: string, checkpoints: unknown, priority: number, wake: WakeConfig, storedHasConfig: boolean, hasExplicitConfig: boolean, state: SchedulerState }} ResolvedMission
+ * @typedef {{ runId: string, hasConfig?: boolean, priority?: number, wake?: WakeConfig, state?: { lastAdvancedAt?: string | null, readySince?: string | null, fileSnapshots?: Record<string, number | null>, lastCronFireMinute?: number | null, lastMessageEventId?: string | null } }} StoredSchedulerRun
+ * @typedef {{ state: string, ready?: boolean, active?: boolean, terminal?: boolean, [key: string]: unknown }} SupervisorPeek
+ * @typedef {{ action: string, sessionId?: string, followupId?: string, state?: string, [key: string]: unknown }} SupervisorPass
+ * @typedef {{ pass: () => Promise<SupervisorPass>, peek?: () => Promise<SupervisorPeek> }} MissionSupervisor
+ * @typedef {{ checked: number, statCalls: number, activeCount: number, allTerminal: boolean }} TickBase
+ * @typedef {{ [key: string]: unknown, state: string, reason?: string, runId?: string, blockedRunId?: string, holderId?: unknown, holderSince?: unknown, holderRunId?: string, pass?: SupervisorPass | null, action?: string, trigger?: string | null, via?: string, priority?: number, effectivePriority?: number, waitMs?: number, checked: number, statCalls: number, activeCount: number, allTerminal: boolean }} TickResult
+ * @typedef {(name: string, payload: Record<string, unknown>, startedAt?: number) => void} TelemetryEmitFn
+ * @typedef {TelemetryEmitFn & { enabled?: boolean }} TelemetryEmit
+ * @typedef {(name: string, args?: Record<string, unknown>) => Promise<unknown>} CallFn
+ * @typedef {import('./mission-supervisor.mjs').RunsStore} RunsAdapter
+ * @typedef {{ list: (projectSessionId?: string) => StoredSchedulerRun[] | Promise<StoredSchedulerRun[]>, update: (runId: string, patch: SchedulerPatch) => unknown, setConfig?: (args: { runId: string, priority: number, wake: WakeConfig }) => unknown, dotPendingByRun?: () => Record<string, string> | Promise<Record<string, string>> }} SchedulerStore
+ * @typedef {{ list: () => StoredSchedulerRun[] | Promise<StoredSchedulerRun[]>, update: (runId: string, patch: SchedulerPatch) => unknown, setConfig?: (args: { runId: string, priority: number, wake: WakeConfig }) => unknown, dotPendingByRun: () => Record<string, string> | Promise<Record<string, string>> }} SchedulerAdapter
+ * @typedef {(args: import('./mission-supervisor.mjs').LooseObject, beforeLaunch?: () => (Promise<unknown> | unknown), runId?: string) => Promise<import('./mission-supervisor.mjs').DelegateResult | undefined>} SchedulerDelegateFn
+ * @typedef {{ maxConcurrent?: number, delegate?: SchedulerDelegateFn, nodeId?: string, target?: unknown, directory?: string, reserveDelegation?: import('./mission-supervisor.mjs').ReserveDelegationFn, publisher?: unknown, verify?: import('./mission-supervisor.mjs').VerifyFn, readStatusEvidence?: (ctx: import('./mission-supervisor.mjs').LooseObject) => Promise<unknown>, publishPass?: (args: import('./mission-supervisor.mjs').LooseObject) => Promise<import('./mission-supervisor.mjs').PublishRow[]>, memory?: import('./mission-supervisor.mjs').MemoryDep, telemetry?: unknown, connector?: unknown, connectors?: unknown, connectorRegistry?: unknown, [key: string]: unknown }} SupervisorDeps
+ * @typedef {{ supervisorDeps?: SupervisorDeps, projectSessionId?: string, maxConcurrent?: number, agingStepMs?: number, agingCap?: number, projectRoot?: string, statSync?: (absolutePath: string) => number | null, capacityReached?: () => boolean, log?: (line: string) => void, telemetry?: unknown, now?: () => unknown, store?: SchedulerStore, call?: CallFn, runs?: RunsAdapter, makeSupervisor?: (mission: ResolvedMission) => MissionSupervisor, checkpointsByRunId?: Map<string, unknown> | Record<string, unknown>, missions?: MissionEntryInput[] }} SchedulerDeps
+ * @typedef {{ timeoutMs?: number, sleep?: (ms: number) => unknown, timers?: unknown, signal?: AbortSignal }} WakeWaitArgs
+ * @typedef {{ wait: (args?: WakeWaitArgs) => Promise<string>, notify?: () => void, clearPending?: () => void }} WakeGate
+ * @typedef {{ once?: boolean, sleep?: (ms: number) => unknown, intervalMs?: number, fallbackMs?: number, wake?: WakeGate, timers?: unknown, signal?: AbortSignal, onPass?: (result: TickResult) => unknown, onTick?: (result: TickResult) => unknown, maxPasses?: number }} WatchOptions
+ * @typedef {{ mission: ResolvedMission, sup: MissionSupervisor, peek: SupervisorPeek, fired: string[], cronDue: boolean, currentSnap: Record<string, number | null>, baseline: Record<string, number | null>, dotEventId: string | null, isCandidate: boolean, budgetPaused: boolean, waitMs: number, seedReadySince: boolean, effectivePriority: number, lastAdvancedMs: number | null }} MissionEval
+ * @typedef {{ call: CallFn, close: () => Promise<unknown> }} SchedulerConnection
+ * @typedef {{ telemetryFile?: string, telemetry?: unknown, now?: () => unknown, directory?: string, connectorRegistry?: unknown, connector?: unknown, connectors?: unknown, webhook?: import('./connectors.mjs').ConnectorRegistryForTargetOpts['webhook'], github?: import('./connectors.mjs').ConnectorRegistryForTargetOpts['github'], chat?: import('./connectors.mjs').ConnectorRegistryForTargetOpts['chat'], voice?: import('./connectors.mjs').ConnectorRegistryForTargetOpts['voice'], fallbackMs?: number, intervalMs?: number, reconnectDelayMs?: number, connect?: () => Promise<SchedulerConnection>, publisher?: unknown, verify?: import('./mission-supervisor.mjs').VerifyFn, readStatusEvidence?: (ctx: import('./mission-supervisor.mjs').LooseObject) => Promise<unknown>, maxConcurrent?: number, projectRoot?: string, once?: boolean, wake?: WakeGate, quiet?: boolean, runsDirectory?: string, signal?: AbortSignal, sleep?: (ms: number) => unknown, timers?: unknown, onTick?: (result: TickResult) => unknown, onPass?: (result: TickResult) => unknown, onFallbackPickup?: (result: TickResult) => void }} WatchMissionsOpts
+ * @typedef {{ runCompletion?: unknown, missions?: MissionEntryInput[], scheduler?: { maxConcurrent?: number } | null, nodeId?: unknown, [key: string]: unknown }} SchedulerProfileConfig
+ */
+
 // Multi-mission scheduler (MISSION §7.8 smallest slice): ONE loop over MANY
 // runs replacing N single-mission watcher loops, deriving everything from
 // durable state (the supervisor journal + scheduler state on the run
@@ -90,16 +123,32 @@ import { assertRunFeatureEnabled, runFeatureEnabled } from './feature-flags.mjs'
 // priority/wake/state back from the store for exactly those runs.
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+/**
+ * @type {(code: string, message: string) => Error & { code: string }}
+ */
 const fail = (code, message) => Object.assign(new Error(message), { code });
+/**
+ * @type {() => Error & { code: string }}
+ */
 const input = () => fail('E_INPUT', 'Invalid mission scheduler arguments.');
 
+/**
+ * @param {(() => unknown) | undefined} now
+ * @returns {number}
+ */
 function nowMsOf(now) {
   const value = now ? now() : new Date().toISOString();
   const parsed = value instanceof Date ? value.getTime()
-    : typeof value === 'number' ? value : Date.parse(value);
+    : typeof value === 'number' ? value : Date.parse(/** @type {string} */ (value));
   return Number.isFinite(parsed) ? parsed : Date.now();
 }
 
+/**
+ * @param {MissionEntryInput} entry
+ * @param {number} index
+ * @param {{ requireCheckpoints: boolean }} options
+ * @returns {ExplicitMission}
+ */
 function normalizeMissionEntry(entry, index, { requireCheckpoints }) {
   const field = `missions[${index}]`;
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -127,10 +176,18 @@ function normalizeMissionEntry(entry, index, { requireCheckpoints }) {
   };
 }
 
+/**
+ * @param {string} absolutePath
+ * @returns {number | null}
+ */
 function defaultStatSync(absolutePath) {
   try { return fs.statSync(absolutePath).mtimeMs; } catch { return null; }
 }
 
+/**
+ * @param {SchedulerDeps} [deps]
+ * @returns {{ tick: () => Promise<TickResult>, watch: (opts?: WatchOptions) => Promise<TickResult | undefined>, missions: () => Promise<Array<{ runId: string, priority: number, wake: WakeConfig, state: SchedulerState }>> }}
+ */
 export function createMissionScheduler(deps = {}) {
   const shared = deps.supervisorDeps ?? {};
   if (shared && (typeof shared !== 'object' || Array.isArray(shared))) throw input();
@@ -160,34 +217,42 @@ export function createMissionScheduler(deps = {}) {
   if (typeof capacityReached !== 'function') {
     throw schedulerFieldError('capacityReached', 'capacityReached must be a function');
   }
+  /**
+   * @type {(line: string) => void}
+   */
   const log = deps.log ?? ((line) => console.error(line));
-  const emit = resolveTelemetryEmitter(deps.telemetry, { now: deps.now });
+  const emit = /** @type {TelemetryEmit} */ (resolveTelemetryEmitter(deps.telemetry, { now: deps.now }));
 
   // --- durable scheduler-state adapter over the ONE persistent-runs store
   // (deps.runs instance, deps.call bridge adapter, or an injected store
   // with the same list/update/dotPendingByRun shape). No second store.
+  /** @type {SchedulerAdapter} */
   let adapter;
   if (deps.store !== undefined) {
-    if (!deps.store || typeof deps.store.list !== 'function' || typeof deps.store.update !== 'function') {
+    const store = deps.store;
+    if (!store || typeof store.list !== 'function' || typeof store.update !== 'function') {
       throw schedulerFieldError('store', 'store must provide list() and update(runId, patch)');
     }
     adapter = {
-      list: () => deps.store.list(projectSessionId),
-      update: (runId, patch) => deps.store.update(runId, patch),
-      setConfig: deps.store.setConfig ? (args) => deps.store.setConfig(args) : undefined,
-      dotPendingByRun: deps.store.dotPendingByRun ?? (async () => ({})),
+      list: () => (/** @type {SchedulerStore} */ (deps.store)).list(projectSessionId),
+      update: (runId, patch) => (/** @type {SchedulerStore} */ (deps.store)).update(runId, patch),
+      setConfig: store.setConfig ? (args) => (/** @type {(args: { runId: string, priority: number, wake: WakeConfig }) => unknown} */ (store.setConfig))(args) : undefined,
+      dotPendingByRun: store.dotPendingByRun ?? (async () => ({})),
     };
   } else if (deps.call || deps.runs) {
     if (!projectSessionId) {
       throw schedulerFieldError('projectSessionId', 'projectSessionId is required with runs/call adapters');
     }
-    const call = deps.call ?? callFromRuns(deps.runs);
+    const runsForCall = deps.runs;
+    const call = /** @type {CallFn} */ (deps.call ?? (runsForCall ? callFromRuns(runsForCall) : undefined));
     const dotPendingByRun = async () => {
+      /** @type {{ targets?: Array<{ eventId?: string, runId?: string }> } | undefined} */
       let listing;
-      try { listing = await call('silka_run_followups', {}); } catch (err) {
-        if (err?.code === 'E_POLICY') return {};
+      try { listing = /** @type {{ targets?: Array<{ eventId?: string, runId?: string }> } | undefined} */ (await call('silka_run_followups', {})); } catch (err) {
+        if ((/** @type {{ code?: unknown }} */ (err))?.code === 'E_POLICY') return {};
         throw err;
       }
+      /** @type {Record<string, string>} */
       const byRun = {};
       for (const row of listing?.targets ?? []) {
         if (row.eventId && row.runId && !(row.runId in byRun)) byRun[row.runId] = row.eventId;
@@ -196,7 +261,7 @@ export function createMissionScheduler(deps = {}) {
     };
     adapter = {
       list: async () => {
-        const result = await call('silka_run_list_scheduler_runs', { projectSessionId });
+        const result = /** @type {{ runs?: StoredSchedulerRun[] } | undefined} */ (await call('silka_run_list_scheduler_runs', { projectSessionId }));
         if (!Array.isArray(result?.runs)) throw fail('E_STATE', 'Scheduler run discovery is unavailable.');
         return result.runs;
       },
@@ -207,7 +272,10 @@ export function createMissionScheduler(deps = {}) {
   } else {
     throw schedulerFieldError('runs', 'mission scheduler needs a persistent-runs store (runs, call, or store)');
   }
-  const callAdapter = deps.call ?? (deps.runs ? callFromRuns(deps.runs) : undefined);
+  /**
+   * @type {CallFn | undefined}
+   */
+  const callAdapter = deps.call ?? (deps.runs ? /** @type {CallFn} */ (callFromRuns(deps.runs)) : undefined);
   if (!deps.makeSupervisor) {
     if (typeof callAdapter !== 'function') {
       throw schedulerFieldError('call', 'a call adapter (or makeSupervisor) is required to build mission supervisors');
@@ -218,19 +286,21 @@ export function createMissionScheduler(deps = {}) {
   }
 
   // --- explicit mission definitions (validated at construction)
+  /** @type {Map<string, unknown>} */
   const checkpointsByRunId = new Map();
   if (deps.checkpointsByRunId !== undefined) {
     const entries = deps.checkpointsByRunId instanceof Map
       ? [...deps.checkpointsByRunId.entries()] : Object.entries(deps.checkpointsByRunId ?? {});
     for (const [runId, checkpoints] of entries) checkpointsByRunId.set(runId, checkpoints);
   }
+  /** @type {ExplicitMission[]} */
   let explicit = [];
   if (deps.missions !== undefined) {
     if (!Array.isArray(deps.missions) || deps.missions.length > 256) {
       throw schedulerFieldError('missions', 'missions must be an array of mission definitions');
     }
     explicit = deps.missions.map((entry, i) => normalizeMissionEntry(entry, i, {
-      requireCheckpoints: !deps.makeSupervisor && !checkpointsByRunId.has(entry?.runId),
+      requireCheckpoints: !deps.makeSupervisor && !checkpointsByRunId.has(/** @type {string} */ (entry?.runId)),
     }));
     const seen = new Set();
     explicit.forEach((entry, i) => {
@@ -239,23 +309,30 @@ export function createMissionScheduler(deps = {}) {
     });
   }
 
+  /** @type {Map<string, MissionSupervisor>} */
   const supervisors = new Map();
+  /**
+   * @param {ResolvedMission} mission
+   * @returns {MissionSupervisor}
+   */
   function supervisorOf(mission) {
     let sup = supervisors.get(mission.runId);
     if (sup) return sup;
     if (deps.makeSupervisor) {
       sup = deps.makeSupervisor(mission);
     } else {
-      sup = createMissionSupervisor({
+      const delegateFn = /** @type {SchedulerDelegateFn} */ (shared.delegate);
+      const delegateForMission = /** @type {import('./mission-supervisor.mjs').DelegateFn} */ ((args, beforeLaunch) => delegateFn(args, beforeLaunch, mission.runId));
+      sup = /** @type {MissionSupervisor} */ (createMissionSupervisor({
         projectSessionId, runId: mission.runId, checkpoints: mission.checkpoints,
         ...(shared.nodeId !== undefined ? { nodeId: shared.nodeId } : {}),
         call: callAdapter, target: shared.target, directory: shared.directory,
-        delegate: (args, beforeLaunch) => shared.delegate(args, beforeLaunch, mission.runId),
+        delegate: delegateForMission,
         reserveDelegation: shared.reserveDelegation,
         publisher: shared.publisher, verify: shared.verify,
         readStatusEvidence: shared.readStatusEvidence, publishPass: shared.publishPass,
         memory: shared.memory, telemetry: shared.telemetry ?? deps.telemetry, now: deps.now,
-      });
+      }));
     }
     if (!sup || typeof sup.pass !== 'function') {
       throw schedulerFieldError('makeSupervisor', `mission ${mission.runId} supervisor must provide pass() and peek()`);
@@ -264,16 +341,25 @@ export function createMissionScheduler(deps = {}) {
     return sup;
   }
 
+  /** @type {Map<string, ParsedCron>} */
   const cronCache = new Map();
+  /**
+   * @param {string} expression
+   * @returns {ParsedCron}
+   */
   const parsedCron = (expression) => {
     let parsed = cronCache.get(expression);
-    if (!parsed) { parsed = parseCron(expression, 'wake.cron'); cronCache.set(expression, parsed); }
+    if (!parsed) { parsed = /** @type {ParsedCron} */ (parseCron(expression, 'wake.cron')); cronCache.set(expression, parsed); }
     return parsed;
   };
 
+  /**
+   * @returns {Promise<ResolvedMission[]>}
+   */
   async function resolveMissions() {
     const stored = await adapter.list();
-    const storedById = new Map((stored ?? []).map((row) => [row.runId, row]));
+    /** @type {Map<string, StoredSchedulerRun>} */
+    const storedById = new Map((stored ?? []).map((row) => /** @type {[string, StoredSchedulerRun]} */ ([row.runId, row])));
     let entries = explicit;
     if (!entries.length) {
       const ids = checkpointsByRunId.size ? [...checkpointsByRunId.keys()] : [...storedById.keys()];
@@ -287,10 +373,13 @@ export function createMissionScheduler(deps = {}) {
           `mission ${entry.runId} has no checkpoint plan (the run store does not carry checkpoint plans)`);
       }
       const storedRow = storedById.get(entry.runId);
-      let priority; let wake;
+      /** @type {number} */
+      let priority = 0;
+      /** @type {WakeConfig} */
+      let wake = { onMessageToDot: true };
       if (storedRow?.hasConfig) {
         priority = storedRow.priority ?? 0;
-        wake = normalizeWakeConfig(storedRow.wake);
+        wake = /** @type {WakeConfig} */ (normalizeWakeConfig(storedRow.wake));
       } else if (entry.hasExplicitConfig) {
         priority = entry.priority;
         wake = entry.wake;
@@ -298,7 +387,7 @@ export function createMissionScheduler(deps = {}) {
         priority = 0;
         wake = { onMessageToDot: true };
       }
-      const state = storedRow?.state ?? {};
+      const state = /** @type {{ lastAdvancedAt?: string | null, readySince?: string | null, fileSnapshots?: Record<string, number | null>, lastCronFireMinute?: number | null, lastMessageEventId?: string | null }} */ (storedRow?.state ?? {});
       return {
         runId: entry.runId, checkpoints, priority, wake,
         storedHasConfig: Boolean(storedRow?.hasConfig),
@@ -314,6 +403,11 @@ export function createMissionScheduler(deps = {}) {
     });
   }
 
+  /**
+   * @param {string} reason
+   * @param {{ runId?: string, activeCount?: number, blockedRunId?: string, [key: string]: unknown }} [extra]
+   * @returns {void}
+   */
   const emitBackpressured = (reason, extra = {}) => {
     if (!emit.enabled) return;
     emit('scheduler.backpressured', {
@@ -323,6 +417,9 @@ export function createMissionScheduler(deps = {}) {
     });
   };
 
+  /**
+   * @returns {Promise<TickResult>}
+   */
   async function tick() {
     const startedAt = emit.enabled ? performance.now() : 0;
     const now = nowMsOf(deps.now);
@@ -344,7 +441,8 @@ export function createMissionScheduler(deps = {}) {
             // Multiplayer holder claim: scheduler-config seeding is a
             // coordinator action, so a non-holder scheduler reports the run
             // held and advances nothing this tick (no pass runs).
-            if (err?.code === 'E_HELD') {
+            const errRecord = /** @type {{ code?: unknown, holderId?: unknown, holderSince?: unknown }} */ (err);
+            if (errRecord?.code === 'E_HELD') {
               if (emit.enabled) {
                 emit('scheduler.backpressured', { runId: mission.runId, projectSessionId,
                   outcome: 'backpressured',
@@ -352,7 +450,7 @@ export function createMissionScheduler(deps = {}) {
                     blockedRunId: mission.runId } });
               }
               return { state: 'held', reason: 'held-by-holder', runId: mission.runId,
-                holderId: err.holderId ?? null, holderSince: err.holderSince ?? null,
+                holderId: errRecord.holderId ?? null, holderSince: errRecord.holderSince ?? null,
                 checked: missions.length, statCalls: 0, activeCount: 0, allTerminal: false };
             }
             throw err;
@@ -360,10 +458,12 @@ export function createMissionScheduler(deps = {}) {
         }
       }
     }
+    /** @type {Record<string, string>} */
     let dotByRun = {};
     if (missions.some((mission) => mission.wake.onMessageToDot !== false)) {
       dotByRun = (await adapter.dotPendingByRun()) ?? {};
     }
+    /** @type {MissionEval[]} */
     const evals = [];
     let statCalls = 0;
     for (const mission of missions) {
@@ -372,6 +472,7 @@ export function createMissionScheduler(deps = {}) {
         throw schedulerFieldError('makeSupervisor', `mission ${mission.runId} supervisor has no peek()`);
       }
       const peek = await sup.peek();
+      /** @type {string[]} */
       const fired = [];
       let cronDue = false;
       if (mission.wake.cron) {
@@ -380,13 +481,15 @@ export function createMissionScheduler(deps = {}) {
         if (cronDue) fired.push('cron');
       }
       let fileFired = false;
+      /** @type {Record<string, number | null>} */
       const currentSnap = {};
+      /** @type {Record<string, number | null>} */
       const baseline = {};
       for (const rel of mission.wake.onFileChange ?? []) {
         statCalls += 1;
         const value = statSync(path.resolve(projectRoot, rel));
         currentSnap[rel] = value ?? null;
-        if (!Object.hasOwn(mission.state.fileSnapshots, rel)) baseline[rel] = currentSnap[rel];
+        if (!Object.hasOwn(mission.state.fileSnapshots, rel)) baseline[rel] = /** @type {number | null} */ (currentSnap[rel]);
         else if (mission.state.fileSnapshots[rel] !== currentSnap[rel]) fileFired = true;
       }
       if (fileFired) fired.push('file-change');
@@ -414,6 +517,7 @@ export function createMissionScheduler(deps = {}) {
     // readySince seeds for newly-ready missions, and readySince clearing
     // for missions no longer ready. Changed-only writes (store side).
     for (const ev of evals) {
+      /** @type {SchedulerPatch} */
       const patch = {};
       if (Object.keys(ev.baseline).length) {
         patch.fileSnapshots = { ...ev.mission.state.fileSnapshots, ...ev.baseline };
@@ -424,21 +528,30 @@ export function createMissionScheduler(deps = {}) {
     }
     const activeCount = evals.filter((ev) => ev.peek.active && !ev.peek.terminal).length;
     const allTerminal = evals.length > 0 && evals.every((ev) => ev.peek.terminal);
+    /** @type {TickBase} */
     const base = { checked: evals.length, statCalls, activeCount, allTerminal };
-    const byRank = (a, b) => (b.effectivePriority - a.effectivePriority)
+    const byRank = /** @type {(a: MissionEval, b: MissionEval) => number} */ ((a, b) => (b.effectivePriority - a.effectivePriority)
       || ((a.lastAdvancedMs ?? -Infinity) - (b.lastAdvancedMs ?? -Infinity))
-      || a.mission.runId.localeCompare(b.mission.runId);
-    const byPriorityThenProgress = (a, b) => (b.mission.priority - a.mission.priority)
+      || a.mission.runId.localeCompare(b.mission.runId));
+    const byPriorityThenProgress = /** @type {(a: MissionEval, b: MissionEval) => number} */ ((a, b) => (b.mission.priority - a.mission.priority)
       || ((a.lastAdvancedMs ?? -Infinity) - (b.lastAdvancedMs ?? -Infinity))
-      || a.mission.runId.localeCompare(b.mission.runId);
+      || a.mission.runId.localeCompare(b.mission.runId));
 
+    /**
+     * @param {MissionEval} ev
+     * @param {string} via
+     * @returns {Promise<{ backpressured: true, pass: null, trigger?: undefined } | { backpressured: false, pass: SupervisorPass, trigger: string }>}
+     */
     async function runPass(ev, via) {
+      /** @type {SupervisorPass} */
       let pass;
       try {
         pass = await ev.sup.pass();
       } catch (err) {
-        if (isSessionLimitError(err?.message)) {
-          noteSessionLimit(log, err.message);
+        const errRecord = /** @type {{ message?: unknown }} */ (err);
+        const errMessage = errRecord?.message;
+        if (isSessionLimitError(errMessage)) {
+          noteSessionLimit(log, /** @type {string} */ (errMessage));
           emitBackpressured('session-capacity', { ...base, runId: ev.mission.runId, blockedRunId: ev.mission.runId });
           return { backpressured: true, pass: null };
         }
@@ -459,6 +572,7 @@ export function createMissionScheduler(deps = {}) {
             waitMs: ev.waitMs, trigger, action: pass.action },
         }, startedAt);
       }
+      /** @type {SchedulerPatch} */
       const patch = { readySince: null };
       if (pass.action !== 'noop') patch.lastAdvancedAt = nowIso;
       if (ev.cronDue) patch.lastCronFireMinute = minuteStartMs(now);
@@ -484,7 +598,7 @@ export function createMissionScheduler(deps = {}) {
         }
         return { state: 'idle', ...base };
       }
-      const ev = started[0];
+      const ev = /** @type {MissionEval} */ (started[0]);
       const ran = await runPass(ev, 'discovery');
       if (ran.backpressured) {
         return { state: 'backpressured', reason: 'session-capacity', blockedRunId: ev.mission.runId, ...base };
@@ -494,7 +608,7 @@ export function createMissionScheduler(deps = {}) {
         effectivePriority: ev.effectivePriority, waitMs: ev.waitMs, ...base };
     }
 
-    const selected = candidates[0];
+    const selected = /** @type {MissionEval} */ (candidates[0]);
     if (!selected.peek.active && activeCount >= maxConcurrent) {
       emitBackpressured('max-concurrent', { ...base, blockedRunId: selected.mission.runId });
       const holders = evals
@@ -503,7 +617,7 @@ export function createMissionScheduler(deps = {}) {
       if (!holders.length) {
         return { state: 'backpressured', reason: 'max-concurrent', blockedRunId: selected.mission.runId, ...base };
       }
-      const holder = holders[0];
+      const holder = /** @type {MissionEval} */ (holders[0]);
       const ran = await runPass(holder, 'holder-progress');
       if (ran.backpressured) {
         return { state: 'backpressured', reason: 'session-capacity', blockedRunId: selected.mission.runId, ...base };
@@ -524,21 +638,29 @@ export function createMissionScheduler(deps = {}) {
   // One gate for N missions: the injected wake (or, co-located, this
   // scheduler's runs subscription) is the only wake source besides the
   // labeled fallback timeout; idle produces zero ticks.
+  /**
+   * @param {WatchOptions} [opts]
+   * @returns {Promise<TickResult | undefined>}
+   */
   async function watch({ once = false, sleep, intervalMs, fallbackMs, wake, timers, signal, onPass, onTick, maxPasses = Infinity } = {}) {
     const timeoutMs = fallbackMs ?? intervalMs ?? FALLBACK_POLL_MS;
     if (typeof timeoutMs !== 'number' || Number.isNaN(timeoutMs) || timeoutMs < 0) {
       throw schedulerFieldError('fallbackMs', 'fallbackMs must be a non-negative number');
     }
-    const gate = wake ?? createCoalescingWake();
+    const gate = /** @type {WakeGate} */ (wake ?? createCoalescingWake());
     if (typeof gate.wait !== 'function') throw schedulerFieldError('wake', 'wake gate must provide wait()');
+    /** @type {(() => void) | undefined} */
     let unsubscribe;
     if (!wake && typeof deps.runs?.subscribe === 'function') {
-      unsubscribe = deps.runs.subscribe(() => gate.notify());
+      const runsAdapter = /** @type {RunsAdapter} */ (deps.runs);
+      const subscribeFn = /** @type {(cb: () => void) => unknown} */ (runsAdapter.subscribe);
+      unsubscribe = /** @type {() => void} */ (subscribeFn(() => (/** @type {() => void} */ (gate.notify))()));
     }
+    /** @type {TickResult | undefined} */
     let result;
     let passes = 0;
     try {
-      do {
+      for (;;) {
         if (signal?.aborted) break;
         gate.clearPending?.();
         result = await tick();
@@ -550,7 +672,7 @@ export function createMissionScheduler(deps = {}) {
         if (signal?.aborted) break;
         const kind = await gate.wait({ timeoutMs, sleep, timers, signal });
         if (kind === 'aborted') break;
-      } while (true);
+      }
       return result;
     } finally {
       unsubscribe?.();
@@ -569,6 +691,10 @@ export function createMissionScheduler(deps = {}) {
 
 export { computeEffectivePriority };
 
+/**
+ * @param {SchedulerProfileConfig} config
+ * @returns {MissionEntryInput[]}
+ */
 export function missionsFromProfile(config) {
   const missions = config?.missions;
   if (!Array.isArray(missions) || missions.length < 1 || missions.length > 64) {
@@ -587,10 +713,10 @@ export function missionsFromProfile(config) {
     if (typeof entry.runId !== 'string' || !uuid.test(entry.runId)) {
       throw schedulerFieldError(`${field}.runId`, 'runId must be a uuid');
     }
-    const normalized = normalizeSchedulerConfig(
+    const normalized = /** @type {NormalizedSchedulerConfig} */ (normalizeSchedulerConfig(
       { priority: entry.priority, wake: entry.wake },
       { priorityField: `${field}.priority`, wakeField: `${field}.wake` },
-    );
+    ));
     if (entry.checkpoints === undefined) {
       throw schedulerFieldError(`${field}.checkpoints`,
         'checkpoints are required (the run store does not carry checkpoint plans)');
@@ -609,13 +735,18 @@ export function missionsFromProfile(config) {
 // Priority/wake/state are discovered from the store per run (the profile
 // lists runs + checkpoint plans only, plus optional priority/wake seeds
 // for legacy runs without a stored config).
+/**
+ * @param {string} profile
+ * @param {WatchMissionsOpts} [opts]
+ * @returns {Promise<TickResult | undefined>}
+ */
 export async function watchMissions(profile, opts = {}) {
   // The scheduler loop is default-off: refuse before any file read,
   // directory creation or wake-gate allocation while
   // SILKA_RUN_SCHEDULER is unset. (The CLI gate refuses even earlier,
   // before this module loads; this is the library-level gate.)
   assertRunFeatureEnabled('scheduler');
-  const config = JSON.parse(fs.readFileSync(profile, 'utf8'));
+  const config = /** @type {SchedulerProfileConfig} */ (JSON.parse(fs.readFileSync(profile, 'utf8')));
   const target = completionTarget(config.runCompletion);
   const missions = missionsFromProfile(config);
   const schedulerConfig = config.scheduler ?? null;
@@ -627,10 +758,10 @@ export async function watchMissions(profile, opts = {}) {
       if (key !== 'maxConcurrent') throw schedulerFieldError(`scheduler.${key}`, 'unknown scheduler key');
     }
   }
-  const telemetryFile = opts.telemetryFile ?? telemetryFileFromConfig(config);
+  const telemetryFile = /** @type {string | undefined} */ (opts.telemetryFile ?? telemetryFileFromConfig(config));
   const telemetry = opts.telemetry
     ?? (telemetryFile ? createJsonlTelemetrySink(resolveTelemetryFile(profile, telemetryFile)) : undefined);
-  const emit = resolveTelemetryEmitter(telemetry, { now: opts.now });
+  const emit = /** @type {TelemetryEmit} */ (resolveTelemetryEmitter(telemetry, { now: opts.now }));
   const directory = opts.directory ?? path.join(silkaConfigDir(), 'persistent-runs', 'delivery');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   // Connector composition root (same rule as watchRunFollowups/watchMission).
@@ -644,49 +775,67 @@ export async function watchMissions(profile, opts = {}) {
   for (const value of [fallbackMs, reconnectDelayMs]) {
     if (typeof value !== 'number' || Number.isNaN(value) || value < 0) throw input();
   }
+  /**
+   * @type {() => Promise<SchedulerConnection>}
+   */
   const connect = opts.connect ?? (async () => {
     const env = Object.fromEntries(Object.entries(process.env)
       .filter(([key]) => !/^(?:(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN|SILKA_CHAT_TOKEN|SILKA_VOICE_TOKEN)$/i.test(key)));
     const { connectProjectClient } = await import('./project-reconnect.mjs');
     return connectProjectClient(profile, { env });
   });
+  /** @type {SchedulerConnection | undefined} */
   let connection;
+  /** @type {Map<string, string>} */
   const shown = new Map();
+  /**
+   * @param {TickResult} r
+   * @returns {void}
+   */
+  const defaultTickHandler = (r) => console.log(JSON.stringify(r.pass ?? r));
+  /**
+   * @param {TickResult} result
+   * @returns {Promise<boolean>}
+   */
   const emitTick = async (result) => {
     const key = result.runId ?? result.blockedRunId ?? 'scheduler';
     const line = JSON.stringify(result.pass ?? { state: result.state, reason: result.reason ?? null, runId: result.runId ?? null });
     if (shown.get(key) === line) return false;
     shown.set(key, line);
-    (opts.onTick ?? opts.onPass ?? ((r) => console.log(JSON.stringify(r.pass ?? r))))(result);
+    (opts.onTick ?? opts.onPass ?? defaultTickHandler)(result);
     return true;
   };
   const runTick = async () => {
     connection ??= await connect();
+    const conn = connection;
+    const delegateFn = /** @type {SchedulerDelegateFn} */ ((args, _beforeLaunch, runId) => conn.call('silka_delegate',
+      { projectSessionId: target.projectSessionId, runId, ...args }));
+    const readStatusEvidenceFn = /** @type {(ctx: import('./mission-supervisor.mjs').LooseObject) => Promise<unknown>} */ (opts.readStatusEvidence ?? (async ({ sessionId }) => {
+      try {
+        return await conn.call('silka_delegation_status',
+          { projectSessionId: target.projectSessionId, sessionId });
+      } catch { return undefined; }
+    }));
+    const memoryDeps = {
+      summarizeRun: /** @type {NonNullable<import('./mission-supervisor.mjs').MemoryDep['summarizeRun']>} */ ((args) => conn.call('silka_run_summarize_run', args)),
+      memoryState: /** @type {NonNullable<import('./mission-supervisor.mjs').MemoryDep['memoryState']>} */ ((args) => conn.call('silka_run_memory_state', args)),
+    };
     const scheduler = createMissionScheduler({
-      projectSessionId: target.projectSessionId, call: connection.call, missions,
+      projectSessionId: target.projectSessionId, call: conn.call, missions,
       ...((opts.maxConcurrent ?? schedulerConfig?.maxConcurrent) !== undefined
-        ? { maxConcurrent: opts.maxConcurrent ?? schedulerConfig.maxConcurrent } : {}),
+        ? { maxConcurrent: opts.maxConcurrent ?? schedulerConfig?.maxConcurrent } : {}),
       ...(opts.projectRoot ? { projectRoot: opts.projectRoot } : {}),
       telemetry, now: opts.now,
       supervisorDeps: {
         ...(typeof config.nodeId === 'string' ? { nodeId: config.nodeId } : {}),
         target, directory, publisher: opts.publisher, verify: opts.verify,
         connector: opts.connector, connectors: opts.connectors, connectorRegistry: effectiveConnectorRegistry,
-        delegate: (args, _beforeLaunch, runId) => connection.call('silka_delegate',
-          { projectSessionId: target.projectSessionId, runId, ...args }),
-        readStatusEvidence: opts.readStatusEvidence ?? (async ({ sessionId }) => {
-          try {
-            return await connection.call('silka_delegation_status',
-              { projectSessionId: target.projectSessionId, sessionId });
-          } catch { return undefined; }
-        }),
+        delegate: delegateFn,
+        readStatusEvidence: readStatusEvidenceFn,
         // Run-memory dep only while SILKA_RUN_MEMORY is on in this
         // watcher process: while off, passes carry no memory field and
         // no memory RPCs are made (the supervisor core is unchanged).
-        ...(runFeatureEnabled('memory') ? { memory: {
-          summarizeRun: (args) => connection.call('silka_run_summarize_run', args),
-          memoryState: (args) => connection.call('silka_run_memory_state', args),
-        } } : {}),
+        ...(runFeatureEnabled('memory') ? { memory: memoryDeps } : {}),
       },
     });
     return scheduler.tick();
@@ -699,15 +848,22 @@ export async function watchMissions(profile, opts = {}) {
     } finally { await connection?.close().catch(() => {}); }
   }
   if (opts.wake !== undefined && (typeof opts.wake?.wait !== 'function' || typeof opts.wake?.notify !== 'function')) throw input();
+  /**
+   * @param {unknown} err
+   * @returns {void}
+   */
+  const onStoreWatchError = (err) => {
+    if (!opts.quiet) console.error(`[silka watch-missions] store watch unavailable (${(/** @type {{ message?: unknown }} */ (err))?.message ?? err}); safety-net poll every ${fallbackMs}ms`);
+  };
+  /** @type {{ wake: WakeGate, error: unknown, close: () => void } | null} */
   let storeWatch = null;
+  /** @type {WakeGate | undefined} */
   let wakeGate = opts.wake;
   if (!wakeGate) {
-    storeWatch = createStoreWatchWake({
+    storeWatch = /** @type {{ wake: WakeGate, error: unknown, close: () => void }} */ (createStoreWatchWake(/** @type {{ directory: string, debounceMs?: number, onError: (err: unknown) => void }} */ ({
       directory: opts.runsDirectory ?? path.join(silkaConfigDir(), 'persistent-runs'),
-      onError: (err) => {
-        if (!opts.quiet) console.error(`[silka watch-missions] store watch unavailable (${err?.message ?? err}); safety-net poll every ${fallbackMs}ms`);
-      },
-    });
+      onError: onStoreWatchError,
+    })));
     wakeGate = storeWatch.wake;
     if (!opts.quiet && !storeWatch.error) {
       console.error(`[silka watch-missions] event-driven wake via fs.watch on the run store (runs.json/runs.log/runs.snapshot.json); safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
@@ -716,6 +872,7 @@ export async function watchMissions(profile, opts = {}) {
     console.error(`[silka watch-missions] event-driven wake via injected gate; safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
   }
   let wakeKind = 'initial';
+  /** @type {TickResult | undefined} */
   let result;
   try {
     do {

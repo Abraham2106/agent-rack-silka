@@ -17,7 +17,11 @@ const SENSITIVE = [
   /credentials/i,
 ];
 
-export function isSensitivePath(file) {
+/**
+ * @param {string} file
+ * @returns {boolean}
+ */
+function isSensitivePath(file) {
   const norm = String(file).replace(/\\/g, '/');
   return SENSITIVE.some((re) => re.test(norm));
 }
@@ -25,6 +29,8 @@ export function isSensitivePath(file) {
 /**
  * FR-TK-06: high if you verify failure, out of scope, sensitive, or > 400 lines;
  * mean if > 120 lines; if not, come down.
+ * @param {{ verifyOk: boolean, files?: readonly string[] | null, outOfScope?: readonly string[] | null, diffLines: number, allowNoVerify?: boolean, denylist?: readonly string[], reviewFindings?: Array<{ severity?: string } | null | undefined> }} options
+ * @returns {{ level: string, reasons: string[], sensitiveFiles: string[], deniedFiles: string[], requiresHuman: boolean | undefined }}
  */
 export function assessRisk({ verifyOk, files, outOfScope, diffLines, allowNoVerify, denylist = DEFAULT_SECRET_DENYLIST, reviewFindings }) {
   const lines = Number(diffLines) || 0;

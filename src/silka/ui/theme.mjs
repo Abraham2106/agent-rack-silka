@@ -1,13 +1,26 @@
 import { cellRatio, markGrid, renderMark, SILKA_PALETTE, trimGrid } from './logo.mjs';
+
+/**
+ * @typedef {Record<string, string | undefined>} ThemeEnv
+ */
+/**
+ * @typedef {{ text: string, color: string }} ColorSeg
+ */
 // Silka theme: The whole TUI color comes out of here.
 // Palette taken from the logo (steel axes + violet edge and ring). Ink/chalk fade on their own
 // 256 or 16 colors according to the terminal; here we only respect NO_COLOR and SILKA_NO_ANIM.
 
 // They are called for each painted segment; reading processs.env is expensive (in Windows each access
 // see the environment block), so with processs.env is calculated only once.
+/** @type {boolean | undefined} */
 let colorCache;
+/** @type {boolean | undefined} */
 let animCache;
 
+/**
+ * @param {ThemeEnv} [env]
+ * @returns {boolean}
+ */
 export function colorOn(env = process.env) {
   if (env === process.env && colorCache !== undefined) return colorCache;
   const on = !('NO_COLOR' in env) && env.SILKA_NO_COLOR !== '1' && env.TERM !== 'dumb';
@@ -15,6 +28,10 @@ export function colorOn(env = process.env) {
   return on;
 }
 
+/**
+ * @param {ThemeEnv} [env]
+ * @returns {boolean}
+ */
 export function animOn(env = process.env) {
   if (env === process.env && animCache !== undefined) return animCache;
   const on = colorOn(env) && env.SILKA_NO_ANIM !== '1' && env.CI === undefined;
@@ -54,10 +71,18 @@ export const agentColors = {
   tú: '#F5F3FF',
 };
 
-export function agentColor() {
+/**
+ * @param {string} [_agent]
+ * @returns {string}
+ */
+export function agentColor(_agent) {
   return palette.ink;
 }
 
+/**
+ * @param {string} status
+ * @returns {string}
+ */
 export function statusTone(status) {
   if (status === 'running' || status === 'cancelling') return palette.run;
   if (status === 'failed') return palette.bad;
@@ -65,24 +90,52 @@ export function statusTone(status) {
   return palette.ok;
 }
 
-/** `c(color)` returns the color or undefined if NO_COLOR. Use it in all Ink's props. */
+/**
+ * `c(color)` returns the color or undefined if NO_COLOR. Use it in all Ink's props.
+ * @param {string | undefined} color
+ * @param {ThemeEnv} [env]
+ * @returns {string | undefined}
+ */
 export function c(color, env = process.env) {
   return colorOn(env) ? color : undefined;
 }
 
+/**
+ * @param {string} hex
+ * @returns {[number, number, number]}
+ */
 function hexToRgb(hex) {
   const n = Number.parseInt(String(hex).replace('#', ''), 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
+/**
+ * @param {[number, number, number]} rgb
+ * @returns {string}
+ */
 function rgbToHex([r, g, b]) {
   return `#${[r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
 }
+/**
+ * @param {string} a
+ * @param {string} b
+ * @param {number} t
+ * @returns {string}
+ */
 export function mix(a, b, t) {
   const x = hexToRgb(a); const y = hexToRgb(b);
-  return rgbToHex(x.map((v, i) => v + (y[i] - v) * Math.min(1, Math.max(0, t))));
+  return rgbToHex(/** @type {[number, number, number]} */ (x.map((v, i) => {
+    const other = y[i];
+    return other === undefined ? v : v + (other - v) * Math.min(1, Math.max(0, t));
+  })));
 }
 
-/** Text in degraded: one segment by character. */
+/**
+ * Text in degraded: one segment by character.
+ * @param {string} text
+ * @param {string} from
+ * @param {string} to
+ * @returns {ColorSeg[]}
+ */
 export function gradientSegments(text, from, to) {
   const chars = [...String(text)];
   return chars.map((ch, i) => ({ text: ch, color: mix(from, to, chars.length > 1 ? i / (chars.length - 1) : 0) }));
@@ -91,6 +144,11 @@ export function gradientSegments(text, from, to) {
 /**
  * Glow that runs through a text (like the active state of Claude Code).
  * `frame` advances over time; the rest of the text remains in `base`.
+ * @param {string} text
+ * @param {number} frame
+ * @param {string} [base]
+ * @param {string} [glow]
+ * @returns {ColorSeg[]}
  */
 export function shimmerSegments(text, frame, base = palette.steelDim, glow = palette.gem) {
   const chars = [...String(text)];
@@ -108,52 +166,12 @@ export const SPINNER = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '
 
 // ---- logo: two cross-axes and one ring, in half-block pixel art ---------
 // It is generated with geometry (not by hand), so scale to any size.
-const LOGO_STOPS = ['#F2A44C', '#E5534B', '#9B6BF2', '#4C8DF6', '#5FB7E8', '#7EC66B'];
-/** A pixel color according to its position: warm up, cold on the sides and down. */
-function logoTint(u, v) {
-  const t = Math.min(1, Math.max(0, (Math.atan2(v + 1.1, u) / Math.PI)));
-  const i = Math.min(LOGO_STOPS.length - 2, Math.floor(t * (LOGO_STOPS.length - 1)));
-  return mix(LOGO_STOPS[i], LOGO_STOPS[i + 1], t * (LOGO_STOPS.length - 1) - i);
-}
-
-function logoPixel(x, y, W, H) {
-  const shape = logoShape(x, y, W, H);
-  if (!shape) return null;
-  const u = ((x + 0.5) / W) * 2 - 1;
-  const v = ((y + 0.5) / H) * 2 - 1;
-  return logoTint(u, v);
-}
-
-function logoShape(x, y, W, H) {
-  const u = ((x + 0.5) / W) * 2 - 1;
-  const v = ((y + 0.5) / H) * 2 - 1;
-  const r = Math.hypot(u, v);
-  if (Math.abs(u) + Math.abs(v) < 0.13) return palette.gem; // gema central
-  for (const s of [-1, 1]) {
-    // handle: diagonal from the head (above) to the opposite corner (below)
-    const ax = s * -0.62; const ay = -0.62; const bx = s * 0.78; const by = 0.9;
-    const dx = bx - ax; const dy = by - ay;
-    const t = ((u - ax) * dx + (v - ay) * dy) / (dx * dx + dy * dy);
-    if (t > -0.12 && t < 1) {
-      const px = ax + t * dx; const py = ay + t * dy;
-      if (Math.hypot(u - px, v - py) < 0.085) return mix(palette.steel, palette.steelDim, (v + 1) / 2);
-    }
-    // head: circle sector out, with violet edge on curved edge
-    const hx = s * -0.6; const hy = -0.58;
-    const d = Math.hypot(u - hx, v - hy);
-    const outward = s * (hx - u);
-    if (d < 0.42 && outward > -0.02 && Math.abs(v - hy) < 0.36) {
-      return d > 0.32 ? palette.edge : mix(palette.steel, palette.steelDim, d / 0.42);
-    }
-  }
-  // ring with cuts where the handles pass (as in the logo)
-  if (Math.abs(r - 0.6) < 0.075 && Math.abs(Math.abs(u) - Math.abs(v)) > 0.16) return palette.ring;
-  return null;
-}
-
 /**
  * Log in rows of segments for Ink: each cell is' ∞ 'with arriba/abajo color,
  * So each character shows 2 vertical pixels (square).
+ * @param {number} [width]
+ * @param {ThemeEnv} [env]
+ * @returns {import('./logo.mjs').LogoSeg[][]}
  */
 export function logoRows(width = 64, env = process.env) {
   // 64 × 64 for the main banner; 32 × 32 when there is no place. Original palette of the brand.

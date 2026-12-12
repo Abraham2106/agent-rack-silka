@@ -13,7 +13,7 @@ test('restart recovers exact Rack and OpenCode follow-ups and reconciles ambiguo
   const sessionId = '00000000-0000-4000-8000-000000000002';
   const external = { sessionId: 'ses_existing123', messageId: 'msg_prompt12345' };
   const target = { projectSessionId, repo: 'fixture/repo', pr: 3 };
-  let running = true, bound = false, expectedFollowId;
+  let running = true, bound = false;
   const make = (completionTarget = target) => createPersistentRuns({ directory, completionTarget, actor: 'fixture',
     authorize: (id) => assert.equal(id, projectSessionId),
     findRackSession: (id, key, followId) => {
@@ -24,7 +24,7 @@ test('restart recovers exact Rack and OpenCode follow-ups and reconciles ambiguo
     observeOpenCode: async () => running ? { state: 'pending' } : { state: 'terminal', status: 'completed' },
   });
   const { runId } = make().open({ projectSessionId });
-  expectedFollowId = make().reserveDelegation(runId, projectSessionId, 'first').followupId;
+  const expectedFollowId = make().reserveDelegation(runId, projectSessionId, 'first').followupId;
   assert.equal(make().reserveDelegation(runId, projectSessionId, 'first').followupId, expectedFollowId);
   const { followupId } = make().follow({ runId, ...external });
   assert.throws(() => make().follow({ ...external, ...make().open({ projectSessionId }) }), { code: 'E_CONFLICT' });

@@ -3,16 +3,36 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { tokensReportedOf } from './budget.mjs';
 
+/**
+ * @typedef {{ sessionId?: string, criterionDigest?: string, [key: string]: unknown }} EvidenceEntry
+ * @typedef {{ exitCode?: unknown, turnCount?: unknown, hubStatus?: unknown, status?: unknown, [key: string]: unknown }} EvidenceInfo
+ * @typedef {{ summary?: unknown, structured?: unknown }} EvidenceResultInput
+ * @typedef {{ version?: unknown, sessionId?: unknown, turn?: unknown, criterionDigest?: unknown, artifact?: unknown, outcome?: unknown, source?: unknown, ref?: unknown }} TrustedVerification
+ * @typedef {{ outcome: string, source?: string, ref?: string, artifact?: string }} EvidenceVerification
+ * @typedef {{ reported: { source: string, ref: string } | null, observed: { hubStatus: unknown, exitCode: number | null, tokensReported?: number, changes?: string | null }, verification: EvidenceVerification }} DelegationEvidenceResult
+ * @typedef {{ info: EvidenceInfo, entry: EvidenceEntry, result: EvidenceResultInput | null | undefined, changes: unknown, readVerification?: (sessionId: string) => unknown, artifactIdentity?: (entry: EvidenceEntry) => unknown }} DelegationEvidenceInput
+ */
+
 const idPattern = /^[A-Za-z0-9_-]{8,128}$/;
 const sha256 = /^[a-f0-9]{64}$/;
 const safeRef = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
+/**
+ * @param {string} value
+ * @returns {string}
+ */
 export const criterionDigest = (value) => createHash('sha256').update(value, 'utf8').digest('hex');
 
 // Only an operator-controlled local verifier may supply this file. It is
 // deliberately not a tool on the delegation MCP or part of a worker result.
+/**
+ * @param {string} directory
+ * @param {string} sessionId
+ * @returns {TrustedVerification | null}
+ */
 export function readTrustedVerification(directory, sessionId) {
   if (!idPattern.test(sessionId)) return null;
+  /** @type {number | undefined} */
   let fd;
   try {
     const file = path.join(directory, sessionId + '.json');
@@ -30,32 +50,43 @@ export function readTrustedVerification(directory, sessionId) {
   }
 }
 
+/**
+ * @param {DelegationEvidenceInput} input
+ * @returns {DelegationEvidenceResult}
+ */
 export function delegationEvidence({ info, entry, result, changes, readVerification, artifactIdentity }) {
-  const exitCode = Number.isSafeInteger(info.exitCode) ? info.exitCode : null;
+  const exitCode = Number.isSafeInteger(info.exitCode) ? /** @type {number} */ (info.exitCode) : null;
   // Tokens-as-reported (budget.mjs): a complete upstream usage report only.
   // Partial usage (input without output) reads null here and stays absent
   // from the observed evidence — never estimated, never a partial total.
   const tokensReported = tokensReportedOf(info);
   const reported = result?.summary && !exitCode
     ? { source: result.structured ? 'worker' : 'hub_summary', ref: 'result' } : null;
+  /** @type {EvidenceVerification} */
   let verification = { outcome: 'not_verified' };
   // No verifier configured/recorded means no extra Git or file operations.
-  const record = readVerification?.(entry.sessionId);
+  const record = /** @type {TrustedVerification | null | undefined} */ (readVerification?.(/** @type {string} */ (entry.sessionId)));
+  const changesRecord = /** @type {{ available?: unknown } | null | undefined} */ (changes);
   if (record?.version === 1 && record.sessionId === entry.sessionId
-    && Number.isSafeInteger(info.turnCount) && info.turnCount > 0 && record.turn === info.turnCount
+    && Number.isSafeInteger(info.turnCount) && /** @type {number} */ (info.turnCount) > 0 && record.turn === info.turnCount
     && sha256.test(entry.criterionDigest ?? '') && record.criterionDigest === entry.criterionDigest
     && typeof record.artifact === 'string' && sha256.test(record.artifact)
     && (record.outcome === 'passed' || record.outcome === 'failed')
     && (record.source === 'verifier' || record.source === 'human')
     && typeof record.ref === 'string' && safeRef.test(record.ref)
-    && changes?.available === true && artifactIdentity?.(entry) === record.artifact) {
-    verification = { outcome: record.outcome, source: record.source, ref: record.ref, artifact: record.artifact };
+    && changesRecord?.available === true && artifactIdentity?.(entry) === record.artifact) {
+    verification = {
+      outcome: /** @type {string} */ (record.outcome),
+      source: /** @type {string} */ (record.source),
+      ref: /** @type {string} */ (record.ref),
+      artifact: record.artifact,
+    };
   }
   return {
     reported,
     observed: { hubStatus: info.hubStatus ?? info.status, exitCode,
       ...(tokensReported !== null ? { tokensReported } : {}),
-      ...(changes ? { changes: changes.available ? 'changes' : null } : {}) },
+      ...(changes ? { changes: changesRecord?.available ? 'changes' : null } : {}) },
     verification,
   };
 }

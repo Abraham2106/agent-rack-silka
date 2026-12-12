@@ -74,7 +74,7 @@ function partB() {
 
 try {
   await partA();
-  if (!process.argv.some((arg) => arg === '--no-agent' || arg === '--sin-agente')) partB();
+  if (!process.argv.some((a) => a === '--no-agent' || a === '--sin-agente')) partB();
 } catch (err) {
   failures.push(String(err instanceof Error ? err.message : err));
   console.error(`FAILED: ${failures.at(-1)}`);

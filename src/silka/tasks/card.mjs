@@ -2,7 +2,12 @@ import { escapeAgentText } from '../review/escape.mjs';
 import { partitionByScope } from './scope.mjs';
 import { assessRisk } from './risk.mjs';
 
-/** FR-TK-05: card with git diff, evidence and risk; agentSays does not affect gates. */
+/**
+ * FR-TK-05: card with git diff, evidence and risk; agentSays does not affect gates.
+ * @param {import('./store.mjs').TaskRecord} task
+ * @param {{ diff?: { files?: string[], added?: number, removed?: number, statText?: string } | null, evidence?: Array<{ ok: boolean }>, verifyRef?: string | null, agentSays?: string, verifySource?: string }} [options]
+ * @returns {object}
+ */
 export function buildDeliveryCard(task, {
   diff,
   evidence,

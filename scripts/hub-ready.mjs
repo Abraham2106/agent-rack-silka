@@ -16,13 +16,13 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { sseTransportInit } from 'agent-rack/dist/security/auth.js';
 import { readProcessStartMs } from '../src/silka/lock.mjs';
 
-export const HUB_EXITED_CODE = 'E_HUB_EXITED';
-export const HUB_READY_TIMEOUT_CODE = 'E_HUB_READY_TIMEOUT';
-export const HUB_PROBE_FAILED_CODE = 'E_HUB_PROBE_FAILED';
+const HUB_EXITED_CODE = 'E_HUB_EXITED';
+const HUB_READY_TIMEOUT_CODE = 'E_HUB_READY_TIMEOUT';
+const HUB_PROBE_FAILED_CODE = 'E_HUB_PROBE_FAILED';
 
 const REDACTED = '[REDACTED]';
 
-export class HubReadyError extends Error {
+class HubReadyError extends Error {
   constructor(message, { code, attempts = 0, elapsedMs = 0, exit = null, lastError = null, lines = [], timeoutMs = null } = {}) {
     super(message);
     this.name = new.target.name;
@@ -36,25 +36,23 @@ export class HubReadyError extends Error {
   }
 }
 
-export class HubExitedError extends HubReadyError {
+class HubExitedError extends HubReadyError {
   constructor(message, options = {}) {
     super(message, { ...options, code: HUB_EXITED_CODE });
   }
 }
 
-export class HubReadyTimeoutError extends HubReadyError {
+class HubReadyTimeoutError extends HubReadyError {
   constructor(message, options = {}) {
     super(message, { ...options, code: HUB_READY_TIMEOUT_CODE });
   }
 }
 
-export class HubProbeFailedError extends HubReadyError {
+class HubProbeFailedError extends HubReadyError {
   constructor(message, options = {}) {
     super(message, { ...options, code: HUB_PROBE_FAILED_CODE });
   }
 }
-
-export const HubNonRetryableError = HubProbeFailedError;
 
 function resolveSecrets(secrets) {
   let value = secrets;
@@ -209,11 +207,6 @@ export function isRetryableHubProbeError(err) {
   }
   if (statuses.some((status) => status === 401 || status === 403 || status === '401' || status === '403')) return false;
   return !/\b401\b|\b403\b|\bunauthorized\b|\bforbidden\b/i.test(parts.join(' '));
-}
-
-/** Backwards-compatible alias for the unified classifier. */
-export function isRetryableHubError(err) {
-  return isRetryableHubProbeError(err);
 }
 
 function describeProbeError(err) {

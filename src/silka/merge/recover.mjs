@@ -4,7 +4,12 @@ import { refSha } from './git-merge.mjs';
 import { assertFencing } from './owner.mjs';
 import { clearMergeRuntime, readMergeRuntime } from './state.mjs';
 
-/** Resume or clean partial steps from the journal (FR-MQ-07). */
+/**
+ * Resume or clean partial steps from the journal (FR-MQ-07).
+ * @param {string} repoRoot
+ * @param {number | undefined} fencingToken
+ * @returns {void}
+ */
 export function recoverIncompleteMerge(repoRoot, fencingToken) {
   assertFencing(repoRoot, fencingToken);
   const open = openJournalSteps(repoRoot);

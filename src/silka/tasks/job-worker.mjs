@@ -11,20 +11,24 @@ import { createTaskManager } from './manager.mjs';
 import { mutateTaskStore } from './store.mjs';
 
 const [kind, repoRoot, taskId, ...extra] = process.argv.slice(2);
-if (!['setup', 'verify', 'merge', 'integration'].includes(kind) || !repoRoot || !taskId) {
+if (!kind || !['setup', 'verify', 'merge', 'integration'].includes(kind) || !repoRoot || !taskId) {
   console.error('uso: job-worker.mjs <setup|verify|merge|integration> <repoRoot> <taskId|planId> [...]');
   process.exit(2);
 }
 
 // Own start time: with it the hub distinguishes this process from another that reuses your pid.
 const startedAt = Math.round(Date.now() - process.uptime() * 1000);
-const setJob = (value) => mutateTaskStore(repoRoot, (store) => {
+/**
+ * @param {import('./store.mjs').JobRecord | null} value
+ * @returns {void}
+ */
+const setJob = (value) => { mutateTaskStore(repoRoot, (store) => {
   const row = store.tasks.find((t) => t.id === taskId);
   if (!row) return store;
   if (value) row.job = value;
   else if (row.job?.pid === process.pid) delete row.job;
   return store;
-});
+}); };
 
 let code = 0;
 try {

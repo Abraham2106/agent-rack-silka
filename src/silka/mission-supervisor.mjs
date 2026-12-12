@@ -78,40 +78,101 @@ import { diffRunStates, replayRun, replaySummary } from './run-snapshots.mjs';
 // decision and never polls Dot; decisions arrive externally via
 // silka_run_accept_decision.
 
+/**
+ * @typedef {Error & { code: string }} SupervisorError
+ * @typedef {{ [key: string]: unknown }} LooseObject
+ * @typedef {(args: LooseObject) => Promise<unknown>} RunsMethod
+ * @typedef {{ followups: RunsMethod, observe: RunsMethod, inbox: RunsMethod, evidence: RunsMethod, spawnVariants: RunsMethod, listVariants: RunsMethod, selectVariant: RunsMethod, markVariantExhausted: RunsMethod, memoryState: RunsMethod, summarizeRun: RunsMethod, listSchedulerRuns: RunsMethod, updateSchedulerState: RunsMethod, setSchedulerConfig: RunsMethod, budgetState: RunsMethod, setBudget: RunsMethod, markBudgetPaused: RunsMethod, haltState: RunsMethod, setHalted: RunsMethod, lookupSemanticCache: RunsMethod, storeSemanticCache: RunsMethod, heartbeatPresence: RunsMethod, listPresence: RunsMethod, grantRun: RunsMethod, revokeGrant: RunsMethod, listGrants: RunsMethod, takeoverRun: RunsMethod, writerState: RunsMethod, runSnapshot: RunsMethod, forkRun: RunsMethod, subscribe?: (listener: () => void) => (() => void), [key: string]: unknown }} RunsStore
+ * @typedef {(name: string, args: LooseObject) => Promise<unknown>} CallFn
+ * @typedef {{ maxTurns?: number, maxWallMs?: number }} VariantBudget
+ * @typedef {{ workspace?: string, role?: string, access?: string, task?: string, acceptance?: string, idempotencyKey?: string, variants?: { count?: number, budget?: unknown }, retries?: number, semanticCache?: boolean, [key: string]: unknown }} CheckpointInput
+ * @typedef {{ role: string, access: string, task: string, acceptance: string, idempotencyKey: string, workspace?: string, variants?: { count: number, budget: VariantBudget }, retries?: number, semanticCache?: boolean, delegateFields: { role: string, access: string, task: string, acceptance: string, idempotencyKey: string, workspace?: string } }} NormalizedCheckpoint
+ * @typedef {{ status?: string, exitCode?: number | null, artifactHash?: unknown, artifact?: unknown, binding?: LooseObject | null, [key: string]: unknown }} ReceiptExecution
+ * @typedef {{ execution?: ReceiptExecution | null, verification?: LooseObject | null, artifactHash?: unknown, [key: string]: unknown }} EvidenceLike
+ * @typedef {{ projectSessionId: string, runId: string, checkpointIndex: number, checkpoint: NormalizedCheckpoint, receiptEventId: string, evidence: EvidenceLike, sessionId?: string | null, followupId?: string, variantIndex?: number, statusEvidence?: unknown }} VerifyCtx
+ * @typedef {{ passed: boolean, reason?: string }} VerifyResult
+ * @typedef {(ctx: VerifyCtx) => (Promise<VerifyResult | boolean> | VerifyResult | boolean)} VerifyFn
+ * @typedef {{ summarizeRun?: (args: { runId: string, projectSessionId: string }) => Promise<{ factId?: unknown, eventId?: unknown, [key: string]: unknown } | null | undefined>, memoryState?: (args: { runId: string, projectSessionId: string }) => Promise<{ factsCount: number, lastSummaryEventId?: unknown, summaryFactId?: unknown, [key: string]: unknown } | null | undefined> }} MemoryDep
+ * @typedef {{ sessionId?: string, reused?: boolean, agent?: string, model?: unknown, [key: string]: unknown }} DelegateResult
+ * @typedef {(fields: LooseObject, beforeLaunch?: () => (Promise<unknown> | unknown)) => Promise<DelegateResult | undefined>} DelegateFn
+ * @typedef {(runId: string, projectSessionId: string, idempotencyKey: string) => (Promise<unknown> | unknown)} ReserveDelegationFn
+ * @typedef {{ projectSessionId: string, repo: string, pr: number, wakeOnMessages: boolean, connector: string, connectorOptions: LooseObject }} CompletionTarget
+ * @typedef {{ id: string, state?: string, code?: string, commentId?: unknown, eventId?: string, [key: string]: unknown }} PublishRow
+ * @typedef {{ projectSessionId: string, runId: string, checkpoints?: unknown, target?: unknown, directory?: string, delegate: DelegateFn, reserveDelegation?: ReserveDelegationFn, publisher?: unknown, verify?: VerifyFn, readStatusEvidence?: (ctx: LooseObject) => Promise<unknown>, publishPass?: (args: LooseObject) => Promise<PublishRow[]>, call?: CallFn, runs?: RunsStore, telemetry?: unknown, now?: unknown, memory?: MemoryDep, nodeId?: string, budget?: boolean, halt?: boolean, connector?: unknown, connectors?: unknown, connectorRegistry?: unknown }} SupervisorDeps
+ * @typedef {{ exhausted?: boolean, budget?: LooseObject, spend?: { turns?: number | null, wallMs?: number | null, tokensReported?: number | null, tokensState?: string | null }, [key: string]: unknown }} BudgetState
+ * @typedef {{ halted?: boolean, halt?: { at?: unknown, by?: unknown } | null, [key: string]: unknown }} HaltState
+ * @typedef {{ writerNodeId?: string | null, writeEpoch?: number, [key: string]: unknown }} WriterState
+ * @typedef {{ id: string, runId: string, sessionId?: string | null, [key: string]: unknown }} FollowupRow
+ * @typedef {{ eventId: string, source: string, decision?: unknown, replyTo?: string, [key: string]: unknown }} InboxItem
+ * @typedef {{ eventId: string, execution: ReceiptExecution | null | undefined, evidence: EvidenceLike, sessionId: string | null, status: unknown }} ReceiptInfo
+ * @typedef {{ items: InboxItem[], byId: Map<string, FollowupRow>, receipts: ReceiptInfo[], decisions: Map<string, InboxItem>, sentIds: Set<string> }} SnapshotData
+ * @typedef {{ attempt: number, key: string, followupId: string, row: FollowupRow | null, sessionId: string | null, receipt: ReceiptInfo | null, published: boolean }} AttemptInfo
+ * @typedef {{ index: number, cp: NormalizedCheckpoint, followupId: string, row: FollowupRow | null, sessionId: string | null, receipt: ReceiptInfo | null, published: boolean, attempt: number, attempts: AttemptInfo[], attemptsUsed: number, decision: InboxItem | null }} DerivedCp
+ * @typedef {{ index: number, followupId: string, sessionId?: string | null, exhausted?: boolean, idempotencyKey: string, budget?: VariantBudget | null, spawnedAt?: string, _receipt?: ReceiptInfo | null, _receiptEventId?: string, [key: string]: unknown }} VariantRow
+ * @typedef {{ winnerIndex: number, [key: string]: unknown }} VariantSelection
+ * @typedef {{ state: string, action: string, runId: string, projectSessionId: string, reason?: string, checkpointIndex?: number, followupId?: string, sessionId?: string | null, receiptEventId?: string, commentId?: unknown, halted?: boolean, halt?: { at: unknown, by: unknown }, writerNodeId?: string | null, writeEpoch?: number, memory?: unknown, [key: string]: unknown }} PassResult
+ * @typedef {PassResult & { ready: boolean, active: boolean, terminal: boolean }} PeekResult
+ * @typedef {{ settled?: false, result: PassResult } | { settled: true, winnerIndex: number }} VariantOutcome
+ * @typedef {{ hit?: unknown, eventId: string, runId?: string, key?: string, [key: string]: unknown }} CacheHit
+ * @typedef {{ wait: (opts: { timeoutMs: number, sleep?: unknown, timers?: unknown, signal?: AbortSignal }) => Promise<string>, clearPending?: () => void, notify?: () => void }} WakeGateLike
+ * @typedef {{ once?: boolean, sleep?: unknown, intervalMs?: number, fallbackMs?: number, wake?: WakeGateLike, timers?: unknown, signal?: AbortSignal, onPass?: (result: PassResult) => (Promise<unknown> | unknown), onFallbackPickup?: (result: PassResult) => void, maxPasses?: number }} SupervisorWatchOpts
+ * @typedef {{ pass: () => Promise<PassResult>, peek: () => Promise<PeekResult>, watch: (opts?: SupervisorWatchOpts) => Promise<PassResult | undefined> }} Supervisor
+ * @typedef {{ call: CallFn, close: () => Promise<unknown>, [key: string]: unknown }} SupervisorConnection
+ * @typedef {{ telemetryFile?: string, telemetry?: unknown, now?: unknown, directory?: string, connectorRegistry?: unknown, connector?: unknown, connectors?: unknown, webhook?: unknown, github?: unknown, chat?: unknown, voice?: unknown, fallbackMs?: number, intervalMs?: number, reconnectDelayMs?: number, connect?: () => Promise<SupervisorConnection>, publisher?: unknown, verify?: VerifyFn, onPass?: (result: PassResult) => (Promise<unknown> | unknown), readStatusEvidence?: (ctx: LooseObject) => Promise<unknown>, once?: boolean, wake?: WakeGateLike, runsDirectory?: string, quiet?: boolean, sleep?: unknown, timers?: unknown, signal?: AbortSignal, onFallbackPickup?: (result: PassResult) => void, [key: string]: unknown }} WatchMissionOpts
+ */
+
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const sha256Hex = /^[0-9a-f]{64}$/;
 const keyPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
 const aliasPattern = /^[a-z][a-z0-9-]{0,63}$/;
+/** @type {(code: string, message: string) => SupervisorError} */
 const fail = (code, message) => Object.assign(new Error(message), { code });
+/** @type {() => SupervisorError} */
 const input = () => fail('E_INPUT', 'Invalid mission supervisor arguments.');
+/** @type {(value: unknown) => string} */
 const hashOf = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+/** @type {(runId: string, index: number) => string} */
 export const missionIdempotencyKey = (runId, index) => `mission:${runId}:cp:${index}`;
 // Verify-failure retry of the last checkpoint (attempt>=1, retries-bounded):
 // a fresh deterministic key so the delegation ledger treats it as a new
 // launch while a restarted supervisor re-derives the same attempt sequence.
+/** @type {(baseKey: string, attempt: number) => string} */
 export const missionRetryKey = (baseKey, attempt) => `${baseKey}:retry${attempt}`;
 // Mirrors persistent-runs registerFollowup: id = hash([projectSessionId, target]).
+/** @type {(projectSessionId: string, idempotencyKey: string) => string} */
 export const expectedFollowupId = (projectSessionId, idempotencyKey) =>
   hashOf([projectSessionId, { idempotencyKey }]);
 
+/**
+ * @param {unknown} budget
+ * @returns {VariantBudget}
+ */
 function normalizeVariantBudget(budget) {
   if (budget === undefined) return {};
   if (!budget || typeof budget !== 'object' || Array.isArray(budget)
       || Object.keys(budget).some((k) => !['maxTurns', 'maxWallMs'].includes(k))) throw input();
+  const budgetObj = /** @type {LooseObject} */ (budget);
+  /** @type {VariantBudget} */
   const normalized = {};
   for (const key of ['maxTurns', 'maxWallMs']) {
-    if (budget[key] !== undefined) {
-      if (!Number.isSafeInteger(budget[key]) || budget[key] < 1) throw input();
-      normalized[key] = budget[key];
+    if (budgetObj[key] !== undefined) {
+      if (!Number.isSafeInteger(budgetObj[key]) || /** @type {number} */ (budgetObj[key]) < 1) throw input();
+      /** @type {Record<string, number>} */ (normalized)[key] = /** @type {number} */ (budgetObj[key]);
     }
   }
   return normalized;
 }
 
+/**
+ * @param {string} runId
+ * @param {unknown} checkpoints
+ * @returns {NormalizedCheckpoint[]}
+ */
 function normalizeCheckpoints(runId, checkpoints) {
   if (!Array.isArray(checkpoints) || checkpoints.length < 1 || checkpoints.length > 32) throw input();
-  return checkpoints.map((cp, index) => {
+  const cps = /** @type {CheckpointInput[]} */ (checkpoints);
+  return cps.map((cp, index) => {
     if (!cp || typeof cp !== 'object' || Array.isArray(cp)
         || Object.keys(cp).some((k) => !['workspace', 'role', 'access', 'task', 'acceptance', 'idempotencyKey', 'variants', 'retries', 'semanticCache'].includes(k))) throw input();
     // retries (COST-BUDGETS): bounded verify-failure re-delegations of the
@@ -138,16 +199,18 @@ function normalizeCheckpoints(runId, checkpoints) {
     // single-task; variants only multiply the idempotency key (base + ':v'+i)
     // through the existing delegate/reserve path. Depth is unchanged:
     // variants are siblings of the checkpoint, never a delegation level.
+    /** @type {{ count: number, budget: VariantBudget } | undefined} */
     let variants;
     if (cp.variants !== undefined) {
       const raw = cp.variants;
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)
           || Object.keys(raw).some((k) => !['count', 'budget'].includes(k))
-          || !Number.isSafeInteger(raw.count) || raw.count < 2 || raw.count > 8
+          || !Number.isSafeInteger(raw.count) || /** @type {number} */ (raw.count) < 2 || /** @type {number} */ (raw.count) > 8
           || variantIdempotencyKey(idempotencyKey, 7).length > 128) throw input();
-      variants = { count: raw.count, budget: normalizeVariantBudget(raw.budget) };
+      variants = { count: /** @type {number} */ (raw.count), budget: normalizeVariantBudget(raw.budget) };
     }
-    const fields = { role, access, task: cp.task, acceptance: cp.acceptance, idempotencyKey,
+    /** @type {NormalizedCheckpoint['delegateFields']} */
+    const fields = { role, access, task: /** @type {string} */ (cp.task), acceptance: /** @type {string} */ (cp.acceptance), idempotencyKey,
       ...(cp.workspace ? { workspace: cp.workspace } : {}) };
     return { ...fields, ...(variants ? { variants } : {}),
       ...(retries ? { retries } : {}),
@@ -156,7 +219,12 @@ function normalizeCheckpoints(runId, checkpoints) {
   });
 }
 
+/**
+ * @param {{ evidence?: EvidenceLike | null, statusEvidence?: unknown }} ctx
+ * @returns {VerifyResult}
+ */
 export function defaultMissionVerify({ evidence, statusEvidence }) {
+  const seObj = /** @type {LooseObject | null | undefined} */ (statusEvidence);
   const execution = evidence?.execution;
   if (!execution || execution.status !== 'completed') {
     return { passed: false, reason: 'final receipt is not completed' };
@@ -164,14 +232,19 @@ export function defaultMissionVerify({ evidence, statusEvidence }) {
   if (execution.exitCode !== null && execution.exitCode !== undefined && execution.exitCode !== 0) {
     return { passed: false, reason: 'final receipt exit code is not zero' };
   }
-  const artifact = [statusEvidence?.verification?.artifact, evidence?.verification?.artifact,
+  const artifact = [/** @type {LooseObject | null | undefined} */ (seObj?.verification)?.artifact, evidence?.verification?.artifact,
     execution.artifactHash, execution.artifact, evidence?.artifactHash]
     .find((value) => typeof value === 'string' && sha256Hex.test(value));
   if (!artifact) return { passed: false, reason: 'no artifact hash recorded' };
   return { passed: true };
 }
 
+/**
+ * @param {RunsStore} runs
+ * @returns {CallFn}
+ */
 export function callFromRuns(runs) {
+  /** @type {Record<string, (args: LooseObject) => unknown>} */
   const routes = {
     silka_run_followups: (args) => runs.followups(args),
     silka_run_observe: (args) => runs.observe(args),
@@ -230,14 +303,19 @@ export function callFromRuns(runs) {
   };
 }
 
-export function createMissionSupervisor(deps = {}) {
+/**
+ * @param {Partial<SupervisorDeps>} [depsIn]
+ * @returns {Supervisor}
+ */
+export function createMissionSupervisor(depsIn = {}) {
+  const deps = /** @type {SupervisorDeps} */ (depsIn);
   const { projectSessionId, runId, checkpoints, target, directory, delegate, reserveDelegation,
     publisher, verify, readStatusEvidence, publishPass } = deps;
   if (typeof projectSessionId !== 'string' || !uuid.test(projectSessionId)
       || typeof runId !== 'string' || !uuid.test(runId)
       || typeof delegate !== 'function') throw input();
   const plan = normalizeCheckpoints(runId, checkpoints);
-  const call = deps.call ?? (deps.runs ? callFromRuns(deps.runs) : undefined);
+  const call = /** @type {CallFn} */ (deps.call ?? (deps.runs ? callFromRuns(deps.runs) : undefined));
   if (typeof call !== 'function') throw input();
   const destination = target === undefined ? undefined : completionTarget(target);
   if (!publishPass && (!destination || typeof directory !== 'string' || !directory)) throw input();
@@ -254,63 +332,80 @@ export function createMissionSupervisor(deps = {}) {
   if (deps.nodeId !== undefined && (typeof deps.nodeId !== 'string'
       || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(deps.nodeId))) throw input();
 
+  /**
+   * @param {Set<string>} [sentIds]
+   * @returns {Promise<SnapshotData>}
+   */
   async function snapshot(sentIds = new Set()) {
+    /** @type {InboxItem[]} */
     const items = [];
+    /** @type {unknown} */
     let after;
     for (let page = 0; page < 1000; page += 1) {
-      const result = await call('silka_run_inbox', { runId, ...(after ? { after } : {}), limit: 100 });
+      const result = /** @type {{ items?: unknown, hasMore?: unknown, nextCursor?: unknown } | null} */ (await call('silka_run_inbox', { runId, ...(after ? { after } : {}), limit: 100 }));
       if (!Array.isArray(result?.items)) throw fail('E_STATE', 'Run inbox is unavailable.');
-      items.push(...result.items);
+      items.push(.../** @type {InboxItem[]} */ (result.items));
       if (!result.hasMore) break;
       after = result.nextCursor;
       if (page === 999) throw fail('E_STATE', 'Run inbox is too large.');
     }
-    const listing = await call('silka_run_followups', {});
-    const rows = (listing?.targets ?? []).filter((row) => row.runId === runId);
+    const listing = /** @type {{ targets?: unknown } | null} */ (await call('silka_run_followups', {}));
+    const rows = /** @type {FollowupRow[]} */ ((listing?.targets ?? [])).filter((row) => row.runId === runId);
     const byId = new Map(rows.map((row) => [row.id, row]));
+    /** @type {ReceiptInfo[]} */
     const receipts = [];
     for (const item of items) {
       if (item.source !== 'runtime') continue;
-      const evidence = await call('silka_run_evidence', { eventId: item.eventId });
+      const evidence = /** @type {EvidenceLike} */ (await call('silka_run_evidence', { eventId: item.eventId }));
       const execution = evidence?.execution;
+      const binding = /** @type {LooseObject | null | undefined} */ (execution?.binding);
       receipts.push({ eventId: item.eventId, execution, evidence,
-        sessionId: execution?.binding?.sessionId ?? null, status: execution?.status ?? null });
+        sessionId: /** @type {string | null} */ (binding?.sessionId ?? null), status: execution?.status ?? null });
     }
     const decisions = new Map(items.filter((item) => item.decision && item.replyTo)
-      .map((item) => [item.replyTo, item]));
+      .map((item) => [/** @type {string} */ (item.replyTo), item]));
     return { items, byId, receipts, decisions, sentIds };
   }
 
+  /**
+   * @param {SnapshotData} snap
+   * @param {number} index
+   * @returns {DerivedCp}
+   */
   function derive(snap, index) {
-    const cp = plan[index];
+    const cp = /** @type {NormalizedCheckpoint} */ (plan[index]);
     // Ordinal fallback (session still unresolved): variant receipts belong
     // to their own checkpoint flow, so exclude them from the pool and shift
     // the position by the number of variant checkpoints before this one.
+    /** @type {Set<string> | null} */
     let variantSessions = null;
     let poolIndex = index;
     for (let j = 0; j < plan.length; j += 1) {
-      if (!plan[j].variants) continue;
+      const planJ = /** @type {NormalizedCheckpoint} */ (plan[j]);
+      if (!planJ.variants) continue;
       if (j < index) poolIndex -= 1;
       variantSessions ??= new Set();
-      for (let i = 0; i < plan[j].variants.count; i += 1) {
+      for (let i = 0; i < planJ.variants.count; i += 1) {
         const resolved = snap.byId.get(expectedFollowupId(projectSessionId,
-          variantIdempotencyKey(plan[j].idempotencyKey, i)))?.sessionId;
+          variantIdempotencyKey(planJ.idempotencyKey, i)))?.sessionId;
         if (resolved) variantSessions.add(resolved);
       }
     }
     const pool = variantSessions
-      ? snap.receipts.filter((r) => !variantSessions.has(r.sessionId)) : snap.receipts;
+      ? snap.receipts.filter((r) => !variantSessions.has(/** @type {string} */ (r.sessionId))) : snap.receipts;
     // Retry attempts (last checkpoint only, bounded by cp.retries): attempt 0
     // is the original key; attempt n>=1 is base+':retry'+n. The CURRENT
     // attempt is the last one with a launched row — earlier attempts'
     // receipts stay in the journal as history and are never re-verified.
+    /** @type {AttemptInfo[]} */
     const attempts = [];
+    /** @type {Set<ReceiptInfo>} */
     const assigned = new Set();
     for (let attempt = 0; attempt <= (cp.retries ?? 0); attempt += 1) {
       const key = attempt === 0 ? cp.idempotencyKey : missionRetryKey(cp.idempotencyKey, attempt);
       const attFollowupId = expectedFollowupId(projectSessionId, key);
       const attRow = snap.byId.get(attFollowupId) ?? null;
-      const attSessionId = attRow?.sessionId ?? null;
+      const attSessionId = /** @type {string | null} */ (attRow?.sessionId ?? null);
       let attReceipt = attSessionId ? snap.receipts.find((r) => r.sessionId === attSessionId) : undefined;
       if (!attReceipt && !attSessionId) {
         const ordinal = pool[poolIndex + attempt];
@@ -330,7 +425,7 @@ export function createMissionSupervisor(deps = {}) {
       attempts.push({ attempt, key, followupId: attFollowupId, row: attRow,
         sessionId: attSessionId, receipt: attReceipt ?? null, published: attPublished });
     }
-    const current = [...attempts].reverse().find((a) => a.row) ?? attempts[0];
+    const current = /** @type {AttemptInfo} */ ([...attempts].reverse().find((a) => a.row) ?? attempts[0]);
     const receipt = current.receipt;
     return { index, cp, followupId: current.followupId, row: current.row, sessionId: current.sessionId,
       receipt, published: current.published, attempt: current.attempt, attempts,
@@ -338,6 +433,9 @@ export function createMissionSupervisor(deps = {}) {
       decision: receipt ? snap.decisions.get(receipt.eventId) ?? null : null };
   }
 
+  /**
+   * @returns {Promise<PublishRow[]>}
+   */
   async function publish() {
     if (publishPass) {
       return publishPass({ target: destination, directory, call, publisher, projectSessionId, runId,
@@ -351,6 +449,10 @@ export function createMissionSupervisor(deps = {}) {
       telemetry: deps.telemetry, now: deps.now });
   }
 
+  /**
+   * @param {VerifyCtx} ctx
+   * @returns {Promise<VerifyResult>}
+   */
   async function runVerify(ctx) {
     if (readStatusEvidence) {
       try { ctx.statusEvidence = await readStatusEvidence(ctx); } catch { ctx.statusEvidence = undefined; }
@@ -361,14 +463,25 @@ export function createMissionSupervisor(deps = {}) {
     return { passed: raw?.passed === true, reason: raw?.passed === true ? undefined : raw?.reason };
   }
 
+  /**
+   * @param {DerivedCp} d
+   * @returns {Promise<VerifyResult>}
+   */
   async function verifyLast(d) {
+    const receipt = /** @type {ReceiptInfo} */ (d.receipt);
     return runVerify({
       projectSessionId, runId, checkpointIndex: d.index, checkpoint: d.cp,
-      receiptEventId: d.receipt.eventId, evidence: d.receipt.evidence,
-      sessionId: d.sessionId ?? d.receipt.sessionId,
+      receiptEventId: receipt.eventId, evidence: receipt.evidence,
+      sessionId: d.sessionId ?? receipt.sessionId,
     });
   }
 
+  /**
+   * @param {string} followupId
+   * @param {string} receiptEventId
+   * @param {Set<string>} sentIds
+   * @returns {boolean}
+   */
   function isPublished(followupId, receiptEventId, sentIds) {
     if (sentIds.has(followupId)) return true;
     if (directory) {
@@ -380,9 +493,12 @@ export function createMissionSupervisor(deps = {}) {
     return false;
   }
 
+  /**
+   * @returns {number}
+   */
   function currentMs() {
-    const value = deps.now ? deps.now() : new Date().toISOString();
-    const parsed = typeof value === 'number' ? value : Date.parse(value);
+    const value = deps.now ? /** @type {() => unknown} */ (deps.now)() : new Date().toISOString();
+    const parsed = typeof value === 'number' ? value : Date.parse(/** @type {string} */ (value));
     return Number.isFinite(parsed) ? parsed : Date.now();
   }
 
@@ -392,23 +508,29 @@ export function createMissionSupervisor(deps = {}) {
   // exactly like the memory dep — a no-budget run is byte-identical to
   // before. deps.budget===false disables the fetch explicitly.
   let budgetUnsupported = false;
+  /**
+   * @returns {Promise<BudgetState | null>}
+   */
   async function fetchBudget() {
     if (deps.budget === false || budgetUnsupported) return null;
     try {
       const state = await call('silka_run_budget_state', { runId });
       if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('budget unavailable');
-      return state;
+      return /** @type {BudgetState} */ (state);
     } catch (err) {
       // Only a missing-route adapter degrades to no-budget; a real store
       // failure fails the pass closed instead of silently overspending.
-      const missingRoute = err?.code === 'E_INPUT' || err?.code === 'E_POLICY'
-        || /silka_run_budget_state|unexpected call|not enabled|Unsupported run call/i.test(String(err?.message ?? ''));
+      const errObj = /** @type {{ code?: unknown, message?: unknown } | null | undefined} */ (err);
+      const missingRoute = errObj?.code === 'E_INPUT' || errObj?.code === 'E_POLICY'
+        || /silka_run_budget_state|unexpected call|not enabled|Unsupported run call/i.test(String(errObj?.message ?? ''));
       if (!missingRoute) throw err;
       budgetUnsupported = true;
       return null;
     }
   }
+  /** @type {(budget: BudgetState | null | undefined) => boolean} */
   const budgetExhausted = (budget) => Boolean(budget?.exhausted);
+  /** @type {(budget: BudgetState | null | undefined) => LooseObject} */
   const budgetSummary = (budget) => (budget ? {
     budget: { ...budget.budget },
     spentTurns: budget.spend?.turns ?? null,
@@ -421,20 +543,25 @@ export function createMissionSupervisor(deps = {}) {
   // checked before every advancing action in passInner/peekInner (including
   // variant spawning), so a halted pass performs reads only.
   let haltUnsupported = false;
+  /**
+   * @returns {Promise<HaltState | null>}
+   */
   async function fetchHalt() {
     if (deps.halt === false || haltUnsupported) return null;
     try {
       const state = await call('silka_run_halt_state', { runId });
       if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('halt unavailable');
-      return state;
+      return /** @type {HaltState} */ (state);
     } catch (err) {
-      const missingRoute = err?.code === 'E_INPUT' || err?.code === 'E_POLICY'
-        || /silka_run_halt_state|haltState|unexpected call|not enabled|Unsupported run call|not a function/i.test(String(err?.message ?? ''));
+      const errObj = /** @type {{ code?: unknown, message?: unknown } | null | undefined} */ (err);
+      const missingRoute = errObj?.code === 'E_INPUT' || errObj?.code === 'E_POLICY'
+        || /silka_run_halt_state|haltState|unexpected call|not enabled|Unsupported run call|not a function/i.test(String(errObj?.message ?? ''));
       if (!missingRoute) throw err;
       haltUnsupported = true;
       return null;
     }
   }
+  /** @type {(halt: HaltState | null | undefined) => PassResult} */
   const haltedResult = (halt) => ({
     state: 'halted', action: 'noop', runId, projectSessionId, reason: 'halted', halted: true,
     halt: { at: halt?.halt?.at ?? null, by: halt?.halt?.by ?? null },
@@ -446,25 +573,35 @@ export function createMissionSupervisor(deps = {}) {
   // instead of throwing mid-delegate on a stale node. A race between peek
   // and pass still fails closed at the claim with typed E_HELD.
   let writerUnsupported = false;
+  /**
+   * @returns {Promise<WriterState | null>}
+   */
   async function fetchWriter() {
     if (!deps.nodeId || writerUnsupported) return null;
     try {
       const state = await call('silka_run_writer_state', { runId });
       if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('writer state unavailable');
-      return state;
+      return /** @type {WriterState} */ (state);
     } catch (err) {
-      const missingRoute = err?.code === 'E_INPUT' || err?.code === 'E_POLICY'
-        || /silka_run_writer_state|writerState|unexpected call|not enabled|Unsupported run call|not a function/i.test(String(err?.message ?? ''));
+      const errObj = /** @type {{ code?: unknown, message?: unknown } | null | undefined} */ (err);
+      const missingRoute = errObj?.code === 'E_INPUT' || errObj?.code === 'E_POLICY'
+        || /silka_run_writer_state|writerState|unexpected call|not enabled|Unsupported run call|not a function/i.test(String(errObj?.message ?? ''));
       if (!missingRoute) throw err;
       writerUnsupported = true;
       return null;
     }
   }
+  /** @type {(writer: WriterState | null | undefined) => boolean} */
   const heldByWriter = (writer) => Boolean(deps.nodeId && writer?.writerNodeId && writer.writerNodeId !== deps.nodeId);
+  /** @type {(writer: WriterState, extra?: LooseObject) => PassResult} */
   const heldWriterResult = (writer, extra = {}) => ({
     state: 'held', action: 'noop', runId, projectSessionId, reason: 'held-by-node',
     writerNodeId: writer.writerNodeId ?? null, writeEpoch: writer.writeEpoch ?? 0, ...extra,
   });
+  /**
+   * @param {BudgetState | null} budget
+   * @returns {Promise<BudgetState | null>}
+   */
   async function markPaused(budget) {
     try {
       await call('silka_run_mark_budget_paused', { runId, projectSessionId });
@@ -473,17 +610,28 @@ export function createMissionSupervisor(deps = {}) {
   }
   // Cache lookup/store are only ever called for checkpoints that opted in
   // (cp.semanticCache), so pre-cache harnesses never see the routes.
+  /**
+   * @param {NormalizedCheckpoint} cp
+   * @returns {Promise<CacheHit | null>}
+   */
   async function cacheLookup(cp) {
     try {
-      const hit = await call('silka_run_semantic_cache_lookup', {
+      const hit = /** @type {CacheHit | null} */ (await call('silka_run_semantic_cache_lookup', {
         projectSessionId, task: cp.task, access: cp.access, role: cp.role,
-      });
+      }));
       return hit?.hit ? hit : null;
     } catch { return null; }
   }
+  /**
+   * @param {NormalizedCheckpoint} cp
+   * @param {string} receiptEventId
+   * @param {unknown} evidence
+   * @returns {Promise<void>}
+   */
   async function cacheStore(cp, receiptEventId, evidence) {
-    const artifact = [evidence?.verification?.artifact, evidence?.execution?.artifactHash,
-      evidence?.execution?.artifact, evidence?.artifactHash]
+    const ev = /** @type {EvidenceLike} */ (evidence);
+    const artifact = [ev?.verification?.artifact, ev?.execution?.artifactHash,
+      ev?.execution?.artifact, ev?.artifactHash]
       .find((value) => typeof value === 'string' && sha256Hex.test(value));
     try {
       await call('silka_run_semantic_cache_store', {
@@ -501,19 +649,29 @@ export function createMissionSupervisor(deps = {}) {
   // variant is terminal — verify in index order and claim the FIRST passing
   // variant exactly once. After selection the winner receipt plays the
   // checkpoint receipt role (decision for non-last, complete for last).
+  /**
+   * @param {number} index
+   * @param {BudgetState | null} budget
+   * @returns {Promise<VariantOutcome>}
+   */
   async function variantPass(index, budget) {
-    const cp = plan[index];
+    const cp = /** @type {NormalizedCheckpoint} */ (plan[index]);
+    const variantPlan = /** @type {{ count: number, budget: VariantBudget }} */ (cp.variants);
+    /** @type {(state: string, action: string, extra?: LooseObject) => PassResult} */
     const vbase = (state, action, extra = {}) => ({
       state, action, runId, projectSessionId, checkpointIndex: index, ...extra,
     });
-    let listing = await call('silka_run_variants', { runId, checkpointIndex: index });
-    if (!Array.isArray(listing?.variants) || listing.variants.length < cp.variants.count) {
+    /** @type {{ variants?: unknown, selection?: unknown } | null} */
+    let listing = /** @type {{ variants?: unknown, selection?: unknown } | null} */ (await call('silka_run_variants', { runId, checkpointIndex: index }));
+    if (!Array.isArray(listing?.variants) || listing.variants.length < variantPlan.count) {
       await call('silka_run_spawn_variants', { runId, projectSessionId, checkpointIndex: index,
-        count: cp.variants.count, budget: cp.variants.budget, baseKey: cp.idempotencyKey });
-      listing = await call('silka_run_variants', { runId, checkpointIndex: index });
+        count: variantPlan.count, budget: variantPlan.budget, baseKey: cp.idempotencyKey });
+      listing = /** @type {{ variants?: unknown, selection?: unknown } | null} */ (await call('silka_run_variants', { runId, checkpointIndex: index }));
     }
-    const variants = [...(listing?.variants ?? [])].sort((a, b) => a.index - b.index);
-    let selection = listing?.selection ?? null;
+    const variants = /** @type {VariantRow[]} */ ([.../** @type {VariantRow[]} */ (listing?.variants ?? [])]).sort((a, b) => a.index - b.index);
+    /** @type {VariantSelection | null} */
+    let selection = /** @type {VariantSelection | null} */ (listing?.selection ?? null);
+    /** @type {(extra?: LooseObject) => LooseObject} */
     const summary = (extra = {}) => ({
       variants: variants.map((v) => ({
         index: v.index, followupId: v.followupId, sessionId: v.sessionId ?? null,
@@ -543,8 +701,9 @@ export function createMissionSupervisor(deps = {}) {
     if (!selection) {
       for (const v of variants) {
         if (!v.sessionId || v.exhausted) continue;
-        const budget = v.budget ?? cp.variants.budget ?? {};
-        if (budget.maxTurns == null && budget.maxWallMs == null) continue;
+        const variantBudget = v.budget ?? variantPlan.budget ?? {};
+        if (variantBudget.maxTurns == null && variantBudget.maxWallMs == null) continue;
+        /** @type {unknown} */
         let statusEvidence;
         if (readStatusEvidence) {
           try {
@@ -553,16 +712,17 @@ export function createMissionSupervisor(deps = {}) {
               sessionId: v.sessionId, followupId: v.followupId });
           } catch { statusEvidence = undefined; }
         }
-        const turnCount = statusEvidence?.turn ?? statusEvidence?.turnCount;
+        const seObj = /** @type {LooseObject | null | undefined} */ (statusEvidence);
+        const turnCount = seObj?.turn ?? seObj?.turnCount;
         const spawnedMs = v.spawnedAt ? Date.parse(v.spawnedAt) : NaN;
         const wallMs = Number.isFinite(spawnedMs) ? Math.max(0, currentMs() - spawnedMs) : undefined;
-        const exceeded = (budget.maxTurns != null && Number.isSafeInteger(turnCount) && turnCount > budget.maxTurns)
-          || (budget.maxWallMs != null && wallMs !== undefined && wallMs > budget.maxWallMs);
+        const exceeded = (variantBudget.maxTurns != null && Number.isSafeInteger(turnCount) && /** @type {number} */ (turnCount) > variantBudget.maxTurns)
+          || (variantBudget.maxWallMs != null && wallMs !== undefined && wallMs > variantBudget.maxWallMs);
         if (!exceeded) continue;
-        const marked = await call('silka_run_mark_variant_exhausted', { runId, projectSessionId,
+        const marked = /** @type {{ exhausted?: unknown, alreadyExhausted?: unknown } | null} */ (await call('silka_run_mark_variant_exhausted', { runId, projectSessionId,
           checkpointIndex: index, index: v.index,
           ...(Number.isSafeInteger(turnCount) ? { turnCount } : {}),
-          ...(wallMs !== undefined ? { wallMs } : {}) });
+          ...(wallMs !== undefined ? { wallMs } : {}) }));
         if (marked?.exhausted && !marked.alreadyExhausted) {
           return { result: vbase('waiting-worker', 'noop', {
             reason: 'variant-exhausted', variantIndex: v.index,
@@ -582,8 +742,8 @@ export function createMissionSupervisor(deps = {}) {
       if (receipt) v._receiptEventId = receipt.eventId;
     }
     if (!selection) {
-      const relisted = await call('silka_run_variants', { runId, checkpointIndex: index });
-      selection = relisted?.selection ?? null;
+      const relisted = /** @type {{ selection?: unknown } | null} */ (await call('silka_run_variants', { runId, checkpointIndex: index }));
+      selection = /** @type {VariantSelection | null} */ (relisted?.selection ?? null);
     }
 
     if (!selection) {
@@ -609,10 +769,11 @@ export function createMissionSupervisor(deps = {}) {
             // Report held (noop) instead of advancing or throwing — the
             // scheduler records no advance for a noop pass, and the next
             // pass retries once the holder releases/expires the claim.
-            if (err?.code === 'E_HELD') {
+            const errObj = /** @type {{ code?: unknown, holderId?: unknown, holderSince?: unknown } | null | undefined} */ (err);
+            if (errObj?.code === 'E_HELD') {
               return { result: vbase('held', 'noop', {
-                reason: 'held-by-holder', holderId: err.holderId ?? null,
-                ...(err.holderSince ? { holderSince: err.holderSince } : {}),
+                reason: 'held-by-holder', holderId: errObj.holderId ?? null,
+                ...(errObj.holderSince ? { holderSince: errObj.holderSince } : {}),
                 winnerIndex: v.index, ...summary() }) };
             }
             throw err;
@@ -651,6 +812,7 @@ export function createMissionSupervisor(deps = {}) {
       sessionId: winner.sessionId, receiptEventId: winner._receipt.eventId, ...summary() }) };
   }
 
+  /** @type {(d: DerivedCp, state: string, action: string, extra?: LooseObject) => PassResult} */
   const base = (d, state, action, extra = {}) => ({
     state, action, runId, projectSessionId, checkpointIndex: d.index,
     followupId: d.followupId, sessionId: d.sessionId,
@@ -658,15 +820,18 @@ export function createMissionSupervisor(deps = {}) {
     ...extra,
   });
 
+  /**
+   * @returns {Promise<PassResult>}
+   */
   async function passInner() {
     const snap = await snapshot();
     const budget = await fetchBudget();
     const halt = await fetchHalt();
     if (halt?.halted) return haltedResult(halt);
     const writer = await fetchWriter();
-    if (heldByWriter(writer)) return heldWriterResult(writer, { checkpointIndex: 0 });
+    if (heldByWriter(writer)) return heldWriterResult(/** @type {WriterState} */ (writer), { checkpointIndex: 0 });
     for (let index = 0; index < plan.length; index += 1) {
-      if (plan[index].variants) {
+      if (/** @type {NormalizedCheckpoint} */ (plan[index]).variants) {
         const outcome = await variantPass(index, budget);
         if (outcome.settled) continue;
         return outcome.result;
@@ -789,6 +954,9 @@ export function createMissionSupervisor(deps = {}) {
   // (not ready): discovering that completion still takes a real pass, which
   // is exactly the observe-on-pass behavior the scheduler's discovery tick
   // (and the labeled 30s fallback) provides.
+  /**
+   * @returns {Promise<PeekResult>}
+   */
   async function peekInner() {
     const snap = await snapshot();
     const budget = await fetchBudget();
@@ -806,11 +974,12 @@ export function createMissionSupervisor(deps = {}) {
       // Non-writer node: never a scheduler candidate (ready false), so a
       // stale node's scheduler idles this mission instead of spinning.
       return {
-        ...heldWriterResult(writer, { checkpointIndex: 0 }),
+        ...heldWriterResult(/** @type {WriterState} */ (writer), { checkpointIndex: 0 }),
         ready: false, active: false, terminal: false,
       };
     }
     let started = false;
+    /** @type {(index: number, state: string, action: string, extra?: LooseObject) => PeekResult} */
     const out = (index, state, action, extra = {}) => ({
       state, action, runId, projectSessionId, checkpointIndex: index,
       ready: ['delegate', 'publish', 'select-variant'].includes(action),
@@ -819,32 +988,34 @@ export function createMissionSupervisor(deps = {}) {
       ...extra,
     });
     for (let index = 0; index < plan.length; index += 1) {
-      if (plan[index].variants) {
-        const cp = plan[index];
-        const listing = await call('silka_run_variants', { runId, checkpointIndex: index });
-        const variants = [...(listing?.variants ?? [])].sort((a, b) => a.index - b.index);
+      if (/** @type {NormalizedCheckpoint} */ (plan[index]).variants) {
+        const cp = /** @type {NormalizedCheckpoint} */ (plan[index]);
+        const variantPlan = /** @type {{ count: number, budget: VariantBudget }} */ (cp.variants);
+        const listing = /** @type {{ variants?: unknown, selection?: unknown } | null} */ (await call('silka_run_variants', { runId, checkpointIndex: index }));
+        const variants = /** @type {VariantRow[]} */ ([.../** @type {VariantRow[]} */ (listing?.variants ?? [])]).sort((a, b) => a.index - b.index);
         if (variants.length) started = true;
         if (budgetExhausted(budget)) {
           const miss = variants.find((v) => !v.sessionId && !v.exhausted);
-          if (variants.length < cp.variants.count || miss) {
+          if (variants.length < variantPlan.count || miss) {
             return out(index, 'paused-budget', 'noop', {
               reason: 'budget-exhausted', active: false, ...budgetSummary(budget),
               ...(miss ? { variantIndex: miss.index } : {}) });
           }
         }
-        if (variants.length < cp.variants.count) {
+        if (variants.length < variantPlan.count) {
           return out(index, 'waiting-worker', 'delegate', { active: started });
         }
         const missing = variants.find((v) => !v.sessionId && !v.exhausted);
         if (missing) return out(index, 'waiting-worker', 'delegate', { variantIndex: missing.index });
-        const selection = listing?.selection ?? null;
+        const selection = /** @type {VariantSelection | null} */ (listing?.selection ?? null);
         if (selection) {
           const winner = variants.find((v) => v.index === selection.winnerIndex);
           const receipt = winner?.sessionId
             ? snap.receipts.find((r) => r.sessionId === winner.sessionId) : undefined;
           if (!receipt) return out(index, 'waiting-worker', 'noop', { reason: 'worker-running' });
-          if (!isPublished(winner.followupId, receipt.eventId, new Set())) {
-            return out(index, 'unpublished', 'publish', { winnerIndex: winner.index });
+          const winnerRow = /** @type {VariantRow} */ (winner);
+          if (!isPublished(winnerRow.followupId, receipt.eventId, new Set())) {
+            return out(index, 'unpublished', 'publish', { winnerIndex: winnerRow.index });
           }
           if (index < plan.length - 1) {
             if (!snap.decisions.get(receipt.eventId)) {
@@ -853,9 +1024,9 @@ export function createMissionSupervisor(deps = {}) {
             continue;
           }
           const verdict = await runVerify({
-            projectSessionId, runId, checkpointIndex: index, variantIndex: winner.index, checkpoint: cp,
+            projectSessionId, runId, checkpointIndex: index, variantIndex: winnerRow.index, checkpoint: cp,
             receiptEventId: receipt.eventId, evidence: receipt.evidence,
-            sessionId: winner.sessionId ?? receipt.sessionId, followupId: winner.followupId,
+            sessionId: winnerRow.sessionId ?? receipt.sessionId, followupId: winnerRow.followupId,
           });
           return out(index, verdict.passed ? 'complete' : 'needs-correction', 'noop', { verified: verdict.passed });
         }
@@ -864,7 +1035,7 @@ export function createMissionSupervisor(deps = {}) {
         if (pending.length) return out(index, 'waiting-worker', 'noop', { reason: 'worker-running' });
         for (const v of variants) {
           if (v.exhausted) continue;
-          const receipt = snap.receipts.find((r) => r.sessionId === v.sessionId);
+          const receipt = /** @type {ReceiptInfo} */ (snap.receipts.find((r) => r.sessionId === v.sessionId));
           const verdict = await runVerify({
             projectSessionId, runId, checkpointIndex: index, variantIndex: v.index, checkpoint: cp,
             receiptEventId: receipt.eventId, evidence: receipt.evidence,
@@ -926,6 +1097,9 @@ export function createMissionSupervisor(deps = {}) {
   // One supervisor.pass event per pass: action + derived state + duration
   // from the already-computed pass result; a throwing pass emits errorCode
   // and rethrows unchanged. Disabled sink: one enabled check, no fields built.
+  /**
+   * @returns {Promise<PassResult>}
+   */
   async function pass() {
     const startedAt = emit.enabled ? performance.now() : 0;
     try {
@@ -936,6 +1110,7 @@ export function createMissionSupervisor(deps = {}) {
       // to {state:'unavailable'} — the pass result itself never changes.
       if (memory) {
         try {
+          /** @type {LooseObject | undefined} */
           let info;
           if (result.state === 'complete' && typeof memory.summarizeRun === 'function') {
             const summary = await memory.summarizeRun({ runId, projectSessionId });
@@ -968,8 +1143,9 @@ export function createMissionSupervisor(deps = {}) {
       return result;
     } catch (err) {
       if (emit.enabled) {
+        const errCode = /** @type {{ code?: unknown } | null | undefined} */ (err)?.code;
         emit('supervisor.pass', { runId, projectSessionId, outcome: 'error',
-          errorCode: typeof err?.code === 'string' ? err.code : 'E_RUNTIME' }, startedAt);
+          errorCode: typeof errCode === 'string' ? errCode : 'E_RUNTIME' }, startedAt);
       }
       throw err;
     }
@@ -985,18 +1161,25 @@ export function createMissionSupervisor(deps = {}) {
   // watch.fallback_pickup so event-coverage gaps stay visible. `signal`
   // (AbortSignal) stops the loop between passes. Legacy sleep injection
   // still works: a sleep that resolves immediately reads as the fallback.
+  /**
+   * @param {SupervisorWatchOpts} [opts]
+   * @returns {Promise<PassResult | undefined>}
+   */
   async function watch({ once = false, sleep, intervalMs, fallbackMs, wake, timers, signal, onPass, onFallbackPickup, maxPasses = Infinity } = {}) {
     const timeoutMs = fallbackMs ?? intervalMs ?? FALLBACK_POLL_MS;
     if (typeof timeoutMs !== 'number' || Number.isNaN(timeoutMs) || timeoutMs < 0) throw input();
-    const wakeGate = wake ?? createCoalescingWake();
+    const wakeGate = /** @type {WakeGateLike & { notify: () => void }} */ (wake ?? createCoalescingWake());
     if (typeof wakeGate.wait !== 'function') throw input();
+    /** @type {(() => void) | undefined} */
     let unsubscribe;
     if (!wake && typeof deps.runs?.subscribe === 'function') {
       unsubscribe = deps.runs.subscribe(() => wakeGate.notify());
     }
+    /** @type {PassResult | undefined} */
     let result;
     let passes = 0;
     let wakeKind = 'initial';
+    /** @type {string | undefined} */
     let previousJson;
     try {
       do {
@@ -1028,18 +1211,27 @@ export function createMissionSupervisor(deps = {}) {
   return { pass, watch, peek };
 }
 
+/**
+ * @param {SupervisorDeps} deps
+ * @returns {Promise<PassResult>}
+ */
 export async function superviseMissionPass(deps) {
   return createMissionSupervisor(deps).pass();
 }
 
+/**
+ * @param {unknown} config
+ * @returns {{ runId: string, checkpoints: unknown }}
+ */
 export function missionFromProfile(config) {
-  const mission = config?.mission;
+  const mission = /** @type {LooseObject | null | undefined} */ (config)?.mission;
+  const missionObj = /** @type {LooseObject} */ (mission);
   if (!mission || typeof mission !== 'object' || Array.isArray(mission)
-      || Object.keys(mission).some((k) => !['runId', 'checkpoints'].includes(k))
-      || typeof mission.runId !== 'string' || !uuid.test(mission.runId)) {
+      || Object.keys(missionObj).some((k) => !['runId', 'checkpoints'].includes(k))
+      || typeof missionObj.runId !== 'string' || !uuid.test(missionObj.runId)) {
     throw fail('E_INPUT', 'The profile requires mission: {runId, checkpoints}.');
   }
-  return mission;
+  return /** @type {{ runId: string, checkpoints: unknown }} */ (mission);
 }
 
 // Event-driven mission watcher, same topology as watchRunFollowups: the
@@ -1050,14 +1242,21 @@ export function missionFromProfile(config) {
 // opts.sleep/intervalMs keep legacy meaning as the fallback timer seam;
 // opts.signal stops the loop. Reconnect-on-error and its cadence, terminal
 // stops, dedupe logging and --once are unchanged.
+/**
+ * @param {string} profile
+ * @param {WatchMissionOpts} [opts]
+ * @returns {Promise<PassResult | undefined>}
+ */
 export async function watchMission(profile, opts = {}) {
-  const config = JSON.parse(fs.readFileSync(profile, 'utf8'));
+  const config = /** @type {LooseObject} */ (JSON.parse(fs.readFileSync(profile, 'utf8')));
   const target = completionTarget(config.runCompletion);
   const { runId, checkpoints } = missionFromProfile(config);
   // Telemetry opt-in (unchanged behavior otherwise): an injected sink via
   // opts.telemetry, else a JSONL file from opts.telemetryFile or the profile
   // (telemetryFile / telemetry:{file}, resolved relative to the profile).
+  /** @type {string | undefined} */
   const telemetryFile = opts.telemetryFile ?? telemetryFileFromConfig(config);
+  /** @type {unknown} */
   const telemetry = opts.telemetry
     ?? (telemetryFile ? createJsonlTelemetrySink(resolveTelemetryFile(profile, telemetryFile)) : undefined);
   const emit = resolveTelemetryEmitter(telemetry, { now: opts.now });
@@ -1067,24 +1266,29 @@ export async function watchMission(profile, opts = {}) {
   // opts pass through; a webhook profile target with none builds the
   // registry here with the real fetch transport injected explicitly, and
   // chat/voice targets resolve through connectorRegistryForTarget too.
+  /** @type {unknown} */
   const effectiveConnectorRegistry = opts.connectorRegistry
     ?? (!opts.connector && !opts.connectors && (opts.webhook || opts.github || opts.chat || opts.voice
         || ['webhook', 'chat', 'voice'].includes(target.connector ?? 'github'))
-      ? connectorRegistryForTarget(target, { telemetry, now: opts.now, webhook: opts.webhook, github: opts.github, chat: opts.chat, voice: opts.voice })
+      ? connectorRegistryForTarget(target, /** @type {Parameters<typeof connectorRegistryForTarget>[1]} */ ({ telemetry, now: opts.now, webhook: opts.webhook, github: opts.github, chat: opts.chat, voice: opts.voice }))
       : undefined);
   const fallbackMs = opts.fallbackMs ?? opts.intervalMs ?? FALLBACK_POLL_MS;
   const reconnectDelayMs = opts.reconnectDelayMs ?? opts.intervalMs ?? RECONNECT_DELAY_MS;
   for (const value of [fallbackMs, reconnectDelayMs]) {
     if (typeof value !== 'number' || Number.isNaN(value) || value < 0) throw input();
   }
-  const connect = opts.connect ?? (async () => {
+  /** @type {() => Promise<SupervisorConnection>} */
+  const connect = /** @type {() => Promise<SupervisorConnection>} */ (opts.connect ?? (async () => {
     const env = Object.fromEntries(Object.entries(process.env)
       .filter(([key]) => !/^(?:(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN|SILKA_CHAT_TOKEN|SILKA_VOICE_TOKEN)$/i.test(key)));
     const { connectProjectClient } = await import('./project-reconnect.mjs');
     return connectProjectClient(profile, { env });
-  });
+  }));
+  /** @type {SupervisorConnection | undefined} */
   let connection;
+  /** @type {Map<unknown, string>} */
   const shown = new Map();
+  /** @type {(result: PassResult) => Promise<boolean>} */
   const onPass = async (result) => {
     const line = JSON.stringify(result);
     if (shown.get(result.checkpointIndex) !== line) {
@@ -1094,8 +1298,10 @@ export async function watchMission(profile, opts = {}) {
     }
     return false;
   };
+  /** @type {() => Promise<PassResult>} */
   const runPass = async () => {
     connection ??= await connect();
+    const conn = /** @type {SupervisorConnection} */ (connection);
     const supervisor = createMissionSupervisor({
       projectSessionId: target.projectSessionId, runId, checkpoints, target, directory,
       call: connection.call, publisher: opts.publisher, verify: opts.verify,
@@ -1110,14 +1316,14 @@ export async function watchMission(profile, opts = {}) {
       // off, passes carry no memory field and make no memory RPCs (the
       // keep-four supervisor core path is unchanged either way).
       ...(runFeatureEnabled('memory') ? { memory: {
-        summarizeRun: (args) => connection.call('silka_run_summarize_run', args),
-        memoryState: (args) => connection.call('silka_run_memory_state', args),
+        summarizeRun: /** @type {NonNullable<MemoryDep['summarizeRun']>} */ ((args) => conn.call('silka_run_summarize_run', args)),
+        memoryState: /** @type {NonNullable<MemoryDep['memoryState']>} */ ((args) => conn.call('silka_run_memory_state', args)),
       } } : {}),
-      delegate: (args) => connection.call('silka_delegate',
-        { projectSessionId: target.projectSessionId, runId, ...args }),
+      delegate: /** @type {DelegateFn} */ ((args) => conn.call('silka_delegate',
+        { projectSessionId: target.projectSessionId, runId, ...args })),
       readStatusEvidence: opts.readStatusEvidence ?? (async ({ sessionId }) => {
         try {
-          return await connection.call('silka_delegation_status',
+          return await conn.call('silka_delegation_status',
             { projectSessionId: target.projectSessionId, sessionId });
         } catch { return undefined; }
       }),
@@ -1132,13 +1338,15 @@ export async function watchMission(profile, opts = {}) {
     } finally { await connection?.close().catch(() => {}); }
   }
   if (opts.wake !== undefined && (typeof opts.wake?.wait !== 'function' || typeof opts.wake?.notify !== 'function')) throw input();
+  /** @type {{ wake: WakeGateLike, error: unknown, close: () => void } | null} */
   let storeWatch = null;
   let wakeGate = opts.wake;
   if (!wakeGate) {
     storeWatch = createStoreWatchWake({
       directory: opts.runsDirectory ?? path.join(silkaConfigDir(), 'persistent-runs'),
       onError: (err) => {
-        if (!opts.quiet) console.error(`[silka watch-mission] store watch unavailable (${err?.message ?? err}); safety-net poll every ${fallbackMs}ms`);
+        const e = /** @type {{ message?: unknown } | null | undefined} */ (err);
+        if (!opts.quiet) console.error(`[silka watch-mission] store watch unavailable (${e?.message ?? err}); safety-net poll every ${fallbackMs}ms`);
       },
     });
     wakeGate = storeWatch.wake;
@@ -1149,6 +1357,7 @@ export async function watchMission(profile, opts = {}) {
     console.error(`[silka watch-mission] event-driven wake via injected gate; safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
   }
   let wakeKind = 'initial';
+  /** @type {PassResult | undefined} */
   let result;
   try {
     do {
@@ -1173,7 +1382,7 @@ export async function watchMission(profile, opts = {}) {
         connection = undefined;
       }
       if (opts.signal?.aborted) break;
-      wakeKind = await wakeGate.wait({
+      wakeKind = await /** @type {WakeGateLike} */ (wakeGate).wait({
         timeoutMs: failed ? reconnectDelayMs : fallbackMs,
         sleep: opts.sleep, timers: opts.timers, signal: opts.signal,
       });

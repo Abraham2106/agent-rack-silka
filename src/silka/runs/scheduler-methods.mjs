@@ -16,12 +16,36 @@ import { callerOf, assertRole } from './run-roles.mjs';
 import { assertHolder } from './holder-identity.mjs';
 import { assertWriter } from './writer-lineage.mjs';
 
+/**
+ * @typedef {{ lastAdvancedAt: string|null, readySince: string|null, fileSnapshots: Record<string, number|null>, lastCronFireMinute: number|null, lastMessageEventId: string|null } & Record<string, unknown>} SchedulerStateView
+ * @typedef {{ lastAdvancedAt?: string|null, readySince?: string|null, fileSnapshots?: Record<string, number|null>, lastCronFireMinute?: number|null, lastMessageEventId?: string|null }} SchedulerStatePatch
+ * @typedef {import('./scheduler-helpers.mjs').SchedulerRun & import('./writer-lineage.mjs').WriterRun & import('./holder-identity.mjs').HolderRun & { id: string }} SchedulerRun
+ * @typedef {import('./holder-identity.mjs').HolderDb & { runs: Record<string, SchedulerRun>, grants: Record<string, { participantId: string, role: 'viewer'|'editor'|'coordinator'|'owner', runId: string }> }} SchedulerDb
+ * @typedef {{ tx: (<T>(fn: (db: SchedulerDb) => { value: T, changed?: boolean }) => T), runOf: (db: SchedulerDb, id: string) => SchedulerRun, authorize: (projectSessionId: string) => void, actor: string|undefined, now: () => string, localNodeId: string|null }} SchedulerCore
+ * @typedef {{ projectSessionId: string }} ListSchedulerRunsArgs
+ * @typedef {{ runId: string, priority: number, wake: unknown, hasConfig: boolean, state: SchedulerStateView }} SchedulerRunSummary
+ * @typedef {{ projectSessionId: string, runs: SchedulerRunSummary[] }} ListSchedulerRunsResult
+ * @typedef {{ runId: string, priority?: number, wake?: unknown, participantId?: string }} SetSchedulerConfigArgs
+ * @typedef {{ runId: string, priority: number, wake: unknown }} SetSchedulerConfigResult
+ * @typedef {{ runId: string, lastAdvancedAt?: string|null, readySince?: string|null, fileSnapshots?: Record<string, number|null>, lastCronFireMinute?: number|null, lastMessageEventId?: string|null }} UpdateSchedulerStateArgs
+ * @typedef {{ runId: string, state: SchedulerStateView }} UpdateSchedulerStateResult
+ * @typedef {{ listSchedulerRuns: (args: ListSchedulerRunsArgs) => ListSchedulerRunsResult, setSchedulerConfig: (args: SetSchedulerConfigArgs) => SetSchedulerConfigResult, updateSchedulerState: (args: UpdateSchedulerStateArgs) => UpdateSchedulerStateResult }} SchedulerMethods
+ */
+
+/**
+ * @param {SchedulerCore} core
+ * @returns {SchedulerMethods}
+ */
 export function createSchedulerMethods(core) {
   return {
     // Discovery for the multi-mission scheduler: every run of one authorized
     // project with its stored scheduler config + state (read-only tx: no
     // write, no notification). Runs without a stored config report defaults
     // with hasConfig=false so callers can apply explicit-config fallbacks.
+    /**
+     * @param {ListSchedulerRunsArgs} args
+     * @returns {ListSchedulerRunsResult}
+     */
     listSchedulerRuns(args) {
       fields(args, ['projectSessionId']);
       const { projectSessionId } = args;
@@ -49,6 +73,10 @@ export function createSchedulerMethods(core) {
     // Seed/replace one run's scheduler config (the seed path for runs opened
     // before open() carried priority/wake). Whole-config replace with the
     // same normalization as open(); unchanged rewrites do not write.
+    /**
+     * @param {SetSchedulerConfigArgs} args
+     * @returns {SetSchedulerConfigResult}
+     */
     setSchedulerConfig(args) {
       fields(args, ['runId', 'priority', 'wake', 'participantId'], ['runId']);
       assertUuid(args.runId);
@@ -73,10 +101,15 @@ export function createSchedulerMethods(core) {
     // fields (fileSnapshots merge per path), and only writes/notifies when a
     // value actually changes — scheduler ticks evaluate state every pass,
     // so unchanged patches must stay free of store writes.
+    /**
+     * @param {UpdateSchedulerStateArgs} args
+     * @returns {UpdateSchedulerStateResult}
+     */
     updateSchedulerState(args) {
       fields(args, ['runId', 'lastAdvancedAt', 'readySince', 'fileSnapshots', 'lastCronFireMinute', 'lastMessageEventId'],
         ['runId']);
       assertUuid(args.runId);
+      /** @param {unknown} value @param {string} field @returns {string|null} */
       const timestamp = (value, field) => {
         if (value === null) return null;
         if (typeof value !== 'string' || value.length > 64 || !Number.isFinite(Date.parse(value))) {
@@ -84,12 +117,13 @@ export function createSchedulerMethods(core) {
         }
         return value;
       };
+      /** @type {SchedulerStatePatch} */
       const patch = {};
       if (Object.hasOwn(args, 'lastAdvancedAt')) patch.lastAdvancedAt = timestamp(args.lastAdvancedAt, 'lastAdvancedAt');
       if (Object.hasOwn(args, 'readySince')) patch.readySince = timestamp(args.readySince, 'readySince');
       if (Object.hasOwn(args, 'lastCronFireMinute')) {
         const value = args.lastCronFireMinute;
-        if (value !== null && (!integer(value) || value < 0)) {
+        if (value !== null && (value === undefined || !integer(value) || value < 0)) {
           throw schedulerFieldError('lastCronFireMinute', 'must be a non-negative integer minute timestamp or null');
         }
         patch.lastCronFireMinute = value;
@@ -117,7 +151,9 @@ export function createSchedulerMethods(core) {
       }
       return core.tx((db) => {
         const run = core.runOf(db, args.runId);
+        /** @type {SchedulerStateView} */
         const current = schedulerStateOf(run);
+        /** @type {SchedulerStateView} */
         const next = { ...current, fileSnapshots: { ...current.fileSnapshots } };
         for (const [key, value] of Object.entries(patch)) {
           if (key === 'fileSnapshots') Object.assign(next.fileSnapshots, value);

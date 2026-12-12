@@ -74,8 +74,8 @@ test('MCP delegation deduplicates, returns a compact closure and continues the s
   const client = await connect(t, f.options);
   assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name).sort(),
     ['silka_delegate', 'silka_delegation_send', 'silka_delegation_status']);
-  const call = async (name, args) => {
-    const response = await client.callTool({ name, arguments: args });
+  const call = async (name, callArgs) => {
+    const response = await client.callTool({ name, arguments: callArgs });
     return JSON.parse(response.content[0].text);
   };
   const [first, second] = await Promise.all([call('silka_delegate', args), call('silka_delegate', args)]);
@@ -458,8 +458,9 @@ test('project-mode schemas carry server patterns/lengths without breaking requir
 // --- WP-C2 regressions ---
 
 test('unverified candidate needs a positive agent match for delegate and send (item 2)', async (t) => {
-  let reportedAgent;
   let sendCalls = 0;
+  /** @type {string | undefined} */
+  let reportedAgent = undefined;
   const hub = fakeHub(t, {
     create: async () => ({ status: 'queued', sessionId, agentId: 'cursor' }),
     status: async () => ({
@@ -600,14 +601,14 @@ test('cancelled cold connection leaves no claim and the same key can launch once
 
 test('cold connection rejection does not reserve a launch or lose its safe retry', async (t) => {
   const f = fixture(t);
-  let connect = false;
+  let ready = false;
   const api = createDelegation({ ...f.options, ensureLaunchReady() {
-    if (!connect) throw Error('readiness failed');
+    if (!ready) throw Error('readiness failed');
   } });
   await assert.rejects(api.delegate(args), { code: 'E_NOT_SENT' });
   assert.equal(fs.existsSync(f.file), false);
   assert.equal(f.calls.length, 0);
-  connect = true;
+  ready = true;
   assert.equal((await api.delegate(args)).sessionId, sessionId);
   assert.equal(f.calls.filter(([name]) => name === 'agent_session_create').length, 1);
 });

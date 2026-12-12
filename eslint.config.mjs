@@ -28,6 +28,8 @@
 // Do not uncomment aspirational rules here until the checker is adopted and
 // the scoped set above is green under them.
 
+import importX from "eslint-plugin-import-x";
+
 const nodeGlobals = {
   AbortController: "readonly",
   AbortSignal: "readonly",
@@ -43,6 +45,7 @@ const nodeGlobals = {
   clearTimeout: "readonly",
   console: "readonly",
   fetch: "readonly",
+  Response: "readonly",
   global: "readonly",
   globalThis: "readonly",
   performance: "readonly",
@@ -87,6 +90,11 @@ const warnRules = {
   "no-unsafe-optional-chaining": "warn",
   "no-cond-assign": ["warn", "except-parens"],
   "no-sparse-arrays": "warn",
+  "no-shadow": "warn",
+  "consistent-return": "warn",
+  "prefer-const": "warn",
+  "import-x/no-cycle": "warn",
+  "import-x/no-unused-modules": ["warn", { unusedExports: true, src: ["src", "shims", "scripts", "evals", "test"], ignoreUnusedTypeExports: true }],
   // Deliberately NOT enabled: no-control-regex. The codebase intentionally
   // matches \x00-\x1f in sanitizers (26 tree-wide hits at adoption, e.g.
   // bridge.mjs, runs/approvals.mjs); rewriting them is churn, not a fix.
@@ -107,13 +115,12 @@ export default [
       "node_modules/**",
       "docs/**",
       "evals/**",
-      "test/**",
       "openspec/**",
       "archive/**",
     ],
   },
   {
-    files: ["src/**/*.mjs", "shims/**/*.mjs", "scripts/**/*.mjs", "eslint.config.mjs"],
+    files: ["src/**/*.mjs", "shims/**/*.mjs", "scripts/**/*.mjs", "test/**/*.mjs", "eslint.config.mjs"],
     // Existing code carries eslint-disable comments for no-await-in-loop,
     // which this wave deliberately does not enable; reporting those 11
     // directives as unused would be pure noise in every advisory run.
@@ -123,7 +130,10 @@ export default [
       sourceType: "module",
       globals: nodeGlobals,
     },
-    rules: warnRules,
+    // All tracked source is at zero for these rules (scripts/ratchet.mjs),
+    // so they are errors tree-wide, not advisory.
+    plugins: { "import-x": importX },
+    rules: errorRules,
   },
   {
     files: scopedFiles,
@@ -132,6 +142,7 @@ export default [
       sourceType: "module",
       globals: nodeGlobals,
     },
+    plugins: { "import-x": importX },
     rules: errorRules,
   },
   {

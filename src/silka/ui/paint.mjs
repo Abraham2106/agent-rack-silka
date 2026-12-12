@@ -1,7 +1,24 @@
 // Small pieces of paint for Ink: color segments, logo, animated status line.
 import { agentColor, animOn, c, gradientSegments, logoRows, palette, shimmerSegments, SPINNER, VERBS } from './theme.mjs';
 
-/** A line made of segments [{text, color, backgroundColor, bold, dim}]. */
+/**
+ * @typedef {{ text: string, color?: string, backgroundColor?: string, bold?: boolean, dim?: boolean }} Seg
+ */
+/**
+ * @typedef {(type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => unknown} InkH
+ */
+/**
+ * @typedef {unknown} InkComponent
+ */
+
+/**
+ * A line made of segments [{text, color, backgroundColor, bold, dim}].
+ * @param {InkH} h
+ * @param {InkComponent} Text
+ * @param {Seg[]} segs
+ * @param {string} [key]
+ * @returns {unknown}
+ */
 export function segLine(h, Text, segs, key) {
   return h(
     Text,
@@ -16,15 +33,27 @@ export function segLine(h, Text, segs, key) {
   );
 }
 
-/** Brand text with degraded logo. */
-export function wordmark(text = 'silka') {
+/**
+ * Brand text with degraded logo.
+ * @param {string} [text]
+ * @returns {Seg[]}
+ */
+function wordmark(text = 'silka') {
   return gradientSegments(text, palette.edge, palette.gem).map((s) => ({ ...s, bold: true }));
 }
 
-/** Welcome / empty status screen: big logo + name + what to do. */
+/**
+ * Welcome / empty status screen: big logo + name + what to do.
+ * @param {InkH} h
+ * @param {InkComponent} Box
+ * @param {InkComponent} Text
+ * @param {{ width: number, height: number, hint: string }} opts
+ * @returns {unknown}
+ */
 export function renderSplash(h, Box, Text, { width, height, hint }) {
   const logoW = width >= 70 && height >= 32 ? 64 : width >= 40 && height >= 18 ? 32 : 0;
   const rows = logoW ? logoRows(logoW) : [];
+  /** @param {number} n @returns {string} */
   const pad = (n) => ' '.repeat(Math.max(0, n));
   const left = Math.floor((width - (rows[0]?.length || 20)) / 2);
   const lines = [
@@ -42,6 +71,8 @@ export function renderSplash(h, Box, Text, { width, height, hint }) {
 /**
  * Live line of active agent, like Claude Code: spinner, verb with glow,
  * time and tool in progress. No animation (NO_COLOR / SILKA_NO_ANIM) is fixed.
+ * @param {{ frame: number, agent: string, elapsed: string, tool: string }} opts
+ * @returns {Seg[]}
  */
 export function activityLine({ frame, agent, elapsed, tool }) {
   const anim = animOn();

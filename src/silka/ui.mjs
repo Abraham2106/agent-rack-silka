@@ -1,6 +1,7 @@
+/// <reference path="./ui/react.d.ts" />
 import React, { useEffect, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
-import { sendToSession } from './commands.mjs';
+import { redirectSession, sendToSession } from './commands.mjs';
 import { clip, formatDuration, isBusy, nestSessions, statusIcon } from './format.mjs';
 import { readMeta, rememberSession } from './hub.mjs';
 import { describeNetError, isConnectionError } from './hub-link.mjs';
@@ -20,7 +21,7 @@ import { createWorkspaceScanner } from './ui/scanner.mjs';
 import { readConversation } from './transcript.mjs';
 import { buildChatRows, flattenChatRows, renderChat } from './ui/chat.mjs';
 import { PICKER_ROWS, renderComposer } from './ui/entry.mjs';
-import { segLine, wordmark } from './ui/paint.mjs';
+import { segLine } from './ui/paint.mjs';
 import { animOn, c, palette, shimmerSegments, SPINNER, statusTone } from './ui/theme.mjs';
 import { cachedModels, loadModels, pickerItems, recentModels, rememberRecentModel, setDefaultModel } from './models.mjs';
 import { loadSilkaConfig } from './hub.mjs';
@@ -41,9 +42,39 @@ import { renderStatus } from './ui/status.mjs';
 import { createHubCallAdapter } from './tasks/hub-call.mjs';
 import { createReviewService } from './review/service.mjs';
 
+/**
+ * @typedef {import('./ui/workspace-worker.mjs').UiSession} UiSession
+ */
+/**
+ * @typedef {import('./ui/list.mjs').QueueItem} QueueItem
+ */
+/**
+ * @typedef {import('./ui/chat.mjs').ChatEvent} ChatEvent
+ */
+/**
+ * @typedef {{ sessionId: string, agentId: string, status: string, turnCount?: number }} SessionLike
+ */
+/**
+ * @typedef {{ text: string, color: string, finished?: boolean, hub?: boolean }} Banner
+ */
+/**
+ * @typedef {{ rows?: number, columns?: number, on?: (event: string, listener: () => void) => unknown, off?: (event: string, listener: () => void) => unknown }} StdoutLike
+ */
+/**
+ * @typedef {{ createSession: (agent: string, prompt: string, workspace: string, model?: string) => Promise<{ sessionId?: string } | null>, getSessionStatus: (sessionId: string) => Promise<UiSession>, listSessions: () => Promise<UiSession[]>, cancelSession: (sessionId: string) => Promise<unknown>, sendInput: (sessionId: string, message: string) => Promise<unknown>, getSessionLogTail: (sessionId: string, count: number) => Promise<import('./tasks/hub-call.mjs').HubLogPage>, getSessionLogs: (sessionId: string, cursor?: number, limit?: number) => Promise<import('./tasks/hub-call.mjs').HubLogPage>, close: () => Promise<void> }} UiClient
+ */
+/**
+ * @typedef {{ agent?: string, error?: string, total?: number, models: import('./ui/entry.mjs').PickerItem[], loading?: boolean }} ModelCatalog
+ */
+
 const h = React.createElement;
 
-/** The exact stop of the terminal: if the layout is passed, Ink is a scrollback. */
+/**
+ * The exact stop of the terminal: if the layout is passed, Ink is a scrollback.
+ * @param {number} termRows
+ * @param {{ composerInner?: number }} [opts]
+ * @returns {{ rows: number, header: number, body: number, composer: number, banner: number, footer: number }}
+ */
 export function frameLayout(termRows, { composerInner = 2 } = {}) {
   const rows = Math.max(1, Number(termRows) || 1);
   const header = rows >= 12 ? 2 : rows >= 1 ? 1 : 0;
@@ -63,9 +94,15 @@ export function frameLayout(termRows, { composerInner = 2 } = {}) {
   return { rows, header, body, composer, banner, footer };
 }
 
-/** Stretches: the key highlights, the action is attenuated. They are cut if they do not fit. */
+/**
+ * Stretches: the key highlights, the action is attenuated. They are cut if they do not fit.
+ * @param {number} width
+ * @returns {import('./ui/paint.mjs').Seg[]}
+ */
 export function footerKeys(width) {
+  /** @type {Array<[string, string]>} */
   const keys = [['tab', 'switch'], ['n', 'new'], ['r', 'review'], ['e', 'status'], ['m', 'note'], ['c', 'cancel'], ['/', 'search'], ['ctrl+b', 'list'], ['?', 'help'], ['q', 'quit']];
+  /** @type {import('./ui/paint.mjs').Seg[]} */
   const segs = [];
   let used = 0;
   for (const [key, label] of keys) {
@@ -77,6 +114,10 @@ export function footerKeys(width) {
   return segs;
 }
 
+/**
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {import('ink').RenderOptions}
+ */
 export function uiRenderOptions(env = process.env) {
   const fullscreen = env.SILKA_NO_FULLSCREEN !== '1';
   return {
@@ -87,14 +128,23 @@ export function uiRenderOptions(env = process.env) {
   };
 }
 
+/**
+ * @param {string | null | undefined} sessionId
+ * @returns {QueueItem[]}
+ */
 function pendingQueue(sessionId) {
-  return listQueue(sessionId).filter((item) => item.status === 'pending');
+  return /** @type {QueueItem[]} */ (listQueue(/** @type {string} */ (sessionId)).filter((item) => item.status === 'pending'));
 }
 
 const FLASH_MS = 2400;
 
+/**
+ * @param {{ client: UiClient, port: number, agents: string[], models?: Record<string, string> }} props
+ * @returns {unknown}
+ */
 export function App({ client, port, agents, models = {} }) {
   const { exit } = useApp();
+  /** @type {{ stdout: StdoutLike }} */
   const { stdout } = useStdout();
   const [term, setTerm] = useState(() => ({
     rows: stdout?.rows || 24,
@@ -102,56 +152,56 @@ export function App({ client, port, agents, models = {} }) {
   }));
   const rows = term.rows;
   const columns = term.columns;
-  const [sessions, setSessions] = useState([]);
-  const [selectedId, setSelectedId] = useState(null);
-  const [chat, setChat] = useState({ id: null, events: [] });
+  const [sessions, setSessions] = useState(/** @type {UiSession[]} */ ([]));
+  const [selectedId, setSelectedId] = useState(/** @type {string | null} */ (null));
+  const [chat, setChat] = useState(/** @type {{ id: string | null, events: ChatEvent[] }} */ ({ id: null, events: [] }));
   const [draft, setDraft] = useState('');
   const [field, setField] = useState('');
   const [query, setQuery] = useState('');
-  const [queues, setQueues] = useState({});
-  const [banner, setBanner] = useState(null);
+  const [queues, setQueues] = useState(/** @type {Record<string, QueueItem[]>} */ ({}));
+  const [banner, setBanner] = useState(/** @type {Banner | null} */ (null));
   const [meta, setMeta] = useState(() => readMeta(port));
-  const [origins, setOrigins] = useState(() => readOrigins());
-  const [noted, setNoted] = useState(() => unreadSessionIds());
-  const [hubOk, setHubOk] = useState(true);
+  const [origins, setOrigins] = useState(() => /** @type {Record<string, import('./ui/list.mjs').SessionOrigin>} */ (readOrigins()));
+  const [noted, setNoted] = useState(() => /** @type {Set<string>} */ (unreadSessionIds()));
+  const [, setHubOk] = useState(true);
   const [mode, setMode] = useState('main');
-  const [wizard, setWizard] = useState(null);
-  const [board, setBoard] = useState(null);
-  const [hotIds, setHotIds] = useState(() => new Set());
+  const [wizard, setWizard] = useState(/** @type {import('./ui/entry.mjs').WizardState | null} */ (null));
+  const [board, setBoard] = useState(/** @type {import('./ui/workspace-worker.mjs').WorkspaceBoard | null} */ (null));
+  const [hotIds, setHotIds] = useState(() => /** @type {Set<string>} */ (new Set()));
   const [listHidden, setListHidden] = useState(true);
-  const [expanded, setExpanded] = useState(() => new Set());
+  const [expanded, setExpanded] = useState(() => /** @type {Set<string>} */ (new Set()));
   const [focus, setFocus] = useState(0);
   const [pinned, setPinned] = useState(true);
-  const [queueId, setQueueId] = useState(null);
+  const [queueId, setQueueId] = useState(/** @type {string | null} */ (null));
   const [frameTick, setFrameTick] = useState(0);
-  const [flashes, setFlashes] = useState({});
-  const prevStatusRef = useRef(new Map());
-  const [catalogs, setCatalogs] = useState({});
+  const [flashes, setFlashes] = useState(/** @type {Record<string, import('./ui/list.mjs').SessionFlash>} */ ({}));
+  const prevStatusRef = useRef(/** @type {Map<string, string>} */ (new Map()));
+  const [catalogs, setCatalogs] = useState(/** @type {Record<string, ModelCatalog>} */ ({}));
   const [defaults, setDefaults] = useState(() => ({ ...models }));
-  const [reviewItems, setReviewItems] = useState([]);
+  const [reviewItems, setReviewItems] = useState(/** @type {import('./ui/review.mjs').InboxItem[]} */ ([]));
   const [reviewIndex, setReviewIndex] = useState(0);
   const [reviewWs, setReviewWs] = useState('');
-  const [reviewDetail, setReviewDetail] = useState([]);
+  const [reviewDetail, setReviewDetail] = useState(/** @type {string[]} */ ([]));
 
-  const sessionsRef = useRef([]);
-  const selectedIdRef = useRef(null);
+  const sessionsRef = useRef(/** @type {UiSession[]} */ ([]));
+  const selectedIdRef = useRef(/** @type {string | null} */ (null));
   const draftRef = useRef('');
   const fieldRef = useRef('');
   const queryRef = useRef('');
-  const wizardRef = useRef(null);
+  const wizardRef = useRef(/** @type {import('./ui/entry.mjs').WizardState | null} */ (null));
   const modeRef = useRef('main');
-  const orderRef = useRef([]);
+  const orderRef = useRef(/** @type {import('./ui/list.mjs').OrderedSession[]} */ ([]));
   const editingRef = useRef(false);
   const listHiddenRef = useRef(true);
   const pinnedRef = useRef(true);
   const focusRef = useRef(0);
-  const rowsRef = useRef([]);
-  const queueIdRef = useRef(null);
+  const rowsRef = useRef(/** @type {import('./ui/chat.mjs').ChatRow[]} */ ([]));
+  const queueIdRef = useRef(/** @type {string | null} */ (null));
   const pageRef = useRef(8);
   const signatureRef = useRef('');
   const hubDownRef = useRef(false);
   const reviewIndexRef = useRef(0);
-  const reviewItemsRef = useRef([]);
+  const reviewItemsRef = useRef(/** @type {import('./ui/review.mjs').InboxItem[]} */ ([]));
   const reviewWsRef = useRef('');
 
   sessionsRef.current = sessions;
@@ -169,10 +219,14 @@ export function App({ client, port, agents, models = {} }) {
   reviewItemsRef.current = reviewItems;
   reviewWsRef.current = reviewWs;
 
-  /** Sessions that went from working to finishing: pulse on the list and warning. */
+  /**
+   * Sessions that went from working to finishing: pulse on the list and warning.
+   * @param {UiSession[]} sessionsNow
+   */
   function noteFinished(sessionsNow) {
     const prev = prevStatusRef.current;
     const first = prev.size === 0;
+    /** @type {UiSession[]} */
     const done = [];
     for (const session of sessionsNow) {
       const was = prev.get(session.sessionId);
@@ -182,7 +236,7 @@ export function App({ client, port, agents, models = {} }) {
     if (!done.length) return;
     const until = Date.now() + FLASH_MS;
     setFlashes((all) => ({ ...all, ...Object.fromEntries(done.map((s) => [s.sessionId, { ok: s.status === 'completed', until }])) }));
-    const last = done[done.length - 1];
+    const last = /** @type {UiSession} */ (done[done.length - 1]);
     const ok = last.status === 'completed';
     const extra = done.length > 1 ? ` (+${done.length - 1})` : '';
     setBanner({
@@ -192,19 +246,26 @@ export function App({ client, port, agents, models = {} }) {
     });
   }
 
+  /** @param {unknown} err */
   function fail(err) {
     setBanner({ text: err instanceof Error ? err.message : String(err), color: 'red' });
   }
 
+  /**
+   * @param {UiSession[]} [sessionsNow]
+   * @returns {Record<string, QueueItem[]>}
+   */
   function queuesFrom(sessionsNow = sessionsRef.current) {
+    /** @type {Record<string, QueueItem[]>} */
     const next = {};
     for (const session of sessionsNow) {
-      const items = listQueue(session.sessionId).filter((item) => item.status !== 'delivered');
+      const items = /** @type {QueueItem[]} */ (listQueue(session.sessionId).filter((item) => item.status !== 'delivered'));
       if (items.length) next[session.sessionId] = items;
     }
     return next;
   }
 
+  /** @param {UiSession[]} [sessionsNow] */
   function publishQueues(sessionsNow = sessionsRef.current) {
     setQueues(queuesFrom(sessionsNow));
   }
@@ -243,25 +304,33 @@ export function App({ client, port, agents, models = {} }) {
     return () => clearInterval(timer);
   }, [anyBusy, hasFlash]);
 
-  /** Agent catalogue: First what's in cache (instant), then the CLI if it's old. */
+  /**
+   * Agent catalogue: First what's in cache (instant), then the CLI if it's old.
+   * @param {string} agent
+   */
   function loadCatalog(agent) {
     setCatalogs((all) => ({ ...all, [agent]: { ...cachedModels(agent), loading: true } }));
     loadModels(agent)
       .then((cat) => setCatalogs((all) => ({ ...all, [agent]: { ...cat, loading: false } })))
-      .catch((err) => setCatalogs((all) => ({ ...all, [agent]: { ...(all[agent] || {}), loading: false, error: err.message } })));
+      .catch((err) => setCatalogs((all) => /** @type {Record<string, ModelCatalog>} */ ({ ...all, [agent]: { ...(all[agent] || {}), loading: false, error: err.message } })));
   }
 
+  /**
+   * @param {import('./ui/entry.mjs').WizardState | null} current
+   * @returns {import('./ui/entry.mjs').PickerData | null}
+   */
   function pickerFor(current) {
     if (!current || current.step !== 'model') return null;
+    /** @type {ModelCatalog} */
     const cat = catalogs[current.agent] || { models: [], loading: true };
-    const items = pickerItems(cat, { query: current.model, defaultModel: defaults[current.agent] || '', recents: recentModels(current.agent) });
+    const items = (/** @type {(cat: ModelCatalog, opts: { query?: string, defaultModel?: string, recents: string[] }) => import('./ui/entry.mjs').PickerItem[]} */ (pickerItems))(cat, { query: current.model, defaultModel: defaults[current.agent] || '', recents: recentModels(current.agent) });
     return { items, total: cat.total ?? cat.models?.length ?? 0, loading: cat.loading, error: cat.error };
   }
 
   useEffect(() => {
-    if (!selectedId && sessions[0]) setSelectedId(sessions[0].sessionId);
+    if (!selectedId && sessions[0]) setSelectedId((/** @type {UiSession} */ (sessions[0])).sessionId);
     else if (selectedId && sessions.length && !sessions.some((session) => session.sessionId === selectedId)) {
-      setSelectedId(sessions[0].sessionId);
+      setSelectedId((/** @type {UiSession} */ (sessions[0])).sessionId);
     }
   }, [sessions, selectedId]);
 
@@ -284,10 +353,11 @@ export function App({ client, port, agents, models = {} }) {
         if (!painted) {
           painted = true;
           setSessions(sessionsNow);
-          setOrigins(readOrigins());
+          setOrigins(/** @type {Record<string, import('./ui/list.mjs').SessionOrigin>} */ (readOrigins()));
           setHubOk(true);
         }
         const queuedMap = queuesFrom(sessionsNow);
+        /** @type {Set<string>} */
         const dirs = new Set();
         const selectedNow = sessionsNow.find((session) => session.sessionId === selectedIdRef.current) ?? sessionsNow[0];
         if (selectedNow?.workspace) dirs.add(selectedNow.workspace);
@@ -302,15 +372,17 @@ export function App({ client, port, agents, models = {} }) {
 
         const currentId = selectedIdRef.current;
         const current = sessionsNow.find((session) => session.sessionId === currentId) ?? sessionsNow[0];
+        /** @type {ChatEvent[]} */
         let events = [];
         if (current) {
+          /** @type {Array<Record<string, unknown>>} */
           let tasks = [];
           if (current.workspace) {
             try {
-              tasks = readStore(current.workspace).tasks.map((task) => ({ ...task, workspace: task.workspace || current.workspace }));
+              tasks = readStore(current.workspace).tasks.map((/** @type {{ workspace?: string }} */ task) => ({ ...task, workspace: task.workspace || current.workspace }));
             } catch { tasks = []; }
           }
-          events = readConversation(current.sessionId, { tasks, sessions: sessionsNow });
+          events = (/** @type {(sessionId: string, opts: { tasks: unknown[], sessions: UiSession[] }) => ChatEvent[]} */ (readConversation))(current.sessionId, { tasks, sessions: sessionsNow });
         }
         if (cancel || (current && selectedIdRef.current && selectedIdRef.current !== current.sessionId)) return;
         const sign = [
@@ -330,8 +402,8 @@ export function App({ client, port, agents, models = {} }) {
         noteFinished(sessionsNow);
         setSessions(sessionsNow);
         setMeta(readMeta(port));
-        setOrigins(readOrigins());
-        setNoted(unreadSessionIds());
+        setOrigins(/** @type {Record<string, import('./ui/list.mjs').SessionOrigin>} */ (readOrigins()));
+        setNoted(/** @type {Set<string>} */ (unreadSessionIds()));
         setHubOk(true);
         setQueues(queuedMap);
         setHotIds(hot);
@@ -364,6 +436,7 @@ export function App({ client, port, agents, models = {} }) {
     };
   }, [client, port]);
 
+  /** @returns {UiSession | null} */
   function selectedSession() {
     const id = selectedIdRef.current;
     return sessionsRef.current.find((item) => item.sessionId === id) || null;
@@ -378,7 +451,7 @@ export function App({ client, port, agents, models = {} }) {
     }
     if (!text) return false;
     try {
-      sendToSession(session, { text, author: 'tú', now: false });
+      (/** @type {(session: UiSession, opts: { text?: string, messageId?: string, author?: string, now?: boolean }) => { interrupted: boolean }} */ (sendToSession))(session, { text, author: 'tú', now: false });
       editingRef.current = false;
       setDraft('');
       setQueueId(null);
@@ -393,6 +466,10 @@ export function App({ client, port, agents, models = {} }) {
     }
   }
 
+  /**
+   * @param {number} step
+   * @returns {boolean}
+   */
   function moveQueue(step) {
     const id = selectedIdRef.current;
     const items = pendingQueue(id);
@@ -405,7 +482,7 @@ export function App({ client, port, agents, models = {} }) {
       setQueueId(null);
       return step > 0;
     }
-    setQueueId(items[next].id);
+    setQueueId((/** @type {QueueItem} */ (items[next])).id);
     return true;
   }
 
@@ -436,11 +513,11 @@ export function App({ client, port, agents, models = {} }) {
       return;
     }
     const picked = queueIdRef.current;
-    const draft = draftRef.current.trim();
+    const pendingText = draftRef.current.trim();
     try {
-      const result = picked && !draft
-        ? sendToSession(session, { messageId: picked, author: 'tú', now: true })
-        : sendToSession(session, { text: draft, author: 'tú', now: true });
+      const result = picked && !pendingText
+        ? (/** @type {(session: UiSession, opts: { text?: string, messageId?: string, author?: string, now?: boolean }) => { interrupted: boolean }} */ (sendToSession))(session, { messageId: picked, author: 'tú', now: true })
+        : (/** @type {(session: UiSession, opts: { text?: string, messageId?: string, author?: string, now?: boolean }) => { interrupted: boolean }} */ (sendToSession))(session, { text: pendingText, author: 'tú', now: true });
       setDraft('');
       setQueueId(null);
       setPinned(true);
@@ -462,14 +539,15 @@ export function App({ client, port, agents, models = {} }) {
     if (!row?.toolId || (row.kind !== 'tool' && row.kind !== 'detail')) return false;
     setExpanded((current) => {
       const next = new Set(current);
-      if (next.has(row.toolId)) next.delete(row.toolId);
-      else next.add(row.toolId);
+      if (next.has(/** @type {string} */ (row.toolId))) next.delete(/** @type {string} */ (row.toolId));
+      else next.add(/** @type {string} */ (row.toolId));
       return next;
     });
     setPinned(false);
     return true;
   }
 
+  /** @param {number} delta */
   function moveChat(delta) {
     const last = Math.max(0, rowsRef.current.length - 1);
     const base = pinnedRef.current ? last : focusRef.current;
@@ -497,13 +575,13 @@ export function App({ client, port, agents, models = {} }) {
 
   async function createFromWizard() {
     const current = wizardRef.current;
-    if (!current?.agent || !current.prompt.trim()) {
+    if (!current?.agent || !(/** @type {string} */ (current.prompt)).trim()) {
       setBanner({ text: 'A new session needs an agent and a prompt.', color: 'red' });
       return;
     }
     try {
       const model = String(current.chosen || '').trim();
-      const prompt = current.prompt.trim();
+      const prompt = (/** @type {string} */ (current.prompt)).trim();
       if (model) rememberRecentModel(current.agent, model);
       const created = await client.createSession(current.agent, prompt, process.cwd(), model || undefined);
       const sessionId = created?.sessionId;
@@ -518,6 +596,10 @@ export function App({ client, port, agents, models = {} }) {
     }
   }
 
+  /**
+   * @param {string} [ws]
+   * @returns {import('./ui/review.mjs').InboxItem[]}
+   */
   function refreshReviewInbox(ws = reviewWsRef.current) {
     if (!ws) return [];
     const { items } = loadReviewInbox(ws);
@@ -543,18 +625,24 @@ export function App({ client, port, agents, models = {} }) {
     setMode('review');
   }
 
+  /** @returns {import('./ui/review.mjs').InboxItem | null} */
   function reviewSelectedItem() {
     const items = reviewItemsRef.current;
     const at = reviewIndexRef.current;
     return items[at] || null;
   }
 
+  /**
+   * @param {string} kind
+   * @param {unknown} err
+   * @param {{ noop?: boolean } | null} [res]
+   */
   function runReviewBanner(kind, err, res) {
-    const banner = err ? reviewBannerFromError(err) : reviewBannerFromResult(kind, res);
-    const color = { red: 'red', yellow: 'yellow', green: 'green' }[banner.color] || banner.color;
-    setBanner({ text: banner.text, color });
-    if (banner.refresh) refreshReviewInbox();
-    else if (banner.staleCard) refreshReviewInbox();
+    const review = err ? reviewBannerFromError(err) : reviewBannerFromResult(kind, res ?? null);
+    const color = (/** @type {Record<string, string>} */ ({ red: 'red', yellow: 'yellow', green: 'green' }))[review.color] || review.color;
+    setBanner({ text: review.text, color });
+    if (review.refresh) refreshReviewInbox();
+    else if (review.staleCard) refreshReviewInbox();
   }
 
   function approveReviewItem() {
@@ -649,8 +737,8 @@ export function App({ client, port, agents, models = {} }) {
     }
     try {
       if (which === 'note') {
-        appendNote({ sessionId: session.sessionId, text });
-        setNoted(unreadSessionIds());
+        (/** @type {(args: { sessionId: string, text: string }) => unknown} */ (appendNote))({ sessionId: session.sessionId, text });
+        setNoted(/** @type {Set<string>} */ (unreadSessionIds()));
         setBanner({ text: 'Note saved for the manager.', color: 'green' });
         return;
       }
@@ -798,15 +886,15 @@ export function App({ client, port, agents, models = {} }) {
         return;
       }
       if (key.upArrow) {
-        setWizard((w) => ({ ...w, index: Math.max(0, (w?.index || 0) - 1) }));
+        setWizard((w) => /** @type {import('./ui/entry.mjs').WizardState} */ ({ ...w, index: Math.max(0, (w?.index || 0) - 1) }));
         return;
       }
       if (key.downArrow) {
-        setWizard((w) => ({ ...w, index: Math.min(agents.length - 1, (w?.index || 0) + 1) }));
+        setWizard((w) => /** @type {import('./ui/entry.mjs').WizardState} */ ({ ...w, index: Math.min(agents.length - 1, (w?.index || 0) + 1) }));
         return;
       }
       if (key.return && agents.length) {
-        const agent = agents[currentWizard.index];
+        const agent = /** @type {string} */ (agents[currentWizard.index]);
         loadCatalog(agent);
         setWizard({ ...currentWizard, step: 'model', agent, model: '', mIndex: 0, confirmTyped: false, chosen: '' });
       }
@@ -816,8 +904,8 @@ export function App({ client, port, agents, models = {} }) {
       const picker = pickerFor(currentWizard);
       const items = picker?.items || [];
       if (key.escape) { setWizard({ ...currentWizard, step: 'agent' }); return; }
-      if (key.upArrow) { setWizard((w) => ({ ...w, mIndex: Math.max(0, (w?.mIndex || 0) - 1) })); return; }
-      if (key.downArrow) { setWizard((w) => ({ ...w, mIndex: Math.min(Math.max(0, items.length - 1), (w?.mIndex || 0) + 1) })); return; }
+      if (key.upArrow) { setWizard((w) => /** @type {import('./ui/entry.mjs').WizardState} */ ({ ...w, mIndex: Math.max(0, (w?.mIndex || 0) - 1) })); return; }
+      if (key.downArrow) { setWizard((w) => /** @type {import('./ui/entry.mjs').WizardState} */ ({ ...w, mIndex: Math.min(Math.max(0, items.length - 1), (w?.mIndex || 0) + 1) })); return; }
       if (key.ctrl && (input === 'd' || input === String.fromCharCode(4))) {
         const target = items[currentWizard.mIndex || 0];
         if (!target) return;
@@ -847,7 +935,7 @@ export function App({ client, port, agents, models = {} }) {
         return;
       }
       if (input && !key.ctrl && !key.meta) {
-        setWizard((w) => ({ ...w, model: String(w?.model || '') + input.replaceAll(String.fromCharCode(13), ''), mIndex: 0, confirmTyped: false }));
+        setWizard((w) => /** @type {import('./ui/entry.mjs').WizardState} */ ({ ...w, model: String(w?.model || '') + input.replaceAll(String.fromCharCode(13), ''), mIndex: 0, confirmTyped: false }));
       }
       return;
     }
@@ -862,18 +950,16 @@ export function App({ client, port, agents, models = {} }) {
         return;
       }
       if (key.return) {
-        if (currentWizard.step === 'model') setWizard({ ...currentWizard, step: 'prompt' });
+        if ((/** @type {string} */ (currentWizard.step)) === 'model') setWizard({ ...currentWizard, step: 'prompt' });
         else setWizard({ ...currentWizard, prompt: `${currentWizard.prompt}\n` });
         return;
       }
       if (key.backspace || key.delete) {
-        const name = currentWizard.step;
-        setWizard({ ...currentWizard, [name]: currentWizard[name].slice(0, -1) });
+        setWizard({ ...currentWizard, prompt: (/** @type {string} */ (currentWizard.prompt)).slice(0, -1) });
         return;
       }
       if (input && !key.ctrl && !key.meta) {
-        const name = currentWizard.step;
-        setWizard({ ...currentWizard, [name]: currentWizard[name] + input.replaceAll('\r', '') });
+        setWizard({ ...currentWizard, prompt: (/** @type {string} */ (currentWizard.prompt)) + input.replaceAll('\r', '') });
       }
       return;
     }
@@ -883,7 +969,7 @@ export function App({ client, port, agents, models = {} }) {
       if (!list.length) return;
       let index = list.findIndex((item) => item.session.sessionId === selectedIdRef.current);
       if (index < 0) index = 0;
-      const next = list[(index + (key.shift ? list.length - 1 : 1)) % list.length];
+      const next = /** @type {import('./ui/list.mjs').OrderedSession} */ (list[(index + (key.shift ? list.length - 1 : 1)) % list.length]);
       setSelectedId(next.session.sessionId);
       setPinned(true);
       return;
@@ -933,7 +1019,7 @@ export function App({ client, port, agents, models = {} }) {
       if (!list.length) return;
       let index = list.findIndex((item) => item.session.sessionId === selectedIdRef.current);
       if (index < 0) index = 0;
-      const next = list[Math.max(0, index - 1)];
+      const next = /** @type {import('./ui/list.mjs').OrderedSession} */ (list[Math.max(0, index - 1)]);
       setSelectedId(next.session.sessionId);
       setPinned(true);
       return;
@@ -948,7 +1034,7 @@ export function App({ client, port, agents, models = {} }) {
       if (!list.length) return;
       let index = list.findIndex((item) => item.session.sessionId === selectedIdRef.current);
       if (index < 0) index = 0;
-      const next = list[Math.min(list.length - 1, index + 1)];
+      const next = /** @type {import('./ui/list.mjs').OrderedSession} */ (list[Math.min(list.length - 1, index + 1)]);
       setSelectedId(next.session.sessionId);
       setPinned(true);
       return;
@@ -1013,7 +1099,7 @@ export function App({ client, port, agents, models = {} }) {
         setBanner({ text: 'No agents configured in agent-rack.config.json.', color: 'red' });
         return;
       }
-      setWizard({ step: 'agent', index: 0, agent: agents[0], model: '', prompt: '', mIndex: 0, chosen: '' });
+      setWizard({ step: 'agent', index: 0, agent: /** @type {string} */ (agents[0]), model: '', prompt: '', mIndex: 0, chosen: '' });
       return;
     }
     if (input && !key.ctrl && !key.meta) {
@@ -1037,17 +1123,15 @@ export function App({ client, port, agents, models = {} }) {
   else if (mode === 'review' || mode === 'review-detail') composerInner = 1;
   else if (mode === 'review-reject') composerInner = 2;
   const frame = frameLayout(rows, { composerInner });
-  const composerH = frame.composer;
   const bodyH = frame.body;
   pageRef.current = Math.max(1, bodyH - 3);
   const ordered = nestSessions(sessions, origins, meta);
-  orderRef.current = ordered;
+  orderRef.current = /** @type {import('./ui/list.mjs').OrderedSession[]} */ (ordered);
 
   const chatInner = Math.max(8, (listHidden ? columns : rightWidth) - 3);
   const flatRows = flattenChatRows(buildChatRows(events, queued, query), expanded, chatInner);
   rowsRef.current = flatRows;
 
-  const sessionLabel = `${sessions.length} ${sessions.length === 1 ? 'session' : 'sessions'}`;
   const panels = mode === 'status'
     ? renderStatus(h, Box, Text, { height: bodyH, columns, board })
     : mode === 'help'
@@ -1060,7 +1144,7 @@ export function App({ client, port, agents, models = {} }) {
         Box,
         { flexGrow: 1, height: bodyH, overflow: 'hidden' },
         listHidden ? null : renderSessionList(h, Box, Text, {
-          ordered, selectedId: selected?.sessionId, meta, models: defaults, origins, noted, hotIds, queues,
+          ordered: /** @type {import('./ui/list.mjs').OrderedSession[]} */ (ordered), selectedId: selected?.sessionId, meta, models: defaults, origins, noted, hotIds, queues,
           width: leftWidth, height: bodyH, frame: frameTick, flashes,
         }),
         renderChat(h, Box, Text, {
@@ -1075,6 +1159,7 @@ export function App({ client, port, agents, models = {} }) {
 
   // Header: mark with the degraded logo, hub and workspace state, and a line below.
   const working = sessions.filter((s) => isBusy(s.status)).length;
+  /** @type {import('./ui/paint.mjs').Seg[]} */
   const tabs = [];
   let tabRoom = columns - 12;
   for (const { session } of ordered) {
@@ -1082,19 +1167,8 @@ export function App({ client, port, agents, models = {} }) {
     const label = `${statusIcon(session.status)} ${session.agentId}`;
     if (tabRoom < label.length + 3) { tabs.push({ text: ' …', color: palette.muted }); break; }
     tabRoom -= label.length + 3;
-    tabs.push({ text: '  ' }, { text: ` ${label} `, color: on ? '#0d0c11' : statusTone(session.status), backgroundColor: on ? palette.prompt : undefined, bold: on });
+    tabs.push({ text: '  ' }, { text: ` ${label} `, color: on ? '#0d0c11' : statusTone(/** @type {string} */ (session.status)), backgroundColor: on ? palette.prompt : undefined, bold: on });
   }
-  const headSegsOld = [
-    { text: ' ◆ ', color: palette.edge },
-    ...wordmark('silka'),
-    { text: '   hub ', color: palette.muted },
-    { text: `:${port} `, color: palette.steelDim },
-    { text: hubOk ? '●' : '●', color: hubOk ? palette.ok : palette.bad },
-    { text: hubOk ? ' online' : ' offline', color: hubOk ? palette.muted : palette.bad },
-    { text: `   ${sessionLabel}`, color: palette.muted },
-    ...(working ? [{ text: `  ·  ${working} working`, color: palette.run }] : []),
-    ...(listHidden ? [{ text: '  ·  full chat', color: palette.muted }] : []),
-  ];
   const header = frame.header
     ? h(
       Box,
@@ -1129,7 +1203,7 @@ export function App({ client, port, agents, models = {} }) {
             : renderComposer(h, Box, Text, { mode, draft, field, wizard, agents, columns, selected, query, picker }),
     )
     : null;
-  const bannerColor = { red: palette.bad, yellow: palette.run, green: palette.ok }[banner?.color] || banner?.color;
+  const bannerColor = (/** @type {Record<string, string>} */ ({ red: palette.bad, yellow: palette.run, green: palette.ok }))[(/** @type {string} */ (banner?.color))] || banner?.color;
   const bannerRow = frame.banner
     ? h(Box, { height: frame.banner, overflow: 'hidden', paddingX: 1 }, banner
       ? segLine(h, Text, [{ text: clip(banner.text, columns - 2), color: bannerColor || palette.ink }], 'banner')
@@ -1161,6 +1235,10 @@ export function App({ client, port, agents, models = {} }) {
   );
 }
 
+/**
+ * @param {{ client: UiClient, port: number, agents: string[], models: Record<string, string> }} opts
+ * @returns {Promise<void>}
+ */
 export async function runUi({ client, port, agents, models }) {
   if (!process.stdout.isTTY) {
     throw new Error('silka ui needs an interactive terminal.');

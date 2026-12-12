@@ -2,7 +2,7 @@
 // If the output reports no usage, everything stays null with the source 'sin dato' and the report calculates no savings.
 import { NO_DATA } from '../../src/silka/metrics/fields.mjs';
 
-export const USAGE_SOURCE = 'claude-cli:usage';
+const USAGE_SOURCE = 'claude-cli:usage';
 
 const EMPTY = Object.freeze({
   tokensIn: null,
@@ -65,7 +65,7 @@ export function managerUsageFromClaudeJson(stdout) {
   };
 }
 
-export const OPENCODE_USAGE_SOURCE = 'opencode:step_finish.tokens';
+const OPENCODE_USAGE_SOURCE = 'opencode:step_finish.tokens';
 
 /**
  * Read the manager's usage from `opencode run --format json` (one JSON event per line).

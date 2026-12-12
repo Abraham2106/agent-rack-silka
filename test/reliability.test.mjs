@@ -95,7 +95,7 @@ test('bounded repair and failed verification in inbox', async () => {
   const sent = [];
   const sessions = new Map([['sess-r', { sessionId: 'sess-r', status: 'completed', workspace: repo }]]);
   const client = {
-    async createSession(agent, prompt, workspace) {
+    async createSession(agent, _prompt, workspace) {
       const sessionId = 'sess-r';
       sessions.set(sessionId, { sessionId, status: 'running', workspace, agentId: agent });
       return { sessionId, status: 'running', agentId: agent };
@@ -106,7 +106,7 @@ test('bounded repair and failed verification in inbox', async () => {
     async getSessionStatus(id) {
       return sessions.get(id) || { sessionId: id, status: 'completed' };
     },
-    async sendInput(id, message) {
+    async sendInput(_id, message) {
       sent.push(message);
       return {};
     },
@@ -115,7 +115,7 @@ test('bounded repair and failed verification in inbox', async () => {
   const callHub = createHubCallAdapter(client);
   const mgr = createTaskManager(repo, { preferManual: false });
   await mgr.launch([baseTask({ id: 'tk-rep', verify: VERIFY_FAIL, maxRepairs: 1 })], { callHub, manual: false });
-  const live = mgr.list().find((t) => t.id === 'tk-rep');
+  const _live = mgr.list().find((t) => t.id === 'tk-rep');
   sessions.get('sess-r').status = 'completed';
   await superviseTasksOnce(client, { repoRoots: [repo] });
   assert.equal(sent.length, 1);
@@ -137,7 +137,7 @@ test('Hub restart: a single repair send', async () => {
     async getSessionStatus(id) {
       return { sessionId: id, status: 'completed' };
     },
-    async sendInput(id, message) {
+    async sendInput(_id, message) {
       sent.push(message);
     },
     async close() {},

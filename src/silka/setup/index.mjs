@@ -11,6 +11,18 @@ import { writeAtomic } from '../lock.mjs';
 import { silkaConfigDir } from '../paths.mjs';
 import { lineDiff } from './diff.mjs';
 
+/**
+ * @typedef {{ command: string, args: string[] }} BridgeLaunch
+ * @typedef {{ config: import('../hub.mjs').AgentRackConfig, port: number, bridge: BridgeLaunch, configDir: string }} DesiredFilesInput
+ * @typedef {{ file: string, body: string }} DesiredFile
+ * @typedef {'crear' | 'actualizar' | 'sin cambios'} SetupAction
+ * @typedef {{ file: string, name: string, action: SetupAction, body: string, diff: string[] }} PlannedChange
+ * @typedef {{ env?: Record<string, string | undefined>, home?: string, configDir?: string, agents?: import('../agents/detect.mjs').AgentBinEntry[], loadConfig?: () => import('../hub.mjs').SilkaConfig, bridge?: () => BridgeLaunch }} SetupDeps
+ * @typedef {{ agent: string, bin: string | null, installed: boolean, session: boolean | null }} SetupAgentReport
+ * @typedef {{ agents: SetupAgentReport[], changes: Array<{ file: string, action: SetupAction, diff: string[] }>, applied: boolean, error?: string }} SetupJson
+ * @typedef {{ exitCode: number, text: string, json: SetupJson }} SetupResult
+ */
+
 /** Agents that setup reports. Cursor installs `cursor-agent` or `agent` according to version. */
 export const SETUP_AGENTS = [
   { agent: 'codex', bin: 'codex' },
@@ -20,7 +32,11 @@ export const SETUP_AGENTS = [
 
 const BRIDGE_FILE = 'bridge-mcp.json';
 
-/** Content that setup would leave under the Silka config folder, according to the user config. */
+/**
+ * Content that setup would leave under the Silka config folder, according to the user config.
+ * @param {DesiredFilesInput} input
+ * @returns {DesiredFile[]}
+ */
 export function desiredFiles({ config, port, bridge, configDir }) {
   const effective = `${JSON.stringify(effectiveAgentRackConfig(config), null, 2)}\n`;
   const bridgeBody = `${JSON.stringify({
@@ -32,7 +48,12 @@ export function desiredFiles({ config, port, bridge, configDir }) {
   ];
 }
 
-/** Compare what you want with what you have. */
+/**
+ * Compare what you want with what you have.
+ * @param {DesiredFile[]} files
+ * @param {string} configDir
+ * @returns {PlannedChange[]}
+ */
 export function planChanges(files, configDir) {
   return files.map(({ file, body }) => {
     // Defense: setup never writes outside the Silka config folder.
@@ -40,6 +61,7 @@ export function planChanges(files, configDir) {
     if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`setup: path outside the Silka config directory: ${file}`);
     const exists = fs.existsSync(file);
     const before = exists ? fs.readFileSync(file, 'utf8') : null;
+    /** @type {SetupAction} */
     const action = !exists ? 'crear' : before === body ? 'sin cambios' : 'actualizar';
     return {
       file,
@@ -51,7 +73,12 @@ export function planChanges(files, configDir) {
   });
 }
 
-/** Write only the pending changes. Returns how many files were written. */
+/**
+ * Write only the pending changes. Returns how many files were written.
+ * @param {PlannedChange[]} changes
+ * @param {string} configDir
+ * @returns {number}
+ */
 export function applyChanges(changes, configDir) {
   let written = 0;
   for (const change of changes) {
@@ -67,11 +94,13 @@ export function applyChanges(changes, configDir) {
 /**
  * Run setup. `deps` allows to replace parts in the tests (config, PATH, HOME, bridge).
  * Returns {exitCode, text, json} without printing anything; the text or the JSON is printed by the caller.
+ * @param {string[]} [args]
+ * @param {SetupDeps} [deps]
+ * @returns {SetupResult}
  */
 export function runSetup(args = [], deps = {}) {
   const apply = args.includes('--apply');
   const dryRun = args.includes('--dry-run');
-  const json = args.includes('--json');
   if (apply && dryRun) {
     const error = 'Use either --apply or --dry-run, not both';
     return { exitCode: 1, text: `silka setup: ${error}`, json: { agents: [], changes: [], applied: false, error } };
@@ -83,6 +112,7 @@ export function runSetup(args = [], deps = {}) {
     agent, bin, installed, session,
   }));
 
+  /** @type {import('../hub.mjs').SilkaConfig} */
   let loaded;
   try {
     loaded = (deps.loadConfig ?? loadSilkaConfig)();
@@ -105,6 +135,7 @@ export function runSetup(args = [], deps = {}) {
     const session = a.session === null ? 'sign-in could not be checked' : a.session ? 'signed in' : 'not signed in';
     return `  ${a.agent.padEnd(10)} installed, ${session}`;
   });
+  /** @type {Record<SetupAction, string>} */
   const actionLabels = { crear: 'create', actualizar: 'update', 'sin cambios': 'unchanged' };
   const changeLines = changes.flatMap((c) => [
     `  ${c.name}: ${actionLabels[c.action] ?? c.action}`,
@@ -130,7 +161,11 @@ export function runSetup(args = [], deps = {}) {
   };
 }
 
-/** Subcomando `silka setup [--apply|--dry-run] [--json]`. */
+/**
+ * Subcomando `silka setup [--apply|--dry-run] [--json]`.
+ * @param {string[]} [args]
+ * @returns {number}
+ */
 export function setupCommand(args = []) {
   const result = runSetup(args);
   if (args.includes('--json')) console.log(JSON.stringify(result.json, null, 2));

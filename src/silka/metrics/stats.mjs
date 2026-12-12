@@ -1,13 +1,28 @@
 import { readMetrics } from './read.mjs';
 
+/**
+ * @typedef {import('./read.mjs').MetricRow} MetricRow
+ * @typedef {{ agent?: string, model?: string }} MetricFilter
+ * @typedef {{ agent: string, model: string, samples: number, firstPassRate: number | null, verifyRate: number | null, medianTokensIn: number | null, medianDurationMs: number | null }} AgentStats
+ */
+
+/**
+ * @param {Array<number | null | undefined>} nums
+ * @returns {number | null}
+ */
 function median(nums) {
-  const list = nums.filter((n) => Number.isFinite(n)).sort((a, b) => a - b);
+  const list = nums.filter((n) => Number.isFinite(n)).sort((a, b) => (/** @type {number} */ (a)) - (/** @type {number} */ (b)));
   if (!list.length) return null;
   const mid = Math.floor(list.length / 2);
-  return list.length % 2 ? list[mid] : (list[mid - 1] + list[mid]) / 2;
+  return list.length % 2 ? /** @type {number} */ (list[mid]) : (/** @type {number} */ (list[mid - 1]) + /** @type {number} */ (list[mid])) / 2;
 }
 
-export function filterMetrics(rows, { agent, model } = {}) {
+/**
+ * @param {MetricRow[]} rows
+ * @param {MetricFilter} [filter]
+ * @returns {MetricRow[]}
+ */
+function filterMetrics(rows, { agent, model } = {}) {
   return rows.filter((row) => {
     if (agent && row.agent !== agent) return false;
     if (model && row.model !== model) return false;
@@ -15,7 +30,12 @@ export function filterMetrics(rows, { agent, model } = {}) {
   });
 }
 
-/** FR-ME-03: first-try success, median tokens and median time. */
+/**
+ * FR-ME-03: first-try success, median tokens and median time.
+ * @param {string} workspace
+ * @param {MetricFilter} [filter]
+ * @returns {AgentStats}
+ */
 export function aggregateAgentStats(workspace, { agent, model } = {}) {
   const rows = filterMetrics(readMetrics(workspace), { agent, model });
   const firstPass = rows.filter((r) => r.firstPass === true).length;

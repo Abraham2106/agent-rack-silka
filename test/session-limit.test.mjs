@@ -35,7 +35,7 @@ test('BUG-10: with the full agent-rack cap is expected 30 s and is seen only onc
   let creates = 0;
   const sessions = new Map();
   const client = {
-    async createSession(agent, prompt, workspace) {
+    async createSession(_agent, _prompt, workspace) {
       creates += 1;
       if (full) throw new Error(LIMIT);
       const sessionId = `s-${creates}`;
@@ -57,7 +57,6 @@ test('BUG-10: with the full agent-rack cap is expected 30 s and is seen only onc
   // final failed when 10 cycles with real git took more than 5 s under load.
   const before = Date.now();
   for (let i = 0; i < 10; i += 1) {
-    // eslint-disable-next-line no-await-in-loop
     await superviseTasksOnce(client, { repoRoots: [repo, otherRepo], log: (m) => logs.push(m) });
   }
   assert.equal(creates, 1, 'the first rejection also pauses the second workspace');
@@ -95,7 +94,6 @@ test('BUG-10: another boot error is recorded once per task, not in each cycle', 
   await mgr.launch([{ id: 'tk-e1', title: 't', scope: 'x', deliver: 'x', verify: 'node -e "0"' }], { manual: false });
   const logs = [];
   for (let i = 0; i < 5; i += 1) {
-    // eslint-disable-next-line no-await-in-loop
     await superviseTasksOnce(client, { repoRoots: [repo], log: (m) => logs.push(m) });
   }
   assert.equal(logs.filter((m) => /did not start tk-e1/.test(m)).length, 1);

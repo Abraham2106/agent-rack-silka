@@ -66,8 +66,6 @@ test('the queue persists, groups and is delivered only once', async () => {
 });
 
 test('The queue of a session that the hub no longer knows: it is marked not delivered and warns', async () => {
-  const { enqueueMessage, listQueue, clearQueue } = await import('../src/silka/queue.mjs');
-  const { dispatchOnce } = await import('../src/silka/dispatch.mjs');
   const id = `huerfana-${process.pid}-${Date.now()}`;
   enqueueMessage(id, { author: 'tú', text: 'hola' });
   const sent = await dispatchOnce({ listSessions: async () => [], sendInput: async () => { throw new Error('no debería llamarse'); } });
@@ -79,8 +77,6 @@ test('The queue of a session that the hub no longer knows: it is marked not deli
 });
 
 test('if resume failure, the batch is left undelivered (not retried in loop)', async () => {
-  const { enqueueMessage, listQueue, clearQueue } = await import('../src/silka/queue.mjs');
-  const { dispatchOnce } = await import('../src/silka/dispatch.mjs');
   const id = `falla-${process.pid}-${Date.now()}`;
   enqueueMessage(id, { author: 'tú', text: 'hola' });
   const client = { listSessions: async () => [{ sessionId: id, status: 'completed', turnCount: 1 }], sendInput: async () => { throw new Error('resume roto'); } };

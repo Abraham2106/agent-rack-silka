@@ -23,14 +23,33 @@ import { clearMergeRuntime, writeMergeRuntime } from './state.mjs';
 import { listMergeQueue } from './queue.mjs';
 import { afterTaskMerged } from '../integration/runner.mjs';
 
+/**
+ * @typedef {(name: string, args?: import('../tasks/hub-call.mjs').HubCallArgs) => Promise<{ content: Array<{ type: string, text: string }> } | undefined>} CallHubFn
+ * @typedef {{ kind: string, [key: string]: unknown }} MergeDetail
+ * @typedef {{ fencingToken?: number, callHub?: CallHubFn, verifyTimeoutMs?: number }} MergeOneTaskOptions
+ * @typedef {{ skipped?: boolean, deferred?: boolean, reason?: string, repaired?: boolean, detail?: MergeDetail, merged?: boolean, commit?: string, integration?: import('../integration/runner.mjs').WaveIntegrationResult }} MergeOneTaskResult
+ * @typedef {MergeOneTaskResult & { processed: number }} DrainMergeQueueResult
+ * @typedef {import('./queue.mjs').TaskWithMergeFields} TaskWithMergeFields
+ */
+
+/**
+ * @param {string} point
+ * @returns {void}
+ */
 function injectCrash(point) {
   if (process.env.SILKA_MERGE_INJECT === point) {
+    /** @type {Error & { code?: string }} */
     const err = new Error(`INJECT:${point}`);
     err.code = 'INJECT';
     throw err;
   }
 }
 
+/**
+ * @param {string} kind
+ * @param {Record<string, unknown>} detail
+ * @returns {MergeDetail}
+ */
 function formatMergeError(kind, detail) {
   return { kind, ...detail };
 }
@@ -38,10 +57,22 @@ function formatMergeError(kind, detail) {
 // The warning to the agent after a failed merge is no longer sent from here: failMerge leaves a
 // repair pending from the task supervisor (the merge runs in another process).
 
+/**
+ * @param {string} repoRoot
+ * @param {string} taskId
+ * @param {boolean | null} [verify]
+ * @returns {void}
+ */
 function noteMergeBroken(repoRoot, taskId, verify = null) {
   recordMergeMetricForTask(repoRoot, taskId, { mergeBroke: true, verify });
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {string} taskId
+ * @param {MergeOneTaskOptions} [options]
+ * @returns {Promise<MergeOneTaskResult>}
+ */
 export async function mergeOneTask(repoRoot, taskId, { fencingToken, callHub, verifyTimeoutMs } = {}) {
   assertFencing(repoRoot, fencingToken);
   const mgr = createTaskManager(repoRoot, { verifyTimeoutMs, preferManual: true });
@@ -51,6 +82,7 @@ export async function mergeOneTask(repoRoot, taskId, { fencingToken, callHub, ve
   const dest = mergeDestBranch(repoRoot);
   if (shouldDeferForDirtyBuilder(repoRoot, dest)) {
     mutateTaskStore(repoRoot, (store) => {
+      /** @type {TaskWithMergeFields | undefined} */
       const row = store.tasks.find((t) => t.id === taskId);
       if (row) row.mergeDeferredReason = 'builder_dirty';
       return store;
@@ -162,7 +194,6 @@ export async function mergeOneTask(repoRoot, taskId, { fencingToken, callHub, ve
   if (!cas.ok) {
     const moved = refSha(repoRoot, dest);
     if (moved !== destBefore) {
-      const refreshed = refSha(repoRoot, branch);
       const latestDest = refSha(repoRoot, dest);
       appendJournal(repoRoot, {
         phase: 'before',
@@ -215,22 +246,27 @@ export async function mergeOneTask(repoRoot, taskId, { fencingToken, callHub, ve
 
   clearMergeRuntime(repoRoot);
   mutateTaskStore(repoRoot, (store) => {
+    /** @type {TaskWithMergeFields | undefined} */
     const row = store.tasks.find((t) => t.id === taskId);
     if (row) delete row.mergeDeferredReason;
     return store;
   });
   mgr.completeMerge(taskId);
-  // eslint-disable-next-line no-await-in-loop
   const integration = await afterTaskMerged(repoRoot, taskId, { callHub, verifyTimeoutMs });
   recordMergeMetricForTask(repoRoot, taskId, { mergeBroke: false, verify: true });
   return { merged: true, commit: newTip, integration };
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {MergeOneTaskOptions} [opts]
+ * @returns {Promise<DrainMergeQueueResult>}
+ */
 export async function drainMergeQueue(repoRoot, opts = {}) {
   assertFencing(repoRoot, opts.fencingToken);
   const queue = listMergeQueue(repoRoot);
   if (!queue.length) return { processed: 0 };
-  const head = queue[0];
+  const head = /** @type {import('./queue.mjs').MergeQueueItem} */ (queue[0]);
   const result = await mergeOneTask(repoRoot, head.id, opts);
   return { processed: 1, ...result };
 }

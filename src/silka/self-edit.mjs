@@ -28,21 +28,36 @@ import { redactSecrets } from './redact.mjs';
 import { ROLES, SIZES, loadRouting, routingFile } from './routing.mjs';
 import { readRecipe, RECIPE_FILE } from './tasks/recipe.mjs';
 
+/**
+ * @typedef {{ kind: string, target: string, surface: string, role?: string, size?: string, field?: string }} SelfEditDef
+ * @typedef {Record<string, Record<string, Record<string, unknown>>>} RoutingRules
+ * @typedef {{ value: unknown, absent: boolean }} RoutingLeaf
+ */
+
+/**
+ * @param {string} code
+ * @param {string} message
+ * @returns {Error & { code: string }}
+ */
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const modelPattern = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const agentPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const routingTarget = /^routing\.([a-z]+)\.([a-z]+)\.(models|agent)$/;
 
-export const SELF_EDIT_KINDS = Object.freeze(['prompt', 'tool-config', 'harness-config']);
-export const PROMPT_RESULT_FORMAT_TARGET = 'prompt.resultFormat';
-export const AUTOMATIC_MEMORY_TARGET = 'automaticMemory';
+const SELF_EDIT_KINDS = Object.freeze(['prompt', 'tool-config', 'harness-config']);
+const PROMPT_RESULT_FORMAT_TARGET = 'prompt.resultFormat';
+const AUTOMATIC_MEMORY_TARGET = 'automaticMemory';
 export const SELF_EDIT_VALUE_MAX_BYTES = 4096;
-export const SELF_EDIT_PROMPT_MAX_CHARS = 4000;
-export const SELF_EDIT_RATIONALE_MAX_CHARS = 512;
+const SELF_EDIT_PROMPT_MAX_CHARS = 4000;
+const SELF_EDIT_RATIONALE_MAX_CHARS = 512;
 export const SELF_EDIT_DEFAULT_EPSILON = 0.05;
 export const SELF_EDIT_DEFAULT_MIN_SCORE = 0.9;
 
-export function isForbiddenSelfEditTarget(target) {
+/**
+ * @param {unknown} target
+ * @returns {boolean}
+ */
+function isForbiddenSelfEditTarget(target) {
   if (typeof target !== 'string') return false;
   const norm = target.toLowerCase().replaceAll('\\', '/');
   return /(^|\/)evals(\/|$)/.test(norm)
@@ -55,7 +70,11 @@ export function isForbiddenSelfEditTarget(target) {
     || norm.includes('threshold');
 }
 
-/** Resolve a bare target to its surface definition (kind inferred). Throws E_POLICY/E_INPUT. */
+/**
+ * Resolve a bare target to its surface definition (kind inferred). Throws E_POLICY/E_INPUT.
+ * @param {unknown} target
+ * @returns {SelfEditDef}
+ */
 export function selfEditDefForTarget(target) {
   if (typeof target !== 'string' || !target.trim()) throw fail('E_INPUT', 'Invalid self-edit target.');
   if (isForbiddenSelfEditTarget(target)) {
@@ -66,13 +85,18 @@ export function selfEditDefForTarget(target) {
   const match = routingTarget.exec(target);
   if (match) {
     const [, role, size, field] = match;
-    if (!ROLES.includes(role) || !SIZES.includes(size)) throw fail('E_INPUT', 'Unknown routing role or size in self-edit target.');
+    if (!role || !size || !field || !ROLES.includes(role) || !SIZES.includes(size)) throw fail('E_INPUT', 'Unknown routing role or size in self-edit target.');
     return { kind: 'tool-config', target, surface: 'routing', role, size, field };
   }
   throw fail('E_INPUT', 'Unknown self-edit target.');
 }
 
-/** Resolve (kind, target) to a surface definition. Throws E_POLICY/E_INPUT. */
+/**
+ * Resolve (kind, target) to a surface definition. Throws E_POLICY/E_INPUT.
+ * @param {unknown} kind
+ * @param {unknown} target
+ * @returns {SelfEditDef}
+ */
 export function parseSelfEditTarget(kind, target) {
   if (typeof kind !== 'string') throw fail('E_INPUT', 'Invalid self-edit kind.');
   const def = selfEditDefForTarget(target);
@@ -80,7 +104,12 @@ export function parseSelfEditTarget(kind, target) {
   return def;
 }
 
-/** Validate + normalize a patch value for a surface. Throws E_INPUT. */
+/**
+ * Validate + normalize a patch value for a surface. Throws E_INPUT.
+ * @param {SelfEditDef} def
+ * @param {unknown} value
+ * @returns {unknown}
+ */
 export function validateSelfEditValue(def, value) {
   if (def.surface === 'prompt') {
     if (typeof value !== 'string') throw fail('E_INPUT', 'The prompt patch value must be a string.');
@@ -111,6 +140,10 @@ export function validateSelfEditValue(def, value) {
   throw fail('E_INPUT', 'Unknown self-edit surface.');
 }
 
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
 export function validateSelfEditRationale(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > SELF_EDIT_RATIONALE_MAX_CHARS) {
     throw fail('E_INPUT', 'The self-edit rationale is missing or oversized.');
@@ -118,45 +151,67 @@ export function validateSelfEditRationale(value) {
   return redactSecrets(value.trim().replace(/\s+/g, ' '));
 }
 
+/**
+ * @template T
+ * @param {T} value
+ * @returns {T | null}
+ */
 export const cloneSelfEditValue = (value) => (value === null || value === undefined
   ? null : JSON.parse(JSON.stringify(value)));
 
-/** Current routing leaf for a target: {value|null, absent}. Invalid file -> E_STATE. */
+/**
+ * Current routing leaf for a target: {value|null, absent}. Invalid file -> E_STATE.
+ * @param {string | null} workspace
+ * @param {SelfEditDef} def
+ * @returns {RoutingLeaf}
+ */
 export function readRoutingLeaf(workspace, def) {
+  /** @type {{ rules?: RoutingRules }} */
   let routing;
   try {
-    routing = loadRouting(workspace);
+    routing = loadRouting(/** @type {string} */ (workspace));
   } catch {
     throw fail('E_STATE', 'The workspace routing table is invalid.');
   }
-  const leaf = routing.rules?.[def.role]?.[def.size]?.[def.field];
+  const leaf = routing.rules?.[/** @type {string} */ (def.role)]?.[/** @type {string} */ (def.size)]?.[/** @type {string} */ (def.field)];
   return leaf === undefined
     ? { value: null, absent: true }
     : { value: cloneSelfEditValue(leaf), absent: false };
 }
 
-/** Set (or, with null, remove) a routing leaf in .silka/routing.json. */
+/**
+ * Set (or, with null, remove) a routing leaf in .silka/routing.json.
+ * @param {string | null} workspace
+ * @param {SelfEditDef} def
+ * @param {unknown} value
+ * @returns {void}
+ */
 export function writeRoutingLeaf(workspace, def, value) {
+  /** @type {{ rules?: RoutingRules }} */
   let routing;
   try {
-    routing = loadRouting(workspace);
+    routing = loadRouting(/** @type {string} */ (workspace));
   } catch {
     throw fail('E_STATE', 'The workspace routing table is invalid.');
   }
-  const rules = cloneSelfEditValue(routing.rules ?? {});
+  const role = /** @type {string} */ (def.role);
+  const size = /** @type {string} */ (def.size);
+  const field = /** @type {string} */ (def.field);
+  const rules = cloneSelfEditValue(routing.rules ?? {}) ?? {};
   if (value === null) {
-    const bySize = rules[def.role];
-    if (bySize?.[def.size]) {
-      delete bySize[def.size][def.field];
-      if (!Object.keys(bySize[def.size]).length) delete bySize[def.size];
-      if (!Object.keys(bySize).length) delete rules[def.role];
+    const bySize = rules[role];
+    const entry = bySize?.[size];
+    if (bySize && entry) {
+      delete entry[field];
+      if (!Object.keys(entry).length) delete bySize[size];
+      if (!Object.keys(bySize).length) delete rules[role];
     }
   } else {
-    rules[def.role] ??= {};
-    rules[def.role][def.size] ??= { models: [] };
-    rules[def.role][def.size][def.field] = cloneSelfEditValue(value);
+    rules[role] ??= {};
+    rules[role][size] ??= { models: [] };
+    rules[role][size][field] = cloneSelfEditValue(value);
   }
-  const file = routingFile(workspace);
+  const file = routingFile(/** @type {string} */ (workspace));
   if (!Object.keys(rules).length) {
     fs.rmSync(file, { force: true });
     return;
@@ -165,9 +220,13 @@ export function writeRoutingLeaf(workspace, def, value) {
   fs.writeFileSync(file, JSON.stringify({ version: 1, rules }, null, 2) + '\n', 'utf8');
 }
 
-/** Effective automaticMemory + whether the raw key is absent. Invalid recipe -> E_STATE. */
+/**
+ * Effective automaticMemory + whether the raw key is absent. Invalid recipe -> E_STATE.
+ * @param {string | null} workspace
+ * @returns {{ value: boolean, absent: boolean }}
+ */
 export function readAutomaticMemory(workspace) {
-  const { present, recipe, errors, file } = readRecipe(workspace);
+  const { present, recipe, errors, file } = readRecipe(/** @type {string} */ (workspace));
   if (errors?.length) throw fail('E_STATE', 'The workspace recipe is invalid.');
   let absent = true;
   if (present) {
@@ -181,12 +240,19 @@ export function readAutomaticMemory(workspace) {
   return { value: present && recipe ? recipe.automaticMemory === true : true, absent };
 }
 
-/** Set (or, with absent=true, remove) the automaticMemory silka.json key. */
+/**
+ * Set (or, with absent=true, remove) the automaticMemory silka.json key.
+ * @param {string | null} workspace
+ * @param {unknown} value
+ * @param {boolean} absent
+ * @returns {void}
+ */
 export function writeAutomaticMemory(workspace, value, absent) {
-  const file = path.join(path.resolve(workspace), RECIPE_FILE);
+  const file = path.join(path.resolve(/** @type {string} */ (workspace)), RECIPE_FILE);
+  /** @type {Record<string, unknown>} */
   let raw = {};
   if (fs.existsSync(file)) {
-    const { errors } = readRecipe(workspace);
+    const { errors } = readRecipe(/** @type {string} */ (workspace));
     if (errors?.length) throw fail('E_STATE', 'The workspace recipe is invalid.');
     try {
       raw = JSON.parse(fs.readFileSync(file, 'utf8'));

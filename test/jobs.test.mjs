@@ -31,7 +31,7 @@ function fakeHub() {
   return {
     sessions,
     client: {
-      async createSession(agent, prompt, workspace) {
+      async createSession(_agent, _prompt, workspace) {
         n += 1;
         const sessionId = `sess-job-${n}`;
         fs.writeFileSync(path.join(workspace, 'entrega.txt'), 'ok');
@@ -158,7 +158,6 @@ test('BUG-11: startTaskSupervisor does not freeze the process during a long chec
   });
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline && row(mgr, 'tk-job-loop').state !== STATES.READY_FOR_REVIEW) {
-    // eslint-disable-next-line no-await-in-loop
     await new Promise((r) => setTimeout(r, 100));
   }
   clearInterval(lag);

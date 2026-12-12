@@ -5,7 +5,7 @@
   "runnerFile": "evals/ablation-run.mjs",
   "runnerDigest": "4bf40f89ca74c98377a269b67b11e5bf8e5acaaa263db5625931c6344ecc8f60",
   "benchmarkHarnessFile": "scripts/benchmark/run.mjs",
-  "benchmarkHarnessDigest": "3788a454703353982a1f1179a3101d6aa6e701735be7e0dee3fc870a3638748f",
+  "benchmarkHarnessDigest": "9ecbf99e004f5f864515257bfd4937eac4f8dcad215c45d264c54fbdd04b041d",
   "plannedModelId": "opencode/hy4-flash-free",
   "runsPerArmPerTask": 2,
   "orderSeed": 42,

@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { silkaConfigDir } from '../paths.mjs';
 
-/** Vacuum directory outside the rep for chore.hooksPath (SEC-06). */
+/** Vacuum directory outside the rep for chore.hooksPath (SEC-06).
+ * @returns {string}
+ */
 export function emptyHooksDir() {
   const dir = path.join(silkaConfigDir(), 'git-empty-hooks');
   fs.mkdirSync(dir, { recursive: true });
@@ -13,8 +15,14 @@ export function emptyHooksDir() {
   return dir;
 }
 
-/** Run git in `cwd` always with off-site hooks (SEC-06). */
-export function gitRun(cwd, args, { timeoutMs, repoRoot } = {}) {
+/**
+ * Run git in `cwd` always with off-site hooks (SEC-06).
+ * @param {string} cwd
+ * @param {readonly string[]} args
+ * @param {{ timeoutMs?: number, repoRoot?: string }} [options]
+ * @returns {{ ok: boolean, status: number, stdout: string, stderr: string, signal: string | null }}
+ */
+export function gitRun(cwd, args, { timeoutMs, repoRoot: _repoRoot } = {}) {
   const hooks = emptyHooksDir();
   const gitArgs = ['-c', `core.hooksPath=${hooks}`, ...args];
   const r = spawnSync('git', gitArgs, {
@@ -35,6 +43,10 @@ export function gitRun(cwd, args, { timeoutMs, repoRoot } = {}) {
   };
 }
 
+/**
+ * @param {string} start
+ * @returns {string | null}
+ */
 export function findGitRoot(start) {
   let dir = path.resolve(start);
   for (let i = 0; i < 40; i += 1) {
@@ -46,12 +58,22 @@ export function findGitRoot(start) {
   return null;
 }
 
+/**
+ * @param {string} repoRoot
+ * @returns {string}
+ */
 export function currentCommit(repoRoot) {
   const r = gitRun(repoRoot, ['rev-parse', 'HEAD'], { repoRoot });
   if (!r.ok) throw new Error(r.stderr || 'git rev-parse failed');
   return r.stdout.trim();
 }
 
+/**
+ * @param {string} cwd
+ * @param {string} baseCommit
+ * @param {{ repoRoot?: string, ignoreUntracked?: (file: string) => boolean }} [options]
+ * @returns {{ files: string[], added: number, removed: number, statText: string }}
+ */
 export function diffSummary(cwd, baseCommit, { repoRoot, ignoreUntracked = () => false } = {}) {
   const root = repoRoot || findGitRoot(cwd) || cwd;
   const stat = gitRun(cwd, ['diff', '--stat', baseCommit], { repoRoot: root });

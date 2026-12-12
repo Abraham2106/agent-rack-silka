@@ -34,20 +34,45 @@ export function bridgeLaunch() {
   };
 }
 
+/**
+ * @typedef {{ command: string, args: string[] }} Launch
+ * @typedef {{ dryRun: boolean }} HarnessOpts
+ * @typedef {{ command?: string | string[], args?: string[], type?: string, enabled?: boolean, [key: string]: unknown }} McpServerEntry
+ * @typedef {{ servers?: Record<string, McpServerEntry | undefined>, [key: string]: McpServerEntry | Record<string, McpServerEntry | undefined> | undefined }} McpMap
+ * @typedef {{ mcp?: McpMap, mcpServers?: Record<string, McpServerEntry | undefined>, [key: string]: unknown }} ConnectConfig
+ */
+
+/**
+ * @param {unknown} arg
+ * @returns {string}
+ */
 function quote(arg) {
   const text = String(arg);
   return /\s/.test(text) ? `"${text.replaceAll('"', '\\"')}"` : text;
 }
 
+/**
+ * @param {string[]} argv
+ * @returns {string}
+ */
 function formatCommand(argv) {
   return argv.map(quote).join(' ');
 }
 
+/**
+ * @param {string} cmd
+ * @param {string[]} args
+ * @returns {import('node:child_process').SpawnSyncReturns<string>}
+ */
 function run(cmd, args) {
   const quoted = IS_WIN ? args.map(quote) : args;
   return spawnSync(cmd, quoted, { encoding: 'utf8', shell: IS_WIN, windowsHide: true, timeout: 45_000 });
 }
 
+/**
+ * @param {string} cmd
+ * @returns {boolean}
+ */
 function commandExists(cmd) {
   const probe = IS_WIN ? 'where.exe' : 'which';
   const result = spawnSync(probe, [cmd], { encoding: 'utf8', shell: false, windowsHide: true });
@@ -60,10 +85,19 @@ function cursorBin() {
   return null;
 }
 
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
 function normPath(value) {
   return String(value ?? '').replaceAll('\\', '/').replace(/\/+/g, '/').toLowerCase();
 }
 
+/**
+ * @param {unknown} command
+ * @param {unknown[] | null | undefined} args
+ * @returns {boolean}
+ */
 function sameLaunch(command, args) {
   const want = bridgeLaunch();
   const gotArgs = args || [];
@@ -72,6 +106,10 @@ function sameLaunch(command, args) {
     && gotArgs.map((part) => String(part).toLowerCase()).includes('bridge');
 }
 
+/**
+ * @param {string} file
+ * @returns {string | null}
+ */
 function backup(file) {
   if (!fs.existsSync(file)) return null;
   const bak = `${file}.bak`;
@@ -79,11 +117,20 @@ function backup(file) {
   return bak;
 }
 
+/**
+ * @param {string} file
+ * @returns {ConnectConfig}
+ */
 function readJson(file) {
   if (!fs.existsSync(file)) return {};
-  return JSON.parse(fs.readFileSync(file, 'utf8'));
+  return /** @type {ConnectConfig} */ (JSON.parse(fs.readFileSync(file, 'utf8')));
 }
 
+/**
+ * @param {string} file
+ * @param {unknown} value
+ * @returns {void}
+ */
 function writeJson(file, value) {
   writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
 }
@@ -97,6 +144,10 @@ function opencodeConfigPaths() {
   return [path.join(dir, 'opencode.json'), path.join(dir, 'opencode.jsonc')];
 }
 
+/**
+ * @param {import('node:child_process').SpawnSyncReturns<string>} result
+ * @returns {string}
+ */
 function outputOf(result) {
   return `${result.stdout || ''}${result.stderr || ''}`;
 }
@@ -118,6 +169,10 @@ function claudeAlready() {
     && text.includes('bridge');
 }
 
+/**
+ * @param {HarnessOpts} opts
+ * @returns {string}
+ */
 function connectClaude({ dryRun }) {
   if (!commandExists('claude')) throw new Error('I didn\'t find the CLI `claude`.');
   const plan = claudePlan();
@@ -137,6 +192,10 @@ function connectClaude({ dryRun }) {
   return 'claude: agent-rack ahora es silka bridge.';
 }
 
+/**
+ * @param {HarnessOpts} opts
+ * @returns {string}
+ */
 function disconnectClaude({ dryRun }) {
   if (!commandExists('claude')) throw new Error('I didn\'t find the CLI `claude`.');
   const remove = ['mcp', 'remove', 'agent-rack'];
@@ -148,6 +207,10 @@ function disconnectClaude({ dryRun }) {
   return 'claude: agent-rack desconectado.';
 }
 
+/**
+ * @param {string} text
+ * @returns {boolean}
+ */
 function codexEntryMatches(text) {
   const start = String(text).indexOf('[');
   const end = String(text).lastIndexOf(']');
@@ -179,6 +242,10 @@ export function ensureCodexDepthEnv(file = path.join(os.homedir(), '.codex', 'co
   return 'codex: env_vars sends SILKA_DEPTH and SILKA_AGENT to the bridge.';
 }
 
+/**
+ * @param {HarnessOpts} opts
+ * @returns {string}
+ */
 function connectCodex({ dryRun }) {
   if (!commandExists('codex')) throw new Error('I didn\'t find the CLI `codex`.');
   const launch = bridgeLaunch();
@@ -206,6 +273,10 @@ function connectCodex({ dryRun }) {
   return envNote ? `codex: agent-rack ahora es silka bridge.\n${envNote}` : 'codex: agent-rack ahora es silka bridge.';
 }
 
+/**
+ * @param {HarnessOpts} opts
+ * @returns {string}
+ */
 function disconnectCodex({ dryRun }) {
   if (!commandExists('codex')) throw new Error('I didn\'t find the CLI `codex`.');
   if (dryRun) return `codex: ${formatCommand(['codex', 'mcp', 'remove', 'agent-rack'])}`;
@@ -216,12 +287,21 @@ function disconnectCodex({ dryRun }) {
   return 'codex: agent-rack desconectado.';
 }
 
+/**
+ * @param {unknown} parsed
+ * @returns {McpServerEntry[]}
+ */
 function opencodeAgentEntries(parsed) {
-  const mcp = parsed?.mcp;
+  if (!parsed || typeof parsed !== 'object') return [];
+  const cfg = /** @type {ConnectConfig} */ (parsed);
+  const mcp = cfg.mcp;
   if (!mcp || typeof mcp !== 'object') return [];
+  /** @type {McpServerEntry[]} */
   const entries = [];
-  if (mcp['agent-rack']) entries.push(mcp['agent-rack']);
-  if (mcp.servers?.['agent-rack']) entries.push(mcp.servers['agent-rack']);
+  const direct = mcp['agent-rack'];
+  if (direct) entries.push(/** @type {McpServerEntry} */ (direct));
+  const servers = mcp.servers;
+  if (servers?.['agent-rack']) entries.push(servers['agent-rack']);
   return entries;
 }
 
@@ -248,6 +328,10 @@ function opencodeAlready() {
   return false;
 }
 
+/**
+ * @param {HarnessOpts} opts
+ * @returns {string}
+ */
 function connectOpencode({ dryRun }) {
   if (!commandExists('opencode')) throw new Error('I didn\'t find the CLI `opencode`.');
   const launch = bridgeLaunch();
@@ -262,7 +346,7 @@ function connectOpencode({ dryRun }) {
   if (added.status === 0) return 'opencode: agent-rack ahora es silka bridge.';
   const files = opencodeFilesWithServer();
   if (!files.length) throw new Error(`opencode mcp add failed.\n${outputOf(added)}`);
-  const file = files[0];
+  const file = /** @type {string} */ (files[0]);
   const bak = backup(file);
   const parsed = readJson(file);
   parsed.mcp = parsed.mcp || {};
@@ -275,10 +359,15 @@ function connectOpencode({ dryRun }) {
   return `opencode: updated agent-rack in ${file}${bak ? ` (backup ${bak})` : ''}.`;
 }
 
+/**
+ * @param {HarnessOpts} opts
+ * @returns {string}
+ */
 function disconnectOpencode({ dryRun }) {
   const files = opencodeFilesWithServer();
   if (!files.length) return 'opencode: agent-rack ya no estaba.';
   if (dryRun) return files.map((file) => `opencode: remove agent-rack from ${file} (${file}.bak backup)`).join('\n');
+  /** @type {string[]} */
   const notes = [];
   for (const file of files) {
     const bak = backup(file);
@@ -296,11 +385,16 @@ function disconnectOpencode({ dryRun }) {
   return notes.join('\n');
 }
 
+/**
+ * @param {HarnessOpts} opts
+ * @returns {string}
+ */
 function connectCursor({ dryRun }) {
   const bin = cursorBin();
   if (!bin) throw new Error('I didn\'t find `cursor-agent` or `agent`.');
   const file = cursorConfigPath();
   const launch = bridgeLaunch();
+  /** @type {ConnectConfig} */
   const parsed = fs.existsSync(file) ? readJson(file) : {};
   const current = parsed.mcpServers?.['agent-rack'];
   if (current && sameLaunch(current.command, current.args)) {
@@ -318,6 +412,10 @@ function connectCursor({ dryRun }) {
   return `cursor: registered agent-rack in ${file}${bak ? ` (backup ${bak})` : ''}.`;
 }
 
+/**
+ * @param {HarnessOpts} opts
+ * @returns {string}
+ */
 function disconnectCursor({ dryRun }) {
   const file = cursorConfigPath();
   if (!fs.existsSync(file)) return 'cursor: mcp.json not found.';
@@ -337,12 +435,23 @@ const ACTIONS = {
   opencode: { connect: connectOpencode, disconnect: disconnectOpencode },
 };
 
+/**
+ * @param {unknown} text
+ * @param {Launch} launch
+ * @returns {boolean}
+ */
 function graphAlready(text, launch) {
   const body = String(text || '').replaceAll('\\', '/').toLowerCase();
   return body.includes(String(launch.command).replaceAll('\\', '/').toLowerCase())
     && launch.args.every((arg) => body.includes(String(arg).replaceAll('\\', '/').toLowerCase()));
 }
 
+/**
+ * @param {string} name
+ * @param {Launch} launch
+ * @param {HarnessOpts} opts
+ * @returns {string}
+ */
 function connectGraphOne(name, launch, { dryRun }) {
   if (name === 'claude') {
     if (!commandExists('claude')) return 'graphify: I didn\'t find the CLI claude.';
@@ -368,6 +477,7 @@ function connectGraphOne(name, launch, { dryRun }) {
   }
   if (name === 'cursor') {
     const file = cursorConfigPath();
+    /** @type {ConnectConfig} */
     const parsed = fs.existsSync(file) ? readJson(file) : {};
     const current = parsed.mcpServers?.graphify;
     if (current && graphAlready(JSON.stringify(current), launch)) return `graphify: cursor ya lo tiene en ${file}.`;
@@ -379,7 +489,8 @@ function connectGraphOne(name, launch, { dryRun }) {
     return `graphify: registered in ${file}${bak ? ` (backup ${bak})` : ''}.`;
   }
   const files = opencodeConfigPaths();
-  const file = files.find((item) => fs.existsSync(item)) || files[0];
+  const file = /** @type {string} */ (files.find((item) => fs.existsSync(item)) || files[0]);
+  /** @type {ConnectConfig} */
   let parsed = {};
   try { parsed = fs.existsSync(file) ? readJson(file) : {}; } catch { parsed = {}; }
   const current = parsed.mcp?.graphify;
@@ -392,28 +503,54 @@ function connectGraphOne(name, launch, { dryRun }) {
   return `graphify: registered in ${file}${bak ? ` (backup ${bak})` : ''}.`;
 }
 
+/**
+ * @param {string[]} names
+ * @param {{ dryRun: boolean, workspace: string }} opts
+ * @returns {string}
+ */
 function connectGraph(names, { dryRun, workspace }) {
-  const launch = graphifyMcpLaunch(workspace);
+  const launch = /** @type {Launch | null} */ (graphifyMcpLaunch(workspace));
   if (!launch) {
     return 'Graphify: not installed. Silka works the same. To install it: pip install --user graphifyy';
   }
   return names.map((name) => connectGraphOne(name, launch, { dryRun })).join('\n');
 }
 
+/** @type {Record<string, { connect: (opts: HarnessOpts) => string, disconnect: (opts: HarnessOpts) => string } | undefined>} */
+const ACTION_MAP = ACTIONS;
+
+/**
+ * @param {string} target
+ * @param {{ dryRun?: boolean, withGraph?: boolean, workspace?: string }} [opts]
+ * @returns {string}
+ */
 export function connectHarness(target, { dryRun = false, withGraph = false, workspace = process.cwd() } = {}) {
   const names = target === 'all' ? HARNESSES : [target];
-  if (!names.length || names.some((name) => !ACTIONS[name])) {
+  if (!names.length || names.some((name) => !ACTION_MAP[name])) {
     throw new Error(`Uso: silka connect <${HARNESSES.join('|')}|all>`);
   }
-  const lines = names.map((name) => ACTIONS[name].connect({ dryRun }));
+  const lines = names.map((name) => {
+    const action = ACTION_MAP[name];
+    if (!action) throw new Error(`Uso: silka connect <${HARNESSES.join('|')}|all>`);
+    return action.connect({ dryRun });
+  });
   if (withGraph) lines.push(connectGraph(names, { dryRun, workspace }));
   return lines.join('\n');
 }
 
+/**
+ * @param {string} target
+ * @param {{ dryRun?: boolean }} [opts]
+ * @returns {string}
+ */
 export function disconnectHarness(target, { dryRun = false } = {}) {
   const names = target === 'all' ? HARNESSES : [target];
-  if (!names.length || names.some((name) => !ACTIONS[name])) {
+  if (!names.length || names.some((name) => !ACTION_MAP[name])) {
     throw new Error(`Uso: silka disconnect <${HARNESSES.join('|')}|all>`);
   }
-  return names.map((name) => ACTIONS[name].disconnect({ dryRun })).join('\n');
+  return names.map((name) => {
+    const action = ACTION_MAP[name];
+    if (!action) throw new Error(`Uso: silka disconnect <${HARNESSES.join('|')}|all>`);
+    return action.disconnect({ dryRun });
+  }).join('\n');
 }

@@ -19,7 +19,7 @@ import {
   validateSyncBaseUrl, DEFAULT_MAX_BODY_BYTES,
   hashTokenForRing, loadTokenRingFile, createAuthRateLimiter,
 } from '../src/silka/run-sync-server.mjs';
-import { runSyncCommand } from '../src/silka/run-sync.mjs';
+import { runSyncCommand } from '../src/silka/run-sync-command.mjs';
 
 // TRIAGE-A2-FLAGS per-suite opt-in (merge collision fix): this B suite
 // predates the default-off SILKA_RUN_SYNC gate in runSyncCommand and
@@ -580,7 +580,7 @@ test('token ring CLI reload failure (SECFIX F5b): corrupt ring file after start 
 
 // ========================= Item 3: failed-auth rate limit ===================
 
-test('rate limiter unit: lockout engages, correct token refused during lockout, recovery after clock, success resets, backoff doubles, distinct IPs isolated', async (t) => {
+test('rate limiter unit: lockout engages, correct token refused during lockout, recovery after clock, success resets, backoff doubles, distinct IPs isolated', async (_t) => {
   let nowMs = 1_000_000;
   const limiter = createAuthRateLimiter({
     maxFailures: 3, windowMs: 10_000, baseBackoffMs: 1000, maxBackoffMs: 10_000, lockoutMs: 500,
@@ -678,7 +678,7 @@ test('rate limiter HTTP: brute force engages 429 + Retry-After, correct token 42
 // ============ SECFIX-B F5d: X-Forwarded-For never keys the limiter =========
 
 test('rate limiter keying (SECFIX F5d): spoofed X-Forwarded-For headers do not change the limiter key (socket address keys; header ignored)', async (t) => {
-  let nowMs = 6_000_000;
+  const nowMs = 6_000_000;
   const calls = {};
   const server = createSyncServer({
     handlers: fakeHandlers(calls), token: TOKEN, host: '127.0.0.1',
@@ -751,7 +751,7 @@ test('rate limiter defaults (SECFIX F2/F5c): shipped lockout stays 30000 ms effe
 });
 
 test('rate limiter bounded retention (SECFIX F3): locked entries survive eviction churn; brand-new IPs fail open only when every tracked entry is locked', async () => {
-  let nowMs = 2_000_000;
+  const nowMs = 2_000_000;
   const limiter = createAuthRateLimiter({
     maxFailures: 2, windowMs: 60_000, baseBackoffMs: 1000, maxBackoffMs: 10_000,
     lockoutMs: 1000, maxTrackedIps: 3, now: () => nowMs,
@@ -1203,7 +1203,7 @@ test('argv hygiene residual: shim cursor prompt stays argv (cursor-agent --help 
 
 // ========================= Item 5d: English hub banner ======================
 
-test('display text: the Spanish hub banner literal does not appear under src/', async (t) => {
+test('display text: the Spanish hub banner literal does not appear under src/', async (_t) => {
   const literal = 'Arrancando' + ' hub';
   const srcRoot = path.join(process.cwd(), 'src');
   const hits = [];

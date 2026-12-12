@@ -5,6 +5,17 @@ import { inferSetupCommands } from './infer-setup.mjs';
 import { nodeLockfilesMatch } from './worktree-cleanup.mjs';
 import { runSetupCommands } from './verify.mjs';
 
+/**
+ * @typedef {{ mode: 'link' | 'install', commands: string[], source: 'declarado' | 'inferido' | 'ninguno' }} SetupSpec
+ */
+/**
+ * @typedef {string | string[] | { mode?: string, commands?: unknown, setup?: unknown } | null | undefined} DeclaredSetup
+ */
+
+/**
+ * @param {unknown} raw
+ * @returns {string[]}
+ */
 function parseSetupCommands(raw) {
   if (raw == null || raw === '') return [];
   if (Array.isArray(raw)) return raw.map(String).filter(Boolean);
@@ -12,19 +23,25 @@ function parseSetupCommands(raw) {
 }
 
 /**
- * @returns {{ mode: 'link'|'install', commands: string[], source: 'declarado'|'inferido'|'ninguno' }}
+ * @param {unknown} declared
+ * @param {{ repoRoot?: string, worktreePath?: string | null, defaultMode?: string }} [options]
+ * @returns {SetupSpec}
  */
-export function resolveSetupSpec(declared, { repoRoot, worktreePath, defaultMode = 'install' } = {}) {
+export function resolveSetupSpec(declared, { repoRoot: _repoRoot, worktreePath, defaultMode = 'install' } = {}) {
+  /** @type {'link' | 'install'} */
   let mode = defaultMode === 'link' ? 'link' : 'install';
+  /** @type {string[]} */
   let commands = [];
+  /** @type {'declarado' | 'inferido' | 'ninguno'} */
   let source = 'ninguno';
 
   if (typeof declared === 'string' || Array.isArray(declared)) {
     commands = parseSetupCommands(declared);
     source = commands.length ? 'declarado' : 'ninguno';
   } else if (declared && typeof declared === 'object') {
-    if (declared.mode === 'link' || declared.mode === 'install') mode = declared.mode;
-    const raw = declared.commands ?? declared.setup;
+    const spec = /** @type {{ mode?: unknown, commands?: unknown, setup?: unknown }} */ (declared);
+    if (spec.mode === 'link' || spec.mode === 'install') mode = spec.mode;
+    const raw = spec.commands ?? spec.setup;
     commands = parseSetupCommands(raw);
     if (commands.length) source = 'declarado';
   }
@@ -41,6 +58,11 @@ export function resolveSetupSpec(declared, { repoRoot, worktreePath, defaultMode
   return { mode, commands, source };
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {string} worktreePath
+ * @returns {{ ok: boolean, reason?: string, linked?: boolean, already?: boolean, detail?: string }}
+ */
 export function tryLinkNodeModules(repoRoot, worktreePath) {
   const main = path.resolve(repoRoot);
   const wt = path.resolve(worktreePath);
@@ -59,6 +81,14 @@ export function tryLinkNodeModules(repoRoot, worktreePath) {
   }
 }
 
+/**
+ * @param {string} repoRoot
+ * @param {string} logId
+ * @param {string} cwd
+ * @param {SetupSpec | DeclaredSetup} setupSpec
+ * @param {{ timeoutMs?: number, env?: Record<string, string>, repoRootForLink?: string, shell?: string | null }} [options]
+ * @returns {{ ok: boolean, items?: Array<Record<string, unknown>>, setupRef?: string | null, skipped?: boolean, source: string, log?: string }}
+ */
 export function runSetupWithEvidence(repoRoot, logId, cwd, setupSpec, {
   timeoutMs = 120_000,
   env = {},
@@ -66,9 +96,10 @@ export function runSetupWithEvidence(repoRoot, logId, cwd, setupSpec, {
   shell = null,
 } = {}) {
   const mainRoot = repoRootForLink || repoRoot;
-  const resolved = typeof setupSpec?.mode === 'string'
+  const resolved = /** @type {SetupSpec} */ (typeof /** @type {{ mode?: unknown } | null | undefined} */ (setupSpec)?.mode === 'string'
     ? setupSpec
-    : resolveSetupSpec(setupSpec, { repoRoot: mainRoot, worktreePath: cwd });
+    : resolveSetupSpec(setupSpec, { repoRoot: mainRoot, worktreePath: cwd }));
+  /** @type {Array<Record<string, unknown>>} */
   const items = [];
 
   if (resolved.mode === 'link') {
@@ -101,6 +132,11 @@ export function runSetupWithEvidence(repoRoot, logId, cwd, setupSpec, {
  * task setup. By default `link`: if the log matches the main repo is
  * link your node_modules (instant); if not, it is installed with the inverted commands.
  */
+/**
+ * @param {import('./store.mjs').TaskRecord} task
+ * @param {string} repoRoot
+ * @returns {SetupSpec}
+ */
 export function setupForTask(task, repoRoot) {
   return resolveSetupSpec(task.setup, {
     repoRoot,
@@ -116,8 +152,17 @@ const LOCKFILES = ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml',
  * worktree log (root and a subfolder level, e.g. sdk /).
  * Without lockfiles, return the "nothing" print, stable.
  */
+/**
+ * @param {string} dir
+ * @returns {string}
+ */
 export function lockfileHash(dir) {
   const h = crypto.createHash('sha1');
+  /**
+   * @param {string} base
+   * @param {string} rel
+   * @returns {void}
+   */
   const visit = (base, rel) => {
     for (const name of LOCKFILES) {
       const file = path.join(base, name);
@@ -136,6 +181,12 @@ export function lockfileHash(dir) {
   return h.digest('hex').slice(0, 16);
 }
 
+/**
+ * @param {{ setup?: unknown } | null | undefined} integration
+ * @param {string} repoRoot
+ * @param {string} worktreePath
+ * @returns {SetupSpec}
+ */
 export function setupForIntegration(integration, repoRoot, worktreePath) {
   const declared = integration?.setup ?? { mode: 'link' };
   return resolveSetupSpec(declared, {

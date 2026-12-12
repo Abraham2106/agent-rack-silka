@@ -16,10 +16,10 @@ import { LIMITS, buildReport, writeReport } from './report.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..');
 export const TASKS_FILE = path.join(here, 'tasks.json');
-export const REPORTS_DIR = path.join(repoRoot, 'docs', 'benchmarks');
-export const BENCH_PREFIX = 'silka-bench-';
+const REPORTS_DIR = path.join(repoRoot, 'docs', 'benchmarks');
+const BENCH_PREFIX = 'silka-bench-';
 export const OPENCODE_TIMEOUT_MS = 15 * 60 * 1000;
-export const SILKA_HINT =
+const SILKA_HINT =
   'Para esta tarea delega el trabajo de código con la API de Silka (silka_execute) en vez de editar archivos tú mismo. ' +
   'Resume el resultado en una línea.';
 
@@ -86,7 +86,7 @@ export function killTreeArgs(pid) {
   return ['/PID', String(pid), '/T', '/F'];
 }
 
-export function killProcessTree(pid) {
+function killProcessTree(pid) {
   if (!pid) return false;
   if (process.platform === 'win32') {
     return spawnSync('taskkill', killTreeArgs(pid), { encoding: 'utf8', windowsHide: true }).status === 0;
@@ -144,7 +144,7 @@ export function runProcess(cmd, { cwd, env, timeoutMs = OPENCODE_TIMEOUT_MS, inp
 }
 
 /** It counts the system's opencode.exe processes (only to record if any were left at the end). */
-export function countOpencodeProcesses() {
+function countOpencodeProcesses() {
   if (process.platform !== 'win32') return null;
   const r = spawnSync('tasklist', ['/FI', 'IMAGENAME eq opencode.exe', '/NH'], { encoding: 'utf8', windowsHide: true });
   if (r.status !== 0) return null;
@@ -246,12 +246,12 @@ export async function runBenchmark({ commit, tasks, tasksHash, runners, workdirF
 }
 
 /** Base folder for the run's worktrees: inside allowedWorkspaces, never in %TEMP% (see report docs). */
-export function benchBaseDir(repo = repoRoot) {
+function benchBaseDir(repo = repoRoot) {
   return path.dirname(repo);
 }
 
 /** Temporary Worktree, detached in the commit, so that each run starts from the same code. */
-export function gitWorkdir(repo = repoRoot) {
+function gitWorkdir(repo = repoRoot) {
   return async (pathName, commit, task) => {
     const dir = fs.mkdtempSync(path.join(benchBaseDir(repo), `${BENCH_PREFIX}${pathName}-${task.id}-`));
     const add = spawnSync('git', ['worktree', 'add', '--detach', dir, commit], { cwd: repo, encoding: 'utf8' });
@@ -264,7 +264,7 @@ export function gitWorkdir(repo = repoRoot) {
 }
 
 /** Remove a worktree from the run and its folder. Only delete paths with the run prefix. */
-export function removeWorktree(repo, dir) {
+function removeWorktree(repo, dir) {
   if (path.basename(dir).startsWith(BENCH_PREFIX)) {
     spawnSync('git', ['worktree', 'remove', '--force', dir], { cwd: repo, encoding: 'utf8' });
     const left = removeDirIfPossible(dir);
@@ -286,7 +286,7 @@ function removeDirIfPossible(dir) {
 }
 
 /** Real runner: `claude -p` with JSON output (usage reported by the provider). */
-export function claudeRunner({ model, silka = false } = {}) {
+function claudeRunner({ model, silka = false } = {}) {
   return async (task, { workdir, commit }) => {
     const prompt = `${task.title}.\nAlcance: ${task.alcance}\nEntregable: ${task.entregable}`;
     const args = ['-p', '--output-format', 'json'];
@@ -383,7 +383,7 @@ export function opencodeInvocation({ model, silka = false, title, prompt, config
  * It is never estimated. It runs with cwd = the task worktree. On the Silka path, silka_execute
  * calls are counted: if they are zero, that run did not use Silka.
  */
-export function opencodeRunner({ model, silka = false } = {}) {
+function opencodeRunner({ model, silka = false } = {}) {
   return async (task, { workdir, commit }) => {
     const base = `${task.title}. Alcance: ${task.alcance} Entregable: ${task.entregable}`;
     const prompt = silka ? `${base} ${opencodeSilkaHint(workdir, model)}` : base;
@@ -425,7 +425,7 @@ function gitClean(cwd) {
 }
 
 /** Checkout main folder (not the current worktree): where agent-rack.config.json lives. */
-export function mainCheckoutRoot(repo = repoRoot) {
+function mainCheckoutRoot(repo = repoRoot) {
   const common = gitOut(['rev-parse', '--path-format=absolute', '--git-common-dir'], repo);
   return common ? path.dirname(common.trim()) : repo;
 }
@@ -438,7 +438,7 @@ function sha256File(file) {
  * Deletes leftovers from previous runs: silka-bench-* folders in %TEMP% and worktrees with the prefix
  * in the base folder. Never touch anything that does not start with the prefix.
  */
-export function sweepBenchLeftovers(repo = repoRoot) {
+function sweepBenchLeftovers(repo = repoRoot) {
   let removed = 0;
   for (const dir of [os.tmpdir(), benchBaseDir(repo)]) {
     let names = [];

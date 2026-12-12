@@ -39,9 +39,19 @@ export const RECONNECT_DELAY_MS = 1500;
 // both backends: the file backend rewrites runs.json; the log backend
 // appends to runs.log and renames runs.snapshot.json at compaction.
 // (Names imported from runs/run-store.mjs so the layout has one source.)
-export const STORE_WATCH_FILE_NAMES = ['runs.json', LOG_FILE_NAME, SNAPSHOT_FILE_NAME];
+const STORE_WATCH_FILE_NAMES = ['runs.json', LOG_FILE_NAME, SNAPSHOT_FILE_NAME];
 
+/** @type {() => Error & { code: string }} */
 const wakeInput = () => Object.assign(new Error('Invalid wake arguments.'), { code: 'E_INPUT' });
+
+/**
+ * @typedef {{ setTimeout(callback: () => void, ms: number): unknown, clearTimeout(id: unknown): void }} TimersLike
+ * @typedef {{ timeoutMs?: number, sleep?: unknown, timers?: unknown, signal?: AbortSignal }} WakeWaitOpts
+ * @typedef {{ notify: () => void, hasPending: () => boolean, isWaiting: () => boolean, clearPending: () => void, consumePending: () => boolean, wait: (opts?: WakeWaitOpts) => Promise<string> }} WakeGate
+ * @typedef {{ directory?: string, fileName?: string, fileNames?: string[], watch?: unknown, debounceMs?: number, timers?: unknown, onError?: (err: unknown) => void }} StoreWatchOpts
+ * @typedef {{ wake: WakeGate, error: unknown, close: () => void }} StoreWatchHandle
+ * @typedef {{ close: () => void, on?: (event: string, listener: (err: unknown) => void) => unknown }} WatcherLike
+ */
 
 /**
  * A coalescing wake gate. notify() either resolves current waiters ('event')
@@ -52,9 +62,11 @@ const wakeInput = () => Object.assign(new Error('Invalid wake arguments.'), { co
  * schedule another pass; mutations during the pass set the flag again.
  * wait() races notify against a fallback timeout (injectable sleep or
  * setTimeout/clearTimeout timers) and an optional AbortSignal.
+ * @returns {WakeGate}
  */
 export function createCoalescingWake() {
   let pending = false;
+  /** @type {Set<(kind: string) => void>} */
   const waiters = new Set();
   return {
     notify() {
@@ -80,9 +92,12 @@ export function createCoalescingWake() {
       }
       return new Promise((resolve) => {
         let settled = false;
+        /** @type {unknown} */
         let timerId;
         let timerArmed = false;
-        const clearTimer = timers?.clearTimeout ?? clearTimeout;
+        const timersLike = /** @type {TimersLike | undefined} */ (timers);
+        const clearTimer = /** @type {(id: unknown) => void} */ (timersLike?.clearTimeout ?? clearTimeout);
+        /** @type {(kind: string) => void} */
         const finish = (kind) => {
           if (settled) return;
           settled = true;
@@ -98,10 +113,11 @@ export function createCoalescingWake() {
           if (typeof sleep === 'function') {
             // Injected sleep seam (legacy supervisor.watch callers/tests):
             // raced like a timer; its errors read as the fallback firing.
-            Promise.resolve().then(() => sleep(timeoutMs))
+            const sleepFn = /** @type {(ms: number) => unknown} */ (sleep);
+            Promise.resolve().then(() => sleepFn(timeoutMs))
               .then(() => finish('fallback'), () => finish('fallback'));
           } else {
-            const setTimer = timers?.setTimeout ?? setTimeout;
+            const setTimer = /** @type {(callback: () => void, ms: number) => unknown} */ (timersLike?.setTimeout ?? setTimeout);
             timerId = setTimer(() => finish('fallback'), timeoutMs);
             timerArmed = true;
           }
@@ -119,19 +135,30 @@ export function createCoalescingWake() {
  * leaves a gate that simply never fires from this source — callers keep the
  * labeled fallback poll, so coverage gaps stay visible instead of silent.
  * Returns { wake, error, close() }.
+ * @param {StoreWatchOpts} [opts]
+ * @returns {StoreWatchHandle}
  */
 export function createStoreWatchWake({ directory, fileName, fileNames, watch = fs.watch, debounceMs = 25, timers, onError } = {}) {
   const watchNames = new Set(fileNames ?? (fileName !== undefined ? [fileName] : STORE_WATCH_FILE_NAMES));
   const wake = createCoalescingWake();
+  /** @type {WatcherLike | null} */
   let watcher = null;
+  /** @type {unknown} */
   let debounceId = null;
   let closed = false;
+  /** @type {unknown} */
   let currentError = null;
-  const setTimer = timers?.setTimeout ?? setTimeout;
-  const clearTimer = timers?.clearTimeout ?? clearTimeout;
+  const timersLike = /** @type {TimersLike | undefined} */ (timers);
+  const setTimer = /** @type {(callback: () => void, ms: number) => unknown} */ (timersLike?.setTimeout ?? setTimeout);
+  const clearTimer = /** @type {(id: unknown) => void} */ (timersLike?.clearTimeout ?? clearTimeout);
+  const watchFn = /** @type {(directory: string, listener: (eventType: string, filename: string | null) => void) => WatcherLike} */ (watch);
   const clearDebounce = () => {
     if (debounceId !== null) { clearTimer(debounceId); debounceId = null; }
   };
+  /**
+   * @param {unknown} err
+   * @returns {void}
+   */
   const fail = (err) => {
     currentError = err;
     clearDebounce();
@@ -143,7 +170,7 @@ export function createStoreWatchWake({ directory, fileName, fileNames, watch = f
     if (typeof directory !== 'string' || !directory) throw wakeInput();
     if (watchNames.size === 0) throw wakeInput();
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-    watcher = watch(directory, (_eventType, filename) => {
+    watcher = watchFn(directory, (_eventType, filename) => {
       if (closed) return;
       if (filename != null && !watchNames.has(path.basename(String(filename)))) return;
       if (debounceMs > 0) {
@@ -175,10 +202,18 @@ export function createStoreWatchWake({ directory, fileName, fileNames, watch = f
  * instance (its subscribe(listener) -> unsubscribe) or a bare subscribe
  * function(listener) -> unsubscribe. Returns the unsubscribe function.
  * Process-local only: the source must live in this process (see header).
+ * @param {unknown} source
+ * @param {unknown} wake
+ * @returns {() => void}
  */
 export function subscribeRunsToWake(source, wake) {
-  const subscribe = typeof source === 'function' ? source : source?.subscribe;
-  if (typeof subscribe !== 'function' || typeof wake?.notify !== 'function') throw wakeInput();
-  const unsubscribe = subscribe.call(source, () => wake.notify());
-  return typeof unsubscribe === 'function' ? unsubscribe : () => {};
+  const wakeLike = /** @type {{ notify?: unknown } | null | undefined} */ (wake);
+  const subscribe = typeof source === 'function' ? source : /** @type {{ subscribe?: unknown } | null | undefined} */ (source)?.subscribe;
+  if (typeof subscribe !== 'function' || typeof wakeLike?.notify !== 'function') throw wakeInput();
+  /** @type {(listener: () => void) => unknown} */
+  const subscribeFn = /** @type {(listener: () => void) => unknown} */ (subscribe);
+  const unsubscribe = subscribeFn.call(source, () => {
+    /** @type {{ notify: () => void }} */ (wakeLike).notify();
+  });
+  return typeof unsubscribe === 'function' ? /** @type {() => void} */ (unsubscribe) : () => {};
 }

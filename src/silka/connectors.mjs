@@ -59,13 +59,49 @@ import { resolveTelemetryEmitter } from './telemetry.mjs';
 // interface) are the two newest code-reviewed adapters: provider-specific
 // HTTP/audio details live ONLY inside their injected transport functions.
 
-export const DEFAULT_CONNECTOR_ID = 'github';
+/**
+ * @typedef {Error & { code: string }} ConnectorError
+ * @typedef {{ [key: string]: unknown }} LooseObject
+ * @typedef {string | number} ReceiptId
+ * @typedef {{ kind: string, eventId: string }} ParsedSignal
+ * @typedef {{ url?: string, channelId?: string, voiceId?: string, rate?: number, [key: string]: unknown }} TargetOptions
+ * @typedef {{ repo?: string, pr?: number, connector?: string, connectorOptions?: TargetOptions, [key: string]: unknown }} ConnectorTarget
+ * @typedef {{ mayPost?: boolean, target?: ConnectorTarget }} DeliverOpts
+ * @typedef {{ target?: ConnectorTarget }} TargetOpts
+ * @typedef {(signal: string, opts?: DeliverOpts) => Promise<ReceiptId | undefined>} ConnectorDeliver
+ * @typedef {(signal: string, opts?: TargetOpts) => Promise<ReceiptId | undefined>} ConnectorFind
+ * @typedef {(target?: ConnectorTarget) => (Promise<unknown> | unknown)} ConnectorCheckTarget
+ * @typedef {(target?: ConnectorTarget) => boolean} ConnectorValidateTarget
+ * @typedef {(target: ConnectorTarget) => Connector} ConnectorForTarget
+ * @typedef {{ id: string, capabilities?: readonly string[], deliver?: ConnectorDeliver, find?: ConnectorFind, checkTarget?: ConnectorCheckTarget, publish?: ConnectorFind, validateTarget?: ConnectorValidateTarget, forTarget?: ConnectorForTarget, transcribe?: (input: { audioRef: string }) => Promise<{ text: string, confidence?: number }>, telemetryEnabled?: boolean, [key: string]: unknown }} Connector
+ * @typedef {(name: string, fields: LooseObject, startedAt?: number) => boolean} TelemetryEmitFn
+ * @typedef {TelemetryEmitFn & { enabled?: boolean }} TelemetryEmitterFn
+ * @typedef {{ version: number, binding: string, eventId: string, status: string, phase: string, commentId?: ReceiptId }} StateRecord
+ * @typedef {{ file: string, readSent: () => (StateRecord | undefined), mutate: (fn: (existing: StateRecord | undefined) => { value: unknown, next?: StateRecord }) => unknown }} DeliveryState
+ * @typedef {{ signal: string, eventId: string, kind: string }} WebhookPayload
+ * @typedef {{ ok?: boolean, status?: number, json?: () => Promise<unknown>, text?: () => Promise<string> }} FetchResponseLike
+ * @typedef {(url: string, init?: { method?: string, headers?: Record<string, string>, body?: string, signal?: AbortSignal }) => Promise<FetchResponseLike>} FetchFn
+ * @typedef {(payload: WebhookPayload, opts?: { url?: string }) => Promise<unknown>} WebhookSendFn
+ * @typedef {(payload: WebhookPayload) => Promise<unknown>} WebhookFindFn
+ * @typedef {{ voiceId?: string, rate?: number }} VoiceOptions
+ * @typedef {(input: { audioRef: string }) => Promise<unknown>} TranscribeTransportFn
+ * @typedef {{ deliver: (signal: string, opts: { mayPost: boolean }) => Promise<ReceiptId | undefined>, find: (signal: string) => Promise<ReceiptId | undefined>, checkTarget: () => Promise<unknown>, publish: (signal: string) => Promise<ReceiptId | undefined> }} GithubPublisher
+ * @typedef {{ exec?: unknown, env?: Record<string, string | undefined>, deliveryDirectory?: string, telemetry?: unknown, now?: unknown, boundTarget?: { repo?: string, pr?: number } }} GithubConnectorOpts
+ * @typedef {{ send?: WebhookSendFn, find?: WebhookFindFn, fetch?: FetchFn, env?: Record<string, string | undefined>, url?: string, deliveryDirectory?: string, telemetry?: unknown, now?: unknown, timeoutMs?: number, boundTarget?: ConnectorTarget }} WebhookConnectorOpts
+ * @typedef {{ send?: (payload: { channelId: string, text: string }) => Promise<unknown>, find?: (payload: { channelId: string, text: string }) => Promise<unknown>, env?: Record<string, string | undefined>, channelId?: string, deliveryDirectory?: string, telemetry?: unknown, now?: unknown, boundTarget?: ConnectorTarget }} ChatConnectorOpts
+ * @typedef {{ voiceId?: string, rate?: number, token?: string }} SpeakOptions
+ * @typedef {{ speak?: (utterance: string, options: SpeakOptions) => Promise<unknown>, find?: (query: { signal: string, eventId: string, kind: string, utterance: string, voiceId?: string }) => Promise<unknown>, transcribe?: TranscribeTransportFn, env?: Record<string, string | undefined>, voiceId?: string, rate?: number, deliveryDirectory?: string, telemetry?: unknown, now?: unknown, boundTarget?: ConnectorTarget }} VoiceConnectorOpts
+ * @typedef {{ get: (id: string, target?: ConnectorTarget) => Connector, has: (id: string) => boolean, list: () => Array<{ id: string, capabilities: string[] }> }} ConnectorRegistry
+ * @typedef {{ github?: { exec?: unknown, env?: Record<string, string | undefined>, deliveryDirectory?: string, telemetry?: unknown, now?: unknown, repo?: string, pr?: number }, webhook?: { send?: WebhookSendFn, find?: WebhookFindFn, fetch?: FetchFn, env?: Record<string, string | undefined>, url?: string, deliveryDirectory?: string, telemetry?: unknown, now?: unknown, timeoutMs?: number }, chat?: { send?: (payload: { channelId: string, text: string }) => Promise<unknown>, find?: (payload: { channelId: string, text: string }) => Promise<unknown>, env?: Record<string, string | undefined>, channelId?: string, deliveryDirectory?: string, telemetry?: unknown, now?: unknown }, voice?: { speak?: (utterance: string, options: SpeakOptions) => Promise<unknown>, find?: (query: { signal: string, eventId: string, kind: string, utterance: string, voiceId?: string }) => Promise<unknown>, transcribe?: TranscribeTransportFn, env?: Record<string, string | undefined>, voiceId?: string, rate?: number, deliveryDirectory?: string, telemetry?: unknown, now?: unknown }, connectors?: Connector[], telemetry?: unknown, now?: unknown, [key: string]: unknown }} ConnectorRegistryOpts
+ * @typedef {{ telemetry?: unknown, now?: unknown, webhook?: ConnectorRegistryOpts['webhook'], github?: ConnectorRegistryOpts['github'], chat?: ConnectorRegistryOpts['chat'], voice?: ConnectorRegistryOpts['voice'], connectors?: Connector[], deliveryDirectory?: string }} ConnectorRegistryForTargetOpts
+ * @typedef {{ id: string, emit: TelemetryEmitterFn, deliveryDirectory?: string, dirName: string, capabilities: readonly string[], bindingParts: (target: ConnectorTarget | undefined) => string[], sendViaTransport: (signal: string, parsed: ParsedSignal, target: ConnectorTarget | undefined) => Promise<ReceiptId>, findViaTransport: (signal: string, parsed: ParsedSignal, target: ConnectorTarget | undefined) => Promise<ReceiptId | undefined>, checkTargetHere: (target: ConnectorTarget | undefined) => (Promise<unknown> | unknown), validateTargetHere: (target: ConnectorTarget | undefined) => boolean, forTargetHere: (target: ConnectorTarget) => Connector, extra?: { transcribe?: (input: { audioRef: string }) => Promise<{ text: string, confidence?: number }> } }} ClaimedConnectorOpts
+ */
+
+const DEFAULT_CONNECTOR_ID = 'github';
 // Built-in registration order (documented): github (historical default),
 // webhook, chat, voice — ids are appended, never reordered.
 export const BUILTIN_CONNECTOR_IDS = Object.freeze(['github', 'webhook', 'chat', 'voice']);
-export const CHAT_TOKEN_ENV = 'SILKA_CHAT_TOKEN';
-export const VOICE_TOKEN_ENV = 'SILKA_VOICE_TOKEN';
-export const CONNECTOR_CAPABILITIES = Object.freeze(['deliver', 'find', 'checkTarget']);
+const CONNECTOR_CAPABILITIES = Object.freeze(['deliver', 'find', 'checkTarget']);
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const connectorIdPattern = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -74,13 +110,19 @@ const boundedToken = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 // Chat channel ids are bounded tokens across providers (Slack C…,
 // Discord snowflakes, Telegram negative group ids, WhatsApp numeric ids).
 const chatChannelPattern = /^-?[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+/** @type {(code: string, message: string) => ConnectorError} */
 const fail = (code, message) => Object.assign(new Error(code + ': ' + message), { code });
+/** @type {(message: string) => ConnectorError} */
 const inputError = (message) => fail('E_INPUT', message);
 
-/** Capabilities of a connector-shaped object: explicit array wins, else inferred from shape. */
-export function capabilitiesOf(connector) {
+/**
+ * Capabilities of a connector-shaped object: explicit array wins, else inferred from shape.
+ * @param {Connector | null | undefined} connector
+ * @returns {string[]}
+ */
+function capabilitiesOf(connector) {
   if (Array.isArray(connector?.capabilities)) {
-    return connector.capabilities.filter((cap) => CONNECTOR_CAPABILITIES.includes(cap));
+    return connector.capabilities.filter((cap) => CONNECTOR_CAPABILITIES.includes(/** @type {'deliver' | 'find' | 'checkTarget'} */ (cap)));
   }
   const caps = [];
   if (typeof connector?.deliver === 'function' || typeof connector?.publish === 'function') caps.push('deliver');
@@ -89,22 +131,35 @@ export function capabilitiesOf(connector) {
   return caps;
 }
 
-/** Resolve-time capability check: an action that posts requires 'deliver' (or a legacy publish). */
+/**
+ * Resolve-time capability check: an action that posts requires 'deliver' (or a legacy publish).
+ * @param {Connector | null | undefined} connector
+ * @returns {void}
+ */
 export function assertDeliverCapability(connector) {
   if (!capabilitiesOf(connector).includes('deliver') && typeof connector?.publish !== 'function') {
     throw fail('E_CONNECTOR_CAPABILITY', 'the resolved connector cannot deliver.');
   }
 }
 
+/**
+ * @param {unknown} signal
+ * @returns {ParsedSignal}
+ */
 function parseSignal(signal) {
   const match = /^silka:(completed|message) ([^\s]+)$/.exec(typeof signal === 'string' ? signal : '');
-  if (!match || !uuid.test(match[2])) throw inputError('invalid delivery signal.');
-  return { kind: match[1], eventId: match[2] };
+  if (!match || !uuid.test(/** @type {string} */ (match[2]))) throw inputError('invalid delivery signal.');
+  return { kind: /** @type {string} */ (match[1]), eventId: /** @type {string} */ (match[2]) };
 }
 
+/**
+ * @param {unknown} result
+ * @returns {ReceiptId | undefined}
+ */
 function receiptIdOf(result) {
-  const id = result?.id ?? result?.commentId ?? result;
-  return validReceiptId(id) ? id : undefined;
+  const r = /** @type {LooseObject | null | undefined} */ (result);
+  const id = r?.id ?? r?.commentId ?? result;
+  return validReceiptId(id) ? /** @type {ReceiptId} */ (id) : undefined;
 }
 
 /**
@@ -112,8 +167,10 @@ function receiptIdOf(result) {
  * http only to a loopback host (local receivers), and NO userinfo — profiles
  * never store credentials; auth is injected from the environment at publish
  * time (see createWebhookFetchSend). Returns the URL unchanged.
+ * @param {unknown} url
+ * @returns {string}
  */
-export function validateWebhookUrl(url) {
+function validateWebhookUrl(url) {
   if (typeof url !== 'string' || !url || url.length > 2048 || /[\s\u0000-\u001f\u007f]/.test(url)) {
     throw inputError('webhook connectorOptions.url must be a valid URL.');
   }
@@ -136,8 +193,10 @@ export function validateWebhookUrl(url) {
  * token only, never a credential — auth is read from SILKA_CHAT_TOKEN in
  * the environment at publish time (see makeChatConnector), mirroring the
  * webhook token rule. Returns the id unchanged.
+ * @param {unknown} value
+ * @returns {string}
  */
-export function validateChatChannelId(value) {
+function validateChatChannelId(value) {
   if (typeof value !== 'string' || !chatChannelPattern.test(value)) {
     throw inputError('chat connectorOptions.channelId must be a bounded channel token.');
   }
@@ -152,15 +211,18 @@ export function validateChatChannelId(value) {
  * voiceId is the bounded token a TTS sink selects a voice by; rate is the
  * bounded speaking-rate multiplier real TTS sinks accept (0, 4]. Both
  * optional — a sink with built-in defaults needs neither.
+ * @param {unknown} options
+ * @returns {VoiceOptions}
  */
-export function normalizeVoiceOptions(options) {
-  const opts = options ?? {};
+function normalizeVoiceOptions(options) {
+  const opts = /** @type {LooseObject} */ (options ?? {});
   if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
     throw inputError('connectorOptions must be an object.');
   }
   if (Object.keys(opts).some((key) => key !== 'voiceId' && key !== 'rate')) {
     throw inputError('voice connectorOptions supports only voiceId and rate.');
   }
+  /** @type {VoiceOptions} */
   const normalized = {};
   if (opts.voiceId !== undefined) {
     if (typeof opts.voiceId !== 'string' || !boundedToken.test(opts.voiceId)) {
@@ -184,12 +246,15 @@ export function normalizeVoiceOptions(options) {
  * must fail at validation, never silently fall back to another destination.
  * Programmatic custom connectors (registry `connectors`) are not profile
  * built-ins; they resolve by id at pass time instead.
+ * @param {string} connectorId
+ * @param {unknown} options
+ * @returns {LooseObject}
  */
 export function normalizeConnectorOptions(connectorId, options) {
-  if (!BUILTIN_CONNECTOR_IDS.includes(connectorId)) {
+  if (!BUILTIN_CONNECTOR_IDS.includes(/** @type {'github' | 'webhook' | 'chat' | 'voice'} */ (connectorId))) {
     throw inputError('unknown connector id in runCompletion.');
   }
-  const opts = options ?? {};
+  const opts = /** @type {LooseObject} */ (options ?? {});
   if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
     throw inputError('connectorOptions must be an object.');
   }
@@ -224,23 +289,35 @@ export function normalizeConnectorOptions(connectorId, options) {
 // inner publisher (and its shared per-[repo,pr,signal] claim) is created
 // per bound target exactly as watchCompletion creates it today.
 // ---------------------------------------------------------------------------
+/**
+ * @param {GithubConnectorOpts} opts
+ * @returns {Connector}
+ */
 function makeGithubConnector({ exec, env, deliveryDirectory, telemetry, now, boundTarget }) {
   const emit = resolveTelemetryEmitter(telemetry, { now });
+  /** @type {Map<string, GithubPublisher>} */
   const cache = new Map();
+  /**
+   * @param {{ repo?: unknown, pr?: unknown } | undefined} target
+   * @returns {GithubPublisher}
+   */
   function publisherFor(target) {
     const t = target ?? boundTarget;
-    if (!t || typeof t.repo !== 'string' || !Number.isSafeInteger(t.pr) || t.pr < 1) {
+    if (!t || typeof t.repo !== 'string' || !Number.isSafeInteger(t.pr) || /** @type {number} */ (t.pr) < 1) {
       throw fail('E_CONNECTOR_TARGET', 'the github connector requires a repo/pr target.');
     }
-    const key = JSON.stringify([t.repo.toLowerCase(), t.pr]);
+    const repo = /** @type {string} */ (t.repo);
+    const pr = /** @type {number} */ (t.pr);
+    const key = JSON.stringify([repo.toLowerCase(), pr]);
     if (!cache.has(key)) {
-      cache.set(key, githubCompletionPublisher({ repo: t.repo.toLowerCase(), pr: t.pr }, {
+      cache.set(key, githubCompletionPublisher({ repo: repo.toLowerCase(), pr }, {
         exec, env, deliveryDirectory, telemetry, now,
       }));
     }
-    return cache.get(key);
+    return /** @type {GithubPublisher} */ (cache.get(key));
   }
-  const connector = {
+  /** @type {Connector} */
+  const connector = /** @type {Connector} */ ({
     id: 'github',
     capabilities: CONNECTOR_CAPABILITIES,
     async deliver(signal, { mayPost = false, target } = {}) {
@@ -272,8 +349,8 @@ function makeGithubConnector({ exec, env, deliveryDirectory, telemetry, now, bou
     },
     validateTarget(target) {
       if (!target || typeof target.repo !== 'string' || !repository.test(target.repo)
-          || ['.', '..'].includes(target.repo.split('/')[1])
-          || !Number.isSafeInteger(target.pr) || target.pr < 1) {
+          || ['.', '..'].includes(/** @type {string} */ (target.repo.split('/')[1]))
+          || !Number.isSafeInteger(target.pr) || /** @type {number} */ (target.pr) < 1) {
         throw inputError('github connector target requires an explicit repository and PR.');
       }
       return true;
@@ -282,7 +359,7 @@ function makeGithubConnector({ exec, env, deliveryDirectory, telemetry, now, bou
       return makeGithubConnector({ exec, env, deliveryDirectory, telemetry, now,
         boundTarget: { repo: target?.repo, pr: target?.pr } });
     },
-  };
+  });
   // The inner publisher emits its precise publish.* events itself when its
   // emitter is enabled; mirror that so deliverSignal skips its generic
   // fallback events, exactly as for a directly supplied github publisher.
@@ -303,7 +380,16 @@ function makeGithubConnector({ exec, env, deliveryDirectory, telemetry, now, bou
 // and a crash-after-accept-before-sent-write stays unresolved (never a
 // blind second POST — the pending claim refuses to re-send).
 // ---------------------------------------------------------------------------
+/**
+ * @param {FetchFn} fetchFn
+ * @param {Record<string, string | undefined> | undefined} env
+ * @param {number} timeoutMs
+ * @param {string} url
+ * @param {WebhookPayload} payload
+ * @returns {Promise<ReceiptId>}
+ */
 async function sendViaFetch(fetchFn, env, timeoutMs, url, payload) {
+  /** @type {Record<string, string>} */
   const headers = { 'content-type': 'application/json' };
   // Auth from the environment at publish time only (mirrors the GH token
   // stripping in the watch code): the profile stores no credentials and
@@ -312,6 +398,7 @@ async function sendViaFetch(fetchFn, env, timeoutMs, url, payload) {
   if (typeof token === 'string' && token) headers.Authorization = `Bearer ${token}`;
   const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
+  /** @type {FetchResponseLike | undefined} */
   let response;
   try {
     response = await fetchFn(url, {
@@ -324,9 +411,10 @@ async function sendViaFetch(fetchFn, env, timeoutMs, url, payload) {
     if (timer) clearTimeout(timer);
   }
   if (!response?.ok) throw fail('E_WEBHOOK', 'webhook delivery was not confirmed.');
+  /** @type {unknown} */
   let body;
   try {
-    body = typeof response.json === 'function' ? await response.json() : JSON.parse(await response.text());
+    body = typeof response.json === 'function' ? await response.json() : JSON.parse(await /** @type {() => Promise<string>} */ (response.text)());
   } catch { body = undefined; }
   const id = receiptIdOf(body);
   if (id === undefined) {
@@ -336,18 +424,9 @@ async function sendViaFetch(fetchFn, env, timeoutMs, url, payload) {
 }
 
 /**
- * Explicit real-transport builder for composition roots (the watcher):
- * returns a send(payload) that POSTs to payload URL binding. Library/tests
- * inject fakes instead; nothing here runs unless a caller injects fetch.
+ * @param {WebhookConnectorOpts} opts
+ * @returns {Connector}
  */
-export function createWebhookFetchSend({ fetch: fetchFn, env = process.env, timeoutMs = 15_000 } = {}) {
-  if (typeof fetchFn !== 'function') throw inputError('a fetch function must be injected explicitly.');
-  return async (payload, { url } = {}) => {
-    if (!url) throw fail('E_CONNECTOR_TARGET', 'webhook fetch transport requires a target URL.');
-    return sendViaFetch(fetchFn, env, timeoutMs, validateWebhookUrl(url), payload);
-  };
-}
-
 function makeWebhookConnector({
   send, find: transportFind, fetch: fetchFn, env = process.env, url: defaultUrl,
   deliveryDirectory, telemetry, now, timeoutMs = 15_000, boundTarget,
@@ -355,10 +434,19 @@ function makeWebhookConnector({
   const emit = resolveTelemetryEmitter(telemetry, { now });
   const dir = deliveryDirectory ?? path.join(silkaConfigDir(), 'persistent-runs', 'webhook-delivery');
 
+  /**
+   * @param {ConnectorTarget | undefined} target
+   * @returns {string | undefined}
+   */
   function urlFor(target) {
     const url = target?.connectorOptions?.url ?? boundTarget?.connectorOptions?.url ?? defaultUrl;
     return url === undefined ? undefined : validateWebhookUrl(url);
   }
+  /**
+   * @param {string} signal
+   * @param {ConnectorTarget | undefined} target
+   * @returns {{ parsed: ParsedSignal, state: DeliveryState, pending: StateRecord }}
+   */
   function stateFor(signal, target) {
     const parsed = parseSignal(signal);
     const url = urlFor(target);
@@ -366,9 +454,15 @@ function makeWebhookConnector({
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const file = path.join(dir, key + '.json');
     const state = makeState(file, key, new Set(['message', 'completed', 'failed', 'cancelled']), parsed.eventId);
+    /** @type {StateRecord} */
     const pending = { version: 1, binding: key, eventId: parsed.eventId, status: parsed.kind, phase: 'pending' };
     return { parsed, state, pending };
   }
+  /**
+   * @param {WebhookPayload} query
+   * @param {ConnectorTarget | undefined} target
+   * @returns {Promise<ReceiptId | undefined>}
+   */
   async function transportFindId(query, target) {
     // find() transport is optional; the local sent record is checked first
     // by findInternal. The URL is validated even for a lookup so a bad
@@ -377,11 +471,23 @@ function makeWebhookConnector({
     if (typeof transportFind !== 'function') return undefined;
     return receiptIdOf(await transportFind(query));
   }
+  /**
+   * @param {string} signal
+   * @param {ConnectorTarget | undefined} target
+   * @param {DeliveryState} state
+   * @param {ParsedSignal} parsed
+   * @returns {Promise<ReceiptId | undefined>}
+   */
   async function findInternal(signal, target, state, parsed) {
     const sent = state.readSent();
     if (sent) return sent.commentId;
     return transportFindId({ signal, eventId: parsed.eventId, kind: parsed.kind }, target);
   }
+  /**
+   * @param {WebhookPayload} payload
+   * @param {ConnectorTarget | undefined} target
+   * @returns {Promise<ReceiptId>}
+   */
   async function sendPayload(payload, target) {
     if (typeof send === 'function') {
       const id = receiptIdOf(await send(payload));
@@ -398,13 +504,15 @@ function makeWebhookConnector({
     throw fail('E_CONNECTOR_TRANSPORT', 'webhook connector has no transport configured (inject send or fetch).');
   }
 
-  const connector = {
+  /** @type {Connector} */
+  const connector = /** @type {Connector} */ ({
     id: 'webhook',
     capabilities: CONNECTOR_CAPABILITIES,
     async deliver(signal, { mayPost = false, target } = {}) {
       const { parsed, state, pending } = stateFor(signal, target);
       const startedAt = emit.enabled ? performance.now() : 0;
       let finished = false;
+      /** @type {(id: ReceiptId | undefined, via: string) => ReceiptId | undefined} */
       const finish = (id, via) => {
         if (!finished && validReceiptId(id)) {
           finished = true;
@@ -421,12 +529,13 @@ function makeWebhookConnector({
         emit('connector.deliver_attempted', { eventId: parsed.eventId, outcome: 'attempted',
           attributes: { connector: 'webhook' } }, startedAt);
       }
-      const markSent = (id) => state.mutate((existing) => {
+      /** @type {(id: ReceiptId) => ReceiptId} */
+      const markSent = (id) => /** @type {ReceiptId} */ (state.mutate((existing) => {
         if (existing?.phase === 'sent' && existing.commentId !== id) {
           throw fail('E_STATE', 'inconsistent webhook receipt.');
         }
         return { value: id, next: existing?.phase === 'sent' ? undefined : { ...pending, phase: 'sent', commentId: id } };
-      });
+      }));
 
       const current = state.readSent();
       if (current) return finish(current.commentId, 'reconciled');
@@ -434,10 +543,10 @@ function makeWebhookConnector({
       if (mayPost) {
         // Claim-before-post via the locked mutate (makeState): exactly one
         // claimant per [url, signal] takes the pending record.
-        const decision = state.mutate((existing) => {
+        const decision = /** @type {{ post: boolean, existing?: StateRecord }} */ (state.mutate((existing) => {
           if (existing) return { value: { post: false, existing } };
           return { value: { post: true }, next: pending };
-        });
+        }));
         if (decision.existing?.phase === 'sent') return finish(decision.existing.commentId, 'reconciled');
         if (decision.post) {
           // Heartbeat the pending record while find/send are in flight so a
@@ -449,7 +558,7 @@ function makeWebhookConnector({
           try {
             // Find-before-post: a lost response is reconciled, never blind-retried.
             const found = await findInternal(signal, target, state, parsed);
-            if (validReceiptId(found)) return finish(markSent(found), 'reconciled');
+            if (validReceiptId(found)) return finish(markSent(/** @type {ReceiptId} */ (found)), 'reconciled');
             const id = await sendPayload({ signal, eventId: parsed.eventId, kind: parsed.kind }, target);
             return finish(markSent(id), 'posted');
           } finally { clearInterval(beat); }
@@ -461,7 +570,7 @@ function makeWebhookConnector({
       // Reconciler / waiting-claimant path (mayPost false, or claim lost):
       // the claimant's POST may have landed without a sent record yet.
       const firstFound = await findInternal(signal, target, state, parsed);
-      if (validReceiptId(firstFound)) return finish(markSent(firstFound), 'reconciled');
+      if (validReceiptId(firstFound)) return finish(markSent(/** @type {ReceiptId} */ (firstFound)), 'reconciled');
       let graceMs = 0;
       for (;;) {
         const sent = state.readSent();
@@ -478,7 +587,7 @@ function makeWebhookConnector({
           graceMs += 25;
           if (graceMs > 500) {
             const found = await findInternal(signal, target, state, parsed);
-            if (validReceiptId(found)) return finish(markSent(found), 'reconciled');
+            if (validReceiptId(found)) return finish(markSent(/** @type {ReceiptId} */ (found)), 'reconciled');
             return state.readSent()?.commentId;
           }
           await delay(25);
@@ -487,7 +596,7 @@ function makeWebhookConnector({
         if (!stale) { await delay(25); continue; }
         // Stale claimant: exact reconciliation only, never a second POST.
         const found = await findInternal(signal, target, state, parsed);
-        if (validReceiptId(found)) return finish(markSent(found), 'reconciled');
+        if (validReceiptId(found)) return finish(markSent(/** @type {ReceiptId} */ (found)), 'reconciled');
         return state.readSent()?.commentId;
       }
     },
@@ -523,7 +632,7 @@ function makeWebhookConnector({
         deliveryDirectory, telemetry, now, timeoutMs, boundTarget: target,
       });
     },
-  };
+  });
   return connector;
 }
 
@@ -542,12 +651,18 @@ function makeWebhookConnector({
 // utterance derived from kind + eventId bytes) — never message bodies.
 // ---------------------------------------------------------------------------
 
-/** Run an injected transport call; uncoded failures become typed transport errors. */
+/**
+ * Run an injected transport call; uncoded failures become typed transport errors.
+ * @param {() => Promise<unknown>} invoke
+ * @param {string} failureMessage
+ * @returns {Promise<unknown>}
+ */
 async function callTransport(invoke, failureMessage) {
   try {
     return await invoke();
   } catch (err) {
-    if (typeof err?.code === 'string' && /^E_[A-Z_]+$/.test(err.code)) throw err;
+    const code = /** @type {{ code?: unknown } | null | undefined} */ (err)?.code;
+    if (typeof code === 'string' && /^E_[A-Z_]+$/.test(code)) throw err;
     throw fail('E_CONNECTOR_TRANSPORT', failureMessage);
   }
 }
@@ -558,26 +673,38 @@ async function callTransport(invoke, failureMessage) {
  * non-2xx shape ({ok:false} / status outside 200–299) is a typed transport
  * error. When `required`, a missing/invalid id is the same
  * pending-without-receipt error the webhook adapter raises.
+ * @param {unknown} result
+ * @param {boolean} required
+ * @returns {ReceiptId | undefined}
  */
 function receiptFromTransport(result, required) {
-  if (result && typeof result === 'object') {
-    const status = typeof result.status === 'number' ? result.status
-      : typeof result.statusCode === 'number' ? result.statusCode : undefined;
-    if (result.ok === false || (status !== undefined && (status < 200 || status >= 300))) {
+  const r = /** @type {LooseObject | null | undefined} */ (result);
+  if (r && typeof r === 'object') {
+    const status = typeof r.status === 'number' ? r.status
+      : typeof r.statusCode === 'number' ? /** @type {number} */ (r.statusCode) : undefined;
+    if (r.ok === false || (status !== undefined && (status < 200 || status >= 300))) {
       throw fail('E_CONNECTOR_TRANSPORT', 'transport delivery was not confirmed.');
     }
   }
-  const raw = result && typeof result === 'object'
-    ? (result.id ?? result.commentId ?? result.utteranceId ?? result.messageId)
+  const raw = r && typeof r === 'object'
+    ? (r.id ?? r.commentId ?? r.utteranceId ?? r.messageId)
     : result;
-  const id = validReceiptId(raw) ? raw : undefined;
+  const id = validReceiptId(raw) ? /** @type {ReceiptId} */ (raw) : undefined;
   if (id === undefined && required) {
     throw fail('E_DELIVERY_UNKNOWN', 'delivery is pending without a receipt; no retry was sent.');
   }
   return id;
 }
 
-function transportReceiptId(result) { return receiptFromTransport(result, true); }
+/**
+ * @param {unknown} result
+ * @returns {ReceiptId}
+ */
+function transportReceiptId(result) { return /** @type {ReceiptId} */ (receiptFromTransport(result, true)); }
+/**
+ * @param {unknown} result
+ * @returns {ReceiptId | undefined}
+ */
 function findReceiptId(result) { return receiptFromTransport(result, false); }
 
 /**
@@ -586,6 +713,8 @@ function findReceiptId(result) { return receiptFromTransport(result, false); }
  * pending claim, heartbeats it, finds-before-posts, then sends exactly
  * once; losers/reconcilers wait on the sent record, gos stale only into
  * exact find reconciliation, and never blind-post a second copy.
+ * @param {ClaimedConnectorOpts} opts
+ * @returns {Connector}
  */
 function makeClaimedTransportConnector({
   id, emit, deliveryDirectory, dirName, capabilities,
@@ -593,6 +722,11 @@ function makeClaimedTransportConnector({
   validateTargetHere, forTargetHere, extra = {},
 }) {
   const dir = deliveryDirectory ?? path.join(silkaConfigDir(), 'persistent-runs', dirName);
+  /**
+   * @param {string} signal
+   * @param {ConnectorTarget | undefined} target
+   * @returns {{ parsed: ParsedSignal, state: DeliveryState, pending: StateRecord }}
+   */
   function stateFor(signal, target) {
     const parsed = parseSignal(signal);
     const parts = bindingParts(target);
@@ -600,21 +734,31 @@ function makeClaimedTransportConnector({
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const file = path.join(dir, key + '.json');
     const state = makeState(file, key, new Set(['message', 'completed', 'failed', 'cancelled']), parsed.eventId);
+    /** @type {StateRecord} */
     const pending = { version: 1, binding: key, eventId: parsed.eventId, status: parsed.kind, phase: 'pending' };
     return { parsed, state, pending };
   }
+  /**
+   * @param {string} signal
+   * @param {ConnectorTarget | undefined} target
+   * @param {DeliveryState} state
+   * @param {ParsedSignal} parsed
+   * @returns {Promise<ReceiptId | undefined>}
+   */
   async function findInternal(signal, target, state, parsed) {
     const sent = state.readSent();
     if (sent) return sent.commentId;
     return findViaTransport(signal, parsed, target);
   }
-  const connector = {
+  /** @type {Connector} */
+  const connector = /** @type {Connector} */ ({
     id,
     capabilities,
     async deliver(signal, { mayPost = false, target } = {}) {
       const { parsed, state, pending } = stateFor(signal, target);
       const startedAt = emit.enabled ? performance.now() : 0;
       let finished = false;
+      /** @type {(receipt: ReceiptId | undefined, via: string) => ReceiptId | undefined} */
       const finish = (receipt, via) => {
         if (!finished && validReceiptId(receipt)) {
           finished = true;
@@ -631,12 +775,13 @@ function makeClaimedTransportConnector({
         emit('connector.deliver_attempted', { eventId: parsed.eventId, outcome: 'attempted',
           attributes: { connector: id } }, startedAt);
       }
-      const markSent = (receipt) => state.mutate((existing) => {
+      /** @type {(receipt: ReceiptId) => ReceiptId} */
+      const markSent = (receipt) => /** @type {ReceiptId} */ (state.mutate((existing) => {
         if (existing?.phase === 'sent' && existing.commentId !== receipt) {
           throw fail('E_STATE', 'inconsistent ' + id + ' receipt.');
         }
         return { value: receipt, next: existing?.phase === 'sent' ? undefined : { ...pending, phase: 'sent', commentId: receipt } };
-      });
+      }));
 
       const current = state.readSent();
       if (current) return finish(current.commentId, 'reconciled');
@@ -644,10 +789,10 @@ function makeClaimedTransportConnector({
       if (mayPost) {
         // Claim-before-post via the locked mutate (makeState): exactly one
         // claimant per [binding, signal] takes the pending record.
-        const decision = state.mutate((existing) => {
+        const decision = /** @type {{ post: boolean, existing?: StateRecord }} */ (state.mutate((existing) => {
           if (existing) return { value: { post: false, existing } };
           return { value: { post: true }, next: pending };
-        });
+        }));
         if (decision.existing?.phase === 'sent') return finish(decision.existing.commentId, 'reconciled');
         if (decision.post) {
           // Heartbeat the pending record while find/send are in flight so a
@@ -659,7 +804,7 @@ function makeClaimedTransportConnector({
           try {
             // Find-before-post: a lost response is reconciled, never blind-retried.
             const found = await findInternal(signal, target, state, parsed);
-            if (validReceiptId(found)) return finish(markSent(found), 'reconciled');
+            if (validReceiptId(found)) return finish(markSent(/** @type {ReceiptId} */ (found)), 'reconciled');
             const receipt = await sendViaTransport(signal, parsed, target);
             return finish(markSent(receipt), 'posted');
           } finally { clearInterval(beat); }
@@ -674,7 +819,7 @@ function makeClaimedTransportConnector({
       // deliverSignal has already refused connectors without 'find'
       // before this point on the ambiguous-caller path.
       const firstFound = await findInternal(signal, target, state, parsed);
-      if (validReceiptId(firstFound)) return finish(markSent(firstFound), 'reconciled');
+      if (validReceiptId(firstFound)) return finish(markSent(/** @type {ReceiptId} */ (firstFound)), 'reconciled');
       let graceMs = 0;
       for (;;) {
         const sent = state.readSent();
@@ -691,7 +836,7 @@ function makeClaimedTransportConnector({
           graceMs += 25;
           if (graceMs > 500) {
             const found = await findInternal(signal, target, state, parsed);
-            if (validReceiptId(found)) return finish(markSent(found), 'reconciled');
+            if (validReceiptId(found)) return finish(markSent(/** @type {ReceiptId} */ (found)), 'reconciled');
             return state.readSent()?.commentId;
           }
           await delay(25);
@@ -700,7 +845,7 @@ function makeClaimedTransportConnector({
         if (!stale) { await delay(25); continue; }
         // Stale claimant: exact reconciliation only, never a second post.
         const found = await findInternal(signal, target, state, parsed);
-        if (validReceiptId(found)) return finish(markSent(found), 'reconciled');
+        if (validReceiptId(found)) return finish(markSent(/** @type {ReceiptId} */ (found)), 'reconciled');
         return state.readSent()?.commentId;
       }
     },
@@ -721,7 +866,7 @@ function makeClaimedTransportConnector({
     validateTarget: validateTargetHere,
     forTarget: forTargetHere,
     ...extra,
-  };
+  });
   return connector;
 }
 
@@ -736,6 +881,10 @@ function makeClaimedTransportConnector({
 // every publish, never stored in a profile, persisted, or logged — and
 // the followup watcher strips it from bridge child envs (run-followup.mjs).
 // ---------------------------------------------------------------------------
+/**
+ * @param {ChatConnectorOpts} opts
+ * @returns {Connector}
+ */
 function makeChatConnector({
   send, find: transportFind, env = process.env, channelId: defaultChannelId,
   deliveryDirectory, telemetry, now, boundTarget,
@@ -744,6 +893,10 @@ function makeChatConnector({
   if (defaultChannelId !== undefined) validateChatChannelId(defaultChannelId);
   const capabilities = typeof transportFind === 'function'
     ? ['deliver', 'find', 'checkTarget'] : ['deliver', 'checkTarget'];
+  /**
+   * @param {ConnectorTarget | undefined} target
+   * @returns {string}
+   */
   function channelFor(target) {
     const raw = target?.connectorOptions?.channelId
       ?? boundTarget?.connectorOptions?.channelId ?? defaultChannelId;
@@ -752,6 +905,12 @@ function makeChatConnector({
     }
     return validateChatChannelId(raw);
   }
+  /**
+   * @param {string} signal
+   * @param {ParsedSignal} parsed
+   * @param {ConnectorTarget | undefined} target
+   * @returns {Promise<ReceiptId>}
+   */
   async function sendChat(signal, parsed, target) {
     const channelId = channelFor(target);
     void parsed;
@@ -767,6 +926,12 @@ function makeChatConnector({
     );
     return transportReceiptId(result);
   }
+  /**
+   * @param {string} signal
+   * @param {ParsedSignal} parsed
+   * @param {ConnectorTarget | undefined} target
+   * @returns {Promise<ReceiptId | undefined>}
+   */
   async function findChat(signal, parsed, target) {
     void parsed;
     const channelId = channelFor(target);
@@ -819,6 +984,10 @@ function makeChatConnector({
 // or capture are handled here. Voice channels rarely support search, so
 // capabilities are ['deliver'] unless the transport provides find.
 // ---------------------------------------------------------------------------
+/**
+ * @param {string} signal
+ * @returns {string}
+ */
 export function voiceUtteranceForSignal(signal) {
   const { kind, eventId } = parseSignal(signal);
   const label = kind === 'completed' ? 'Completed' : 'Message';
@@ -826,22 +995,28 @@ export function voiceUtteranceForSignal(signal) {
   return 'Silka notification. ' + label + ' event ' + eventId.slice(0, 8) + '.';
 }
 
+/**
+ * @param {TranscribeTransportFn | undefined} transcribeFn
+ * @param {unknown} input
+ * @returns {Promise<{ text: string, confidence?: number }>}
+ */
 async function transcribeVoiceNote(transcribeFn, input) {
   if (typeof transcribeFn !== 'function') {
     throw fail('E_CONNECTOR_TRANSPORT', 'voice connector has no transcriber configured (inject transcribe).');
   }
+  const inputObj = /** @type {LooseObject} */ (input);
   if (!input || typeof input !== 'object' || Array.isArray(input)
-      || Object.keys(input).some((key) => key !== 'audioRef')
-      || typeof input.audioRef !== 'string' || !boundedToken.test(input.audioRef)) {
+      || Object.keys(inputObj).some((key) => key !== 'audioRef')
+      || typeof inputObj.audioRef !== 'string' || !boundedToken.test(inputObj.audioRef)) {
     throw inputError('voice transcription requires an opaque audioRef token.');
   }
   const result = await callTransport(
-    () => transcribeFn({ audioRef: input.audioRef }), 'voice transcription was not confirmed.',
+    () => transcribeFn({ audioRef: /** @type {string} */ (inputObj.audioRef) }), 'voice transcription was not confirmed.',
   );
   if (!result || typeof result !== 'object' || Array.isArray(result)) {
     throw inputError('voice transcription returned an invalid result.');
   }
-  const { text, confidence } = result;
+  const { text, confidence } = /** @type {LooseObject} */ (result);
   if (typeof text !== 'string' || !text.trim() || text.length > 12000) {
     throw inputError('voice transcription returned invalid text.');
   }
@@ -849,7 +1024,7 @@ async function transcribeVoiceNote(transcribeFn, input) {
       && (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1)) {
     throw inputError('voice transcription confidence must be a number between 0 and 1.');
   }
-  return { text: text.trim(), ...(confidence !== undefined ? { confidence } : {}) };
+  return { text: /** @type {string} */ (text).trim(), ...(confidence !== undefined ? { confidence: /** @type {number} */ (confidence) } : {}) };
 }
 
 /**
@@ -857,13 +1032,19 @@ async function transcribeVoiceNote(transcribeFn, input) {
  * exposes as connector.transcribe): createVoiceTranscriber({ transcribe })
  * -> { transcribe({audioRef}) -> {text, confidence?} }. Transport plumbing
  * only — feeding the text into a run stays with the caller via send().
+ * @param {{ transcribe?: TranscribeTransportFn }} [opts]
+ * @returns {Readonly<{ transcribe: (input: { audioRef: string }) => Promise<{ text: string, confidence?: number }> }>}
  */
 export function createVoiceTranscriber({ transcribe: transcribeFn } = {}) {
-  return Object.freeze({
+  return /** @type {Readonly<{ transcribe: (input: { audioRef: string }) => Promise<{ text: string, confidence?: number }> }>} */ (Object.freeze({
     transcribe: (input) => transcribeVoiceNote(transcribeFn, input),
-  });
+  }));
 }
 
+/**
+ * @param {VoiceConnectorOpts} opts
+ * @returns {Connector}
+ */
 function makeVoiceConnector({
   speak, find: transportFind, transcribe: transcribeFn, env = process.env,
   voiceId: defaultVoiceId, rate: defaultRate,
@@ -875,7 +1056,12 @@ function makeVoiceConnector({
     ...(defaultRate !== undefined ? { rate: defaultRate } : {}),
   });
   const capabilities = typeof transportFind === 'function' ? ['deliver', 'find'] : ['deliver'];
+  /**
+   * @param {ConnectorTarget | undefined} target
+   * @returns {VoiceOptions}
+   */
   function optionsFor(target) {
+    /** @type {VoiceOptions} */
     const merged = { ...defaults };
     const fromTarget = target?.connectorOptions;
     const fromBound = boundTarget?.connectorOptions;
@@ -887,6 +1073,12 @@ function makeVoiceConnector({
     }
     return normalizeVoiceOptions(merged);
   }
+  /**
+   * @param {string} signal
+   * @param {ParsedSignal} parsed
+   * @param {ConnectorTarget | undefined} target
+   * @returns {Promise<ReceiptId>}
+   */
   async function sendVoice(signal, parsed, target) {
     void parsed;
     const options = optionsFor(target);
@@ -894,6 +1086,7 @@ function makeVoiceConnector({
       throw fail('E_CONNECTOR_TRANSPORT', 'voice connector has no speech sink configured (inject speak).');
     }
     const utterance = voiceUtteranceForSignal(signal);
+    /** @type {SpeakOptions} */
     const speakOptions = {};
     if (options.voiceId !== undefined) speakOptions.voiceId = options.voiceId;
     if (options.rate !== undefined) speakOptions.rate = options.rate;
@@ -906,6 +1099,12 @@ function makeVoiceConnector({
     );
     return transportReceiptId(result);
   }
+  /**
+   * @param {string} signal
+   * @param {ParsedSignal} parsed
+   * @param {ConnectorTarget | undefined} target
+   * @returns {Promise<ReceiptId | undefined>}
+   */
   async function findVoice(signal, parsed, target) {
     if (typeof transportFind !== 'function') return undefined;
     const options = optionsFor(target);
@@ -966,9 +1165,13 @@ function makeVoiceConnector({
  * A built-in registered without its transport (e.g. chat: {}) still
  * resolves, but publishing through it fails closed with
  * E_CONNECTOR_TRANSPORT — never a silent no-op delivery.
+ * @param {ConnectorRegistryOpts} [opts]
+ * @returns {ConnectorRegistry}
  */
 export function createConnectorRegistry({ github, webhook, chat, voice, connectors, telemetry, now } = {}) {
+  /** @type {Map<string, Connector>} */
   const adapters = new Map();
+  /** @type {(connector: Connector) => void} */
   const register = (connector) => {
     if (!connector || typeof connector.id !== 'string' || !connectorIdPattern.test(connector.id)) {
       throw inputError('custom connectors require a valid id.');
@@ -1041,6 +1244,9 @@ export function createConnectorRegistry({ github, webhook, chat, voice, connecto
  * provider transport is invented here. For github (or default) targets
  * this returns undefined so the historical downstream github publisher
  * path (and any injected legacy publisher) is preserved byte-for-byte.
+ * @param {ConnectorTarget} target
+ * @param {ConnectorRegistryForTargetOpts} [opts]
+ * @returns {ConnectorRegistry | undefined}
  */
 export function connectorRegistryForTarget(target, {
   telemetry, now, webhook, github, chat, voice, connectors, deliveryDirectory,
@@ -1052,7 +1258,7 @@ export function connectorRegistryForTarget(target, {
   if (connectorId === 'webhook') {
     return createConnectorRegistry({
       webhook: {
-        fetch: globalThis.fetch, env: process.env,
+        fetch: /** @type {FetchFn} */ (globalThis.fetch), env: process.env,
         ...(deliveryDirectory ? { deliveryDirectory } : {}),
       },
       telemetry, now,
@@ -1063,10 +1269,10 @@ export function connectorRegistryForTarget(target, {
       env: process.env,
       ...(deliveryDirectory ? { deliveryDirectory } : {}),
     };
-    return createConnectorRegistry({
+    return createConnectorRegistry(/** @type {ConnectorRegistryOpts} */ ({
       [connectorId]: opts,
       telemetry, now,
-    });
+    }));
   }
   return undefined;
 }

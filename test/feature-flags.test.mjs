@@ -21,13 +21,13 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRunTools } from '../src/silka/run-connector.mjs';
-import { runSyncCommand } from '../src/silka/run-sync.mjs';
+import { runSyncCommand } from '../src/silka/run-sync-command.mjs';
 import { A2A_KINDS } from '../src/silka/a2a-protocol.mjs';
 import { NODE_ID_PATTERN } from '../src/silka/run-sync.mjs';
 
 const FLAG_NAMES = [
   'SILKA_RUN_SYNC', 'SILKA_RUN_AUTOSYNC', 'SILKA_RUN_A2A', 'SILKA_RUN_MEMORY',
-  'SILKA_RUN_SELFEDIT', 'SILKA_RUN_SNAPSHOTS', 'SILKA_RUN_SCHEDULER',
+  'SILKA_RUN_SELFEDIT', 'SILKA_RUN_SNAPSHOTS', 'SILKA_RUN_SCHEDULER', 'SILKA_RUN_VARIANTS', 'SILKA_RUN_BUDGETS',
 ];
 
 const GATED_OFF_TOOLS = [
@@ -40,6 +40,9 @@ const GATED_OFF_TOOLS = [
   'silka_run_sync_export', 'silka_run_sync_import', 'silka_run_sync_failover',
   'silka_run_sync_fetch', 'silka_run_writer_state',
   'silka_a2a_send', 'silka_a2a_inbox',
+  'silka_run_spawn_variants', 'silka_run_variants', 'silka_run_select_variant', 'silka_run_mark_variant_exhausted',
+  'silka_run_budget_state', 'silka_run_set_budget', 'silka_run_mark_budget_paused',
+  'silka_run_semantic_cache_lookup', 'silka_run_semantic_cache_store',
 ];
 const KEEP_TOOLS = [
   'silka_run_open', 'silka_run_send', 'silka_run_accept_decision', 'silka_run_inbox',
@@ -115,7 +118,7 @@ test('flags off: connector exposes no gated tools/actions, keep tools stay, feat
   }
   assert.deepEqual({ ...runTools.features }, {
     sync: false, autosync: false, a2a: false, memory: false,
-    selfEdit: false, snapshots: false, scheduler: false,
+    selfEdit: false, snapshots: false, scheduler: false, variants: false, budgets: false,
   });
   const openTool = runTools.tools.find((tool) => tool.name === 'silka_run_open');
   assert.ok(!Object.hasOwn(openTool.inputSchema.properties, 'priority'), 'scheduler seeding prop priority absent while off');
@@ -310,7 +313,7 @@ function readTrace(traceFile) {
 }
 
 test('trace: connector construction+keep exercise with flags off loads no sync/server/a2a/loop/scheduler modules (store residuals asserted)', (t) => {
-  const { env, traceFile } = traceEnv(t);
+  const { env, traceFile: _traceFile } = traceEnv(t);
   const result = spawnSync(process.execPath, ['--import', traceRegisterUrl, traceChildPath, 'connector'], {
     env, encoding: 'utf8', timeout: 60_000,
   });
@@ -404,4 +407,30 @@ test('trace+cli: silka project watch-missions with scheduler off refuses on the 
   const loaded = readTrace(traceFile);
   assert.ok(loaded.length > 0, 'trace is live');
   assert.ok(!loaded.includes('mission-scheduler.mjs'), 'mission-scheduler.mjs must not load on the gated CLI path');
+});
+
+test('budgets on: budget tools are listed and bound; off hides them (store enforcement unchanged)', async (t) => {
+  withFlags(t, ['SILKA_RUN_BUDGETS']);
+  const fx = fixture(t);
+  const runTools = fx.makeTools();
+  const names = runTools.tools.map((tool) => tool.name);
+  for (const name of ['silka_run_budget_state', 'silka_run_set_budget', 'silka_run_mark_budget_paused',
+    'silka_run_semantic_cache_lookup', 'silka_run_semantic_cache_store']) {
+    assert.ok(names.includes(name), `${name} listed while on`);
+    assert.ok(runTools.actions.has(name), `${name} bound while on`);
+  }
+  const { opened } = await fx.openAndSend(runTools);
+  const set = await runTools.actions.get('silka_run_set_budget')({ runId: opened.runId, budget: { maxTurns: 5 } });
+  assert.equal(set.hasBudget, true);
+  assert.equal((await runTools.actions.get('silka_run_budget_state')({ runId: opened.runId })).budget.maxTurns, 5);
+});
+
+test('variants on: variant tools are listed and bound while on', (t) => {
+  withFlags(t, ['SILKA_RUN_VARIANTS']);
+  const runTools = fixture(t).makeTools();
+  const names = runTools.tools.map((tool) => tool.name);
+  for (const name of ['silka_run_spawn_variants', 'silka_run_variants', 'silka_run_select_variant', 'silka_run_mark_variant_exhausted']) {
+    assert.ok(names.includes(name), `${name} listed while on`);
+    assert.ok(runTools.actions.has(name), `${name} bound while on`);
+  }
 });

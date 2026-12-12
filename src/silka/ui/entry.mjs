@@ -2,24 +2,65 @@ import { clip, shortId } from '../format.mjs';
 import { segLine } from './paint.mjs';
 import { agentColor, palette } from './theme.mjs';
 
+/**
+ * @typedef {{ id: string, name?: string, isDefault?: boolean, isRecent?: boolean, free?: boolean, available?: boolean }} PickerItem
+ */
+/**
+ * @typedef {{ items: PickerItem[], total?: number, loading?: boolean, error?: string }} PickerData
+ */
+/**
+ * @typedef {{ step?: string, index: number, agent: string, mIndex?: number, model?: string, prompt?: string, chosen?: string, confirmTyped?: boolean }} WizardState
+ */
+
 /** Number of visible model rows, excluding two header rows. */
 export const PICKER_ROWS = 7;
 
+/**
+ * @param {import('./paint.mjs').InkH} h
+ * @param {import('./paint.mjs').InkComponent} Text
+ * @param {string} text
+ * @param {number} width
+ * @param {string} [key]
+ * @returns {unknown}
+ */
 function hintLine(h, Text, text, width, key = 'hint') {
   return segLine(h, Text, [{ text: clip(text, width), color: palette.muted }], key);
 }
 
+/**
+ * @param {import('./paint.mjs').InkH} h
+ * @param {import('./paint.mjs').InkComponent} Text
+ * @param {string} text
+ * @param {number} width
+ * @param {string} [color]
+ * @param {string} [key]
+ * @returns {unknown}
+ */
 function promptLine(h, Text, text, width, color = palette.edge, key = 'in') {
   return segLine(h, Text, [{ text: '› ', color, bold: true }, { text: clip(`${text}`, width - 3), color: palette.ink }, { text: '█', color: palette.edge }], key);
 }
 
-/** Picker viewport around the selected row. */
-export function pickerWindow(items, index, rows = PICKER_ROWS) {
+/**
+ * Picker viewport around the selected row.
+ * @template T
+ * @param {T[]} items
+ * @param {number} index
+ * @param {number} [rows]
+ * @returns {{ start: number, at: number, items: T[] }}
+ */
+function pickerWindow(items, index, rows = PICKER_ROWS) {
   const at = Math.min(Math.max(0, index), Math.max(0, items.length - 1));
   const start = Math.min(Math.max(0, at - Math.floor(rows / 2)), Math.max(0, items.length - rows));
   return { start, at, items: items.slice(start, start + rows) };
 }
 
+/**
+ * @param {import('./paint.mjs').InkH} h
+ * @param {import('./paint.mjs').InkComponent} Box
+ * @param {import('./paint.mjs').InkComponent} Text
+ * @param {{ mode: string, draft: string, field: string, wizard?: WizardState | null, agents: string[], columns: number, selected?: import('./workspace-worker.mjs').UiSession | null, query: string, picker?: PickerData | null }} opts
+ * @returns {unknown}
+ */
 export function renderComposer(h, Box, Text, {
   mode, draft, field, wizard, agents, columns, selected, query, picker,
 }) {
@@ -60,12 +101,12 @@ export function renderComposer(h, Box, Text, {
     const status = picker?.loading ? '  loading catalog…' : picker?.error ? `  ! ${picker.error}` : `  ${items.length} of ${picker?.total ?? items.length}`;
     const rows = view.items.map((m, i) => {
       const on = view.start + i === view.at;
-      const tags = [
+      const tags = /** @type {import('./paint.mjs').Seg[]} */ ([
         m.isDefault ? { text: ' ★ default', color: palette.run } : null,
         !m.isDefault && m.isRecent ? { text: ' · recent', color: palette.muted } : null,
         m.free ? { text: ' · free', color: palette.ok } : null,
         m.available === false ? { text: ' ✗ unavailable for your account', color: palette.bad } : null,
-      ].filter(Boolean);
+      ].filter(Boolean));
       return segLine(h, Text, [
         { text: on ? '▸ ' : '  ', color: palette.edge },
         { text: clip(m.id, 40).padEnd(Math.min(40, Math.max(28, m.id.length + 2))), color: m.available === false ? palette.rule : on ? palette.ink : palette.steelDim, bold: on },

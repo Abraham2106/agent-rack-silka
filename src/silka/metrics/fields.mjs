@@ -12,8 +12,18 @@ export const METRIC_FIELDS = [
 
 export const NO_DATA = 'sin dato';
 
-/** Marks each field with its source (ADR-0010). */
+/**
+ * @typedef {{ sources: Record<string, string>, [key: string]: unknown }} MetricFieldsRow
+ */
+
+/**
+ * Marks each field with its source (ADR-0010).
+ * @param {Record<string, unknown>} [values]
+ * @param {Record<string, string>} [sources]
+ * @returns {MetricFieldsRow}
+ */
 export function withSources(values = {}, sources = {}) {
+  /** @type {MetricFieldsRow} */
   const row = { sources: {} };
   for (const key of METRIC_FIELDS) {
     const src = sources[key] || (values[key] == null ? NO_DATA : 'desconocida');

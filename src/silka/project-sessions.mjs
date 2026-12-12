@@ -8,20 +8,53 @@ import { redactSecrets } from './redact.mjs';
 import { pathsEqual } from './paths.mjs';
 import { observedDiff, worktreeArtifactIdentity } from './project-evidence.mjs';
 
-export const projectIdPattern = /^[0-9a-f-]{36}$/;
+const projectIdPattern = /^[0-9a-f-]{36}$/;
 const sourcePattern = /^[a-z0-9_.:-]{1,100}$/i;
+/**
+ * @typedef {Error & { code: string }} ProjectError
+ * @typedef {{ id: string, name: string, root: string, origin: string, baseCommit: string, openedAt: string, sourceSessionId?: string, [key: string]: unknown }} ProjectRecord
+ * @typedef {{ projectSessionId: string, name: string, workspace: string | undefined, origin: string, baseCommit: string, openedAt: string }} ProjectView
+ * @typedef {{ alias: string, root: string }} ProjectRootEntry
+ * @typedef {{ directory: string, roots: () => ProjectRootEntry[], resolveWorkspace: (alias: string) => string, ensureReady: () => Promise<unknown> }} CreateProjectSessionsOpts
+ * @typedef {{ requireProject: (id: string) => ProjectRecord, open: (raw: Record<string, unknown>, clientName?: string) => Promise<ProjectView>, find: (raw?: Record<string, unknown>) => { matches: ProjectView[], total: number, ambiguous: boolean }, describe: (id: string) => ProjectView }} ProjectSessionsApi
+ * @typedef {{ workspace?: string, name?: unknown, sourceSessionId?: unknown, [key: string]: unknown }} OpenInput
+ * @typedef {{ name?: string, origin?: string }} FindInput
+ * @typedef {{ taskId?: string, worktreePath?: string, branch?: unknown, [key: string]: unknown }} ProjectTaskInput
+ * @typedef {{ taskId: string, worktreePath: string, branch: string }} RequiredProjectTask
+ */
+
+/**
+ * @param {string} code
+ * @param {string} message
+ * @returns {ProjectError}
+ */
 const fail = (code, message) => Object.assign(new Error(message), { code });
+/**
+ * @param {string} value
+ * @returns {string}
+ */
 const normalize = (value) => value.normalize('NFKC').toLowerCase();
 
+/**
+ * @param {CreateProjectSessionsOpts} opts
+ * @returns {ProjectSessionsApi}
+ */
 export function createProjectSessions({ directory, roots, resolveWorkspace, ensureReady }) {
   const file = path.join(directory, 'projects.json');
+  /**
+   * @template T
+   * @param {(rows: ProjectRecord[]) => { rows?: ProjectRecord[], value: T }} action
+   * @returns {T}
+   */
   const store = (action) => {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     return withFileLock(file + '.lock', () => {
+      /** @type {{ version: number, projects: ProjectRecord[] }} */
       let data;
       try { data = JSON.parse(fs.readFileSync(file, 'utf8')); }
       catch (error) {
-        if (error.code !== 'ENOENT') throw error;
+        const e = /** @type {{ code?: unknown } | null | undefined} */ (error);
+        if (e?.code !== 'ENOENT') throw error;
         data = { version: 1, projects: [] };
       }
       if (data.version !== 1 || !Array.isArray(data.projects)) throw fail('E_STATE', 'Registration of invalid projects.');
@@ -30,12 +63,25 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
       return value;
     });
   };
+  /**
+   * @param {string} root
+   * @returns {string[]}
+   */
   const aliases = (root) => roots().filter((item) => pathsEqual(item.root, root)).map((item) => item.alias);
+  /**
+   * @param {ProjectRecord} project
+   * @param {(string | undefined)[]} [allowed]
+   * @returns {ProjectView}
+   */
   const view = (project, allowed = aliases(project.root)) => ({
     projectSessionId: project.id, name: project.name, workspace: allowed[0],
     origin: project.origin, baseCommit: project.baseCommit, openedAt: project.openedAt,
   });
 
+  /**
+   * @param {string} id
+   * @returns {ProjectRecord}
+   */
   function requireProject(id) {
     if (typeof id !== 'string' || !projectIdPattern.test(id)) throw fail('E_INPUT', 'Full projectSessionId required.');
     const project = store((rows) => ({ value: rows.find((item) => item.id === id) }));
@@ -45,18 +91,24 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
 
   return {
     requireProject,
+    /**
+     * @param {Record<string, unknown> | null | undefined} raw
+     * @param {string} [clientName]
+     * @returns {Promise<ProjectView>}
+     */
     async open(raw, clientName) {
       if (!raw || Object.keys(raw).some((key) => !['workspace', 'name', 'sourceSessionId'].includes(key))) {
         throw fail('E_INPUT', 'Use workspace, name and, optionally, sourceSessionId.');
       }
-      const { workspace, sourceSessionId } = raw;
-      const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+      const input = /** @type {OpenInput} */ (raw);
+      const { workspace, sourceSessionId } = input;
+      const name = typeof input.name === 'string' ? input.name.trim() : '';
       if (!name || name.length > 80 || /[\u0000-\u001f/\\]/.test(name) || redactSecrets(name) !== name ||
           (sourceSessionId !== undefined && (typeof sourceSessionId !== 'string' || !sourcePattern.test(sourceSessionId)))) {
         throw fail('E_INPUT', 'Name or identifier of invalid origin.');
       }
       const origin = String(clientName || 'cliente-local').toLowerCase().replace(/[^a-z0-9_.-]/g, '-').slice(0, 60);
-      const root = resolveWorkspace(workspace);
+      const root = resolveWorkspace(/** @type {string} */ (workspace));
       if (findGitRoot(root) !== root) throw fail('E_SCOPE', 'Record the root of the Git checkout, not a subfolder.');
       // Fresh pin: read HEAD after ensureReady, which may have advanced it
       // while waiting for the hub. Reopening still returns the original pin
@@ -68,21 +120,28 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
         const existing = rows.find((item) => pathsEqual(item.root, root) && normalize(item.name) === normalize(name)
           && item.origin === origin && item.sourceSessionId === sourceSessionId);
         if (existing) return { value: view(existing, [workspace]) };
-        const project = { id: randomUUID(), name, root, origin, sourceSessionId, baseCommit, openedAt: new Date().toISOString() };
+        /** @type {ProjectRecord} */
+        const project = { id: randomUUID(), name, root, origin, sourceSessionId: /** @type {string | undefined} */ (sourceSessionId), baseCommit, openedAt: new Date().toISOString() };
         return { rows: [...rows, project], value: view(project, [workspace]) };
       });
     },
+    /**
+     * @param {Record<string, unknown> | null} [raw]
+     * @returns {{ matches: ProjectView[], total: number, ambiguous: boolean }}
+     */
     find(raw = {}) {
+      const input = /** @type {FindInput} */ (raw);
       if (!raw || Object.keys(raw).some((key) => !['name', 'origin'].includes(key)) ||
-          (raw.name !== undefined && (typeof raw.name !== 'string' || !raw.name.trim() || raw.name.length > 80)) ||
-          (raw.origin !== undefined && (typeof raw.origin !== 'string' || !sourcePattern.test(raw.origin)))) {
+          (input.name !== undefined && (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 80)) ||
+          (input.origin !== undefined && (typeof input.origin !== 'string' || !sourcePattern.test(input.origin)))) {
         throw fail('E_INPUT', 'Use valid name or origin for the search.');
       }
-      const query = raw.name && normalize(raw.name.trim());
+      const query = input.name && normalize(input.name.trim());
+      const queryOrigin = input.origin;
       const allowed = roots();
       return store((rows) => {
         const matches = rows.filter((row) => (!query || normalize(row.name) === query)
-          && (!raw.origin || row.origin === raw.origin.toLowerCase())).reverse()
+          && (!queryOrigin || row.origin === queryOrigin.toLowerCase())).reverse()
           .flatMap((row) => {
             const rootAliases = allowed.filter((item) => pathsEqual(item.root, row.root)).map((item) => item.alias);
             return rootAliases.length ? [view(row, rootAliases)] : [];
@@ -90,10 +149,19 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
         return { value: { matches: matches.slice(0, 30), total: matches.length, ambiguous: matches.length > 1 } };
       });
     },
+    /**
+     * @param {string} id
+     * @returns {ProjectView}
+     */
     describe(id) { return view(requireProject(id)); },
   };
 }
 
+/**
+ * @param {ProjectRecord} project
+ * @param {string} key
+ * @returns {{ taskId: string, worktreePath: string, branch: string, baseCommit?: string, hiddenSecrets?: string[] }}
+ */
 export function prepareProjectWorktree(project, key) {
   const taskId = 'shared-' + project.id.replaceAll('-', '').slice(0, 12) + '-' + key.slice(0, 24);
   // Idempotent: a launch that failed definitively after preparing (e.g. the
@@ -118,34 +186,51 @@ export function prepareProjectWorktree(project, key) {
   return { taskId, ...createTaskWorktree(project.root, taskId, project.baseCommit, { excludeState: false }) };
 }
 
+/**
+ * @param {ProjectRecord} project
+ * @param {ProjectTaskInput} task
+ * @returns {boolean}
+ */
 export function projectWorktreeExists(project, task) {
+  const t = /** @type {RequiredProjectTask} */ (task);
   try {
     // Both sides realpath'd: a junctioned SILKA_DATA_DIR makes the stored
     // spelling may differ from the real path without the worktree being wrong.
-    if (fs.realpathSync(task.worktreePath) !== fs.realpathSync(worktreePath(project.root, task.taskId))
-      || !isValidWorktree(task.worktreePath)) return false;
+    if (fs.realpathSync(t.worktreePath) !== fs.realpathSync(worktreePath(project.root, t.taskId))
+      || !isValidWorktree(t.worktreePath)) return false;
     const args = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
     const rootCommon = gitRun(project.root, args, { repoRoot: project.root });
-    const info = gitRun(task.worktreePath, [...args, '--symbolic-full-name', 'HEAD'], { repoRoot: project.root });
+    const info = gitRun(t.worktreePath, [...args, '--symbolic-full-name', 'HEAD'], { repoRoot: project.root });
     const output = info.stdout.trimEnd();
     const separator = output.lastIndexOf('\n');
     return rootCommon.ok && info.ok && separator > 0
-      && output.slice(separator + 1) === 'refs/heads/' + task.branch
+      && output.slice(separator + 1) === 'refs/heads/' + t.branch
       && fs.realpathSync(rootCommon.stdout.trim()) === fs.realpathSync(output.slice(0, separator).trim());
   } catch { return false; }
 }
 
+/**
+ * @param {ProjectRecord} project
+ * @param {ProjectTaskInput} task
+ * @returns {{ available: false } | { available: true, branch: string, baseCommit: string, files: string[], fileCount: number, added: number, removed: number }}
+ */
 export function projectChanges(project, task) {
+  const t = /** @type {RequiredProjectTask} */ (task);
   if (!projectWorktreeExists(project, task)) return { available: false };
-  const diff = observedDiff(task.worktreePath, project.baseCommit);
+  const diff = observedDiff(t.worktreePath, project.baseCommit);
   if (!diff) return { available: false };
   return {
-    available: true, branch: task.branch, baseCommit: project.baseCommit,
+    available: true, branch: t.branch, baseCommit: project.baseCommit,
     files: diff.files.slice(0, 30).map((file) => redactSecrets(file).slice(0, 180)),
     fileCount: diff.files.length, added: diff.added, removed: diff.removed,
   };
 }
 
+/**
+ * @param {ProjectRecord} project
+ * @param {ProjectTaskInput} task
+ * @returns {string | null}
+ */
 export function projectArtifactIdentity(project, task) {
   return projectWorktreeExists(project, task) ? worktreeArtifactIdentity(task.worktreePath, project.baseCommit) : null;
 }

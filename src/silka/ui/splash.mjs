@@ -3,12 +3,32 @@
 // The logo is revealed from top to bottom and the brand has a glow that runs through it.
 import { animOn, colorOn, logoRows, palette, shimmerSegments, SPINNER } from './theme.mjs';
 
+/**
+ * @typedef {{ text: string, color?: string, backgroundColor?: string }} SplashSeg
+ */
+/**
+ * @typedef {import('node:stream').Writable & { isTTY?: boolean, columns?: number, rows?: number }} SplashOut
+ */
+/**
+ * @typedef {{ phase: (text: string) => void, stop: (opts?: { handoff?: boolean }) => void }} SplashHandle
+ */
+
 const ESC = '\x1b[';
+/**
+ * @param {string} hex
+ * @param {boolean} [bg]
+ * @returns {string}
+ */
 const rgb = (hex, bg = false) => {
   const n = Number.parseInt(String(hex).slice(1), 16);
   return `${ESC}${bg ? 48 : 38};2;${(n >> 16) & 255};${(n >> 8) & 255};${n & 255}m`;
 };
 
+/**
+ * @param {SplashSeg[]} segs
+ * @param {boolean} color
+ * @returns {string}
+ */
 function paintSegs(segs, color) {
   return segs.map((s) => {
     if (!color) return s.text;
@@ -16,8 +36,16 @@ function paintSegs(segs, color) {
   }).join('');
 }
 
+/**
+ * @param {SplashSeg[]} segs
+ * @returns {number}
+ */
 const width = (segs) => segs.reduce((n, s) => n + [...s.text].length, 0);
 
+/**
+ * @param {{ out?: SplashOut, env?: Record<string, string | undefined> }} [opts]
+ * @returns {SplashHandle}
+ */
 export function startSplash({ out = process.stdout, env = process.env } = {}) {
   if (!out.isTTY) return { phase() {}, stop() {} };
   const color = colorOn(env);
@@ -34,9 +62,10 @@ export function startSplash({ out = process.stdout, env = process.env } = {}) {
 
   function draw() {
     const shown = anim ? Math.min(logo.length, Math.ceil((frame + 1) * 1.5)) : logo.length;
+    /** @type {Array<{ text: string, w: number }>} */
     const lines = [];
     for (let i = 0; i < logo.length; i += 1) {
-      const row = logo[i];
+      const row = /** @type {import('./logo.mjs').LogoSeg[]} */ (logo[i]);
       lines.push({ text: i < shown ? paintSegs(row, color) : '', w: i < shown ? width(row) : 0 });
     }
     lines.push({ text: '', w: 0 });

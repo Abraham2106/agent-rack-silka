@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+/**
+ * @param {string} root
+ * @returns {string}
+ */
 function packageManager(root) {
   if (fs.existsSync(path.join(root, 'pnpm-lock.yaml'))) return 'pnpm';
   if (fs.existsSync(path.join(root, 'yarn.lock'))) return 'yarn';
@@ -8,6 +12,11 @@ function packageManager(root) {
   return 'npm';
 }
 
+/**
+ * @param {string} pm
+ * @param {string} script
+ * @returns {string}
+ */
 function runScript(pm, script) {
   if (pm === 'npm') return `npm run ${script}`;
   if (pm === 'yarn') return `yarn ${script}`;
@@ -16,7 +25,10 @@ function runScript(pm, script) {
   return `npm run ${script}`;
 }
 
-/** Infers verify from the worktree (test, lint, typecheck, pytest, cargo, go). */
+/** Infers verify from the worktree (test, lint, typecheck, pytest, cargo, go).
+ * @param {string} worktreePath
+ * @returns {string[] | null}
+ */
 export function inferVerifyCommands(worktreePath) {
   const root = path.resolve(worktreePath);
   const pkg = path.join(root, 'package.json');

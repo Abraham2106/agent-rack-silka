@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createTaskManager } from '../src/silka/tasks/manager.mjs';
-import { createTaskWorktree, removeTaskWorktree, worktreePath } from '../src/silka/tasks/worktree.mjs';
+import { createTaskWorktree, removeTaskWorktree, } from '../src/silka/tasks/worktree.mjs';
 import { allocatePorts, portsAreFree, releasePorts } from '../src/silka/tasks/ports.mjs';
 import {
   commandsFor,

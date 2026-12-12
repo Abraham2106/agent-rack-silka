@@ -381,7 +381,7 @@ test('T4 watch: one wake notification re-renders exactly +1; fallback interval i
   const watching = watchRack({
     snapshotFn, wake: gate, fallbackMs: 60_000, maxRenders: 2,
     log: (line) => logLines.push(line),
-    onSnapshot: (snapshot, kind) => { kinds.push(kind); if (kinds.length === 1) firstSeen(); },
+    onSnapshot: (_snapshot, kind) => { kinds.push(kind); if (kinds.length === 1) firstSeen(); },
   });
   await firstRender;
   gate.notify();

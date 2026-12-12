@@ -36,7 +36,7 @@ import { createTaskWorktree, isValidWorktree, removeTaskWorktree } from './workt
 import { silkaSecretDenylist } from './denylist.mjs';
 import { assertVerifyDeclared, runVerifyWithEvidence } from './verify.mjs';
 import { lockfileHash, runSetupWithEvidence, setupForTask } from './setup.mjs';
-import { integrationBlockedReason } from '../integration/runner.mjs';
+import { integrationBlockedReason } from '../integration/blocked.mjs';
 import { recordDeliveryMetricIfClosed } from '../metrics/task-close.mjs';
 import { deleteSessionNotes } from '../notes.mjs';
 import { memoryPrefix, noteTaskFailure, seedMemory } from '../memory.mjs';
@@ -44,12 +44,42 @@ import { skillsPrefix } from '../skills.mjs';
 
 export { isSessionLimitError, resetSessionLimitBackoff, SESSION_LIMIT_BACKOFF_MS, sessionLimit } from './session-capacity.mjs';
 
+/**
+ * @typedef {import('./store.mjs').TaskRecord} TaskRecord
+ * @typedef {import('./store.mjs').TaskStore} TaskStore
+ * @typedef {import('./model.mjs').TaskInput} TaskInput
+ * @typedef {import('./model.mjs').NormalizedTask} NormalizedTask
+ * @typedef {import('../review/inbox.mjs').DeliveryCard} DeliveryCard
+ * @typedef {import('../integration/store.mjs').IntegrationEvidenceItem} ManagerEvidenceItem
+ * @typedef {import('./hub-call.mjs').HubCallArgs} HubCallArgs
+ * @typedef {(name: string, args?: HubCallArgs) => Promise<{ content: Array<{ type: string, text: string }> } | undefined>} CallHubFn
+ * @typedef {{ verifyTimeoutMs?: number, maxConcurrentTasks?: number, preferManual?: boolean, [key: string]: unknown }} TaskManagerOptions
+ * @typedef {{ manual?: boolean, callHub?: CallHubFn, cause?: string, replaceDiscarded?: boolean, deferStart?: boolean, defaultAgent?: string, defaultModel?: string, log?: (msg: string) => void, jobs?: import('./jobs.mjs').JobRunner, verifyTimeoutMs?: number, [key: string]: unknown }} LaunchOptions
+ * @typedef {{ callHub?: CallHubFn, defaultAgent?: string, defaultModel?: string, log?: (msg: string) => void, jobs?: import('./jobs.mjs').JobRunner }} StartPendingSessionsOptions
+ * @typedef {{ pid: number, at: number }} StartingBy
+ * @typedef {Omit<TaskRecord, 'startingBy'> & { startingBy?: StartingBy }} TaskWithStartingBy
+ * @typedef {{ id: string, message: string }} PendingRepair
+ * @typedef {{ kind?: string, log?: string, stderr?: string, stdout?: string, paths?: string[], [key: string]: unknown }} MergeFailureDetail
+ * @typedef {{ id: string, sessionId: string | null | undefined, state: string | undefined, title: string, workspace: string | null | undefined, worktreePath: string | null | undefined, branch: string | null | undefined, ports: number[], version: number | undefined }} LaunchPayload
+ * @typedef {{ role?: string, size?: string, agent?: string, model?: string, rule?: string, agentRule?: string, fallback?: unknown, attempt?: number, [key: string]: unknown }} RoutingInfo
+ */
+
+/**
+ * @returns {string}
+ */
 function nowIso() {
   return new Date().toISOString();
 }
 
+/**
+ * @param {TaskRecord} task
+ * @param {string} to
+ * @param {string} [cause]
+ * @returns {TaskRecord}
+ */
 function recordTransition(task, to, cause) {
-  const from = task.state;
+  /** @type {string} */
+  const from = /** @type {string} */ (task.state);
   if (!canTransition(from, to)) {
     throw silkaError('E_POLICY', `Invalid transition: ${from} → ${to}`);
   }
@@ -68,6 +98,11 @@ function recordTransition(task, to, cause) {
 // hot paths. Returns true when the on-disk bytes differ from the
 // canonical serialization writeTaskStore would produce (one-time write;
 // canonical stores stay write-free).
+/**
+ * @param {string} repoRoot
+ * @param {TaskStore} store
+ * @returns {boolean}
+ */
 function storeFileNeedsNormalization(repoRoot, store) {
   try {
     const raw = fs.readFileSync(path.join(tasksRoot(repoRoot), 'tasks.json'), 'utf8');
@@ -77,6 +112,11 @@ function storeFileNeedsNormalization(repoRoot, store) {
   }
 }
 
+/**
+ * @param {TaskStore} store
+ * @param {TaskRecord} task
+ * @returns {boolean}
+ */
 function depsMerged(store, task) {
   const deps = task.dependsOn || [];
   if (!deps.length) return true;
@@ -86,6 +126,11 @@ function depsMerged(store, task) {
   });
 }
 
+/**
+ * @param {TaskStore} store
+ * @param {TaskRecord} task
+ * @returns {boolean}
+ */
 function depsDiscarded(store, task) {
   return (task.dependsOn || []).some((depId) => {
     const dep = store.tasks.find((t) => t.id === depId);
@@ -93,6 +138,10 @@ function depsDiscarded(store, task) {
   });
 }
 
+/**
+ * @param {TaskRecord} task
+ * @returns {LaunchPayload}
+ */
 function launchPayload(task) {
   return {
     id: task.id,
@@ -107,6 +156,10 @@ function launchPayload(task) {
   };
 }
 
+/**
+ * @param {{ title: string, deliver?: string, scope?: string[], prompt?: string }} task
+ * @returns {string}
+ */
 export function agentPrompt(task) {
   const body = [
     task.title,
@@ -117,6 +170,10 @@ export function agentPrompt(task) {
   return body ? withFinishInTurnInstruction(body) : body;
 }
 
+/**
+ * @param {{ content?: Array<{ type: string, text: string }> } | null | undefined} result
+ * @returns {Record<string, unknown>}
+ */
 function parseHubJson(result) {
   const text = result?.content?.find((item) => item.type === 'text')?.text ?? '';
   try {
@@ -126,11 +183,15 @@ function parseHubJson(result) {
   }
 }
 
-/** I warn the agent when his delivery could not be merged (conflict, verify on main, etc.). */
+/**
+ * I warn the agent when his delivery could not be merged (conflict, verify on main, etc.).
+ * @param {MergeFailureDetail | null | undefined} detail
+ * @returns {string}
+ */
 function mergeRepairMessage(detail) {
   const kind = detail?.kind || 'merge';
   const head = kind === 'conflict'
-    ? `Your changes conflict with main (files: ${(detail.paths || []).join(', ') || '?'}).`
+    ? `Your changes conflict with main (files: ${(detail?.paths || []).join(', ') || '?'}).`
     : `Merging your changes into main failed (${kind}).`;
   const body = String(detail?.log || detail?.stderr || '').slice(-4000);
   const how = kind === 'conflict'
@@ -140,7 +201,11 @@ function mergeRepairMessage(detail) {
     .filter(Boolean).join('\n\n');
 }
 
-/** Evidence of how the agent's session ended; null if the task does not have a hub session. */
+/**
+ * Evidence of how the agent's session ended; null if the task does not have a hub session.
+ * @param {TaskRecord} task
+ * @returns {ManagerEvidenceItem | null}
+ */
 function sessionEvidence(task) {
   if (!task.sessionId || !task.sessionOutcome) return null;
   const outcome = task.sessionOutcome;
@@ -160,7 +225,12 @@ function sessionEvidence(task) {
   };
 }
 
-/** Evidence of delivery: no changed files fail, except allowEmptyDiff. */
+/**
+ * Evidence of delivery: no changed files fail, except allowEmptyDiff.
+ * @param {{ files?: string[] } | null | undefined} diff
+ * @param {TaskRecord} task
+ * @returns {ManagerEvidenceItem}
+ */
 function diffEvidence(diff, task) {
   const n = (diff?.files || []).length;
   const ok = n > 0 || Boolean(task.allowEmptyDiff);
@@ -181,17 +251,25 @@ function diffEvidence(diff, task) {
 /** A start claim is over 10 min even if the process is still alive (e.g. a hanging bridge). */
 const START_CLAIM_TTL_MS = 10 * 60_000;
 
+/**
+ * @param {number} pid
+ * @returns {boolean}
+ */
 function processAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    return err?.code === 'EPERM';
+    return (/** @type {{ code?: unknown } | null | undefined} */ (err))?.code === 'EPERM';
   }
 }
 
 export class TaskManager {
+  /**
+   * @param {string} workspace
+   * @param {TaskManagerOptions} [opts]
+   */
   constructor(workspace, opts = {}) {
     this.workspace = workspace;
     this.repoRoot = findGitRoot(workspace) || workspace;
@@ -200,17 +278,28 @@ export class TaskManager {
     this.preferManual = opts.preferManual ?? true;
   }
 
+  /**
+   * @returns {TaskRecord[]}
+   */
   list() {
     return readTaskStore(this.repoRoot).tasks;
   }
 
+  /**
+   * @param {string} taskId
+   * @returns {DeliveryCard}
+   */
   card(taskId) {
     const task = getTask(this.repoRoot, taskId);
     if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
     if (!task.card) throw silkaError('E_NOT_FOUND', `The ${taskId} task has not yet been checked.`);
-    return task.card;
+    return /** @type {DeliveryCard} */ (task.card);
   }
 
+  /**
+   * @param {TaskInput[]} items
+   * @returns {NormalizedTask[]}
+   */
   planFromList(items) {
     return validateTaskList(items, { repoRoot: this.repoRoot });
   }
@@ -219,13 +308,17 @@ export class TaskManager {
    * Record the tasks of the plan. An id already used gives E_CONFLICT with a clear message; if the task
    * old is discarded and is ordered `replace` (`--replace-discarded`, `replaceDiscarded`), the old
    * conserva renombrada (`<id>~reemplazada-<n>`with his record) and the id is free.
+   * @param {TaskInput[]} specs
+   * @param {{ cause?: string, replace?: boolean, manual?: boolean }} [options]
+   * @returns {TaskRecord[]}
    */
   registerPlan(specs, { cause, replace = false, manual = true } = {}) {
     const normalized = specs.map((s) => normalizeTaskInput(s, {
-      id: s.id || newTaskId(),
+      id: /** @type {string} */ (s.id || newTaskId()),
       repoRoot: this.repoRoot,
       strictVerify: true,
     }));
+    /** @type {TaskRecord[]} */
     const created = [];
     mutateTaskStore(this.repoRoot, (store) => {
       const seen = new Set();
@@ -247,7 +340,7 @@ export class TaskManager {
             + 'only a discarded task can be replaced.');
         }
         const needsDeps = (spec.dependsOn || []).length > 0;
-        const row = {
+        const row = /** @type {TaskRecord} */ ({
           ...spec,
           // How to start the task when you touch the quota: 'hub' (the supervisor creates the session of the
           // agent) or 'manual' (hand-held turn).
@@ -266,7 +359,7 @@ export class TaskManager {
           sessionId: null,
           awaitingHubSession: false,
           card: null,
-        };
+        });
         store.tasks.push(row);
         created.push({ ...row });
       }
@@ -278,10 +371,18 @@ export class TaskManager {
     return created;
   }
 
+  /**
+   * @returns {{ alive: number, limit: number }}
+   */
   warnDiskIfNeeded() {
     return warnLiveWorktreeBudget(this.repoRoot);
   }
 
+  /**
+   * @param {TaskInput[]} specs
+   * @param {LaunchOptions} [opts]
+   * @returns {Promise<LaunchPayload[]>}
+   */
   async launch(specs, opts = {}) {
     const manual = opts.manual ?? !opts.callHub;
     this.preferManual = manual;
@@ -300,10 +401,16 @@ export class TaskManager {
     return rows.map((t) => launchPayload(getTask(this.repoRoot, t.id) || t));
   }
 
+  /**
+   * @param {StartPendingSessionsOptions} [options]
+   * @returns {Promise<string[]>}
+   */
   async startPendingSessions({ callHub, defaultAgent = 'codex', defaultModel = '', log = () => {}, jobs } = {}) {
     // Only tasks that are still alive: before it started sessions of tasks already discarded.
+    /** @type {Set<string | undefined>} */
     const startable = new Set([STATES.PLANNED, STATES.WAITING_FOR_DEPENDENCIES]);
     const pending = this.list().filter((t) => t.awaitingHubSession && t.worktreePath && startable.has(t.state));
+    /** @type {string[]} */
     const started = [];
     for (const task of pending) {
       // BUG-05 (found when replicating it): the bridge launch and the hub supervisor started
@@ -334,20 +441,20 @@ export class TaskManager {
       // agent-memory: only existing entries from the scope of this task, before the order.
       // Role-skills: skills of the role of the task and its scope, with its own top (never prevent launching).
       const prompt = (automaticMemoryEnabled(this.repoRoot) ? memoryPrefix(this.repoRoot, task.scope) : '')
-        + skillsPrefix(this.repoRoot, { taskRole: task.role, scope: task.scope })
+        + skillsPrefix(this.repoRoot, /** @type {{ taskRole?: string, scope?: never[] }} */ ({ taskRole: task.role, scope: task.scope }))
         + agentPrompt(task);
       if (!prompt.trim()) throw silkaError('E_POLICY', `The ${task.id} task has no prompt.`);
       // model-routing: explicit task, then the .silka/routing.json table, then the default.
       // An invalid table fails this task (it is left in startError) without throwing it with that table.
-      const routing = resolveRouting(task, { routing: loadRouting(this.repoRoot), defaultAgent, defaultModel });
+      const routingOptions = { routing: loadRouting(this.repoRoot), defaultAgent, defaultModel };
+      const routing = resolveRouting(task, routingOptions);
       const payload = {
         agent: routing.agent,
         prompt,
-        workspace: task.worktreePath,
+        workspace: /** @type {string | undefined} */ (task.worktreePath),
         model: routing.model || undefined,
       };
-      // eslint-disable-next-line no-await-in-loop
-      const created = parseHubJson(await callHub('agent_session_create', payload));
+      const created = parseHubJson(await (/** @type {CallHubFn} */ (callHub))('agent_session_create', payload));
       const sessionId = String(created.sessionId || '');
       if (!sessionId) throw silkaError('E_HUB', `The hub did not return sessionId for ${task.id}.`);
       let orphan = false;
@@ -372,8 +479,7 @@ export class TaskManager {
       });
       if (orphan) {
         log(`[silka] ${task.id} changed status while it was starting; its ${sessionId} session is cancelled.`);
-        // eslint-disable-next-line no-await-in-loop
-        await callHub('agent_session_cancel', { sessionId }).catch(() => {});
+        await (/** @type {CallHubFn} */ (callHub))('agent_session_cancel', { sessionId }).catch(() => {});
         continue;
       }
       started.push(task.id);
@@ -381,7 +487,7 @@ export class TaskManager {
       } catch (err) {
         // A task that does not start does not block others; the reason remains in the task.
         // silkaError returns a flat object ({code, message}), not an Error: without this the log said [object object].
-        const msg = err instanceof Error ? err.message : String(err?.message ?? err);
+        const msg = err instanceof Error ? err.message : String((/** @type {{ message?: unknown } | null | undefined} */ (err))?.message ?? err);
         const limit = isSessionLimitError(msg);
         if (limit) noteSessionLimit(log, msg);
         const stored = msg.slice(0, 500);
@@ -404,11 +510,14 @@ export class TaskManager {
   /**
    * It claims to start the task (setup + session) for this process. It fails if another process lives the
    * has claimed less than START_CLAIM_TTL_MS, or if it is no longer pending to start.
+   * @param {string} taskId
+   * @returns {boolean}
    */
   claimStart(taskId) {
     let ok = false;
     mutateTaskStore(this.repoRoot, (store) => {
-      const row = store.tasks.find((t) => t.id === taskId);
+      /** @type {TaskWithStartingBy | undefined} */
+      const row = /** @type {TaskWithStartingBy | undefined} */ (store.tasks.find((t) => t.id === taskId));
       if (!row || !row.awaitingHubSession) return store;
       const c = row.startingBy;
       if (c && c.pid !== process.pid && processAlive(c.pid) && Date.now() - Number(c.at) < START_CLAIM_TTL_MS) return store;
@@ -419,19 +528,29 @@ export class TaskManager {
     return ok;
   }
 
+  /**
+   * @param {string} taskId
+   * @returns {void}
+   */
   releaseStart(taskId) {
     mutateTaskStore(this.repoRoot, (store) => {
-      const row = store.tasks.find((t) => t.id === taskId);
+      /** @type {TaskWithStartingBy | undefined} */
+      const row = /** @type {TaskWithStartingBy | undefined} */ (store.tasks.find((t) => t.id === taskId));
       if (row?.startingBy?.pid === process.pid) delete row.startingBy;
       return store;
     });
   }
 
-  /** It blocks a task with a visible motive (e.g. worktree lost). */
+  /**
+   * It blocks a task with a visible motive (e.g. worktree lost).
+   * @param {string} taskId
+   * @param {string} reason
+   * @returns {void}
+   */
   blockTask(taskId, reason) {
     mutateTaskStore(this.repoRoot, (store) => {
       const row = store.tasks.find((t) => t.id === taskId);
-      if (!row || row.state === STATES.BLOCKED || !canTransition(row.state, STATES.BLOCKED)) return store;
+      if (!row || row.state === STATES.BLOCKED || !canTransition(/** @type {string} */ (row.state), STATES.BLOCKED)) return store;
       row.blockedReason = reason;
       row.awaitingHubSession = false;
       recordTransition(row, STATES.BLOCKED, 'worktree_invalido');
@@ -443,6 +562,8 @@ export class TaskManager {
    * worktree Setup when creating it, before starting the agent. Save the evidence and the
    * log print; check only again if that print changes. If it fails, the task does not
    * start: it is in failed verification with the complete error on its card.
+   * @param {string} taskId
+   * @returns {boolean}
    */
   prepareWorktree(taskId) {
     const task = getTask(this.repoRoot, taskId);
@@ -474,28 +595,34 @@ export class TaskManager {
       return true;
     }
     const card = buildDeliveryCard(task, {
-      diff: diffSummary(task.worktreePath, task.baseCommit, { repoRoot: this.repoRoot }),
-      evidence: sr.items,
+      diff: diffSummary(/** @type {string} */ (task.worktreePath), /** @type {string} */ (task.baseCommit), { repoRoot: this.repoRoot }),
+      evidence: /** @type {Array<{ ok: boolean }>} */ (sr.items),
       verifyRef: sr.setupRef || null,
       agentSays: '',
       verifySource: task.verifySource,
     });
     mutateTaskStore(this.repoRoot, (store) => {
       const row = store.tasks.find((t) => t.id === taskId);
-      if (!row || !canTransition(row.state, STATES.VERIFICATION_FAILED)) return store;
+      if (!row || !canTransition(/** @type {string} */ (row.state), STATES.VERIFICATION_FAILED)) return store;
       row.card = card;
       row.setupEvidence = sr.items;
       row.awaitingHubSession = false;
-      row.startError = `setup failed: ${(sr.items.find((i) => !i.ok)?.cmd) || 'no details'}`;
+      row.startError = `setup failed: ${(/** @type {Array<Record<string, unknown>>} */ (sr.items).find((i) => !i.ok)?.cmd) || 'no details'}`;
       recordTransition(row, STATES.VERIFICATION_FAILED, 'setup_fallido');
       return store;
     });
     recordDeliveryMetricIfClosed(this.repoRoot, taskId);
     // agent-memory: the failed file records its cause; the learning is pending (not injected).
-    if (automaticMemoryEnabled(this.repoRoot)) noteTaskFailure(this.repoRoot, task, `setup failed: ${sr.items.find((i) => !i.ok)?.cmd || 'no details'}`);
+    if (automaticMemoryEnabled(this.repoRoot)) noteTaskFailure(this.repoRoot, task, `setup failed: ${/** @type {Array<Record<string, unknown>>} */ (sr.items).find((i) => !i.ok)?.cmd || 'no details'}`);
     return false;
   }
 
+  /**
+   * @param {string} taskId
+   * @param {string} to
+   * @param {string} [cause]
+   * @returns {TaskRecord | null}
+   */
   transition(taskId, to, cause) {
     mutateTaskStore(this.repoRoot, (store) => {
       const task = store.tasks.find((t) => t.id === taskId);
@@ -506,6 +633,11 @@ export class TaskManager {
     return getTask(this.repoRoot, taskId);
   }
 
+  /**
+   * @param {string} taskId
+   * @param {boolean} alive
+   * @returns {void}
+   */
   setSessionAlive(taskId, alive) {
     withTaskStore(this.repoRoot, (store) => {
       const task = store.tasks.find((t) => t.id === taskId);
@@ -521,6 +653,10 @@ export class TaskManager {
   /**
    * BUG-09: save how the agent's session ended (completed, failed, cancelled or
    * Only while the task is working: it is the data of that turn.
+   * @param {string} taskId
+   * @param {string} outcome
+   * @param {string} [detail]
+   * @returns {void}
    */
   recordSessionOutcome(taskId, outcome, detail = '') {
     mutateTaskStore(this.repoRoot, (store) => {
@@ -533,16 +669,28 @@ export class TaskManager {
     });
   }
 
+  /**
+   * @param {{ manual?: boolean }} [options]
+   * @returns {string[]}
+   */
   schedule({ manual = false } = {}) {
+    /** @type {string[]} */
     const started = [];
+    /** @type {Array<{ id: string, ports: number, manual: boolean }>} */
     const pickList = [];
     withTaskStore(this.repoRoot, (store) => {
       const limit = this.maxConcurrent ?? store.maxConcurrentTasks ?? 5;
       const activeStates = activeWorkStates();
-      let active = store.tasks.filter((task) => activeStates.has(task.state)).length;
+      let active = store.tasks.filter((task) => activeStates.has(/** @type {string} */ (task.state))).length;
       let changed = false;
+      /**
+       * @param {TaskRecord} task
+       * @param {string} reason
+       * @param {string} cause
+       * @returns {void}
+       */
       const block = (task, reason, cause) => {
-        if (activeStates.has(task.state)) active -= 1;
+        if (activeStates.has(/** @type {string} */ (task.state))) active -= 1;
         task.blockedReason = reason;
         recordTransition(task, STATES.BLOCKED, cause);
         changed = true;
@@ -600,17 +748,28 @@ export class TaskManager {
     return started;
   }
 
+  /**
+   * @param {string} taskId
+   * @returns {Record<string, string>}
+   */
   portsEnvFor(taskId) {
     const task = getTask(this.repoRoot, taskId);
     return portsEnv(task?.allocatedPorts);
   }
 
-  /** silka.json of the repo (FR-TK-12). `recipe` is null if there is no file or if it is not valid. */
+  /**
+   * silka.json of the repo (FR-TK-12). `recipe` is null if there is no file or if it is not valid.
+   * @returns {ReturnType<typeof readRecipe>}
+   */
   recipeFor() {
     return readRecipe(this.repoRoot);
   }
 
-  /** Stup of the task: the recipe if you declare it for this platform; if not, the usual. */
+  /**
+   * Stup of the task: the recipe if you declare it for this platform; if not, the usual.
+   * @param {TaskRecord} task
+   * @returns {import('./setup.mjs').SetupSpec}
+   */
   setupSpecFor(task) {
     const { recipe } = this.recipeFor();
     if (recipe?.setup != null) {
@@ -619,7 +778,11 @@ export class TaskManager {
     return setupForTask(task, this.repoRoot);
   }
 
-  /** Tasks environment variables (FR-TK-14): ports and SILKA_* for setup, run, verify and agent. */
+  /**
+   * Tasks environment variables (FR-TK-14): ports and SILKA_* for setup, run, verify and agent.
+   * @param {TaskRecord | null | undefined} task
+   * @returns {Record<string, string>}
+   */
   envFor(task) {
     const ports = task?.allocatedPorts || [];
     const branch = gitRun(this.repoRoot, ['symbolic-ref', '--short', '-q', 'HEAD'], { repoRoot: this.repoRoot });
@@ -627,7 +790,7 @@ export class TaskManager {
       ...portsEnv(ports),
       ...workspaceEnv({
         taskId: task?.id,
-        worktreePath: task?.worktreePath,
+        worktreePath: /** @type {string | undefined} */ (task?.worktreePath),
         rootPath: this.repoRoot,
         workspaceName: path.basename(path.resolve(this.repoRoot)),
         defaultBranch: branch.ok && branch.stdout.trim() ? branch.stdout.trim() : 'main',
@@ -636,7 +799,12 @@ export class TaskManager {
     };
   }
 
-  /** `silka workspace run <task> <name>`: launches a `run` command from the recipe in the worktree. */
+  /**
+   * `silka workspace run <task> <name>`: launches a `run` command from the recipe in the worktree.
+   * @param {string} taskId
+   * @param {string} name
+   * @returns {import('./workspace.mjs').RunState}
+   */
   startTaskRun(taskId, name) {
     const task = getTask(this.repoRoot, taskId);
     if (!task?.worktreePath) throw silkaError('E_POLICY', `The ${taskId} task does not have worktree.`);
@@ -658,7 +826,12 @@ export class TaskManager {
     });
   }
 
-  /** `silka workspace stop <task> [name]`: Stop one or all of the task runs. */
+  /**
+   * `silka workspace stop <task> [name]`: Stop one or all of the task runs.
+   * @param {string} taskId
+   * @param {string | null} [name]
+   * @returns {import('./workspace.mjs').StopRunResult[]}
+   */
   stopTaskRun(taskId, name = null) {
     const task = getTask(this.repoRoot, taskId);
     if (!task?.worktreePath) throw silkaError('E_POLICY', `The ${taskId} task does not have worktree.`);
@@ -667,6 +840,10 @@ export class TaskManager {
     return stopAllWorkspaceRuns(task.worktreePath, { ports });
   }
 
+  /**
+   * @param {string} taskId
+   * @returns {Array<import('./workspace.mjs').RunState & { alive: boolean }>}
+   */
   listTaskRuns(taskId) {
     const task = getTask(this.repoRoot, taskId);
     return task?.worktreePath ? listWorkspaceRuns(task.worktreePath) : [];
@@ -675,6 +852,8 @@ export class TaskManager {
   /**
    * `archive` of the task (FR-TK-15): stop the process tree of your runs, run the `archive`
    * from the recipe and only then remove the worktree and release the ports.
+   * @param {string} taskId
+   * @returns {{ taskId: string, stops: import('./workspace.mjs').StopRunResult[], archive: Array<{ cmd: string, ok: boolean, exitCode: number | null }>, worktreeRemoved: boolean }}
    */
   archiveTaskWorkspace(taskId) {
     const task = getTask(this.repoRoot, taskId);
@@ -686,6 +865,7 @@ export class TaskManager {
     // SECFIX F7: cleanup runs whether the archive commands succeed, return
     // failures, or throw (e.g. a typed E_TASK_INVALID from the spawn seam);
     // the error still propagates to the caller after cleanup.
+    /** @type {Array<{ cmd: string, ok: boolean, exitCode: number | null }>} */
     let archive;
     try {
       archive = wt && recipe
@@ -697,6 +877,12 @@ export class TaskManager {
     return { taskId, stops, archive, worktreeRemoved: !wt || !fs.existsSync(wt) };
   }
 
+  /**
+   * @param {string} taskId
+   * @param {(worktreePath: string | null | undefined, env: Record<string, string>) => Promise<unknown> | unknown} workFn
+   * @param {{ agentNotes?: string }} [options]
+   * @returns {Promise<unknown>}
+   */
   async runAgentTurn(taskId, workFn, { agentNotes } = {}) {
     const task = getTask(this.repoRoot, taskId);
     if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
@@ -715,7 +901,11 @@ export class TaskManager {
     return this.finishAgentTurn(taskId, { agentNotes });
   }
 
-  /** Can the turn be closed (verify and build the card) now that the session is over? */
+  /**
+   * Can the turn be closed (verify and build the card) now that the session is over?
+   * @param {string} taskId
+   * @returns {boolean}
+   */
   needsFinishAfterSession(taskId) {
     const task = getTask(this.repoRoot, taskId);
     if (!task) return false;
@@ -726,11 +916,17 @@ export class TaskManager {
     return task.state === STATES.WORKING || task.state === STATES.VERIFYING;
   }
 
+  /**
+   * @param {string} taskId
+   * @param {{ agentNotes?: string, jobs?: import('./jobs.mjs').JobRunner }} [options]
+   * @returns {boolean}
+   */
   tryFinishAfterSession(taskId, { agentNotes, jobs } = {}) {
     if (!this.needsFinishAfterSession(taskId)) return false;
     if (jobs) {
       // BUG-11: in the hub, verify runs in a separate process; the card arrives in another cycle.
-      const task = getTask(this.repoRoot, taskId);
+      /** @type {TaskRecord} */
+      const task = /** @type {TaskRecord} */ (getTask(this.repoRoot, taskId));
       if (jobs.busy(this.repoRoot, task)) return false;
       return jobs.start('verify', this.repoRoot, taskId);
     }
@@ -738,6 +934,11 @@ export class TaskManager {
     return true;
   }
 
+  /**
+   * @param {string} taskId
+   * @param {{ agentNotes?: string, force?: boolean }} [opts]
+   * @returns {unknown}
+   */
   verifyTask(taskId, opts = {}) {
     const task = getTask(this.repoRoot, taskId);
     if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
@@ -748,12 +949,18 @@ export class TaskManager {
     return this.finishAgentTurn(taskId, { agentNotes: opts.agentNotes, force: opts.force });
   }
 
+  /**
+   * @param {string} taskId
+   * @param {{ agentNotes?: string, force?: boolean }} [options]
+   * @returns {unknown}
+   */
   finishAgentTurn(taskId, { agentNotes, force } = {}) {
     const task = getTask(this.repoRoot, taskId);
     if (!task?.worktreePath) throw silkaError('E_POLICY', 'The task does not have worktree.');
     if (!force && (task.state === STATES.READY_FOR_REVIEW || task.state === STATES.VERIFICATION_FAILED)) return task.card;
 
     let runVerify = false;
+    /** @type {string | null} */
     let exhaustedVerificationReason = null;
     mutateTaskStore(this.repoRoot, (store) => {
       const row = store.tasks.find((t) => t.id === taskId);
@@ -776,6 +983,7 @@ export class TaskManager {
 
     const verifyCmds = assertVerifyDeclared(current.verify, { allowNoVerify: current.allowNoVerify });
     const env = this.envFor(current);
+    /** @type {ManagerEvidenceItem[]} */
     let evidence = [];
     let verifyRef = writeTaskLog(this.repoRoot, taskId, 'verify', '');
     let allOk = true;
@@ -784,7 +992,7 @@ export class TaskManager {
     const worktreeOk = isValidWorktree(current.worktreePath);
     // Without valid worktree, git would run on another repo: empty diff.
     const diff = worktreeOk
-      ? diffSummary(current.worktreePath, current.baseCommit, { repoRoot: this.repoRoot })
+      ? diffSummary(/** @type {string} */ (current.worktreePath), /** @type {string} */ (current.baseCommit), { repoRoot: this.repoRoot })
       : { files: [], added: 0, removed: 0, statText: '' };
 
     // BUG-09: first the card was "pass" with the session down and without a single change, because only
@@ -810,38 +1018,38 @@ export class TaskManager {
       allOk = false;
     } else if (!preOk) {
       // Fallen or no change session: no delivery to be verified; no setup is run or checked.
-    } else if (current.setupDoneAt && current.setupLockHash === lockfileHash(current.worktreePath)) {
+    } else if (current.setupDoneAt && current.setupLockHash === lockfileHash(/** @type {string} */ (current.worktreePath))) {
       // Setup made when creating the worktree and the lockfile did not change: it is not repeated.
       evidence.push({ kind: 'setup', ok: true, cmd: '(setup at worktree creation; lockfile unchanged)', exitCode: 0, durationMs: 0, ref: null });
     } else {
       const setupSpec = this.setupSpecFor(current);
-      const sr = runSetupWithEvidence(this.repoRoot, taskId, current.worktreePath, setupSpec, {
+      const sr = runSetupWithEvidence(this.repoRoot, taskId, /** @type {string} */ (current.worktreePath), setupSpec, {
         timeoutMs: this.verifyTimeoutMs,
         env,
         repoRootForLink: this.repoRoot,
         shell: this.recipeFor().recipe?.shell ?? null,
       });
-      evidence = evidence.concat(sr.items);
+      evidence = evidence.concat(/** @type {ManagerEvidenceItem[]} */ (sr.items));
       allOk = allOk && sr.ok;
     }
 
     if (allOk && verifyCmds.length) {
-      const vr = runVerifyWithEvidence(this.repoRoot, taskId, current.worktreePath, verifyCmds, {
+      const vr = runVerifyWithEvidence(this.repoRoot, taskId, /** @type {string} */ (current.worktreePath), verifyCmds, {
         timeoutMs: this.verifyTimeoutMs,
         env,
         shell: this.recipeFor().recipe?.shell ?? null,
       });
       // It adds to the setup (before the overwriting and the card lost the setup).
-      evidence = evidence.concat(vr.items);
-      verifyRef = vr.verifyRef;
+      evidence = evidence.concat(/** @type {ManagerEvidenceItem[]} */ (vr.items));
+      verifyRef = /** @type {string} */ (vr.verifyRef);
       allOk = allOk && vr.ok;
     }
     if (allOk && (current.accept || []).length) {
-      const ar = runAcceptCriteria(this.repoRoot, taskId, current.worktreePath, current.accept, {
+      const ar = runAcceptCriteria(this.repoRoot, taskId, /** @type {string} */ (current.worktreePath), current.accept, {
         timeoutMs: this.verifyTimeoutMs,
         env,
       });
-      evidence = evidence.concat(ar.items);
+      evidence = evidence.concat(/** @type {ManagerEvidenceItem[]} */ (ar.items));
       allOk = allOk && ar.ok;
     }
     const card = buildDeliveryCard(current, {
@@ -877,7 +1085,7 @@ export class TaskManager {
             });
             row.pendingRepair = {
               id: repairId,
-              message: buildRepairMessage({ evidence: enriched, verifyRef }),
+              message: buildRepairMessage({ evidence: /** @type {import('./repair.mjs').RepairEvidence[]} */ (enriched), verifyRef }),
             };
             recordTransition(row, STATES.REPAIRING, 'verify_falló');
           } else {
@@ -894,12 +1102,17 @@ export class TaskManager {
     return card;
   }
 
-  /** Dispatch repair to the same session (idempotent if the hub restarts). */
+  /**
+   * Dispatch repair to the same session (idempotent if the hub restarts).
+   * @param {{ callHub?: CallHubFn, log?: (msg: string) => void }} [options]
+   * @returns {Promise<number>}
+   */
   async dispatchPendingRepairs({ callHub, log = () => {} } = {}) {
     if (!callHub) return 0;
     let n = 0;
     for (const task of this.list()) {
-      const pr = task.pendingRepair;
+      /** @type {PendingRepair | undefined} */
+      const pr = /** @type {PendingRepair | undefined} */ (task.pendingRepair);
       if (!pr?.message || !task.sessionId) continue;
       if (task.repairDispatchId === pr.id) continue;
       // BUG-06: Without worktree valid, resume the agent would leave him working on another repo.
@@ -910,7 +1123,6 @@ export class TaskManager {
       // Resuming the session also counts for the agent-rack (BUG-10) cap.
       if (sessionLimitActive()) continue;
       try {
-        // eslint-disable-next-line no-await-in-loop
         await callHub('agent_session_send', { sessionId: task.sessionId, message: pr.message });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -935,13 +1147,19 @@ export class TaskManager {
     return n;
   }
 
+  /**
+   * @param {string} taskId
+   * @param {string} [cause]
+   * @returns {TaskRecord | null}
+   */
   markMerged(taskId, cause = 'mezcla') {
     const task = getTask(this.repoRoot, taskId);
     if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
     if (task.sessionAlive) {
       throw silkaError('E_POLICY', 'Cannot merge while the session is still active.');
     }
-    const cur = getTask(this.repoRoot, taskId);
+    /** @type {TaskRecord} */
+    const cur = /** @type {TaskRecord} */ (getTask(this.repoRoot, taskId));
     if (cur.state === STATES.READY_FOR_REVIEW) {
       this.transition(taskId, STATES.APPROVED, 'aprobación_previa_mezcla');
       this.transition(taskId, STATES.QUEUED_FOR_MERGE, 'cola_mezcla');
@@ -952,6 +1170,11 @@ export class TaskManager {
     return getTask(this.repoRoot, taskId);
   }
 
+  /**
+   * @param {string} taskId
+   * @param {string} [cause]
+   * @returns {TaskRecord | null}
+   */
   completeMerge(taskId, cause = 'cola_mezcla_ok') {
     const task = getTask(this.repoRoot, taskId);
     if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
@@ -964,7 +1187,13 @@ export class TaskManager {
     return getTask(this.repoRoot, taskId);
   }
 
-  failMerge(taskId, detail, { callHub } = {}) {
+  /**
+   * @param {string} taskId
+   * @param {MergeFailureDetail} detail
+   * @param {{ callHub?: CallHubFn }} [options]
+   * @returns {TaskRecord | null}
+   */
+  failMerge(taskId, detail, { callHub: _callHub } = {}) {
     const task = getTask(this.repoRoot, taskId);
     if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
     if (task.state !== STATES.QUEUED_FOR_MERGE) return task;
@@ -986,19 +1215,26 @@ export class TaskManager {
     return getTask(this.repoRoot, taskId);
   }
 
+  /**
+   * @param {string} taskId
+   * @param {string} [cause]
+   * @returns {{ deferred: boolean, worktreeKept: boolean }}
+   */
   requestDiscard(taskId, cause = 'descartar') {
     const task = getTask(this.repoRoot, taskId);
     if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
     if (task.sessionAlive) {
       mutateTaskStore(this.repoRoot, (store) => {
-        const row = store.tasks.find((t) => t.id === taskId);
+        /** @type {TaskRecord} */
+        const row = /** @type {TaskRecord} */ (store.tasks.find((t) => t.id === taskId));
         row.pendingDiscard = true;
         return store;
       });
       return { deferred: true, worktreeKept: true };
     }
     mutateTaskStore(this.repoRoot, (store) => {
-      const row = store.tasks.find((t) => t.id === taskId);
+      /** @type {TaskRecord} */
+      const row = /** @type {TaskRecord} */ (store.tasks.find((t) => t.id === taskId));
       recordTransition(row, STATES.DISCARDED, cause);
       return store;
     });
@@ -1006,11 +1242,16 @@ export class TaskManager {
     return { deferred: false, worktreeKept: false };
   }
 
+  /**
+   * @param {string} taskId
+   * @returns {TaskRecord | null}
+   */
   finalizePendingDiscard(taskId) {
     const task = getTask(this.repoRoot, taskId);
     if (!task?.pendingDiscard || task.sessionAlive) return task;
     mutateTaskStore(this.repoRoot, (store) => {
-      const row = store.tasks.find((t) => t.id === taskId);
+      /** @type {TaskRecord} */
+      const row = /** @type {TaskRecord} */ (store.tasks.find((t) => t.id === taskId));
       recordTransition(row, STATES.DISCARDED, 'descartar_pendiente');
       row.pendingDiscard = false;
       return store;
@@ -1019,6 +1260,10 @@ export class TaskManager {
     return getTask(this.repoRoot, taskId);
   }
 
+  /**
+   * @param {string} taskId
+   * @returns {void}
+   */
   cleanupTask(taskId) {
     const task = getTask(this.repoRoot, taskId);
     if (!task || task.sessionAlive) return;
@@ -1039,6 +1284,11 @@ export class TaskManager {
   }
 }
 
+/**
+ * @param {string} workspace
+ * @param {TaskManagerOptions} [opts]
+ * @returns {TaskManager}
+ */
 export function createTaskManager(workspace, opts) {
   return new TaskManager(workspace, opts);
 }

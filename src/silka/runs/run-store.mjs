@@ -95,24 +95,58 @@ import { createHash, randomUUID } from 'node:crypto';
 import { withFileLock, writeDurableJson } from '../lock.mjs';
 import { fail } from './run-primitives.mjs';
 
-export const RUN_STORE_ENV = 'SILKA_RUN_STORE';
-export const DEFAULT_COMPACTION_THRESHOLD_BYTES = 4 * 1024 * 1024;
-export const DELTA_SNAPSHOT_FRACTION = 0.5;
+const RUN_STORE_ENV = 'SILKA_RUN_STORE';
+const DEFAULT_COMPACTION_THRESHOLD_BYTES = 4 * 1024 * 1024;
+const DELTA_SNAPSHOT_FRACTION = 0.5;
 export const LOG_FILE_NAME = 'runs.log';
 export const SNAPSHOT_FILE_NAME = 'runs.snapshot.json';
 const FRAME_HEADER_BYTES = 4 + 32;
 
+/**
+ * @typedef {{ id: string, projectId: string, events: string[] } & Record<string, unknown>} RunStoreRun
+ * @typedef {{ runId: string, at: string, actor: unknown, view: { eventId: string, source: string, kind?: string } & Record<string, unknown>, receipt?: unknown } & Record<string, unknown>} RunStoreEvent
+ * @typedef {{ id: string, runId: string, projectSessionId: string, repo: unknown, pr: unknown, eventId: string } & Record<string, unknown>} RunStoreFollowup
+ * @typedef {{ runId: string, eventId: string } & Record<string, unknown>} RunStoreSetup
+ * @typedef {{ fingerprint: string, value: unknown } & Record<string, unknown>} RunStoreOperation
+ * @typedef {{ version: number, runs: Record<string, RunStoreRun>, events: Record<string, RunStoreEvent>, attempts: Record<string, unknown>, operations: Record<string, RunStoreOperation>, followups: Record<string, RunStoreFollowup>, setups: Record<string, RunStoreSetup>, variants: Record<string, unknown>, memory: Record<string, unknown>, presence: Record<string, unknown>, grants: Record<string, unknown>, selfEdits: Record<string, unknown>, selfEditConfig: Record<string, unknown>, approvals: Record<string, unknown>, semanticCache: Record<string, unknown> } & Record<string, unknown>} RunStoreState
+ * @typedef {Record<string, unknown>} NormalizeRunsStateInput
+ * @typedef {{ op: string, path: Array<string|number>, value?: unknown }} LogOp
+ * @typedef {{ seq: number, kind: string, ops?: unknown, state?: unknown } & Record<string, unknown>} LogRecordPayload
+ * @typedef {{ ok: true, payload: LogRecordPayload, total: number } | { ok: false, badChecksum?: boolean, total?: number }} FrameParseResult
+ * @typedef {(step: string, info: { seq: number, snapshotFile: string, logFile: string }) => void} CompactionHook
+ * @typedef {{ backend?: string, compactionThresholdBytes?: number, onCompactionStep?: CompactionHook, cache?: boolean }} RunStoreSpecObject
+ * @typedef {string|RunStoreSpecObject|null|undefined} RunStoreOptionInput
+ * @typedef {{ backend: string, compactionThresholdBytes: number, onCompactionStep: CompactionHook|null, cache: boolean }} ResolvedRunStoreSpec
+ * @typedef {{ seq: number, state: RunStoreState }} LogSnapshot
+ * @typedef {{ version: number, seq: number, state: unknown, sha256: string } & Record<string, unknown>} SnapshotEnvelope
+ * @typedef {{ key: string, size: number }} StatIdentity
+ * @typedef {{ seq: number, logBytes: number, genesisPending: boolean, genesisState: RunStoreState|null, state: RunStoreState, stateJson: string|null, snapshotKey: string|null, lastFrameOffset: number|null|undefined, tailHash: string|null }} LogCacheEntry
+ * @typedef {{ state: RunStoreState, seq: number, genesisState: RunStoreState|null, genesisPending: boolean, logBytes: number, lastFrameOffset: number|null, tailHash: string|null }} LogLoadFullResult
+ * @typedef {{ state: RunStoreState, seq: number|null, genesisState: RunStoreState|null, genesisPending: boolean, logBytes: number, lastFrameOffset?: number|null, tailHash?: string|null, _pre?: RunStoreState, _stateJson?: string|null, _exclusive?: boolean }} LoadedState
+ * @typedef {{ state: RunStoreState, seq: number, genesisState: RunStoreState|null, genesisPending: boolean, logBytes: number }} LogLoadedState
+ * @typedef {{ state: RunStoreState, seq: number|null, backend: string }} RunStoreLoadResult
+ * @typedef {{ backend: string, directory: string, transact: (<T>(fn: (state: RunStoreState) => { value: T, changed?: boolean }) => T), load: () => RunStoreLoadResult }} RunStore
+ */
+
+/** @param {unknown} value */
 const cloneJson = (value) => JSON.parse(JSON.stringify(value));
+/** @param {Buffer} buf @returns {string} */
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
+/** @param {unknown} v @returns {v is Record<string, unknown>} */
 const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 
 // runs.json shape validation + lazy additive tables. Moved verbatim (codes
 // and messages) from the file backend's transaction in persistent-runs.mjs.
-export function normalizeRunsState(db) {
+/**
+ * @param {NormalizeRunsStateInput} db
+ * @returns {RunStoreState}
+ */
+function normalizeRunsState(db) {
   if (db?.version !== 1 || ['runs', 'events', 'attempts', 'operations'].some((key) =>
     !db[key] || typeof db[key] !== 'object' || Array.isArray(db[key]))) {
     throw fail('E_STATE', 'The run store is invalid.');
   }
+  /** @type {Array<[string, string]>} */
   const tables = [
     ['followups', 'Invalid run follow-up state.'],
     ['setups', 'Invalid project setup state.'],
@@ -129,18 +163,27 @@ export function normalizeRunsState(db) {
     if (!Object.hasOwn(db, key)) db[key] = {};
     if (!db[key] || typeof db[key] !== 'object' || Array.isArray(db[key])) throw fail('E_STATE', message);
   }
-  return db;
+  return /** @type {RunStoreState} */ (db);
 }
 
 const emptyState = () => normalizeRunsState(
   { version: 1, runs: {}, events: {}, attempts: {}, operations: {} });
 
+/**
+ * @param {number} offset
+ * @param {string} what
+ * @returns {Error & { code: string, offset: number }}
+ */
 function corrupt(offset, what) {
   const err = /** @type {Error & { code: string, offset: number }} */ (fail('E_STATE', `The run log is corrupt at offset ${offset} (${what}).`));
   err.offset = offset;
   return err;
 }
 
+/**
+ * @param {string} directory
+ * @returns {void}
+ */
 function fsyncDir(directory) {
   try {
     const fd = fs.openSync(directory, 'r');
@@ -148,6 +191,12 @@ function fsyncDir(directory) {
   } catch { /* best-effort: EPERM on Windows; rename is atomic there */ }
 }
 
+/**
+ * @param {string} file
+ * @param {string} body
+ * @param {string} tmpSuffix
+ * @returns {string}
+ */
 function writeAllFsync(file, body, tmpSuffix) {
   const tmp = file + '.' + randomUUID() + tmpSuffix;
   const fd = fs.openSync(tmp, 'wx', 0o600);
@@ -166,9 +215,21 @@ function writeAllFsync(file, body, tmpSuffix) {
 // path JSON-round-tripped the post state before diffing, which normalized
 // these away; diffing the raw mutator output must do the same so a delta
 // reproduces exactly what a file-backend reload would serve.
+/** @param {unknown} v @returns {boolean} */
 const isJsonDropped = (v) => v === undefined || typeof v === 'function' || typeof v === 'symbol';
+/**
+ * @param {unknown} v
+ * @returns {unknown}
+ */
 const jsonLeafValue = (v) => (isJsonDropped(v) ? null : cloneJson(v));
 
+/**
+ * @param {unknown} a
+ * @param {unknown} b
+ * @param {Array<string|number>} at
+ * @param {LogOp[]} ops
+ * @returns {void}
+ */
 function diffInto(a, b, at, ops) {
   if (a === b) return;
   if (isPlainObject(a) && isPlainObject(b)) {
@@ -204,23 +265,35 @@ function diffInto(a, b, at, ops) {
   ops.push({ op: 'set', path: [...at], value: jsonLeafValue(b) });
 }
 
-export function diffState(pre, post) {
+/**
+ * @param {unknown} pre
+ * @param {unknown} post
+ * @returns {LogOp[]}
+ */
+function diffState(pre, post) {
+  /** @type {LogOp[]} */
   const ops = [];
   diffInto(pre, post, [], ops);
   return ops;
 }
 
+/**
+ * @param {unknown} state
+ * @param {unknown} op
+ * @returns {void}
+ */
 function applyOp(state, op) {
   if (!isPlainObject(op) || !Array.isArray(op.path) || op.path.length === 0
       || (op.op !== 'set' && op.op !== 'delete')) throw new Error('invalid op');
-  let parent = state;
+  /** @type {Record<string, unknown>|Array<unknown>} */
+  let parent = /** @type {Record<string, unknown>|Array<unknown>} */ (state);
   for (let i = 0; i < op.path.length - 1; i += 1) {
     const seg = op.path[i];
     if (Array.isArray(parent)) {
       if (!Number.isSafeInteger(seg) || seg < 0 || seg >= parent.length) throw new Error('invalid path');
-      parent = parent[seg];
+      parent = /** @type {Record<string, unknown>|Array<unknown>} */ (parent[seg]);
     } else if (isPlainObject(parent) && typeof seg === 'string' && Object.hasOwn(parent, seg)) {
-      parent = parent[seg];
+      parent = /** @type {Record<string, unknown>|Array<unknown>} */ (parent[seg]);
     } else throw new Error('invalid path');
   }
   const last = op.path[op.path.length - 1];
@@ -235,13 +308,23 @@ function applyOp(state, op) {
   else delete parent[last];
 }
 
-export function applyOps(state, ops) {
+/**
+ * @param {unknown} state
+ * @param {unknown} ops
+ * @returns {unknown}
+ */
+function applyOps(state, ops) {
   if (!Array.isArray(ops)) throw new Error('invalid ops');
   for (const op of ops) applyOp(state, op);
   return state;
 }
 
 // Order-insensitive deep equality over JSON values (delta self-verification).
+/**
+ * @param {unknown} a
+ * @param {unknown} b
+ * @returns {boolean}
+ */
 function jsonEqual(a, b) {
   if (a === b) return true;
   if (Array.isArray(a) && Array.isArray(b)) {
@@ -256,6 +339,10 @@ function jsonEqual(a, b) {
 }
 
 // --- framing ----------------------------------------------------------------
+/**
+ * @param {unknown} payload
+ * @returns {Buffer}
+ */
 function encodeFrame(payload) {
   const body = Buffer.from(JSON.stringify(payload), 'utf8');
   const header = Buffer.alloc(FRAME_HEADER_BYTES);
@@ -267,6 +354,11 @@ function encodeFrame(payload) {
 // Parse one frame at offset. Returns {ok, payload, total} or
 // {ok:false, torn:true} when the frame is incomplete / fails its checksum
 // (caller decides torn-tail vs corruption from whether more bytes follow).
+/**
+ * @param {Buffer} buf
+ * @param {number} offset
+ * @returns {FrameParseResult}
+ */
 function parseFrameAt(buf, offset) {
   const remaining = buf.length - offset;
   if (remaining < FRAME_HEADER_BYTES) return { ok: false };
@@ -283,7 +375,13 @@ function parseFrameAt(buf, offset) {
   }
 }
 
-export function resolveRunStoreSpec(runStore, env = process.env) {
+/**
+ * @param {RunStoreOptionInput} runStore
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {ResolvedRunStoreSpec}
+ */
+function resolveRunStoreSpec(runStore, env = process.env) {
+  /** @type {RunStoreSpecObject} */
   let spec = {};
   if (typeof runStore === 'string') spec = { backend: runStore };
   else if (runStore !== undefined && runStore !== null) {
@@ -319,7 +417,10 @@ export function resolveRunStoreSpec(runStore, env = process.env) {
   };
 }
 
-/** @param {{ directory?: string, runStore?: any, env?: any, onCommit?: ((...args: any[]) => void) }} [options] */
+/**
+ * @param {{ directory?: string, runStore?: RunStoreOptionInput, env?: NodeJS.ProcessEnv, onCommit?: () => void }} [options]
+ * @returns {RunStore}
+ */
 export function createRunStore({ directory, runStore, env, onCommit } = {}) {
   if (typeof directory !== 'string' || !directory) throw fail('E_INPUT', 'Invalid run store directory.');
   if (onCommit !== undefined && typeof onCommit !== 'function') throw fail('E_INPUT', 'Invalid run store listener.');
@@ -329,19 +430,23 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
   const logFile = path.join(directory, LOG_FILE_NAME);
   const snapshotFile = path.join(directory, SNAPSHOT_FILE_NAME);
 
+  /** @returns {RunStoreState|null} */
   function readJsonStateFile() {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (err) {
-      if (err.code !== 'ENOENT') throw fail('E_STATE', 'The run store could not be read.');
+      if ((/** @type {{ code?: string }} */ (err)).code !== 'ENOENT') throw fail('E_STATE', 'The run store could not be read.');
       return null;
     }
   }
 
+  /** @returns {LogSnapshot|null} */
   function readSnapshot() {
+    /** @type {string} */
     let raw;
     try { raw = fs.readFileSync(snapshotFile, 'utf8'); } catch (err) {
-      if (err.code === 'ENOENT') return null;
+      if ((/** @type {{ code?: string }} */ (err)).code === 'ENOENT') return null;
       throw fail('E_STATE', 'The run snapshot could not be read.');
     }
+    /** @type {SnapshotEnvelope} */
     let env2;
     try { env2 = JSON.parse(raw); } catch { throw fail('E_STATE', 'The run snapshot is invalid.'); }
     if (!isPlainObject(env2) || env2.version !== 1 || !Number.isSafeInteger(env2.seq) || env2.seq < 0
@@ -352,10 +457,14 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     return { seq: env2.seq, state: normalizeRunsState(cloneJson(env2.state)) };
   }
 
+  /**
+   * @param {number} size
+   * @returns {void}
+   */
   function truncateLogTo(size) {
     const fd = fs.openSync(logFile, 'r+');
     try { fs.ftruncateSync(fd, size); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    fsyncDir(directory);
+    fsyncDir(/** @type {string} */ (directory));
   }
 
   // --- validated cache (TRIAGE-A4B) ---------------------------------------
@@ -376,24 +485,36 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
   // receives a fresh JSON.parse(stateJson) clone, so a throwing or
   // unchanged mutator cannot pollute the cache. The pristine cached
   // object is handed to the commit path only as the diff base.
+  /** @type {LogCacheEntry|null} */
   let logCache = null;
   const TAIL_HASH_MAX_BYTES = 64 * 1024;
 
-  function statIdentity(file) {
+  /**
+   * @param {string} target
+   * @returns {StatIdentity|null}
+   */
+  function statIdentity(target) {
     try {
-      const s = fs.statSync(file);
+      const s = fs.statSync(target);
       return { key: `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`, size: s.size };
     } catch (err) {
-      if (err.code === 'ENOENT') return null;
+      if ((/** @type {{ code?: string }} */ (err)).code === 'ENOENT') return null;
       // Unstatable file: force a cache miss so the full path surfaces the
       // same typed error it would have surfaced without a cache.
       return { key: 'unstatable', size: -1 };
     }
   }
+  /** @param {StatIdentity|null} identity @returns {string|null} */
   const statKeyOf = (identity) => (identity ? identity.key : null);
 
-  function readRangeAt(file, start, length) {
-    const fd = fs.openSync(file, 'r');
+  /**
+   * @param {string} target
+   * @param {number} start
+   * @param {number} length
+   * @returns {Buffer}
+   */
+  function readRangeAt(target, start, length) {
+    const fd = fs.openSync(target, 'r');
     try {
       const buf = Buffer.alloc(length);
       let off = 0;
@@ -406,6 +527,10 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     } finally { fs.closeSync(fd); }
   }
 
+  /**
+   * @param {LogCacheEntry} ent
+   * @returns {boolean}
+   */
   function tailHashMatches(ent) {
     if (!ent.tailHash || ent.lastFrameOffset === null || ent.lastFrameOffset === undefined) return true;
     const len = ent.logBytes - ent.lastFrameOffset;
@@ -416,26 +541,31 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
 
   // Log load. Caller holds the lock. Returns {state, seq, genesisState,
   // genesisPending, logBytes}.
+  /** @returns {LogLoadFullResult} */
   function loadLogLockedFull() {
     const snapshot = readSnapshot();
+    /** @type {Buffer|null} */
     let buf = null;
-    try { buf = fs.readFileSync(logFile); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    try { buf = fs.readFileSync(logFile); } catch (err) { if ((/** @type {{ code?: string }} */ (err)).code !== 'ENOENT') throw err; }
     if (!snapshot && (!buf || buf.length === 0)) {
       const imported = readJsonStateFile();
       const state = imported === null ? emptyState() : normalizeRunsState(imported);
       return { state, seq: 0, genesisState: cloneJson(state), genesisPending: true, logBytes: 0,
         lastFrameOffset: null, tailHash: null };
     }
+    /** @type {RunStoreState|null} */
     let state = snapshot ? cloneJson(snapshot.state) : null;
     const snapshotSeq = snapshot ? snapshot.seq : null;
     let lastSeq = snapshotSeq ?? 0;
+    /** @type {number|null} */
     let prevSeq = null;
     let offset = 0;
     let goodOffset = 0;
+    /** @type {number|null} */
     let lastFrameOffset = null;
     const len = buf ? buf.length : 0;
     while (offset < len) {
-      const frame = parseFrameAt(buf, offset);
+      const frame = parseFrameAt(/** @type {Buffer} */ (buf), offset);
       if (!frame.ok) {
         // Torn tail only when nothing valid can follow: an incomplete
         // frame, or a checksum/JSON failure on a frame ending at EOF.
@@ -470,7 +600,8 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
             state = normalizeRunsState(cloneJson(p.state));
           }
         } catch (err) {
-          if (err?.code === 'E_STATE') throw corrupt(offset, err.message);
+          const failure = /** @type {{ code?: string, message?: string }} */ (err);
+          if (failure?.code === 'E_STATE') throw corrupt(offset, /** @type {string} */ (failure.message));
           throw corrupt(offset, 'invalid record payload');
         }
         lastSeq = p.seq;
@@ -499,6 +630,11 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
   // discards ent (logCache = null) and falls back to a full replay, which
   // re-derives the same corrupt/torn verdict from disk. A torn last frame
   // truncates exactly as a full load would.
+  /**
+   * @param {LogCacheEntry} ent
+   * @param {number} logSize
+   * @returns {LoadedState|null}
+   */
   function loadLogIncremental(ent, logSize) {
     const start = ent.logBytes;
     const buf = readRangeAt(logFile, start, logSize - start);
@@ -546,12 +682,12 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     ent.genesisPending = false;
     ent.genesisState = null;
     ent.stateJson = JSON.stringify(state);
-    if (applied) {
+    if (applied && lastOff !== null && lastOff !== undefined) {
       ent.lastFrameOffset = lastOff;
       ent.tailHash = goodOffset - lastOff <= TAIL_HASH_MAX_BYTES
         ? sha256(buf.subarray(lastOff - start, goodOffset - start)) : null;
     }
-    return { state: JSON.parse(ent.stateJson), seq: ent.seq, genesisState: null,
+    return { state: JSON.parse(/** @type {string} */ (ent.stateJson)), seq: ent.seq, genesisState: null,
       genesisPending: false, logBytes: ent.logBytes, _pre: ent.state,
       _stateJson: ent.stateJson, _exclusive: true };
   }
@@ -560,6 +696,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
   // on an exact snapshot-identity + log-size + tail-hash match; otherwise
   // incremental replay when the log grew under the same snapshot, else a
   // full replay that (re)populates the cache.
+  /** @returns {LoadedState} */
   function loadLogLocked() {
     if (!spec.cache) {
       const loaded = loadLogLockedFull();
@@ -609,6 +746,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
       _stateJson: null, _exclusive: false };
   }
 
+  /** @returns {LoadedState} */
   function loadFileLocked() {
     const raw = readJsonStateFile();
     return { state: raw === null ? emptyState() : normalizeRunsState(raw), seq: null,
@@ -617,19 +755,29 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
 
   const loadLocked = () => (spec.backend === 'log' ? loadLogLocked() : loadFileLocked());
 
+  /**
+   * @param {string} name
+   * @param {{ seq: number, snapshotFile: string, logFile: string }} info
+   * @returns {void}
+   */
   function step(name, info) { spec.onCompactionStep?.(name, info); }
 
+  /**
+   * @param {RunStoreState} state
+   * @param {number} seq
+   * @returns {number}
+   */
   function compactLogLocked(state, seq) {
     const envelope = { version: 1, seq,
       sha256: sha256(Buffer.from(JSON.stringify(state), 'utf8')), state };
     const tmp = writeAllFsync(snapshotFile, JSON.stringify(envelope), '.tmp');
     step('beforeSnapshotRename', { seq, snapshotFile, logFile });
     fs.renameSync(tmp, snapshotFile);
-    fsyncDir(directory);
+    fsyncDir(/** @type {string} */ (directory));
     step('afterSnapshotRename', { seq, snapshotFile, logFile });
     const emptyTmp = writeAllFsync(logFile, '', '.tmp');
     fs.renameSync(emptyTmp, logFile);
-    fsyncDir(directory);
+    fsyncDir(/** @type {string} */ (directory));
     step('afterLogReplace', { seq, snapshotFile, logFile });
     return 0;
   }
@@ -647,7 +795,14 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
   // postJson. Any throw invalidates the cache in transact(), so a failed
   // append or a compaction failpoint can never leave a mutated cache
   // serving state the disk does not have.
+  /**
+   * @param {LogLoadedState} loaded
+   * @param {RunStoreState} preBase
+   * @param {RunStoreState} postDb
+   * @returns {{ seq: number, logBytes: number }}
+   */
   function commitLogLocked(loaded, preBase, postDb) {
+    /** @type {Buffer[]} */
     const frameBuffers = [];
     let seq = loaded.seq;
     if (loaded.genesisPending) {
@@ -657,7 +812,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     seq += 1;
     const postJson = JSON.stringify(postDb);
     const ops = diffState(preBase, postDb);
-    let record = /** @type {any} */ ({ seq, kind: 'delta', ops });
+    let record = /** @type {LogRecordPayload} */ ({ seq, kind: 'delta', ops });
     const deltaBytes = Buffer.byteLength(JSON.stringify(record), 'utf8');
     const fullBytes = Buffer.byteLength(postJson, 'utf8');
     let verified = false;
@@ -667,6 +822,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
         verified = jsonEqual(preBase, postDb) || JSON.stringify(preBase) === postJson;
       } catch { verified = false; }
     }
+    /** @type {RunStoreState} */
     let newState;
     if (verified) {
       newState = preBase;
@@ -676,8 +832,8 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     }
     const recordBuffer = encodeFrame(record);
     frameBuffers.push(recordBuffer);
-    const genesisBytes = frameBuffers.length > 1 ? frameBuffers[0].length : 0;
-    const buffer = frameBuffers.length > 1 ? Buffer.concat(frameBuffers) : frameBuffers[0];
+    const genesisBytes = frameBuffers.length > 1 ? frameBuffers[0]?.length ?? 0 : 0;
+    const buffer = frameBuffers.length > 1 ? Buffer.concat(frameBuffers) : /** @type {Buffer} */ (frameBuffers[0]);
     const existed = fs.existsSync(logFile);
     const fd = fs.openSync(logFile, 'a', 0o600);
     let written;
@@ -688,7 +844,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     if (written !== buffer.length) {
       throw fail('E_STATE', 'The run log append was incomplete; the transaction was not acknowledged.');
     }
-    if (!existed) fsyncDir(directory);
+    if (!existed) fsyncDir(/** @type {string} */ (directory));
     let logBytes = loaded.logBytes + buffer.length;
     let compacted = false;
     if (logBytes > spec.compactionThresholdBytes) {
@@ -716,9 +872,14 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     return { seq, logBytes };
   }
 
+  /**
+   * @template T
+   * @param {(state: RunStoreState) => { value: T, changed?: boolean }} fn
+   * @returns {T}
+   */
   function transact(fn) {
     if (typeof fn !== 'function') throw fail('E_INPUT', 'Invalid run transaction.');
-    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(/** @type {string} */ (directory), { recursive: true, mode: 0o700 });
     let committed = false;
     const value = withFileLock(lockPath, () => {
       const loaded = loadLocked();
@@ -729,6 +890,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
       // mutator runs and restore the cache object from it if the mutator
       // throws or reports no change, so neither outcome can pollute the
       // cache with uncommitted mutations.
+      /** @type {RunStoreState|null} */
       let preBase = null;
       let aliased = false;
       if (spec.backend === 'log') {
@@ -736,9 +898,11 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
         else { preBase = cloneJson(db); aliased = true; }
       }
       const restoreAliasedCache = () => {
-        if (aliased && logCache && logCache.state === db) logCache.state = preBase;
+        if (aliased && preBase && logCache && logCache.state === db) logCache.state = preBase;
       };
+      /** @type {T} */
       let result;
+      /** @type {boolean|undefined} */
       let changed;
       try {
         ({ value: result, changed } = fn(db));
@@ -748,7 +912,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
       }
       if (changed) {
         if (spec.backend === 'log') {
-          try { commitLogLocked(loaded, preBase, db); }
+          try { commitLogLocked(/** @type {LogLoadedState} */ (loaded), /** @type {RunStoreState} */ (preBase), db); }
           catch (err) { logCache = null; throw err; }
         } else {
           writeDurableJson(file, db);
@@ -765,8 +929,9 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     return value;
   }
 
+  /** @returns {RunStoreLoadResult} */
   function load() {
-    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(/** @type {string} */ (directory), { recursive: true, mode: 0o700 });
     return withFileLock(lockPath, () => {
       const loaded = loadLocked();
       return { state: loaded._exclusive ? loaded.state : cloneJson(loaded.state),
@@ -780,6 +945,10 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
 // Convenience recovery read (tests/diagnostics): replay a log store from
 // disk under its lock, truncating a torn tail exactly as a transaction
 // load would. Returns { state, seq }.
+/**
+ * @param {string} directory
+ * @returns {RunStoreLoadResult}
+ */
 export function recoverLogState(directory) {
   return createRunStore({ directory, runStore: 'log' }).load();
 }

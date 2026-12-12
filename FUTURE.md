@@ -7,7 +7,7 @@ install. Status vocabulary matches `docs/reports/mission-persistent-agents.md`.
 
 Default-off run flags live in `src/silka/feature-flags.mjs` (`SILKA_RUN_SYNC`, `SILKA_RUN_AUTOSYNC`,
 `SILKA_RUN_A2A`, `SILKA_RUN_MEMORY`, `SILKA_RUN_SELFEDIT`, `SILKA_RUN_SNAPSHOTS`,
-`SILKA_RUN_SCHEDULER`); unset or any value other than `1`/`true` means off.
+`SILKA_RUN_SCHEDULER`, `SILKA_RUN_VARIANTS`, `SILKA_RUN_BUDGETS`); unset or any value other than `1`/`true` means off.
 
 ## 1. CRDT / multi-writer runs (§7.1 + §7.13)
 

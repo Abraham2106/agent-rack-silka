@@ -5,10 +5,23 @@ import { gitRun } from '../tasks/git.mjs';
 import { prepareWorktreeRemoval } from '../tasks/worktree-cleanup.mjs';
 
 // Outside the repo, just like the worktrees task (BUG-06).
+/**
+ * @param {string} repoRoot
+ * @param {string} tag
+ * @returns {string}
+ */
 function intWorktreePath(repoRoot, tag) {
   return path.join(worktreesBase(repoRoot), `_int-${tag}`);
 }
 
+/**
+ * @template T
+ * @param {string} repoRoot
+ * @param {string} commitSha
+ * @param {(wt: string) => T} fn
+ * @param {{ tag?: string }} [options]
+ * @returns {T}
+ */
 export function withDetachedWorktree(repoRoot, commitSha, fn, { tag = 'run' } = {}) {
   const wt = intWorktreePath(repoRoot, `${tag}-${Date.now()}`);
   fs.mkdirSync(path.dirname(wt), { recursive: true });

@@ -41,7 +41,6 @@ function harness(t, { routing } = {}) {
   const hub = { sessions: new Map(), created: [], creates: 0, payloads: [] };
   const passSet = new Set();
   const ledgerFile = path.join(directory, 'ledger.json');
-  let api;
   const makeRuns = () => createPersistentRuns({
     directory: runsDirectory,
     completionTarget: target,
@@ -59,7 +58,7 @@ function harness(t, { routing } = {}) {
     },
     observe: async (_pid, sid) => api.observeRuntime({ sessionId: sid }),
   });
-  api = createDelegation({
+  const api = createDelegation({
     file: ledgerFile,
     launchPollMs: 10,
     launchWaitMs: 250,

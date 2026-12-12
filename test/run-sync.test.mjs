@@ -15,7 +15,8 @@ import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
 import { createMissionSupervisor } from '../src/silka/mission-supervisor.mjs';
 import { stateHashForEvents, replayRun } from '../src/silka/run-snapshots.mjs';
 import { createMemoryTelemetrySink } from '../src/silka/telemetry.mjs';
-import { exportRun, importRun, failoverRun, runSyncCommand } from '../src/silka/run-sync.mjs';
+import { exportRun, importRun, failoverRun } from '../src/silka/run-sync.mjs';
+import { runSyncCommand } from '../src/silka/run-sync-command.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -537,7 +538,7 @@ test('CLI sync commands: export writes the packet file, import and failover driv
   const packetFile = path.join(h.root, 'packet.json');
   const printed = [];
   const print = (line) => printed.push(String(line));
-  const connectTo = (runs, nodeId, deliveryDirectory) => async () => ({
+  const connectTo = (runs, _nodeId, deliveryDirectory) => async () => ({
     async call(name, args) {
       if (name === 'silka_run_sync_export') {
         return exportRun(runs, args.runId, { nodeId: args.nodeId, cursor: args.cursor, deliveryDirectory, now: h.now });

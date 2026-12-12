@@ -91,11 +91,10 @@ test('WG-03 worktree lost: not verified, not touched the main repo and not resum
 
 test('WG-04 if the task is discarded while your session is created, that session is cancelled', async () => {
   const repo = initRepo();
-  let mgr;
   const hub = fakeHub({
     onCreate: async () => { mgr.transition('tk-race', STATES.DISCARDED, 'descartada_en_carrera'); },
   });
-  mgr = createTaskManager(repo, { preferManual: false });
+  const mgr = createTaskManager(repo, { preferManual: false });
   await mgr.launch([{ id: 'tk-race', title: 't', scope: 'src/', deliver: 'x', verify: OK }], { callHub: hub.callHub, manual: false });
   const cancels = hub.calls.filter((c) => c.name === 'agent_session_cancel');
   assert.equal(cancels.length, 1);
@@ -155,7 +154,7 @@ test('WG-08 a newly created session is not taken for final in the same superviso
   const repo = initRepo();
   const sessions = new Map();
   const client = {
-    async createSession(agent, prompt, workspace) {
+    async createSession(agent, _prompt, workspace) {
       const sessionId = `ses-${sessions.size + 1}`;
       sessions.set(sessionId, { sessionId, status: 'running', workspace, agentId: agent });
       return { sessionId, status: 'running', agentId: agent };
