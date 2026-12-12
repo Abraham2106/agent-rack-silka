@@ -3,7 +3,7 @@
 //   node scripts/ratchet.mjs            check against the baseline
 //   node scripts/ratchet.mjs --write    rewrite the baseline (only to LOWER it)
 //   node scripts/ratchet.mjs --json     print the measurement
-// Metrics: tsc errors per file (tsconfig.ratchet.json), eslint warnings+errors
+// Metrics: tsc errors per file (tsconfig.json), eslint warnings+errors
 // per rule (src/, shims/, scripts/), static import cycles (elementary), and
 // suppression comments (eslint-disable / @ts-ignore / @ts-expect-error / @ts-nocheck).
 import fs from 'node:fs';
@@ -23,7 +23,7 @@ function trackedFiles(globs) {
 }
 
 function measureTsc() {
-  const r = run(bin('tsc'), ['-p', 'tsconfig.ratchet.json', '--noEmit', '--pretty', 'false']);
+  const r = run(bin('tsc'), ['-p', 'tsconfig.json', '--noEmit', '--pretty', 'false']);
   const perFile = {};
   for (const line of (r.stdout + r.stderr).split(/\r?\n/)) {
     const m = /^(.+?)\((\d+),(\d+)\): error TS\d+/.exec(line);
@@ -33,7 +33,7 @@ function measureTsc() {
 }
 
 function measureEslint() {
-  const r = run(bin('eslint'), ['-c', 'eslint.ratchet.config.mjs', 'src', 'shims', 'scripts', '-f', 'json']);
+  const r = run(bin('eslint'), ['-c', 'eslint.ratchet.config.mjs', 'src', 'shims', 'scripts', 'test', '-f', 'json']);
   const perRule = {};
   const files = JSON.parse(r.stdout || '[]');
   for (const f of files) for (const msg of f.messages) {

@@ -24,7 +24,7 @@ import { createRunTools } from '../src/silka/run-connector.mjs';
 
 const projectSessionId = '00000000-0000-4000-8000-000000000001';
 const target = { projectSessionId, repo: 'fixture/repo', pr: 7, wakeOnMessages: true };
-const sha256 = (value) => createHash('sha256').update(value).digest('hex');
+const _sha256 = (value) => createHash('sha256').update(value).digest('hex');
 const SECRET = 'sk-abcdefgh12345678';
 
 function fixture(t, { nodeId = null, directory = null } = {}) {

@@ -1,17 +1,6 @@
 {
-  "tscErrors": 107,
-  "tscPerFile": {
-    "evals/graders/exact.mjs": 8,
-    "evals/graders/rubric.mjs": 22,
-    "evals/lib/cases.mjs": 5,
-    "evals/lib/judge-real.mjs": 33,
-    "evals/lib/opencode.mjs": 4,
-    "evals/lib/runner.mjs": 24,
-    "evals/models.mjs": 5,
-    "src/silka/codemode/api-dispatch.mjs": 2,
-    "src/silka/metrics/record.mjs": 1,
-    "src/silka/self-edit.mjs": 3
-  },
+  "tscErrors": 0,
+  "tscPerFile": {},
   "eslintTotal": 0,
   "eslintPerRule": {},
   "importCycles": 0,

@@ -35,7 +35,7 @@ test('BUG-10: with the full agent-rack cap is expected 30 s and is seen only onc
   let creates = 0;
   const sessions = new Map();
   const client = {
-    async createSession(agent, prompt, workspace) {
+    async createSession(_agent, _prompt, workspace) {
       creates += 1;
       if (full) throw new Error(LIMIT);
       const sessionId = `s-${creates}`;

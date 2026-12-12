@@ -29,7 +29,7 @@ function fakeHub() {
   return {
     sessions,
     client: {
-      async createSession(agent, prompt, workspace) {
+      async createSession(_agent, _prompt, workspace) {
         n += 1;
         const sessionId = `sq-${n}`;
         fs.writeFileSync(path.join(workspace, 'f.txt'), String(n));

@@ -119,7 +119,7 @@ test('batch with fake hub: launch ×2 and summary', async () => {
   });
   const runner = new SandboxRunner({
     timeoutSeconds: 30,
-    onApiCall: (path, args) => dispatch(path, args),
+    onApiCall: (apiPath, args) => dispatch(apiPath, args),
   });
   const value = await runner.run(`
     const launched = await silka.launch([

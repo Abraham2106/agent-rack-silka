@@ -538,7 +538,7 @@ test('CLI sync commands: export writes the packet file, import and failover driv
   const packetFile = path.join(h.root, 'packet.json');
   const printed = [];
   const print = (line) => printed.push(String(line));
-  const connectTo = (runs, nodeId, deliveryDirectory) => async () => ({
+  const connectTo = (runs, _nodeId, deliveryDirectory) => async () => ({
     async call(name, args) {
       if (name === 'silka_run_sync_export') {
         return exportRun(runs, args.runId, { nodeId: args.nodeId, cursor: args.cursor, deliveryDirectory, now: h.now });

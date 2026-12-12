@@ -26,8 +26,6 @@ function harness(t, { count = 3, budget, telemetry } = {}) {
   const ledgerFile = path.join(directory, 'ledger.json');
   const hub = { sessions: new Map(), created: [], creates: 0, sends: 0 };
   const passSet = new Set();
-  let api;
-  let runsRef;
   const makeRuns = () => createPersistentRuns({
     directory: runsDirectory,
     completionTarget: target,
@@ -46,8 +44,8 @@ function harness(t, { count = 3, budget, telemetry } = {}) {
     resumeWorker: (pid, sid, turn, text, runId) => api.send({ sessionId: sid, text }, turn,
       runId ? (nextTurn, id) => makeRuns().reserveSendTurn(runId, pid, id, nextTurn) : undefined),
   });
-  runsRef = makeRuns();
-  api = createDelegation({
+  const runsRef = makeRuns();
+  const api = createDelegation({
     file: ledgerFile,
     launchPollMs: 10,
     launchWaitMs: 250,

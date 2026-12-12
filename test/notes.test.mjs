@@ -16,9 +16,9 @@ function run(code, dir) {
     });
     let err = '';
     child.stderr.on('data', (chunk) => { err += chunk; });
-    child.on('exit', (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(err || `exit ${code}`));
+    child.on('exit', (exitCode) => {
+      if (exitCode === 0) resolve();
+      else reject(new Error(err || `exit ${exitCode}`));
     });
   });
 }

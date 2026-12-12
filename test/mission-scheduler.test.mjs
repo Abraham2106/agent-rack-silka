@@ -51,7 +51,6 @@ function harness(t, { telemetry } = {}) {
   const artifacts = new Map();
   const sessionsByRun = new Map();
   const ledgerFile = path.join(directory, 'ledger.json');
-  let api;
   const makeRuns = () => createPersistentRuns({
     directory: runsDirectory,
     completionTarget: target,
@@ -69,7 +68,7 @@ function harness(t, { telemetry } = {}) {
     },
     observe: async (_pid, sid) => api.observeRuntime({ sessionId: sid }),
   });
-  api = createDelegation({
+  const api = createDelegation({
     file: ledgerFile,
     launchPollMs: 10,
     launchWaitMs: 250,
@@ -254,7 +253,7 @@ test('T1 priority: high-priority newer mission advances first; low proceeds next
   assert.ok(['waiting', 'idle'].includes(tick3.state), 'tick3 has nothing actionable: ' + tick3.state);
 });
 
-test('T2 fairness: equal priority missions round-robin by lastAdvancedAt over 6 ticks', async (t) => {
+test('T2 fairness: equal priority missions round-robin by lastAdvancedAt over 6 ticks', async (_t) => {
   const clock = makeClock();
   const store = fakeStore({ [fixedA]: { priority: 0 }, [fixedB]: { priority: 0 } });
   const sups = new Map([[fixedA, fakeSupervisor(fixedA, clock)], [fixedB, fakeSupervisor(fixedB, clock)]]);
@@ -278,7 +277,7 @@ test('T2 fairness: equal priority missions round-robin by lastAdvancedAt over 6 
   assert.ok(store.byRun.get(fixedB).state.lastAdvancedAt);
 });
 
-test('T2 aging: a ready low-priority mission eventually beats a repeatedly advancing high-priority one; bonus is capped', async (t) => {
+test('T2 aging: a ready low-priority mission eventually beats a repeatedly advancing high-priority one; bonus is capped', async (_t) => {
   assert.equal(computeEffectivePriority(0, 0), 0);
   assert.equal(computeEffectivePriority(0, 59999), 0);
   assert.equal(computeEffectivePriority(0, 60000), 1);
@@ -422,7 +421,7 @@ test('T5 file-change trigger: baselined at first tick, fires on mtime change onl
   assert.equal(h.schedulerStateFor(run.runId).state.fileSnapshots['watched.txt'], baseline,
     'first observation baselines the snapshot in the run record');
 
-  const tick2 = await scheduler.tick();
+  const _tick2 = await scheduler.tick();
   assert.equal(named(sink.events, 'scheduler.trigger_fired').filter((e) => e.attributes.kind === 'file-change').length, 0,
     'untouched file does not fire');
 
@@ -565,7 +564,7 @@ test('legacy run seeding: explicit mission priority/wake persist into the run re
   assert.equal(seeded.wake.cron, '0 9 * * 1');
 });
 
-test('watch(): ONE wake gate drives N missions (one pass per tick), fallback timer armed, abort stops', async (t) => {
+test('watch(): ONE wake gate drives N missions (one pass per tick), fallback timer armed, abort stops', async (_t) => {
   const clock = makeClock();
   const store = fakeStore({ [fixedA]: {}, [fixedB]: {} });
   const sups = new Map([[fixedA, fakeSupervisor(fixedA, clock)], [fixedB, fakeSupervisor(fixedB, clock)]]);
@@ -575,7 +574,7 @@ test('watch(): ONE wake gate drives N missions (one pass per tick), fallback tim
     makeSupervisor: (mission) => sups.get(mission.runId),
   });
   // Manual timers (event-driven-wake.test.mjs pattern): no real timers.
-  let seq = 0; let nowMs = 0;
+  let seq = 0; const nowMs = 0;
   const timers = new Map();
   const fakeTimers = {
     setTimeout(fn, ms) { const id = ++seq; timers.set(id, { fn, ms, due: nowMs + ms, id }); return id; },

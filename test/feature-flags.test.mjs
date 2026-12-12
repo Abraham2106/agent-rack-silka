@@ -313,7 +313,7 @@ function readTrace(traceFile) {
 }
 
 test('trace: connector construction+keep exercise with flags off loads no sync/server/a2a/loop/scheduler modules (store residuals asserted)', (t) => {
-  const { env, traceFile } = traceEnv(t);
+  const { env, traceFile: _traceFile } = traceEnv(t);
   const result = spawnSync(process.execPath, ['--import', traceRegisterUrl, traceChildPath, 'connector'], {
     env, encoding: 'utf8', timeout: 60_000,
   });

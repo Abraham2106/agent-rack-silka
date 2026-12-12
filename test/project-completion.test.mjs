@@ -172,7 +172,7 @@ test('concurrent publishers with different state files publish once and both res
 test('publisher refuses a closed or misbound PR before watching or writing', async (t) => {
   const opts = fixture(t);
   const publisher = githubCompletionPublisher(opts, {
-    async exec(file, args) {
+    async exec(_file, args) {
       assert.deepEqual(args, ['api', '--hostname', 'github.com', 'repos/owner/repo/pulls/7']);
       return { stdout: '{"number":7,"state":"closed","base":{"repo":{"full_name":"owner/repo"}}}' };
     },

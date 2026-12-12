@@ -22,7 +22,6 @@ function harness(t, { checkpointCount = 3 } = {}) {
   fs.mkdirSync(deliveryDirectory, { recursive: true });
   const hub = { sessions: new Map(), created: [], creates: 0 };
   const artifacts = new Map();
-  let api;
   const ledgerFile = path.join(directory, 'ledger.json');
   const makeRuns = () => createPersistentRuns({
     directory: runsDirectory,
@@ -39,7 +38,7 @@ function harness(t, { checkpointCount = 3 } = {}) {
     },
     observe: async (_pid, sid) => api.observeRuntime({ sessionId: sid }),
   });
-  api = createDelegation({
+  const api = createDelegation({
     file: ledgerFile,
     launchPollMs: 10,
     launchWaitMs: 250,

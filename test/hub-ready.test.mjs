@@ -253,7 +253,7 @@ async function assertProbeTimeoutAndClose(t, onRequest, budgetMs) {
 }
 
 test('wedged SSE endpoint (headers ok, never emits endpoint) times out and closes', async (t) => {
-  await assertProbeTimeoutAndClose(t, (req, res) => {
+  await assertProbeTimeoutAndClose(t, (_req, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
     // Never emit the endpoint event: transport.start() hangs here.
   }, 200);

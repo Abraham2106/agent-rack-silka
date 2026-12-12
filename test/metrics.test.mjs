@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { appendMetric, buildTaskMetric, metricsFile } from '../src/silka/metrics/record.mjs';
 import { readMetrics } from '../src/silka/metrics/read.mjs';
-import { aggregateAgentStats } from '../src/silka/metrics/stats.mjs';
+import { } from '../src/silka/metrics/stats.mjs';
 import { estimateTokensFromText, tokensFromAgentReport } from '../src/silka/metrics/tokens.mjs';
 import { baselineComparisonTable } from '../src/silka/metrics/baseline.mjs';
 import { createApiDispatcher } from '../src/silka/codemode/api-dispatch.mjs';

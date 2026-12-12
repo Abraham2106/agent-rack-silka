@@ -462,7 +462,7 @@ test('T5 torn tail: truncating mid last record drops only that record', async (t
 
 test('T6 compaction: tiny threshold snapshots, shrinks log, crash after snapshot rename recovers', async (t) => {
   const text = (i) => `compact-${i}-` + 'x'.repeat(90);
-  const doSends = (runs, runId, count) => {
+  const _doSends = (runs, runId, count) => {
     for (let i = 0; i < count; i += 1) runs.send({ runId, text: text(i) });
   };
 

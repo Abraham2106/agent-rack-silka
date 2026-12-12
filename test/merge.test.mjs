@@ -155,7 +155,7 @@ test('T-MQ-05 CAS: movimiento manual de main se reintenta', async () => {
   }, { verify: VERIFY_OK });
 
   const token = lease(repo);
-  const task = getTask(repo, 'mq-cas');
+  const _task = getTask(repo, 'mq-cas');
   const oldMain = refSha(repo, 'main');
 
   gitRun(repo, ['commit', '--allow-empty', '-m', 'mueve builder']);

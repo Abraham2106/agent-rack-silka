@@ -23,8 +23,8 @@ async function runWorkers(mode, count, args) {
 
 if (workerModes.has(process.argv[2])) {
   const mode = process.argv[2];
-  const { withFileLock, writeAtomic, readJsonRetry, lockHolderDead } = await import('../src/silka/lock.mjs');
-  const { noteModelError, unavailableModels } = await import('../src/silka/models.mjs');
+  const { withFileLock, writeAtomic, readJsonRetry, lockHolderDead: _lockHolderDead } = await import('../src/silka/lock.mjs');
+  const { noteModelError, unavailableModels: _unavailableModels } = await import('../src/silka/models.mjs');
   if (mode === 'cc-lock') {
     const lockPath = process.argv[3];
     const statsPath = process.argv[4];
@@ -134,7 +134,7 @@ test('T-CC-04 marked unavailable models are not lost', async () => {
 });
 
 test('T-CC-05 interruption at a finished turn does not affect another with the same PID', async () => {
-  const dir = tmpRoot('silka-cc05-');
+  const _dir = tmpRoot('silka-cc05-');
   const sharedPid = 424242;
   const {
     writeInterrupt, readInterrupt, clearInterrupt, interruptPath,
@@ -156,12 +156,12 @@ test('T-CC-05 interruption at a finished turn does not affect another with the s
 });
 
 test('T-CC-06 two sessions of the same agent: the interruption goes to the right turn', async () => {
-  const dir = tmpRoot('silka-cc06-');
+  const _dir = tmpRoot('silka-cc06-');
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-cc06-ws-'));
   const sidA = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const sidB = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
   const {
-    writeSessionTurnLink, turnForSession, writeInterrupt, readInterrupt, clearInterrupt,
+    writeSessionTurnLink, turnForSession, _writeInterrupt, readInterrupt, clearInterrupt,
   } = await import('../src/silka/interrupt.mjs');
   const { sendToSession } = await import('../src/silka/commands.mjs');
   writeSessionTurnLink({ sessionId: sidA, turnId: 'turn-a', workspace: ws });

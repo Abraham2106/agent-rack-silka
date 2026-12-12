@@ -148,7 +148,7 @@ test('E2E fake hub: launch, supervisor, card', async () => {
   let status = 'running';
   const sessions = new Map();
   const client = {
-    async createSession(agent, prompt, workspace) {
+    async createSession(agent, _prompt, workspace) {
       const sessionId = 'sess-e2e';
       fs.mkdirSync(path.join(workspace, 'src', 'hub'), { recursive: true });
       fs.writeFileSync(path.join(workspace, 'src', 'hub', 'out.txt'), 'ok');

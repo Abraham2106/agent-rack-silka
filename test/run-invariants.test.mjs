@@ -537,7 +537,6 @@ test('Invariant 6 property: randomized duplicate calls are idempotent retries wi
     try {
       const hub = { creates: 0, session: null };
       const ledgerFile = path.join(directory, 'ledger.json');
-      let api;
       const makeApi = () => createDelegation({
         file: ledgerFile, launchPollMs: 10, launchWaitMs: 250,
         resolveWorkspace: () => directory, selectAgent: () => ({ agent: 'codex' }),
@@ -555,7 +554,7 @@ test('Invariant 6 property: randomized duplicate calls are idempotent retries wi
           throw new Error('unexpected hub tool ' + name);
         },
       });
-      api = makeApi();
+      const api = makeApi();
       const makeRuns = () => createPersistentRuns({
         directory: path.join(directory, 'runs'), completionTarget: target, actor: 'fixture',
         authorize: (id) => {

@@ -45,6 +45,7 @@ const nodeGlobals = {
   clearTimeout: "readonly",
   console: "readonly",
   fetch: "readonly",
+  Response: "readonly",
   global: "readonly",
   globalThis: "readonly",
   performance: "readonly",
@@ -114,13 +115,12 @@ export default [
       "node_modules/**",
       "docs/**",
       "evals/**",
-      "test/**",
       "openspec/**",
       "archive/**",
     ],
   },
   {
-    files: ["src/**/*.mjs", "shims/**/*.mjs", "scripts/**/*.mjs", "eslint.config.mjs"],
+    files: ["src/**/*.mjs", "shims/**/*.mjs", "scripts/**/*.mjs", "test/**/*.mjs", "eslint.config.mjs"],
     // Existing code carries eslint-disable comments for no-await-in-loop,
     // which this wave deliberately does not enable; reporting those 11
     // directives as unused would be pure noise in every advisory run.

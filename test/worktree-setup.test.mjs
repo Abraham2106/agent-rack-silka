@@ -6,7 +6,7 @@ import test from 'node:test';
 import { withDetachedWorktree } from '../src/silka/integration/worktree.mjs';
 import { gitRun } from '../src/silka/tasks/git.mjs';
 import { inferSetupCommands } from '../src/silka/tasks/infer-setup.mjs';
-import { runSetupWithEvidence, tryLinkNodeModules } from '../src/silka/tasks/setup.mjs';
+import { tryLinkNodeModules } from '../src/silka/tasks/setup.mjs';
 import { createTaskManager } from '../src/silka/tasks/manager.mjs';
 import { isNodeModulesLink, prepareWorktreeRemoval, removeLinkedNodeModules } from '../src/silka/tasks/worktree-cleanup.mjs';
 import { removeTaskWorktree } from '../src/silka/tasks/worktree.mjs';

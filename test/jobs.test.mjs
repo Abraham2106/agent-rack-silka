@@ -31,7 +31,7 @@ function fakeHub() {
   return {
     sessions,
     client: {
-      async createSession(agent, prompt, workspace) {
+      async createSession(_agent, _prompt, workspace) {
         n += 1;
         const sessionId = `sess-job-${n}`;
         fs.writeFileSync(path.join(workspace, 'entrega.txt'), 'ok');

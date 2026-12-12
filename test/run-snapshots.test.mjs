@@ -87,7 +87,7 @@ function harness(t) {
     if (name === 'silka_run_evidence') return runs.evidence(args);
     throw Object.assign(new Error('unexpected call ' + name), { code: 'E_INPUT' });
   };
-  const checkpointsFor = (runId, n = 3) => Array.from({ length: n }, (_, i) => ({
+  const checkpointsFor = (_runId, n = 3) => Array.from({ length: n }, (_, i) => ({
     workspace: 'sample-api', role: 'implement', access: 'workspace-write',
     task: `Checkpoint ${i + 1} task.`, acceptance: `Checkpoint ${i + 1} acceptance.`,
   }));

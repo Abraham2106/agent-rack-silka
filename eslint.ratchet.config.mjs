@@ -19,8 +19,8 @@ const warn = {
   "import-x/no-unused-modules": ["warn", { unusedExports: true, src: ["src", "shims", "scripts", "evals", "test"], ignoreUnusedTypeExports: true }],
 };
 export default [
-  { ignores: ["node_modules/**", "docs/**", "evals/**", "test/**", "openspec/**", "archive/**"] },
-  { files: ["src/**/*.mjs", "shims/**/*.mjs", "scripts/**/*.mjs"], linterOptions: { reportUnusedDisableDirectives: "off" },
+  { ignores: ["node_modules/**", "docs/**", "evals/**", "openspec/**", "archive/**"] },
+  { files: ["src/**/*.mjs", "shims/**/*.mjs", "scripts/**/*.mjs", "test/**/*.mjs"], linterOptions: { reportUnusedDisableDirectives: "off" },
     plugins: { "import-x": importX },
     languageOptions: { ecmaVersion: "latest", sourceType: "module", globals: nodeGlobals }, rules: warn },
 ];
