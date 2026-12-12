@@ -1,5 +1,13 @@
 import fs from 'node:fs';
 
+/**
+ * @typedef {{ persistentRuns: boolean, [key: string]: unknown }} RunsProfile
+ */
+
+/**
+ * @param {string} file
+ * @returns {RunsProfile}
+ */
 export function requireRunsProfile(file) {
   const profile = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (profile?.persistentRuns !== true) {

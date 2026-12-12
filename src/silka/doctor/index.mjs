@@ -3,8 +3,22 @@
 import { defaultChecks, makeContext } from './checks.mjs';
 import { point, STATUS, summarize, toJson, toText } from './result.mjs';
 
-/** One that throws does not bury the diagnosis: it is as if it fails. */
+/**
+ * @typedef {import('./checks.mjs').DoctorCheck} DoctorCheck
+ * @typedef {import('./checks.mjs').DoctorContext} DoctorContext
+ * @typedef {import('./result.mjs').DoctorPoint} DoctorPoint
+ * @typedef {{ json?: boolean, checks?: DoctorCheck[], ctx?: DoctorContext }} DiagnoseOpts
+ * @typedef {{ points: DoctorPoint[], exitCode: number, output: string }} Diagnosis
+ */
+
+/**
+ * One that throws does not bury the diagnosis: it is as if it fails.
+ * @param {DoctorCheck[]} checks
+ * @param {DoctorContext} ctx
+ * @returns {Promise<DoctorPoint[]>}
+ */
 export async function runChecks(checks, ctx) {
+  /** @type {DoctorPoint[]} */
   const points = [];
   for (const check of checks) {
     try {
@@ -26,6 +40,8 @@ export async function runChecks(checks, ctx) {
 /**
  * Run the diagnosis and return {points, exitCode, output} without printing anything.
  * `ctx` can replace parts (the tests use it); by default, the real environment.
+ * @param {DiagnoseOpts} [opts]
+ * @returns {Promise<Diagnosis>}
  */
 export async function diagnose({ json = false, checks = defaultChecks(), ctx } = {}) {
   const context = ctx ?? await makeContext();
@@ -37,7 +53,11 @@ export async function diagnose({ json = false, checks = defaultChecks(), ctx } =
   };
 }
 
-/** `silka doctor [--json]` Subcommand. Returns the exit code (1 if there is any failure). */
+/**
+ * `silka doctor [--json]` Subcommand. Returns the exit code (1 if there is any failure).
+ * @param {string[]} [args]
+ * @returns {Promise<number>}
+ */
 export async function doctorCommand(args = []) {
   const { output, exitCode } = await diagnose({ json: args.includes('--json') });
   console.log(output);

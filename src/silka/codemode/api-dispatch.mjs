@@ -138,16 +138,16 @@ export function createApiDispatcher(ctx) {
 
     if (method === 'card') {
       const mgr = createTaskManager(ctx.workspace);
-      return mgr.card(validated[0]);
+      return mgr.card(/** @type {string} */ (validated[0]));
     }
 
     if (method.startsWith('workspace.')) {
       const mgr = createTaskManager(ctx.workspace);
       const [taskId, name] = validated;
-      if (method === 'workspace.run') return mgr.startTaskRun(taskId, name);
-      if (method === 'workspace.stop') return mgr.stopTaskRun(taskId, /** @type {null} */ (name ?? null));
-      if (method === 'workspace.runs') return mgr.listTaskRuns(taskId);
-      if (method === 'workspace.archive') return mgr.archiveTaskWorkspace(taskId);
+      if (method === 'workspace.run') return mgr.startTaskRun(/** @type {string} */ (taskId), /** @type {string} */ (name));
+      if (method === 'workspace.stop') return mgr.stopTaskRun(/** @type {string} */ (taskId), /** @type {null} */ (name ?? null));
+      if (method === 'workspace.runs') return mgr.listTaskRuns(/** @type {string} */ (taskId));
+      if (method === 'workspace.archive') return mgr.archiveTaskWorkspace(/** @type {string} */ (taskId));
       throw silkaError('E_NOT_FOUND', `Method not available: ${method}`);
     }
 
@@ -161,9 +161,9 @@ export function createApiDispatcher(ctx) {
           maxConcurrentTasks: opts.maxConcurrentTasks,
           preferManual: false,
         });
-        return mgr.launch(tasks, {
+        return mgr.launch(/** @type {import('../tasks/model.mjs').TaskInput[]} */ (tasks), {
           cause: 'codemode',
-          callHub: ctx.callHub,
+          callHub: /** @type {import('../review/service.mjs').CallHubFn} */ (ctx.callHub),
           defaultAgent: opts.agent,
           defaultModel: opts.model,
           replaceDiscarded: Boolean(opts.replaceDiscarded),
@@ -309,22 +309,22 @@ export function createApiDispatcher(ctx) {
     if (method === 'review.approve') {
       const [taskId, opt = {}] = validated;
       const svc = createReviewService(ctx.workspace, { actor: 'manager' });
-      return svc.approve(taskId, /** @type {Record<string, unknown>} */ (opt));
+      return svc.approve(/** @type {string} */ (taskId), /** @type {Record<string, unknown>} */ (opt));
     }
 
     if (method === 'review.reject') {
       const [taskId, note, opt = {}] = validated;
       const svc = createReviewService(ctx.workspace, {
         actor: 'manager',
-        callHub: ctx.callHub,
+        callHub: /** @type {import('../review/service.mjs').CallHubFn} */ (ctx.callHub),
       });
-      return svc.reject(taskId, note, /** @type {Record<string, unknown>} */ (opt));
+      return svc.reject(/** @type {string} */ (taskId), /** @type {string} */ (note), /** @type {Record<string, unknown>} */ (opt));
     }
 
     if (method === 'review.discard') {
       const [taskId, opt = {}] = validated;
       const svc = createReviewService(ctx.workspace, { actor: 'manager' });
-      return svc.discard(taskId, /** @type {Record<string, unknown>} */ (opt));
+      return svc.discard(/** @type {string} */ (taskId), /** @type {Record<string, unknown>} */ (opt));
     }
 
     if (method === 'merge.queue') {
@@ -334,18 +334,18 @@ export function createApiDispatcher(ctx) {
 
     if (method === 'merge.status') {
       const svc = createMergeService(ctx.workspace);
-      return svc.status(validated[0]);
+      return svc.status(/** @type {string} */ (validated[0]));
     }
 
     if (method === 'plan.status') {
       const svc = createIntegrationService(ctx.workspace);
-      return svc.planStatus(validated[0]);
+      return svc.planStatus(/** @type {string} */ (validated[0]));
     }
 
     if (method === 'agents.stats') {
       const agent = validated[0];
       const model = validated[1];
-      return aggregateAgentStats(ctx.workspace, { agent, model });
+      return aggregateAgentStats(ctx.workspace, { agent: /** @type {string | undefined} */ (agent), model: /** @type {string | undefined} */ (model) });
     }
 
     throw silkaError('E_NOT_IMPLEMENTED', `Unknown API method: ${method}`);

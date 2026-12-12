@@ -173,10 +173,10 @@ export async function redirectSession(client, status, session, instruction) {
   await client.cancelSession(session.sessionId);
   await waitUntilSettled(client, session.sessionId);
   const meta = /** @type {Record<string, { prompt?: string, model?: string }>} */ (readMeta(status.port))[session.sessionId] || {};
-  const model = meta.model || status.config?.agents?.[session.agentId]?.model || undefined;
+  const model = meta.model || status.config?.agents?.[/** @type {string} */ (session.agentId)]?.model || undefined;
   const prompt = buildSteerPrompt(meta.prompt || '', text);
   const workspace = session.workspace || process.cwd();
-  const created = await client.createSession(session.agentId, prompt, workspace, model);
+  const created = await client.createSession(/** @type {string} */ (session.agentId), prompt, workspace, model);
   const sessionId = created?.sessionId;
   if (!sessionId) throw new Error('The hub did not return a sessionId.');
   rememberSession(status.port, sessionId, {

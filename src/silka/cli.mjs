@@ -94,7 +94,7 @@ async function main() {
   }
   if (cmd === 'delegation-mcp') {
     const { startDelegationBridge } = await import('./delegation-bridge.mjs');
-    await startDelegationBridge(argv[1]);
+    await startDelegationBridge(/** @type {string} */ (argv[1]));
     keepAlive = true;
     return;
   }
@@ -177,7 +177,7 @@ async function main() {
       throw new Error('Usage: silka project reconnect <projectSessionId> --config <config-local.json>');
     }
     const { reconnectProject } = await import('./project-reconnect.mjs');
-    console.log(JSON.stringify(await reconnectProject(profile, projectSessionId)));
+    console.log(JSON.stringify(await reconnectProject(profile, /** @type {string} */ (projectSessionId))));
     return;
   }
   if (cmd === 'bridge') {
@@ -204,6 +204,10 @@ async function main() {
     // Render the mark at its original size in 24-bit color for terminal review.
     const { logoRows } = await import('./ui/theme.mjs');
     const size = Number(argv[1]) === 32 ? 32 : 64;
+    /**
+     * @param {string} h
+     * @returns {string}
+     */
     const hex = (h) => { const n = Number.parseInt(h.slice(1), 16); return `${(n >> 16) & 255};${(n >> 8) & 255};${n & 255}`; };
     for (const row of logoRows(size)) {
       console.log(row.map((s) => (s.color ? `\x1b[38;2;${hex(s.color)}m` : '') + (s.backgroundColor ? `\x1b[48;2;${hex(s.backgroundColor)}m` : '') + s.text + '\x1b[0m').join(''));
@@ -233,6 +237,7 @@ async function main() {
     const asJson = argv.includes('--json');
     const only = argv.slice(1).find((arg) => !arg.startsWith('--'));
     const agents = only ? [only] : Object.keys(config.agents ?? {});
+    /** @type {Record<string, { models: Array<{ id: string, free?: boolean, available?: boolean }>, total: number, error?: string }>} */
     const out = {};
     for (const agent of agents) out[agent] = await loadModels(agent, { refresh, all: argv.includes('--all') });
     if (asJson) { console.log(JSON.stringify(out, null, 2)); return; }
@@ -311,13 +316,13 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` of ${cat.tota
     const { parseArgs } = await import('./commands.mjs');
     const { flags, positional } = parseArgs(argv.slice(2));
     const workspace = flags.workspace || process.cwd();
-    if (!['run', 'stop', 'ls', 'archive'].includes(sub)) {
+    if (!['run', 'stop', 'ls', 'archive'].includes(/** @type {string} */ (sub))) {
       throw new Error('Usage: silka workspace run|stop|ls|archive <task> [name] [--workspace dir]');
     }
     const [taskId, name] = positional;
     if (!taskId) throw new Error(`Usage: silka workspace ${sub} <task>${sub === 'run' ? ' <name>' : ' [name]'} [--workspace dir]`);
     if (sub === 'run' && !name) throw new Error('Usage: silka workspace run <task> <name> [--workspace dir]');
-    taskWorkspaceCommand(sub, taskId, name, workspace);
+    taskWorkspaceCommand(/** @type {string} */ (sub), taskId, name, workspace);
     return;
   }
   if (cmd === 'review') {
@@ -454,7 +459,9 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` of ${cat.tota
     throw new Error(`Unknown command: ${cmd}`);
   }
   // UI and run start the hub in the background when needed, without a second terminal.
+  /** @type {import('./ui/splash.mjs').SplashHandle | null} */
   let splash = null;
+  /** @type {Promise<typeof import('./ui.mjs')> | null} */
   let uiModule = null;
   if (cmd === 'ui') {
     // React development mode validates every element and captures debug stacks, which
@@ -481,16 +488,18 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` of ${cat.tota
     splash?.phase('connecting to the hub');
     const commands = cmd === 'ui' ? null : await import('./commands.mjs');
     await withClient(async (client, status) => {
-      if (cmd === 'ls') return commands.listSessionsCommand(client, status.port);
-      if (cmd === 'run') return commands.runSession(client, status, argv.slice(1));
-      if (cmd === 'send') return commands.sendMessage(client, argv.slice(1));
-      if (cmd === 'queue') return commands.queueCommand(client, argv.slice(1));
-      if (cmd === 'steer') return commands.steerSession(client, status, argv.slice(1));
-      if (cmd === 'note') return commands.noteSession(client, argv.slice(1));
-      splash.phase('loading the interface');
-      const { runUi } = await uiModule;
+      const cmds = /** @type {typeof import('./commands.mjs')} */ (commands);
+      if (cmd === 'ls') return cmds.listSessionsCommand(client, status.port);
+      if (cmd === 'run') return cmds.runSession(client, status, argv.slice(1));
+      if (cmd === 'send') return cmds.sendMessage(client, argv.slice(1));
+      if (cmd === 'queue') return cmds.queueCommand(client, argv.slice(1));
+      if (cmd === 'steer') return cmds.steerSession(client, status, argv.slice(1));
+      if (cmd === 'note') return cmds.noteSession(client, argv.slice(1));
+      const splashHandle = /** @type {import('./ui/splash.mjs').SplashHandle} */ (splash);
+      splashHandle.phase('loading the interface');
+      const { runUi } = await /** @type {Promise<typeof import('./ui.mjs')>} */ (uiModule);
       const models = Object.fromEntries(status.agents.map((id) => [id, status.config.agents?.[id]?.model || '']));
-      splash.stop({ handoff: true });
+      splashHandle.stop({ handoff: true });
       splash = null;
       return runUi({ client, port: status.port, agents: status.agents, models });
     });

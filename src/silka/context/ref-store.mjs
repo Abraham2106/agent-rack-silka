@@ -6,21 +6,42 @@ import { redactSecrets } from '../redact.mjs';
 import { writeAtomic } from '../lock.mjs';
 import { contextRefsDir } from './paths.mjs';
 
+/** @type {Map<string, string>} */
 const mem = new Map();
 
+/**
+ * @returns {string}
+ */
 function newId() {
   return crypto.randomBytes(8).toString('hex');
 }
 
+/**
+ * @returns {void}
+ */
 export function resetContextRefStore() {
   mem.clear();
 }
 
+/**
+ * @param {string} workspace
+ * @param {string} id
+ * @returns {string}
+ */
 function refFile(workspace, id) {
   return path.join(contextRefsDir(workspace), `${id}.txt`);
 }
 
-/** SEC-05: id opacos ctx: <id> issued here. */
+/**
+ * @typedef {{ ref: string, bytes: number, preview: string }} StoredContextBody
+ */
+
+/**
+ * SEC-05: id opacos ctx: <id> issued here.
+ * @param {string | undefined} workspace
+ * @param {unknown} body
+ * @returns {StoredContextBody}
+ */
 export function storeContextBody(workspace, body) {
   const text = redactSecrets(String(body ?? ''));
   const id = newId();
@@ -38,6 +59,11 @@ export function storeContextBody(workspace, body) {
   };
 }
 
+/**
+ * @param {unknown} ref
+ * @param {string | undefined} workspace
+ * @returns {string}
+ */
 export function getContextRef(ref, workspace) {
   const raw = String(ref ?? '');
   if (!raw.startsWith('ctx:')) {
@@ -47,7 +73,8 @@ export function getContextRef(ref, workspace) {
   if (!id || /[/\\.]/.test(id)) {
     throw silkaError('E_NOT_FOUND', 'Referencia ctx: mal formada.');
   }
-  if (mem.has(id)) return mem.get(id);
+  const hit = mem.get(id);
+  if (hit !== undefined) return hit;
   const ws = workspace ? path.resolve(workspace) : '';
   if (!ws) throw silkaError('E_NOT_FOUND', `No context for ${raw}.`);
   const file = refFile(ws, id);
