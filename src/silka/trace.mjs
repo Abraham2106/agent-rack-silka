@@ -44,16 +44,38 @@ export const MAX_VISIBLE_STEPS = 200;
 
 export const TRACE_CATEGORIES = Object.freeze(['run', 'publish', 'supervisor', 'watch', 'other']);
 
+/**
+ * @typedef {'run' | 'publish' | 'supervisor' | 'watch' | 'other'} TraceCategory
+ * @typedef {{ run: number, publish: number, supervisor: number, watch: number, other: number }} CostByCategory
+ * @typedef {{ name: string, ts?: unknown, durationMs?: unknown, outcome?: unknown, errorCode?: unknown, runId?: unknown, sessionId?: unknown, projectSessionId?: unknown, turn?: unknown, eventId?: unknown, followupId?: unknown, attributes?: unknown, [key: string]: unknown }} TraceEvent
+ * @typedef {{ index: number, inputIndex: number, name: string, category: TraceCategory, ts: string | null, tsMs: number | null, startMs: number | null, endMs: number | null, durationMs: number | null, outcome: string | null, errorCode: string | null, runId: string | null, sessionId: string | null, projectSessionId: string | null, turn: number | string | null, eventId: string | null, followupId: string | null, attributes: Record<string, unknown> | null, parent: number | string | null, depth: number }} TraceStep
+ * @typedef {{ bucketKey: string, runId: string | null, sessionId: string | null, raw: TraceStep[] }} TraceBucket
+ * @typedef {{ runId: string | null, bucketKey: string, sessionId: string | null, startedAt: string | null, endedAt: string | null, startedMs: number | null, endedMs: number | null, totalMs: number, stepCount: number, errorCount: number, costMsByCategory: CostByCategory, countsByOutcome: Record<string, number>, countsByErrorCode: Record<string, number>, steps: TraceStep[] }} Trace
+ * @typedef {{ runId: string | null, span: { startedAt: string | null, endedAt: string | null, totalMs: number }, steps: number, errors: number, costMsByCategory: CostByCategory, firstError: { index: number | null, name: string | null, ts: string | null, errorCode: string } | null }} TraceSummary
+ */
+
+/**
+ * @param {number} value
+ * @returns {number}
+ */
 function roundMs(value) {
   return Math.round(value * 100) / 100;
 }
 
-/** Category of an event name: prefix before '.', allowlisted, else 'other'. */
+/**
+ * Category of an event name: prefix before '.', allowlisted, else 'other'.
+ * @param {unknown} name
+ * @returns {TraceCategory}
+ */
 export function categoryOf(name) {
-  const prefix = typeof name === 'string' ? name.split('.')[0] : '';
-  return TRACE_CATEGORIES.includes(prefix) ? prefix : 'other';
+  const prefix = typeof name === 'string' ? /** @type {string} */ (name.split('.')[0]) : '';
+  return TRACE_CATEGORIES.includes(/** @type {TraceCategory} */ (prefix)) ? /** @type {TraceCategory} */ (prefix) : 'other';
 }
 
+/**
+ * @param {unknown} ts
+ * @returns {number | null}
+ */
 function parseTsMs(ts) {
   if (typeof ts === 'string' && ts) {
     const ms = Date.parse(ts);
@@ -63,22 +85,43 @@ function parseTsMs(ts) {
   return null;
 }
 
+/**
+ * @param {unknown} value
+ * @returns {number | null}
+ */
 function validDurationMs(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
+/**
+ * @param {unknown} value
+ * @returns {string | null}
+ */
 function stringOrNull(value) {
   return typeof value === 'string' && value ? value : null;
 }
 
+/**
+ * @param {string} a
+ * @param {string} b
+ * @returns {number}
+ */
 function compareStrings(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/**
+ * @returns {CostByCategory}
+ */
 function zeroCostByCategory() {
   return { run: 0, publish: 0, supervisor: 0, watch: 0, other: 0 };
 }
 
+/**
+ * @param {TraceEvent} event
+ * @param {number} inputIndex
+ * @returns {TraceStep}
+ */
 function toStep(event, inputIndex) {
   const tsMs = parseTsMs(event.ts);
   const durationMs = validDurationMs(event.durationMs);
@@ -103,17 +146,28 @@ function toStep(event, inputIndex) {
     eventId: stringOrNull(event.eventId),
     followupId: stringOrNull(event.followupId),
     attributes: event.attributes && typeof event.attributes === 'object' && !Array.isArray(event.attributes)
-      ? { ...event.attributes } : null,
+      ? { .../** @type {Record<string, unknown>} */ (event.attributes) } : null,
     parent: null,
     depth: 0,
   };
 }
 
+/**
+ * @param {number | null} outerStart
+ * @param {number | null} outerEnd
+ * @param {number | null} innerStart
+ * @param {number | null} innerEnd
+ * @returns {boolean}
+ */
 function contains(outerStart, outerEnd, innerStart, innerEnd) {
   return outerStart !== null && outerEnd !== null && innerStart !== null && innerEnd !== null
     && innerStart >= outerStart && innerEnd <= outerEnd;
 }
 
+/**
+ * @param {TraceStep[]} steps
+ * @returns {void}
+ */
 function assignParentage(steps) {
   const passes = steps.filter((s) => s.name === 'supervisor.pass');
   const derivable = passes.filter((s) => s.durationMs !== null && s.tsMs !== null);
@@ -122,11 +176,11 @@ function assignParentage(steps) {
     if (step.name === 'supervisor.pass') continue; // passes are always roots
     const candidates = derivable.filter((p) => contains(p.startMs, p.endMs, step.startMs, step.endMs));
     if (candidates.length === 1) {
-      step.parent = candidates[0].index;
+      step.parent = /** @type {TraceStep} */ (candidates[0]).index;
     } else if (candidates.length > 1) {
       step.parent = 'unknown';
     } else if (step.endMs !== null
-        && underivable.some((p) => p.tsMs !== null && p.tsMs >= step.endMs)) {
+        && underivable.some((p) => p.tsMs !== null && p.tsMs >= /** @type {number} */ (step.endMs))) {
       step.parent = 'unknown';
     } else {
       step.parent = null;
@@ -141,11 +195,18 @@ function assignParentage(steps) {
  * Group telemetry events into per-run traces (see header for grouping,
  * ordering and parentage rules). Pure: input events are not mutated.
  */
+/**
+ * @param {unknown} events
+ * @returns {Trace[]}
+ */
 export function assembleTraces(events) {
+  /** @type {Map<string, TraceBucket>} */
   const buckets = new Map();
-  const list = Array.isArray(events) ? events : [];
-  list.forEach((event, inputIndex) => {
-    if (!event || typeof event !== 'object' || typeof event.name !== 'string') return;
+  const list = /** @type {unknown[]} */ (Array.isArray(events) ? events : []);
+  list.forEach((rawEvent, inputIndex) => {
+    if (!rawEvent || typeof rawEvent !== 'object') return;
+    const event = /** @type {TraceEvent} */ (rawEvent);
+    if (typeof event.name !== 'string') return;
     const runId = stringOrNull(event.runId);
     const sessionId = stringOrNull(event.sessionId);
     const bucketKey = runId ? `run:${runId}` : sessionId ? `session:${sessionId}` : 'unscoped';
@@ -157,6 +218,7 @@ export function assembleTraces(events) {
     bucket.raw.push(toStep(event, inputIndex));
   });
 
+  /** @type {Trace[]} */
   const traces = [];
   for (const bucket of buckets.values()) {
     const steps = bucket.raw.sort((a, b) => {
@@ -170,7 +232,9 @@ export function assembleTraces(events) {
     let startedMs = null;
     let endedMs = null;
     const costMsByCategory = zeroCostByCategory();
+    /** @type {Record<string, number>} */
     const countsByOutcome = {};
+    /** @type {Record<string, number>} */
     const countsByErrorCode = {};
     let errorCount = 0;
     for (const step of steps) {
@@ -213,7 +277,11 @@ export function assembleTraces(events) {
   return traces;
 }
 
-/** One-screen digest of a trace from assembleTraces. Tolerant of null. */
+/**
+ * One-screen digest of a trace from assembleTraces. Tolerant of null.
+ * @param {Trace | null | undefined} trace
+ * @returns {TraceSummary}
+ */
 export function summarizeTrace(trace) {
   if (!trace || typeof trace !== 'object') {
     return {
@@ -238,7 +306,7 @@ export function summarizeTrace(trace) {
     errors: typeof trace.errorCount === 'number' ? trace.errorCount : steps.filter((s) => s?.errorCode).length,
     costMsByCategory: { ...zeroCostByCategory(), ...(trace.costMsByCategory ?? {}) },
     firstError: first
-      ? { index: first.index ?? null, name: first.name ?? null, ts: first.ts ?? null, errorCode: first.errorCode }
+      ? { index: first.index ?? null, name: first.name ?? null, ts: first.ts ?? null, errorCode: /** @type {string} */ (first.errorCode) }
       : null,
   };
 }
@@ -246,6 +314,10 @@ export function summarizeTrace(trace) {
 // HTML escaping: the repo has no escapeHtml helper (only redactSecrets),
 // so this is the standard five-character escaper; event-derived text is
 // additionally passed through redactSecrets before escaping.
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
 export function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -255,20 +327,37 @@ export function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
 function escText(value) {
   return escapeHtml(redactSecrets(String(value ?? '')));
 }
 
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
 function fmtMs(value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 'N/D';
   return `${roundMs(value)} ms`;
 }
 
+/**
+ * @param {number} value
+ * @returns {string}
+ */
 function fmtPct(value) {
   const clamped = Math.min(100, Math.max(0, Number.isFinite(value) ? value : 0));
   return clamped.toFixed(2);
 }
 
+/**
+ * @param {TraceStep} step
+ * @param {Trace} trace
+ * @returns {{ left: string, width: string }}
+ */
 function barGeometry(step, trace) {
   const span = typeof trace.totalMs === 'number' && trace.totalMs > 0 ? trace.totalMs : 0;
   const origin = typeof trace.startedMs === 'number' ? trace.startedMs : null;
@@ -284,6 +373,11 @@ function barGeometry(step, trace) {
   return { left: fmtPct(left), width: fmtPct(width) };
 }
 
+/**
+ * @param {TraceStep} step
+ * @param {Trace} trace
+ * @returns {string}
+ */
 function stepRowHtml(step, trace) {
   const { left, width } = barGeometry(step, trace);
   const classes = ['row', `cat-${step.category}`];
@@ -309,9 +403,15 @@ function stepRowHtml(step, trace) {
     + `${unknownMark}</div>`;
 }
 
+/**
+ * @param {Trace} trace
+ * @returns {string[]}
+ */
 function traceRowsHtml(trace) {
   const steps = Array.isArray(trace.steps) ? trace.steps : [];
+  /** @type {Map<number, TraceStep[]>} */
   const childrenByParent = new Map();
+  /** @type {TraceStep[]} */
   const roots = [];
   for (const step of steps) {
     if (typeof step.parent === 'number') {
@@ -322,9 +422,14 @@ function traceRowsHtml(trace) {
       roots.push(step);
     }
   }
+  /** @type {string[]} */
   const lines = [];
   // DFS over the parent tree: roots and children render in steps order
   // (startMs, then input index), so a pass frame precedes its children.
+  /**
+   * @param {TraceStep} step
+   * @returns {void}
+   */
   const visit = (step) => {
     lines.push(stepRowHtml(step, trace));
     for (const child of childrenByParent.get(step.index) ?? []) visit(child);
@@ -356,8 +461,13 @@ const TRACE_VIEW_CSS = [
  * byte-identical HTML. Traces with more than MAX_VISIBLE_STEPS steps
  * collapse their rows into a <details> section behind a summary row.
  */
+/**
+ * @param {unknown} traces
+ * @param {{ title?: string }} [options]
+ * @returns {string}
+ */
 export function traceToHtml(traces, { title = 'Silka telemetry traces' } = {}) {
-  const list = Array.isArray(traces) ? traces : [];
+  const list = /** @type {Trace[]} */ (Array.isArray(traces) ? traces : []);
   const totalSteps = list.reduce((acc, t) => acc + (typeof t?.stepCount === 'number' ? t.stepCount : (t?.steps?.length ?? 0)), 0);
   const totalErrors = list.reduce((acc, t) => acc + (typeof t?.errorCount === 'number' ? t.errorCount : 0), 0);
   const lines = [
@@ -382,8 +492,8 @@ export function traceToHtml(traces, { title = 'Silka telemetry traces' } = {}) {
     const label = trace?.runId ?? trace?.bucketKey ?? 'unscoped';
     const digest = summarizeTrace(trace);
     const cats = TRACE_CATEGORIES
-      .filter((c) => digest.costMsByCategory[c])
-      .map((c) => `${c}=${fmtMs(digest.costMsByCategory[c])}`)
+      .filter((c) => digest.costMsByCategory[/** @type {TraceCategory} */ (c)])
+      .map((c) => `${c}=${fmtMs(digest.costMsByCategory[/** @type {TraceCategory} */ (c)])}`)
       .join(', ');
     lines.push('<section class="trace">');
     lines.push(`<h2>${escText(label)}</h2>`);

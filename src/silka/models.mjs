@@ -17,25 +17,50 @@ const IS_WIN = process.platform === 'win32';
 const cacheFile = () => path.join(silkaConfigDir(), 'models.json');
 const unavailableFile = () => path.join(silkaConfigDir(), 'models-unavailable.json');
 const recentFile = () => path.join(silkaConfigDir(), 'recent-models.json');
+/**
+ * @typedef {{ agent: string, id: string, name: string, provider: string, free: boolean, default: boolean, note?: string, available?: boolean }} ModelEntry
+ * @typedef {{ at?: string, models?: ModelEntry[], error?: string, [key: string]: unknown }} CatalogEntry
+ * @typedef {Record<string, CatalogEntry>} CatalogCache
+ * @typedef {{ agent: string, error: string, total: number, models: Array<ModelEntry & { available: boolean }> }} ModelCatalogResult
+ * @typedef {{ id: string, name?: string, provider?: string, available?: boolean, [key: string]: unknown }} PickerModel
+ * @typedef {{ id: string, name?: string, provider?: string, available?: boolean, isDefault?: boolean, isRecent?: boolean, [key: string]: unknown }} PickerItemResult
+ */
+
+/**
+ * @param {string} name
+ * @returns {string}
+ */
 const modelsLock = (name) => path.join(silkaConfigDir(), `${name}.lock`);
 
+/**
+ * @template F
+ * @param {string} file
+ * @param {F} fallback
+ * @returns {unknown}
+ */
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
 
 // ---- model catalog parsers ---------------------------------------------------
+/**
+ * @param {unknown} text
+ * @returns {ModelEntry[]}
+ */
 export function parseCursorModels(text) {
+  /** @type {ModelEntry[]} */
   const out = [];
   for (const raw of String(text || '').split(/\r?\n/)) {
     const line = raw.replace(/[​-‍﻿]/g, '').trim();
     const m = /^([A-Za-z0-9][\w.:/-]*)\s+-\s+(.+)$/.exec(line);
     if (!m) continue;
-    const name = m[2].trim();
+    const name = /** @type {string} */ (m[2]).trim();
+    const id = /** @type {string} */ (m[1]);
     out.push({
       agent: 'cursor',
-      id: m[1],
+      id,
       name: name.replace(/\s*\((default|current)\)\s*/gi, ' ').replace(/\s+/g, ' ').trim(),
-      provider: providerOf(m[1]),
+      provider: providerOf(id),
       default: /\(default\)/i.test(name),
       free: false,
     });
@@ -43,12 +68,17 @@ export function parseCursorModels(text) {
   return out;
 }
 
+/**
+ * @param {unknown} text
+ * @returns {ModelEntry[]}
+ */
 export function parseOpencodeModels(text) {
+  /** @type {ModelEntry[]} */
   const out = [];
   for (const raw of String(text || '').split(/\r?\n/)) {
     const id = raw.trim();
     if (!/^[\w.-]+\/\S+$/.test(id)) continue;
-    const provider = id.split('/')[0];
+    const provider = /** @type {string} */ (id.split('/')[0]);
     out.push({
       agent: 'opencode',
       id,
@@ -61,22 +91,35 @@ export function parseOpencodeModels(text) {
   return out;
 }
 
+/**
+ * @typedef {{ slug?: string, visibility?: string, priority?: number, display_name?: string, description?: unknown, [key: string]: unknown }} CodexCacheEntry
+ */
+
+/**
+ * @param {unknown} json
+ * @returns {ModelEntry[]}
+ */
 export function parseCodexCache(json) {
-  const list = Array.isArray(json?.models) ? json.models : [];
+  const cache = /** @type {{ models?: CodexCacheEntry[] }} */ (json ?? {});
+  const list = Array.isArray(cache.models) ? cache.models : [];
   return list
     .filter((m) => m?.slug && m.visibility !== 'hide')
     .sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99))
     .map((m) => ({
       agent: 'codex',
-      id: m.slug,
-      name: m.display_name || m.slug,
+      id: /** @type {string} */ (m.slug),
+      name: /** @type {string} */ (m.display_name || m.slug),
       provider: 'openai',
       free: false,
       default: false,
-      note: String(m.description || '').split(/[.\n]/)[0].slice(0, 60),
+      note: /** @type {string} */ (String(m.description || '').split(/[.\n]/)[0]).slice(0, 60),
     }));
 }
 
+/**
+ * @param {unknown} id
+ * @returns {string}
+ */
 function providerOf(id) {
   const s = String(id).toLowerCase();
   if (/claude|sonnet|opus|haiku|fable/.test(s)) return 'anthropic';
@@ -88,15 +131,22 @@ function providerOf(id) {
 }
 
 // ---- reading of each ----------------------------------------------------- CLI
+/**
+ * @param {string} cmd
+ * @param {readonly string[]} args
+ * @param {number} [timeout]
+ * @returns {Promise<{ ok: boolean, stdout: string, error: string }>}
+ */
 function runCli(cmd, args, timeout = 30_000) {
   return new Promise((resolve) => {
     // shell in Windows: Npm CLIs are .cmd; the args here are fixed, without user text.
     execFile(cmd, args, { timeout, windowsHide: true, shell: IS_WIN, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
-      resolve({ ok: !error, stdout: String(stdout || ''), error: error ? String(stderr || error.message).trim().split('\n')[0] : '' });
+      resolve({ ok: !error, stdout: String(stdout || ''), error: error ? /** @type {string} */ (String(stderr || error.message).trim().split('\n')[0]) : '' });
     });
   });
 }
 
+/** @type {Record<string, () => Promise<{ models: ModelEntry[], error: string }>>} */
 const SOURCES = {
   async cursor() {
     const r = await runCli('cursor-agent', ['--list-models']);
@@ -117,19 +167,32 @@ const SOURCES = {
 };
 
 // ---- cache -------------------------------------------------------------------
+/**
+ * @returns {CatalogCache}
+ */
 export function readCatalogCache() {
-  const raw = readJson(cacheFile(), {});
+  const raw = /** @type {CatalogCache} */ (readJson(cacheFile(), {}));
   return raw && typeof raw === 'object' ? raw : {};
 }
 
+/**
+ * @param {CatalogEntry | null | undefined} entry
+ * @param {number} [now]
+ * @returns {boolean}
+ */
 function fresh(entry, now = Date.now()) {
-  return entry && Date.parse(entry.at) > now - MODELS_TTL_MS;
+  return Boolean(entry) && Date.parse(/** @type {string} */ (entry?.at)) > now - MODELS_TTL_MS;
 }
 
-/** Catalogue of an agent. Use the cache if fresh; `refresh` forces to read the CLI. */
+/**
+ * Catalogue of an agent. Use the cache if fresh; `refresh` forces to read the CLI.
+ * @param {string} agent
+ * @param {{ refresh?: boolean, all?: boolean }} [options]
+ * @returns {Promise<ModelCatalogResult>}
+ */
 export async function loadModels(agent, { refresh = false, all = false } = {}) {
   const cache = readCatalogCache();
-  if (!refresh && fresh(cache[agent])) return decorate(agent, cache[agent].models, cache[agent].error, { all });
+  if (!refresh && fresh(cache[agent])) return decorate(agent, /** @type {ModelEntry[]} */ (cache[/** @type {string} */ (agent)]?.models), /** @type {CatalogEntry} */ (cache[agent]).error, { all });
   const source = SOURCES[agent];
   if (!source) return decorate(agent, [], `I can't read the ${agent} catalog`);
   const { models, error } = await source();
@@ -144,7 +207,11 @@ export async function loadModels(agent, { refresh = false, all = false } = {}) {
   return decorate(agent, keep, error, { all });
 }
 
-/** What's in cache, without waiting for any CLI (to paint instantly). */
+/**
+ * What's in cache, without waiting for any CLI (to paint instantly).
+ * @param {string} agent
+ * @returns {ModelCatalogResult}
+ */
 export function cachedModels(agent) {
   const entry = readCatalogCache()[agent];
   return decorate(agent, entry?.models || [], entry?.error || '');
@@ -155,11 +222,19 @@ export function cachedModels(agent) {
 // Each pattern is a regex (without distinguishing capital letters) over the id. Empty = all.
 const filtersFile = () => path.join(silkaConfigDir(), 'model-filters.json');
 
+/**
+ * @returns {Record<string, string[]>}
+ */
 export function modelFilters() {
-  const raw = readJson(filtersFile(), {});
+  const raw = /** @type {Record<string, string[]>} */ (readJson(filtersFile(), {}));
   return raw && typeof raw === 'object' ? raw : {};
 }
 
+/**
+ * @param {string} agent
+ * @param {string[]} patterns
+ * @returns {string[]}
+ */
 export function setModelFilter(agent, patterns) {
   const all = modelFilters();
   if (patterns?.length) all[agent] = patterns;
@@ -170,12 +245,26 @@ export function setModelFilter(agent, patterns) {
   return all[agent] || [];
 }
 
+/**
+ * @template T
+ * @param {readonly T[]} models
+ * @param {unknown} patterns
+ * @returns {T[]}
+ */
 export function applyFilter(models, patterns) {
-  if (!Array.isArray(patterns) || !patterns.length) return models;
-  const res = patterns.map((p) => { try { return new RegExp(p, 'i'); } catch { return null; } }).filter(Boolean);
-  return models.filter((m) => res.some((re) => re.test(m.id)));
+  if (!Array.isArray(patterns) || !patterns.length) return /** @type {T[]} */ (models);
+  const list = /** @type {unknown[]} */ (patterns);
+  const res = list.map((p) => { try { return new RegExp(/** @type {string} */ (p), 'i'); } catch { return null; } }).filter((re) => re !== null);
+  return models.filter((m) => res.some((re) => re.test(/** @type {{ id: string }} */ (m).id)));
 }
 
+/**
+ * @param {string} agent
+ * @param {readonly ModelEntry[]} models
+ * @param {string | undefined} error
+ * @param {{ all?: boolean }} [options]
+ * @returns {ModelCatalogResult}
+ */
 function decorate(agent, models, error, { all = false } = {}) {
   const bad = unavailableModels()[agent] || {};
   const shown = all ? models : applyFilter(models, modelFilters()[agent]);
@@ -188,18 +277,27 @@ function decorate(agent, models, error, { all = false } = {}) {
 }
 
 // ---- no disponibles y recientes ---------------------------------------------
+/**
+ * @returns {Record<string, Record<string, string>>}
+ */
 export function unavailableModels() {
-  return readJson(unavailableFile(), {}) || {};
+  return /** @type {Record<string, Record<string, string>>} */ (readJson(unavailableFile(), {})) || {};
 }
 
 const UNSUPPORTED = /not supported|unsupported|model_not_found|no existe|not found|invalid model|unknown model|does not exist/i;
 
-/** If a mistake says that the model is not for this account, we remember. */
+/**
+ * If a mistake says that the model is not for this account, we remember.
+ * @param {string} agent
+ * @param {string} model
+ * @param {unknown} errorText
+ * @returns {boolean}
+ */
 export function noteModelError(agent, model, errorText) {
   if (!agent || !model || !UNSUPPORTED.test(String(errorText || ''))) return false;
   try {
     withFileLock(modelsLock('models-unavailable'), () => {
-      const table = readJson(unavailableFile(), {}) || {};
+      const table = /** @type {Record<string, Record<string, string>>} */ (readJson(unavailableFile(), {})) || {};
       table[agent] = { ...(table[agent] || {}), [model]: new Date().toISOString() };
       writeAtomic(unavailableFile(), `${JSON.stringify(table, null, 2)}\n`);
     });
@@ -209,16 +307,25 @@ export function noteModelError(agent, model, errorText) {
   return true;
 }
 
+/**
+ * @param {string} agent
+ * @returns {string[]}
+ */
 export function recentModels(agent) {
-  const all = readJson(recentFile(), {}) || {};
+  const all = /** @type {Record<string, string[]>} */ (readJson(recentFile(), {})) || {};
   return Array.isArray(all[agent]) ? all[agent] : [];
 }
 
+/**
+ * @param {string} agent
+ * @param {string} model
+ * @returns {void}
+ */
 export function rememberRecentModel(agent, model) {
   if (!agent || !model) return;
   try {
     withFileLock(modelsLock('recent-models'), () => {
-      const table = readJson(recentFile(), {}) || {};
+      const table = /** @type {Record<string, string[]>} */ (readJson(recentFile(), {})) || {};
       table[agent] = [model, ...(table[agent] || []).filter((m) => m !== model)].slice(0, 5);
       writeAtomic(recentFile(), `${JSON.stringify(table, null, 2)}\n`);
     });
@@ -226,7 +333,12 @@ export function rememberRecentModel(agent, model) {
 }
 
 // ---- search ----------------------------------------------------------------
-/** Diffuse score: subsequent consultation in id + name; prefix and contiguity premium. */
+/**
+ * Diffuse score: subsequent consultation in id + name; prefix and contiguity premium.
+ * @param {unknown} query
+ * @param {unknown} text
+ * @returns {number}
+ */
 export function fuzzyScore(query, text) {
   const q = String(query || '').toLowerCase().replace(/\s+/g, '');
   const t = String(text || '').toLowerCase();
@@ -249,9 +361,22 @@ export function fuzzyScore(query, text) {
  * List for the selector: by default and recent first; then by provider.
  * The unavailable go to the end. With consultation, order by score.
  */
+/**
+ * List for the selector: by default and recent first; then by provider.
+ * The unavailable go to the end. With consultation, order by score.
+ * @param {{ models?: readonly PickerModel[] | null, [key: string]: unknown } | null | undefined} catalog
+ * @param {{ query?: unknown, defaultModel?: string, recents?: readonly string[] }} [options]
+ * @returns {PickerItemResult[]}
+ */
 export function pickerItems(catalog, { query = '', defaultModel = '', recents = [] } = {}) {
   const models = catalog?.models || [];
+  /** @type {Map<string, PickerModel>} */
   const byId = new Map(models.map((m) => [m.id, m]));
+  /**
+   * @param {PickerModel} m
+   * @param {Record<string, unknown>} [extra]
+   * @returns {PickerItemResult}
+   */
   const tag = (m, extra) => ({ ...m, isDefault: m.id === defaultModel, isRecent: recents.includes(m.id), ...extra });
   if (String(query).trim()) {
     return models
@@ -262,16 +387,23 @@ export function pickerItems(catalog, { query = '', defaultModel = '', recents = 
   }
   const top = [defaultModel, ...recents].filter((id, i, all) => id && all.indexOf(id) === i && byId.has(id));
   const rest = models.filter((m) => !top.includes(m.id))
-    .sort((a, b) => (Number(b.available) - Number(a.available)) || a.provider.localeCompare(b.provider));
-  return [...top.map((id) => tag(byId.get(id))), ...rest.map((m) => tag(m))];
+    .sort((a, b) => (Number(b.available) - Number(a.available)) || /** @type {string} */ (a.provider).localeCompare(/** @type {string} */ (b.provider)));
+  return [...top.map((id) => tag(/** @type {PickerModel} */ (byId.get(id)))), ...rest.map((m) => tag(m))];
 }
 
-/** Write the default model of an agent in agent-rack.config.json. */
+/**
+ * Write the default model of an agent in agent-rack.config.json.
+ * @param {string} configPath
+ * @param {string} agent
+ * @param {string | undefined} model
+ * @returns {{ model?: string, [key: string]: unknown }}
+ */
 export function setDefaultModel(configPath, agent, model) {
-  const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  if (!config.agents?.[agent]) throw new Error(`Agent ${agent} is not in the config.`);
-  if (model) config.agents[agent].model = model;
-  else delete config.agents[agent].model;
+  const config = /** @type {{ agents?: Record<string, { model?: string, [key: string]: unknown }> }} */ (JSON.parse(fs.readFileSync(configPath, 'utf8')));
+  const agentConfig = config.agents?.[agent];
+  if (!agentConfig) throw new Error(`Agent ${agent} is not in the config.`);
+  if (model) agentConfig.model = model;
+  else delete agentConfig.model;
   writeAtomic(configPath, `${JSON.stringify(config, null, 2)}\n`);
-  return config.agents[agent];
+  return agentConfig;
 }

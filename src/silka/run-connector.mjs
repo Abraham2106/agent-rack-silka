@@ -53,9 +53,25 @@ const SELF_EDIT_TOOL_NAMES = new Set([
 // loopback-only path unchanged; non-loopback https without the env CA is
 // refused by validateSyncBaseUrl). Read failures refuse typed, echoing
 // neither the material nor credentials.
+/**
+ * @typedef {import('./delegation-bridge.mjs').SchemaProp} SchemaProp
+ * @typedef {import('./delegation-bridge.mjs').ToolDefinition} ToolDefinition
+ * @typedef {{ [key: string]: unknown, nodeId?: unknown, openCodeUrl?: unknown, runCompletion?: unknown, defaultBudget?: unknown }} ConnectorSettings
+ * @typedef {{ sync: boolean, autosync: boolean, a2a: boolean, memory: boolean, selfEdit: boolean, snapshots: boolean, scheduler: boolean, variants: boolean, budgets: boolean }} RunFeaturesLocal
+ * @typedef {{ [key: string]: unknown, runId?: string, projectSessionId?: string, state?: string, cursor?: string, nodeId?: string, deliveryDirectory?: string, participantId?: string, packet?: unknown, toNodeId?: string, expectedEpoch?: number, expectedWriterNodeId?: string, url?: string, envelope?: unknown, atEventId?: string, checkpointCount?: number, runIdA?: string, runIdB?: string, atEventIdA?: string, atEventIdB?: string, limit?: number }} RunToolArgs
+ * @typedef {(args: RunToolArgs, operation?: string) => Promise<unknown> | unknown} RunAction
+ * @typedef {{ requestApproval: (args: import('./persistent-runs.mjs').RequestApprovalArgs) => unknown, decideApproval: (args: import('./persistent-runs.mjs').DecideApprovalArgs) => unknown, listApprovals: (args: import('./persistent-runs.mjs').ListApprovalsArgs) => unknown, consumeApproval: (args: import('./persistent-runs.mjs').ConsumeApprovalArgs) => import('./persistent-runs.mjs').ConsumeApprovalResult }} RunApprovalsAdapter
+ * @typedef {{ tools: ToolDefinition[], actions: Map<string, RunAction>, features: RunFeaturesLocal, approvals: RunApprovalsAdapter | null, telemetryEmit: import('./telemetry.mjs').TelemetryEmitterFn, reserveDelegation: ((runId: string, projectSessionId: string, idempotencyKey: string) => { followupId: string }) | undefined, reserveSendTurn: ((runId: string, projectSessionId: string, sessionId: string, turn: number) => { followupId: string }) | undefined, assertVariantSendable: (followupId: string | undefined) => boolean, assertBudgetSpendable: (followupId: string) => boolean }} RunToolsResult
+ * @typedef {{ settings: ConnectorSettings, projects: import('./delegation-bridge.mjs').ProjectSessions, ensureReady: () => Promise<void>, connectorId: string, schema: (name: string, description: string, properties: Record<string, SchemaProp>, required?: string[]) => ToolDefinition, projectSessionIdProp: SchemaProp, sessionIdProp: SchemaProp }} CreateRunToolsOptions
+ */
+
+/**
+ * @param {unknown} url
+ * @returns {{ tls: { ca: Buffer } } | Record<string, never>}
+ */
 function syncFetchTlsOption(url) {
   let protocol;
-  try { protocol = new URL(url).protocol; } catch { return {}; }
+  try { protocol = new URL(/** @type {string} */ (url)).protocol; } catch { return {}; }
   if (protocol !== 'https:') return {};
   const caPath = process.env[SYNC_TLS_CA_ENV];
   if (!caPath) return {};
@@ -70,6 +86,10 @@ function syncFetchTlsOption(url) {
   return { tls: { ca } };
 }
 
+/**
+ * @param {CreateRunToolsOptions} options
+ * @returns {RunToolsResult}
+ */
 export function createRunTools({ settings, projects, ensureReady, connectorId, schema, projectSessionIdProp, sessionIdProp }) {
   // Feature flags read once per construction (the bridge constructs run
   // tools once at startup). Default off: gated features are not exposed,
@@ -110,13 +130,13 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     // Per-project default budget from the existing connector settings file
     // (settings.defaultBudget, same shape as a per-run budget; validated in
     // the store constructor with field-named errors). Absent = no default.
-    ...(settings.defaultBudget !== undefined ? { defaultBudget: settings.defaultBudget } : {}),
+    ...(settings.defaultBudget !== undefined ? { defaultBudget: /** @type {import('./persistent-runs.mjs').BudgetConfigInput} */ (settings.defaultBudget) } : {}),
     ...(syncNodeId !== undefined ? { nodeId: syncNodeId } : {}),
     telemetry: telemetrySink,
     directory: path.join(silkaConfigDir(), 'persistent-runs'),
     authorize: projects.requireProject,
     observe: (projectId, sessionId) => projects.delegation(projectId).observeRuntime({ sessionId }),
-    observeOpenCode: openCode && ((id, sid, mid) => openCode(projects.requireProject(id).root, sid, mid)),
+    observeOpenCode: /** @type {((projectSessionId: string, sessionId: string, messageId: string) => Promise<import('./persistent-runs.mjs').ObservedInfo>) | undefined} */ (openCode && ((id, sid, mid) => openCode(projects.requireProject(id).root, sid, mid))),
     completionTarget: destination,
     findRackSession: (id, key, followupId) => projects.delegation(id).confirmedSession(key, followupId),
     // Replying to a worker question is a run-scoped send: when a follow-up
@@ -141,7 +161,18 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     ...(features.selfEdit ? { selfEditWorkspaceFor: (id) => projects.requireProject(id).root } : {}),
   });
   const openCodeEnabled = Boolean(openCode);
+  /** @type {Map<string, RunAction>} */
   const runActions = new Map();
+  /**
+   * Store methods are bound straight into the action map; tool args reach
+   * them only after bridge-side schema validation, as with the inline
+   * wrappers below.
+   * @template F
+   * @param {F} fn
+   * @returns {RunAction}
+   */
+  const bindRunAction = (fn) => /** @type {RunAction} */ (fn);
+  /** @type {{ tools: ToolDefinition[] }} */
   const contract = JSON.parse(fs.readFileSync(new URL('./run-tools-v2.json', import.meta.url), 'utf8'));
   // Scheduler seed props (mission-scheduler.mjs): validated server-side
   // with field-named errors; the schema only bounds shapes (fail-closed
@@ -416,35 +447,35 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   // omits priority/wake while SILKA_RUN_SCHEDULER is off, and this
   // wrapper strips them if a caller passes them anyway, so no
   // schedulerConfig is ever seeded on an off-flag bridge.
-  runActions.set('silka_run_open', features.scheduler ? runs.open : (args, operation) => {
-    if (!args || typeof args !== 'object' || Array.isArray(args)) return runs.open(args, operation);
-    const { priority: _priority, wake: _wake, ...rest } = args;
-    return runs.open(rest, operation);
+  runActions.set('silka_run_open', features.scheduler ? bindRunAction(runs.open) : (args, operation) => {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return runs.open(/** @type {import('./persistent-runs.mjs').OpenArgs} */ (args), operation);
+    const { priority: _priority, wake: _wake, ...rest } = /** @type {Record<string, unknown>} */ (args);
+    return runs.open(/** @type {import('./persistent-runs.mjs').OpenArgs} */ (rest), operation);
   });
   runActions.set('silka_run_setup', async (args) => {
     if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, 'projectSessionId')) {
       throw Object.assign(new Error('Use projectSessionId.'), { code: 'E_INPUT' });
     }
-    projects.requireProject(args.projectSessionId);
+    projects.requireProject(/** @type {string} */ (args.projectSessionId));
     await ensureReady();
-    return runs.setup(args);
+    return runs.setup(/** @type {import('./persistent-runs.mjs').SetupArgs} */ (args));
   });
-  runActions.set('silka_run_find_setup', (args) => ({ setup: runs.findSetup(args) }));
-  runActions.set('silka_run_inbox', runs.inbox);
-  runActions.set('silka_run_send', runs.send);
-  runActions.set('silka_run_accept_decision', runs.acceptDecision);
-  runActions.set('silka_run_reply_worker', runs.replyWorker);
-  runActions.set('silka_run_evidence', runs.evidence);
-  runActions.set('silka_run_observe', runs.observe);
+  runActions.set('silka_run_find_setup', (args) => ({ setup: runs.findSetup(/** @type {import('./persistent-runs.mjs').SetupArgs} */ (args)) }));
+  runActions.set('silka_run_inbox', bindRunAction(runs.inbox));
+  runActions.set('silka_run_send', bindRunAction(runs.send));
+  runActions.set('silka_run_accept_decision', bindRunAction(runs.acceptDecision));
+  runActions.set('silka_run_reply_worker', bindRunAction(runs.replyWorker));
+  runActions.set('silka_run_evidence', bindRunAction(runs.evidence));
+  runActions.set('silka_run_observe', bindRunAction(runs.observe));
   // Variant spawning (§7.6 slice): spawn/list/select/mark are contract tools
   // (run-tools-v2.json) bound here like acceptDecision; every method
   // re-authorizes the project and re-checks budget server-side.
   // Bound only while SILKA_RUN_VARIANTS is on (experimental, unmeasured).
   if (features.variants) {
-    runActions.set('silka_run_spawn_variants', runs.spawnVariants);
-    runActions.set('silka_run_variants', runs.listVariants);
-    runActions.set('silka_run_select_variant', runs.selectVariant);
-    runActions.set('silka_run_mark_variant_exhausted', runs.markVariantExhausted);
+    runActions.set('silka_run_spawn_variants', bindRunAction(runs.spawnVariants));
+    runActions.set('silka_run_variants', bindRunAction(runs.listVariants));
+    runActions.set('silka_run_select_variant', bindRunAction(runs.selectVariant));
+    runActions.set('silka_run_mark_variant_exhausted', bindRunAction(runs.markVariantExhausted));
   }
   // Run memory (SHARED-MEMORY slice): contract tools bound like variants.
   // There is no pre-existing bridge memory tool that creates index rows
@@ -453,34 +484,34 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   // search, summarize and state ship together; get/supersede stay
   // library-only. Bound only while SILKA_RUN_MEMORY is on.
   if (features.memory) {
-    runActions.set('silka_run_memory_write', runs.writeMemory);
-    runActions.set('silka_run_memory_search', runs.searchMemory);
-    runActions.set('silka_run_summarize_run', runs.summarizeRun);
-    runActions.set('silka_run_memory_state', runs.memoryState);
+    runActions.set('silka_run_memory_write', bindRunAction(runs.writeMemory));
+    runActions.set('silka_run_memory_search', bindRunAction(runs.searchMemory));
+    runActions.set('silka_run_summarize_run', bindRunAction(runs.summarizeRun));
+    runActions.set('silka_run_memory_state', bindRunAction(runs.memoryState));
   }
   // Multi-mission scheduler (mission-scheduler.mjs): contract tools bound
   // like variants/memory; every method re-authorizes and re-validates
   // server-side (priority/wake rules live in mission-scheduler-config.mjs).
   // The read-only discovery listing stays bound unconditionally (rack/
   // autosync/scheduler depend on it); the writing tools are gated.
-  runActions.set('silka_run_list_scheduler_runs', runs.listSchedulerRuns);
+  runActions.set('silka_run_list_scheduler_runs', bindRunAction(runs.listSchedulerRuns));
   if (features.scheduler) {
-    runActions.set('silka_run_update_scheduler_state', runs.updateSchedulerState);
-    runActions.set('silka_run_set_scheduler_config', runs.setSchedulerConfig);
+    runActions.set('silka_run_update_scheduler_state', bindRunAction(runs.updateSchedulerState));
+    runActions.set('silka_run_set_scheduler_config', bindRunAction(runs.setSchedulerConfig));
   }
   // Per-run budgets + exact-hash cache (contract tools in run-tools-v2.json):
   // bound like scheduler config; every method re-authorizes and revalidates
   // server-side (budget rules live in budget.mjs).
-  runActions.set('silka_run_halt_state', runs.haltState);
-  runActions.set('silka_run_set_halted', runs.setHalted);
+  runActions.set('silka_run_halt_state', bindRunAction(runs.haltState));
+  runActions.set('silka_run_set_halted', bindRunAction(runs.setHalted));
   // Bound only while SILKA_RUN_BUDGETS is on (experimental, unmeasured);
   // the store still enforces any budget a run already carries.
   if (features.budgets) {
-    runActions.set('silka_run_budget_state', runs.budgetState);
-    runActions.set('silka_run_set_budget', runs.setBudget);
-    runActions.set('silka_run_mark_budget_paused', runs.markBudgetPaused);
-    runActions.set('silka_run_semantic_cache_lookup', runs.lookupSemanticCache);
-    runActions.set('silka_run_semantic_cache_store', runs.storeSemanticCache);
+    runActions.set('silka_run_budget_state', bindRunAction(runs.budgetState));
+    runActions.set('silka_run_set_budget', bindRunAction(runs.setBudget));
+    runActions.set('silka_run_mark_budget_paused', bindRunAction(runs.markBudgetPaused));
+    runActions.set('silka_run_semantic_cache_lookup', bindRunAction(runs.lookupSemanticCache));
+    runActions.set('silka_run_semantic_cache_store', bindRunAction(runs.storeSemanticCache));
   }
   // Multiplayer (contract tools in run-tools-v2.json): presence/grants/
   // takeover. Participant identity resolution lives in persistent-runs
@@ -494,7 +525,7 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   // surface. Every method re-authorizes and re-checks roles server-side.
   // Bound only while SILKA_RUN_SELFEDIT is on.
   if (features.selfEdit) {
-    runActions.set('silka_run_self_edit_propose', runs.proposeSelfEdit);
+    runActions.set('silka_run_self_edit_propose', bindRunAction(runs.proposeSelfEdit));
     runActions.set('silka_run_self_edits', (args) => {
       const listed = runs.listSelfEdits(args);
       return { projectSessionId: listed.projectSessionId, runId: listed.runId,
@@ -505,15 +536,15 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
           rolledBack: Boolean(row.rolledBackAt),
         })) };
     });
-    runActions.set('silka_run_self_edit_apply', runs.applySelfEdit);
-    runActions.set('silka_run_self_edit_rollback', runs.rollbackSelfEdit);
+    runActions.set('silka_run_self_edit_apply', bindRunAction(runs.applySelfEdit));
+    runActions.set('silka_run_self_edit_rollback', bindRunAction(runs.rollbackSelfEdit));
   }
-  runActions.set('silka_run_heartbeat_presence', runs.heartbeatPresence);
-  runActions.set('silka_run_list_presence', runs.listPresence);
-  runActions.set('silka_run_grant', runs.grantRun);
-  runActions.set('silka_run_revoke_grant', runs.revokeGrant);
-  runActions.set('silka_run_list_grants', runs.listGrants);
-  runActions.set('silka_run_takeover', runs.takeoverRun);
+  runActions.set('silka_run_heartbeat_presence', bindRunAction(runs.heartbeatPresence));
+  runActions.set('silka_run_list_presence', bindRunAction(runs.listPresence));
+  runActions.set('silka_run_grant', bindRunAction(runs.grantRun));
+  runActions.set('silka_run_revoke_grant', bindRunAction(runs.revokeGrant));
+  runActions.set('silka_run_list_grants', bindRunAction(runs.listGrants));
+  runActions.set('silka_run_takeover', bindRunAction(runs.takeoverRun));
   // Time travel (§7.4, contract tools): snapshot/fork bind straight to the
   // store methods; replay/diff snapshot server-side and derive here, so
   // event texts never round-trip merely to be re-derived. Replay drops the
@@ -522,9 +553,9 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   // bound straight to the store; decide enforces coordinator+ server-side.
   // Policy evaluation itself stays internal (agents receive typed
   // deny/approve-required errors from delegation dispatch, never a tool).
-  runActions.set('silka_run_request_approval', runs.requestApproval);
-  runActions.set('silka_run_decide_approval', runs.decideApproval);
-  runActions.set('silka_run_list_approvals', runs.listApprovals);
+  runActions.set('silka_run_request_approval', bindRunAction(runs.requestApproval));
+  runActions.set('silka_run_decide_approval', bindRunAction(runs.decideApproval));
+  runActions.set('silka_run_list_approvals', bindRunAction(runs.listApprovals));
   // Cross-node sync (extras): bound to the run-sync wrappers so packet
   // validation, telemetry and delivery-claim transfer live in one place;
   // the store methods they call re-authorize and re-check roles/writer.
@@ -559,7 +590,7 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
         telemetry: telemetryEmit,
       });
     });
-    runActions.set('silka_run_writer_state', (args) => runs.writerState(args));
+    runActions.set('silka_run_writer_state', (args) => runs.writerState(/** @type {import('./persistent-runs.mjs').RunIdArgs} */ (args)));
     runActions.set('silka_run_sync_fetch', async (args) => {
       const [{ fetchSyncPacket }, { importRun }] = await Promise.all([
         loadSyncServerModule(), loadSyncModule(),
@@ -584,11 +615,11 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     runActions.set('silka_a2a_send', async (args) => {
       const { createA2AChannel } = await loadA2AModule();
       return createA2AChannel({
-        runs,
-        participantId: args.envelope.from.participantId,
+        runs: /** @type {import('./a2a-protocol.mjs').A2ARuns} */ (runs),
+        participantId: /** @type {{ participantId: string }} */ (/** @type {{ from: { participantId: string } }} */ (args.envelope).from).participantId,
         actor: connectorId,
         nodeId: syncNodeId ?? null,
-      }).send(args.envelope);
+      }).send(/** @type {import('./a2a-protocol.mjs').A2AEnvelopeInput} */ (args.envelope));
     });
     runActions.set('silka_a2a_inbox', async (args) => {
       const { A2AMailbox } = await loadA2AModule();
@@ -606,8 +637,8 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   // imported on first use; the module still loads via persistent-runs'
   // canonical-projection use (documented residual, storage untouched).
   if (features.snapshots) {
-    runActions.set('silka_run_snapshot', runs.runSnapshot);
-    runActions.set('silka_run_fork', runs.forkRun);
+    runActions.set('silka_run_snapshot', bindRunAction(runs.runSnapshot));
+    runActions.set('silka_run_fork', bindRunAction(runs.forkRun));
     runActions.set('silka_run_replay', async (args) => {
       const { replayRun, replaySummary } = await loadSnapshotsModule();
       return replaySummary(await replayRun(
@@ -617,18 +648,18 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     runActions.set('silka_run_diff', async (args) => {
       const { diffRunStates } = await loadSnapshotsModule();
       return diffRunStates(
-        runs.runSnapshot({ runId: args.runIdA, ...(args.atEventIdA ? { eventId: args.atEventIdA } : {}) }),
-        runs.runSnapshot({ runId: args.runIdB, ...(args.atEventIdB ? { eventId: args.atEventIdB } : {}) }));
+        runs.runSnapshot({ runId: /** @type {string} */ (args.runIdA), ...(args.atEventIdA ? { eventId: args.atEventIdA } : {}) }),
+        runs.runSnapshot({ runId: /** @type {string} */ (args.runIdB), ...(args.atEventIdB ? { eventId: args.atEventIdB } : {}) }));
     });
   }
   if (followEnabled) {
     exposed.push(schema('silka_run_followups', 'List follow-up records for the configured project.', {}));
-    runActions.set('silka_run_followups', runs.followups);
+    runActions.set('silka_run_followups', bindRunAction(runs.followups));
     if (openCodeEnabled) {
       exposed.push(schema('silka_run_follow', 'Register an existing OpenCode turn for follow-up.', {
         runId: projectSessionIdProp, sessionId: sessionIdProp, messageId: { type: 'string', pattern: openCodeMessageId.source },
       }));
-      runActions.set('silka_run_follow', runs.follow);
+      runActions.set('silka_run_follow', bindRunAction(runs.follow));
     }
   }
   return { tools: exposed, actions: runActions, features,
