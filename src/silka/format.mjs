@@ -1,17 +1,44 @@
+/**
+ * @typedef {{ sessionId: string, agentId: string, status: string, createdAt?: string, finishedAt?: string, summary?: string, workspace?: string }} FormatSession
+ * @typedef {{ type?: string, toolName?: string, content?: unknown, input?: unknown }} FormatEvent
+ * @typedef {{ from?: unknown, depth?: unknown, parentSessionId?: string }} FormatOrigin
+ * @typedef {{ steeredFrom?: string }} FormatMeta
+ * @typedef {{ kind?: string, path?: string, file?: string }} FormatChange
+ * @typedef {{ type?: string, changes?: FormatChange[], command?: string, text?: string, query?: unknown }} FormatItem
+ */
+
+/**
+ * @param {unknown} [sessionId]
+ * @returns {string}
+ */
 export function shortId(sessionId) {
   return String(sessionId ?? '').slice(0, 8);
 }
 
+/**
+ * @param {unknown} value
+ * @param {number} width
+ * @returns {string}
+ */
 export function pad(value, width) {
   const text = String(value ?? '');
   // Siempre deja al menos un espacio entre columnas.
   return text.length >= width ? `${text.slice(0, width - 2)}… ` : text.padEnd(width);
 }
 
+/**
+ * @param {unknown} text
+ * @returns {string}
+ */
 export function promptPreview(text) {
   return String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 50);
 }
 
+/**
+ * @param {unknown} text
+ * @param {number} width
+ * @returns {string}
+ */
 export function clip(text, width) {
   const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
   if (width <= 0) return '';
@@ -20,14 +47,23 @@ export function clip(text, width) {
   return `${clean.slice(0, width - 1)}…`;
 }
 
+/**
+ * @param {unknown} status
+ * @returns {boolean}
+ */
 export function isBusy(status) {
   return status === 'running' || status === 'cancelling';
 }
 
+/**
+ * @param {FormatSession | null | undefined} session
+ * @param {number} [now]
+ * @returns {string}
+ */
 export function formatDuration(session, now = Date.now()) {
-  const start = Date.parse(session?.createdAt);
+  const start = Date.parse(session?.createdAt ?? '');
   if (!Number.isFinite(start)) return '—';
-  const finished = Date.parse(session?.finishedAt);
+  const finished = Date.parse(session?.finishedAt ?? '');
   const end = !isBusy(session?.status) && Number.isFinite(finished) ? finished : now;
   let seconds = Math.max(0, Math.floor((end - start) / 1000));
   const hours = Math.floor(seconds / 3600);
@@ -39,6 +75,10 @@ export function formatDuration(session, now = Date.now()) {
   return `${seconds}s`;
 }
 
+/**
+ * @param {FormatEvent | null | undefined} event
+ * @returns {string}
+ */
 export function formatEvent(event) {
   const lines = activityFromEvent(event);
   if (lines.length) return lines.join(' ');
@@ -46,21 +86,42 @@ export function formatEvent(event) {
   return `[${label}]`;
 }
 
+/**
+ * @param {unknown} value
+ * @param {number} [max]
+ * @returns {string}
+ */
 function oneLine(value, max = 88) {
   return clip(String(value ?? '').replace(/\s+/g, ' ').trim(), max);
 }
 
+/**
+ * @param {unknown} input
+ * @returns {string}
+ */
 function commandText(input) {
   if (typeof input === 'string') return input;
-  if (input && typeof input === 'object') return input.command || input.cmd || '';
+  if (input && typeof input === 'object') {
+    const obj = /** @type {{ command?: string, cmd?: string }} */ (input);
+    return obj.command || obj.cmd || '';
+  }
   return '';
 }
 
+/**
+ * @param {unknown} input
+ * @returns {string}
+ */
 function fileText(input) {
   if (!input || typeof input !== 'object') return '';
-  return input.path || input.filePath || input.file_path || input.target_file || input.file || '';
+  const obj = /** @type {{ path?: string, filePath?: string, file_path?: string, target_file?: string, file?: string }} */ (input);
+  return obj.path || obj.filePath || obj.file_path || obj.target_file || obj.file || '';
 }
 
+/**
+ * @param {unknown} name
+ * @returns {string}
+ */
 function verbFor(name) {
   const low = String(name || '').toLowerCase();
   if (/shell|bash|command/.test(low)) return '$';
@@ -71,6 +132,10 @@ function verbFor(name) {
   return low || 'tool';
 }
 
+/**
+ * @param {FormatItem | null | undefined} item
+ * @returns {string[]}
+ */
 function linesFromItem(item) {
   if (!item || typeof item !== 'object') return [];
   if (item.type === 'file_change' && Array.isArray(item.changes)) {
@@ -87,7 +152,11 @@ function linesFromItem(item) {
   return [];
 }
 
-/** One short line per step. Raw Codex JSON is not shown. */
+/**
+ * One short line per step. Raw Codex JSON is not shown.
+ * @param {FormatEvent | null | undefined} event
+ * @returns {string[]}
+ */
 export function activityFromEvent(event) {
   if (!event || typeof event !== 'object') return [];
   if (event.type === 'status') {
@@ -123,6 +192,11 @@ export function activityFromEvent(event) {
   return [];
 }
 
+/**
+ * @param {string} prev
+ * @param {string} next
+ * @returns {boolean}
+ */
 function continuesCut(prev, next) {
   const size = prev.length;
   if (size < 64 || size > 73) return false;
@@ -130,8 +204,13 @@ function continuesCut(prev, next) {
   return /[\p{L}\p{N}]$/u.test(prev) && /^[\p{L}\p{N}]/u.test(next);
 }
 
-/** Unite fragments, cut in half a word to the end of that blast. */
+/**
+ * Unite fragments, cut in half a word to the end of that blast.
+ * @param {string[]} lines
+ * @returns {string[]}
+ */
 export function groupActivity(lines) {
+  /** @type {string[]} */
   const out = [];
   let buf = '';
   let last = '';
@@ -164,7 +243,12 @@ export function groupActivity(lines) {
   return out;
 }
 
+/**
+ * @param {(FormatEvent | null | undefined)[] | null | undefined} events
+ * @returns {string[]}
+ */
 export function activityFromEvents(events) {
+  /** @type {string[]} */
   const lines = [];
   for (const event of events || []) {
     for (const line of activityFromEvent(event)) {
@@ -174,6 +258,11 @@ export function activityFromEvents(events) {
   return groupActivity(lines);
 }
 
+/**
+ * @param {unknown} agentId
+ * @param {unknown} from
+ * @returns {boolean}
+ */
 function sameAgent(agentId, from) {
   const agent = String(agentId || '').toLowerCase();
   const source = String(from || '').toLowerCase();
@@ -181,15 +270,26 @@ function sameAgent(agentId, from) {
   return agent === source || source.includes(agent) || agent.includes(source);
 }
 
+/**
+ * @param {FormatOrigin | null | undefined} origin
+ * @returns {string}
+ */
 export function originLabel(origin) {
   const from = origin?.from;
   return from ? String(from) : 'tú';
 }
 
-/** It lists the sessions with the child sessions under their parent, when the origin or the steer allows it. */
+/**
+ * It lists the sessions with the child sessions under their parent, when the origin or the steer allows it.
+ * @param {FormatSession[]} sessions
+ * @param {Record<string, FormatOrigin>} [origins]
+ * @param {Record<string, FormatMeta>} [meta]
+ * @returns {{ session: FormatSession, depth: number }[]}
+ */
 export function nestSessions(sessions, origins = {}, meta = {}) {
   const list = Array.isArray(sessions) ? sessions : [];
   const byId = new Map(list.map((session) => [session.sessionId, session]));
+  /** @type {Map<string, string>} */
   const parentOf = new Map();
   for (const session of list) {
     const linked = origins[session.sessionId]?.parentSessionId;
@@ -205,26 +305,35 @@ export function nestSessions(sessions, origins = {}, meta = {}) {
     const origin = origins[session.sessionId];
     const depth = Number(origin?.depth);
     if (!origin || !Number.isFinite(depth) || depth <= 0) continue;
-    const created = Date.parse(session.createdAt);
+    const created = Date.parse(session.createdAt ?? '');
     const parent = list
       .filter((other) => {
         if (other.sessionId === session.sessionId) return false;
         if (Number(origins[other.sessionId]?.depth ?? 0) !== depth - 1) return false;
         if (!sameAgent(other.agentId, origin.from)) return false;
-        const otherAt = Date.parse(other.createdAt);
+        const otherAt = Date.parse(other.createdAt ?? '');
         return !Number.isFinite(created) || !Number.isFinite(otherAt) || otherAt <= created;
       })
-      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+      .sort((a, b) => Date.parse(b.createdAt ?? '') - Date.parse(a.createdAt ?? ''))[0];
     if (parent) parentOf.set(session.sessionId, parent.sessionId);
   }
+  /** @type {Map<string, string[]>} */
   const children = new Map();
   for (const [id, parent] of parentOf) {
     if (!children.has(parent)) children.set(parent, []);
-    children.get(parent).push(id);
+    children.get(parent)?.push(id);
   }
-  const newest = [...list].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const newest = [...list].sort((a, b) => Date.parse(b.createdAt ?? '') - Date.parse(a.createdAt ?? ''));
+  /** @type {Set<string>} */
   const seen = new Set();
+  /** @type {{ session: FormatSession, depth: number }[]} */
   const out = [];
+  /**
+   * @param {FormatSession | null | undefined} session
+   * @param {number} depth
+   * @param {Set<string>} stack
+   * @returns {void}
+   */
   const walk = (session, depth, stack) => {
     if (!session || seen.has(session.sessionId) || stack.has(session.sessionId)) return;
     seen.add(session.sessionId);
@@ -233,7 +342,7 @@ export function nestSessions(sessions, origins = {}, meta = {}) {
     const kids = (children.get(session.sessionId) || [])
       .map((id) => byId.get(id))
       .filter(Boolean)
-      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+      .sort((a, b) => Date.parse(a?.createdAt ?? '') - Date.parse(b?.createdAt ?? ''));
     for (const kid of kids) walk(kid, depth + 1, stack);
     stack.delete(session.sessionId);
   };
@@ -244,6 +353,10 @@ export function nestSessions(sessions, origins = {}, meta = {}) {
   return out;
 }
 
+/**
+ * @param {unknown} status
+ * @returns {string}
+ */
 export function statusColor(status) {
   if (status === 'running' || status === 'cancelling') return 'yellow';
   if (status === 'completed') return 'green';
@@ -251,6 +364,10 @@ export function statusColor(status) {
   return 'gray';
 }
 
+/**
+ * @param {unknown} status
+ * @returns {string}
+ */
 export function statusIcon(status) {
   if (status === 'running') return '▶';
   if (status === 'cancelling') return '◐';

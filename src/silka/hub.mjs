@@ -14,11 +14,25 @@ import { createHubLink, describeNetError } from './hub-link.mjs';
 import { claimHubOwnership, releaseHubOwnership, shouldSpawnHub } from './hub-owner.mjs';
 import { silkaConfigDir, silkaDataDir } from './paths.mjs';
 
+/**
+ * @typedef {{ model?: string, [key: string]: unknown }} AgentRackAgentConfig
+ * @typedef {{ port?: number, agents?: Record<string, AgentRackAgentConfig | undefined>, allowedWorkspaces?: string[], security?: { executionPolicy?: string, requireSseAuth?: boolean, sanitizeEnv?: boolean, [key: string]: unknown }, [key: string]: unknown }} AgentRackConfig
+ * @typedef {{ root: string, configPath: string, config: AgentRackConfig, port: number, agents: string[] }} SilkaConfig
+ * @typedef {{ port: number, token: string, pid: number, createdAt?: string }} HubRuntime
+ * @typedef {{ prompt: string, model: string, steeredFrom: string }} SessionMeta
+ * @typedef {Record<string, SessionMeta>} SessionMetaMap
+ * @typedef {{ root: string, configPath: string, config: AgentRackConfig, port: number, agents: string[], runtime: HubRuntime | null, alive: boolean, url: string }} HubStatus
+ */
+
 /** Hub log in file: your console is minimized and no one reads it. */
 export function hubLogPath() {
   return path.join(silkaConfigDir(), 'hub.log');
 }
 
+/**
+ * @param {string} message
+ * @returns {void}
+ */
 function hubLog(message) {
   const line = `${new Date().toISOString()} ${message}`;
   console.error(line);
@@ -35,6 +49,9 @@ function hubLog(message) {
 export const HUB_HINT = 'Run: silka hub';
 
 export class HubError extends Error {
+  /**
+   * @param {string} [detail]
+   */
   constructor(detail) {
     super(detail ? `No hub is running. ${HUB_HINT} (${detail})` : `No hub is running. ${HUB_HINT}`);
     this.name = 'HubError';
@@ -45,6 +62,9 @@ export function repoRoot() {
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 }
 
+/**
+ * @returns {SilkaConfig}
+ */
 export function loadSilkaConfig() {
   const root = repoRoot();
   const configPath = process.env.SILKA_CONFIG
@@ -53,6 +73,7 @@ export function loadSilkaConfig() {
   if (!fs.existsSync(configPath)) {
     throw new Error('Missing agent-rack.config.json. Run: npm run setup');
   }
+  /** @type {AgentRackConfig} */
   let config;
   try {
     config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
@@ -60,21 +81,30 @@ export function loadSilkaConfig() {
     const detail = err instanceof Error ? err.message : String(err);
     throw new Error(`${configPath} could not be read: ${detail}`);
   }
-  const port = Number.isInteger(config.port) ? config.port : DEFAULT_SSE_PORT;
+  const port = Number.isInteger(config.port) ? /** @type {number} */ (config.port) : DEFAULT_SSE_PORT;
   const agents = Object.keys(config.agents ?? {});
   return { root, configPath, config, port, agents };
 }
 
+/**
+ * @param {number} pid
+ * @returns {boolean}
+ */
 export function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    return err?.code === 'EPERM';
+    const e = /** @type {{ code?: unknown } | null | undefined} */ (err);
+    return e?.code === 'EPERM';
   }
 }
 
+/**
+ * @param {number} port
+ * @returns {HubRuntime | null}
+ */
 export function readRuntime(port) {
   try {
     const parsed = JSON.parse(fs.readFileSync(tokenFilePath(port), 'utf8'));
@@ -86,10 +116,18 @@ export function readRuntime(port) {
   }
 }
 
+/**
+ * @param {number} port
+ * @returns {string}
+ */
 function promptsFile(port) {
   return path.join(path.dirname(tokenFilePath(port)), 'silka-prompts.json');
 }
 
+/**
+ * @param {number} port
+ * @returns {Record<string, unknown>}
+ */
 function readPromptFile(port) {
   try {
     const parsed = JSON.parse(fs.readFileSync(promptsFile(port), 'utf8'));
@@ -99,30 +137,50 @@ function readPromptFile(port) {
   }
 }
 
+/**
+ * @param {unknown} value
+ * @returns {SessionMeta}
+ */
 function normalizeMeta(value) {
   if (typeof value === 'string') return { prompt: value, model: '', steeredFrom: '' };
   if (value && typeof value === 'object') {
+    const obj = /** @type {{ prompt?: unknown, model?: unknown, steeredFrom?: unknown }} */ (value);
     return {
-      prompt: String(value.prompt ?? ''),
-      model: String(value.model ?? ''),
-      steeredFrom: String(value.steeredFrom ?? ''),
+      prompt: String(obj.prompt ?? ''),
+      model: String(obj.model ?? ''),
+      steeredFrom: String(obj.steeredFrom ?? ''),
     };
   }
   return { prompt: '', model: '', steeredFrom: '' };
 }
 
+/**
+ * @param {number} port
+ * @returns {SessionMetaMap}
+ */
 export function readMeta(port) {
   const raw = readPromptFile(port);
+  /** @type {SessionMetaMap} */
   const meta = {};
   for (const [id, value] of Object.entries(raw)) meta[id] = normalizeMeta(value);
   return meta;
 }
 
+/**
+ * @param {number} port
+ * @returns {Record<string, string>}
+ */
 export function readPrompts(port) {
   const meta = readMeta(port);
   return Object.fromEntries(Object.entries(meta).map(([id, item]) => [id, item.prompt]));
 }
 
+/**
+ * @param {number} port
+ * @param {string} sessionId
+ * @param {Partial<SessionMeta>} fields
+ * @returns {void}
+ */
 export function rememberSession(port, sessionId, fields) {
   if (!sessionId) return;
   const file = promptsFile(port);
@@ -138,6 +196,12 @@ export function rememberSession(port, sessionId, fields) {
   });
 }
 
+/**
+ * @param {number} port
+ * @param {string} sessionId
+ * @param {string} prompt
+ * @returns {void}
+ */
 export function rememberPrompt(port, sessionId, prompt) {
   rememberSession(port, sessionId, { prompt });
 }
@@ -151,18 +215,26 @@ const runtimeChecks = new Map();
  * instant, while agent-rack direct did start (the port was free).
  * have started shortly before writing the runtime (`createdAt`).
  */
+/**
+ * @param {HubRuntime | null | undefined} runtime
+ * @param {{ startOf?: (pid: number) => number | null | undefined }} [opts]
+ * @returns {boolean}
+ */
 export function runtimeAlive(runtime, { startOf = readProcessStartMs } = {}) {
   if (!runtime || !pidAlive(runtime.pid)) return false;
-  const created = Date.parse(runtime.createdAt);
+  const created = Date.parse(runtime.createdAt ?? '');
   if (!Number.isFinite(created)) return true;
   const key = `${runtime.pid}|${runtime.createdAt}`;
   if (!runtimeChecks.has(key)) {
     const started = startOf(runtime.pid);
-    runtimeChecks.set(key, !Number.isFinite(started) || (started <= created + 5_000 && created - started <= 10 * 60_000));
+    runtimeChecks.set(key, started === null || started === undefined || !Number.isFinite(started) || (started <= created + 5_000 && created - started <= 10 * 60_000));
   }
-  return runtimeChecks.get(key);
+  return runtimeChecks.get(key) ?? false;
 }
 
+/**
+ * @returns {HubStatus}
+ */
 export function hubStatus() {
   const cfg = loadSilkaConfig();
   const runtime = readRuntime(cfg.port);
@@ -175,6 +247,10 @@ export function hubStatus() {
   };
 }
 
+/**
+ * @param {number} ms
+ * @returns {Promise<void>}
+ */
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -185,7 +261,12 @@ function sleep(ms) {
  * Claude Code, would inherit CLAUDE_CODE_* (messaging, email, account ids) and CI,
  * And I'd pass them to every subagent.
  */
+/**
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {Record<string, string | undefined>}
+ */
 export function harnessFreeEnv(env = process.env) {
+  /** @type {Record<string, string | undefined>} */
   const out = {};
   // `silka ui` puts NODE_ENV = production only for your React; it should not reach the agents.
   const uiNodeEnv = env.SILKA_UI_NODE_ENV === '1';
@@ -197,11 +278,14 @@ export function harnessFreeEnv(env = process.env) {
   return out;
 }
 
+/**
+ * @returns {Promise<HubStatus>}
+ */
 export async function ensureHub() {
   const current = hubStatus();
   if (current.alive && current.runtime?.token) return current;
   // BUG-04: under lock, a single client launches the hub; the others wait for it to appear.
-  const spawnIt = shouldSpawnHub(current.port, { isAlive: () => hubStatus().alive });
+  const spawnIt = shouldSpawnHub(current.port, /** @type {Parameters<typeof shouldSpawnHub>[0]} */ ({ isAlive: () => hubStatus().alive }));
   if (spawnIt) {
     const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
     const env = harnessFreeEnv(process.env);
@@ -223,6 +307,10 @@ export async function ensureHub() {
   throw new HubError('the hub did not respond in time');
 }
 
+/**
+ * @param {string} p
+ * @returns {string}
+ */
 const normPath = (p) => path.resolve(String(p)).replaceAll('\\', '/').replace(/\/$/, '').toLowerCase();
 
 /** Folder where Silka creates the worktrees tasks (outside any repo, BUG-06). */
@@ -235,6 +323,8 @@ export function silkaWorktreesRoot() {
  * Silka in allowedWorkspaces. Without this agent-rack refuses to create the agent session in the
  * worktree ("is not within allowedWorkspaces") and no isolated task can start.
  * Only that folder is added; nothing else is opened. If it was already allowed, nothing changes.
+ * @param {AgentRackConfig} config
+ * @returns {AgentRackConfig}
  */
 export function effectiveAgentRackConfig(config) {
   const allowed = Array.isArray(config?.allowedWorkspaces) ? config.allowedWorkspaces : [];
@@ -243,7 +333,12 @@ export function effectiveAgentRackConfig(config) {
   return covered ? config : { ...config, allowedWorkspaces: [...allowed, wt] };
 }
 
-/** Write the effective config (the user file is not touched) and return its path. */
+/**
+ * Write the effective config (the user file is not touched) and return its path.
+ * @param {AgentRackConfig} config
+ * @param {number} port
+ * @returns {string}
+ */
 export function writeEffectiveAgentRackConfig(config, port) {
   fs.mkdirSync(silkaWorktreesRoot(), { recursive: true });
   const file = path.join(silkaConfigDir(), `agent-rack.effective-${port}.json`);
@@ -256,6 +351,8 @@ export function writeEffectiveAgentRackConfig(config, port) {
  * `pid`'s parent process command line if it is still alive (and was born before the child, against
  * reuse of pid); "if the father died. It serves to know if a living agent-rack is from a hub (from
  * previous code, without owner registration) or became orphan.
+ * @param {unknown} pid
+ * @returns {string}
  */
 export function liveParentCommandLine(pid) {
   const id = Number(pid);
@@ -270,8 +367,15 @@ export function liveParentCommandLine(pid) {
   return String(spawnSync('ps', ['-o', 'args=', '-p', String(ppid)], { encoding: 'utf8' }).stdout || '').trim();
 }
 
+/**
+ * @param {unknown} cmd
+ * @returns {boolean}
+ */
 const isHubCommandLine = (cmd) => /cli.mjs"?s+hub/i.test(String(cmd || ''));
 
+/**
+ * @returns {Promise<void>}
+ */
 export async function startHub() {
   const status = hubStatus();
   // BUG-04: one hub per port. Claim the port before starting supervisors: a hub
@@ -286,29 +390,35 @@ export async function startHub() {
   process.once('exit', () => releaseHubOwnership(status.port));
   let adopt = false;
   if (status.alive) {
-    const parent = liveParentCommandLine(status.runtime.pid);
+    const parent = liveParentCommandLine(status.runtime?.pid);
     if (isHubCommandLine(parent)) {
       // A previous code hub (no owner) is still alive with its agent-rack: it is not competing.
       releaseHubOwnership(status.port);
-      console.log(`Hub is already in operation in http://127.0.0.1:${status.port} (agent-rack pid ${status.runtime.pid}); this does not start.`);
+      console.log(`Hub is already in operation in http://127.0.0.1:${status.port} (agent-rack pid ${status.runtime?.pid}); this does not start.`);
       return;
     }
     // Plan item 4: agent-rack was orphaned (its hub had died and it had not noticed). `silka hub` kept
     // saying "already running" and exiting: nobody was running the supervisors. Now the hub adopts it.
     adopt = true;
   }
+  /**
+   * @param {{ token?: string }} runtime
+   * @returns {Promise<import('./tasks/hub-call.mjs').HubClient>}
+   */
   const connectHub = async (runtime) => {
     const client = new DashboardRemoteClient(status.url, runtime.token);
     await client.connect();
-    return client;
+    return /** @type {DashboardRemoteClient & import('./tasks/hub-call.mjs').HubClient} */ (client);
   };
-  const stopDispatch = startQueueDispatcher({
+  const dispatchOptions = {
     port: status.port,
+    intervalMs: 300,
     readRuntime: () => readRuntime(status.port),
     connect: connectHub,
-  });
+  };
+  const stopDispatch = startQueueDispatcher(/** @type {Parameters<typeof startQueueDispatcher>[0]} */ (dispatchOptions));
   hubLog(adopt
-    ? `hub starting at the port ${status.port}: adopts the orphan agent-rack (pid ${status.runtime.pid})`
+    ? `hub starting at the port ${status.port}: adopts the orphan agent-rack (pid ${status.runtime?.pid})`
     : `hub arrancando en el puerto ${status.port}`);
   const stopTasks = startTaskSupervisor({
     readRuntime: () => readRuntime(status.port),
@@ -320,15 +430,19 @@ export async function startHub() {
     connect: connectHub,
     log: hubLog,
   });
+  /**
+   * @param {() => void} stop
+   * @returns {void}
+   */
   const onSignal = (stop) => {
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
     if (process.platform === 'win32') process.once('SIGBREAK', stop);
   };
   if (adopt) {
-    console.log(`Hub in http://127.0.0.1:${status.port}/sse: agent-rack was already running without hub (pid ${status.runtime.pid}); it is adopted.`);
-    const pid = status.runtime.pid;
-    await new Promise((resolve) => {
+    console.log(`Hub in http://127.0.0.1:${status.port}/sse: agent-rack was already running without hub (pid ${status.runtime?.pid}); it is adopted.`);
+    const pid = /** @type {number} */ (status.runtime?.pid);
+    await /** @type {Promise<void>} */ (new Promise((resolve) => {
       // No child process handle: the pid is monitored; the interval (with ref) keeps the hub alive.
       const timer = setInterval(() => {
         if (!pidAlive(pid)) { clearInterval(timer); resolve(); }
@@ -337,7 +451,7 @@ export async function startHub() {
         signalProcessTree(pid);
         setTimeout(() => signalProcessTree(pid, { force: true }), 2000).unref();
       });
-    });
+    }));
     hubLog(`the adopted agent-rack (pid ${pid}) is finished; the hub is closed`);
   } else {
     const bin = path.join(status.root, 'node_modules', 'agent-rack', 'bin', 'agent-rack.js');
@@ -352,7 +466,7 @@ export async function startHub() {
       stdio: 'inherit',
       env: process.env,
     });
-    await new Promise((resolve, reject) => {
+    await /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
       child.once('error', reject);
       child.once('exit', (code, signal) => {
         if (code) process.exitCode = code;
@@ -364,7 +478,7 @@ export async function startHub() {
         const force = setTimeout(() => signalProcessTree(child.pid, { force: true }), 2000);
         child.once('exit', () => clearTimeout(force));
       });
-    });
+    }));
   }
   await stopDispatch();
   await stopTasks();
@@ -372,11 +486,14 @@ export async function startHub() {
   releaseHubOwnership(status.port);
 }
 
-/** Open a hub client reading the current token (changes if the hub was reinitiated). */
+/**
+ * Open a hub client reading the current token (changes if the hub was reinitiated).
+ * @returns {Promise<DashboardRemoteClient>}
+ */
 export async function openHubClient() {
   const status = hubStatus();
   if (!status.alive || !status.runtime?.token) throw new HubError();
-  const client = new DashboardRemoteClient(status.url, status.runtime.token);
+  const client = new DashboardRemoteClient(status.url, status.runtime?.token);
   try {
     await client.connect();
   } catch (err) {
@@ -386,12 +503,18 @@ export async function openHubClient() {
   return client;
 }
 
+/**
+ * @template T
+ * @param {(client: DashboardRemoteClient, status: HubStatus) => Promise<T>} fn
+ * @param {{ onState?: (state: { ok: boolean, error?: string }) => void }} [opts]
+ * @returns {Promise<T>}
+ */
 export async function withClient(fn, { onState } = {}) {
   const status = hubStatus();
   if (!status.alive || !status.runtime?.token) throw new HubError();
   // Reconnecting link: if the hub is reinitiated or the SSE connection is dropped, the following
   // Call opens again instead of failing forever with "fetch failed."
-  const client = createHubLink(openHubClient, { onState });
+  const client = /** @type {DashboardRemoteClient} */ (createHubLink(openHubClient, { onState }));
   await client.connect();
   try {
     return await fn(client, status);
