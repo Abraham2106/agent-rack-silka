@@ -6,15 +6,35 @@ import { appendNote } from './notes.mjs';
 import { originLabel as agentName, readOrigins } from './origin.mjs';
 import { clearQueue, enqueueMessage, listQueue, setQueuedNow } from './queue.mjs';
 
+/**
+ * @typedef {import('./format.mjs').FormatSession} CommandSession
+ * @typedef {{ model?: string, workspace?: string, version?: string, now?: boolean, replaceDiscarded?: boolean, [key: string]: string | boolean | undefined }} ParsedFlags
+ * @typedef {{ positional: string[], flags: ParsedFlags }} ParsedArgs
+ * @typedef {{ listSessions: () => Promise<CommandSession[]>, createSession: (agent: string, prompt: string, workspace: string, model?: string) => Promise<{ sessionId?: string } | null | undefined>, cancelSession: (sessionId: string) => Promise<unknown> }} HubClient
+ * @typedef {{ port: number, agents: string[], config?: { agents?: Record<string, { model?: string } | undefined> } | null }} HubStatusLike
+ * @typedef {{ port: number, config?: { agents?: Record<string, { model?: string } | undefined> } | null }} RedirectStatus
+ */
+
+/**
+ * @param {number} ms
+ * @returns {Promise<void>}
+ */
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * @param {string[]} argv
+ * @returns {ParsedArgs}
+ */
 export function parseArgs(argv) {
+  /** @type {string[]} */
   const positional = [];
+  /** @type {ParsedFlags} */
   const flags = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === undefined) continue;
     if (arg === '--model' || arg === '--workspace' || arg === '--version') {
       const value = argv[i + 1];
       if (!value) throw new Error(`Missing value for ${arg}`);
@@ -37,15 +57,26 @@ export function parseArgs(argv) {
   return { positional, flags };
 }
 
+/**
+ * @param {CommandSession[]} sessions
+ * @param {string} id
+ * @returns {CommandSession}
+ */
 export function matchSession(sessions, id) {
   const exact = sessions.find((session) => session.sessionId === id);
   if (exact) return exact;
   const matches = sessions.filter((session) => session.sessionId.startsWith(id));
-  if (matches.length === 1) return matches[0];
+  const only = matches[0];
+  if (matches.length === 1 && only) return only;
   if (matches.length === 0) throw new Error(`No session matches '${id}'.`);
   throw new Error(`ID '${id}' matches ${matches.length} sessions. Use a longer ID.`);
 }
 
+/**
+ * @param {HubClient} client
+ * @param {number} port
+ * @returns {Promise<void>}
+ */
 export async function listSessionsCommand(client, port) {
   const sessions = await client.listSessions();
   const prompts = readPrompts(port);
@@ -63,6 +94,12 @@ export async function listSessionsCommand(client, port) {
   }
 }
 
+/**
+ * @param {HubClient} client
+ * @param {HubStatusLike} status
+ * @param {string[]} argv
+ * @returns {Promise<void>}
+ */
 export async function runSession(client, status, argv) {
   const { positional, flags } = parseArgs(argv);
   const agent = positional[0];
@@ -82,6 +119,11 @@ export async function runSession(client, status, argv) {
   console.log(sessionId);
 }
 
+/**
+ * @param {unknown} original
+ * @param {unknown} instruction
+ * @returns {string}
+ */
 export function buildSteerPrompt(original, instruction) {
   const base = String(original ?? '').trim();
   const next = String(instruction ?? '').trim();
@@ -92,6 +134,11 @@ export function buildSteerPrompt(original, instruction) {
   ].filter((part, index) => index !== 0 || part).join('\n\n');
 }
 
+/**
+ * @param {HubClient} client
+ * @param {string} sessionId
+ * @returns {Promise<void>}
+ */
 async function waitUntilSettled(client, sessionId) {
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
@@ -103,16 +150,29 @@ async function waitUntilSettled(client, sessionId) {
   throw new Error(`Session ${shortId(sessionId)} is still running. No replacement session was opened.`);
 }
 
+/**
+ * @param {HubClient} client
+ * @param {HubStatusLike} _status
+ * @param {string[]} argv
+ * @returns {Promise<{ item: import('./queue.mjs').QueuedMessage, interrupted: boolean, immediate: boolean }>}
+ */
 export async function steerSession(client, _status, argv) {
   return sendMessage(client, argv, { now: true });
 }
 
+/**
+ * @param {HubClient} client
+ * @param {RedirectStatus} status
+ * @param {CommandSession} session
+ * @param {unknown} instruction
+ * @returns {Promise<string>}
+ */
 export async function redirectSession(client, status, session, instruction) {
   const text = String(instruction ?? '').trim();
   if (!text) throw new Error('The instruction is empty.');
   await client.cancelSession(session.sessionId);
   await waitUntilSettled(client, session.sessionId);
-  const meta = readMeta(status.port)[session.sessionId] || {};
+  const meta = /** @type {Record<string, { prompt?: string, model?: string }>} */ (readMeta(status.port))[session.sessionId] || {};
   const model = meta.model || status.config?.agents?.[session.agentId]?.model || undefined;
   const prompt = buildSteerPrompt(meta.prompt || '', text);
   const workspace = session.workspace || process.cwd();
@@ -127,6 +187,11 @@ export async function redirectSession(client, status, session, instruction) {
   return sessionId;
 }
 
+/**
+ * @param {HubClient} client
+ * @param {string[]} argv
+ * @returns {Promise<void>}
+ */
 export async function noteSession(client, argv) {
   const { positional } = parseArgs(argv);
   const id = positional[0];
@@ -134,10 +199,15 @@ export async function noteSession(client, argv) {
   if (!id || !text) throw new Error('Usage: silka note <id> "<text>"');
   const sessions = await client.listSessions();
   const session = matchSession(Array.isArray(sessions) ? sessions : [], id);
-  const note = appendNote({ sessionId: session.sessionId, text });
+  const note = appendNote({ sessionId: session.sessionId, text, kind: undefined, workspace: undefined });
   console.log(note.id);
 }
 
+/**
+ * @param {CommandSession | null | undefined} session
+ * @param {unknown} text
+ * @returns {{ id: string } | null}
+ */
 function rememberInsertion(session, text) {
   const body = String(text ?? '').trim();
   if (!body || !session?.sessionId) return null;
@@ -157,6 +227,9 @@ function rememberInsertion(session, text) {
 /**
  * Queue the message. With `now` during an active turn, write an interrupt
  * for the shim process. Once the turn settles, the message is a regular follow-up.
+ * @param {CommandSession | null | undefined} session
+ * @param {{ text?: string, author?: string, now?: boolean, messageId?: string }} [opts]
+ * @returns {{ item: import('./queue.mjs').QueuedMessage, interrupted: boolean, immediate: boolean }}
  */
 export function sendToSession(session, { text, author = 'tú', now = false, messageId } = {}) {
   if (!session?.sessionId) throw new Error('No session.');
@@ -165,10 +238,12 @@ export function sendToSession(session, { text, author = 'tú', now = false, mess
   }
   const busy = isBusy(session.status);
   const immediate = Boolean(now) && busy;
+  /** @type {import('./queue.mjs').QueuedMessage} */
   let item;
   if (messageId) {
-    item = setQueuedNow(session.sessionId, messageId, immediate);
-    if (!item) throw new Error('That message is no longer queued.');
+    const queued = setQueuedNow(session.sessionId, messageId, immediate);
+    if (!queued) throw new Error('That message is no longer queued.');
+    item = queued;
   } else {
     item = enqueueMessage(session.sessionId, { author, text, now: immediate });
   }
@@ -191,6 +266,12 @@ export function sendToSession(session, { text, author = 'tú', now = false, mess
   return { item, interrupted, immediate };
 }
 
+/**
+ * @param {HubClient} client
+ * @param {string[]} argv
+ * @param {{ now?: boolean, author?: string }} [defaults]
+ * @returns {Promise<{ item: import('./queue.mjs').QueuedMessage, interrupted: boolean, immediate: boolean }>}
+ */
 export async function sendMessage(client, argv, defaults = {}) {
   const { positional, flags } = parseArgs(argv);
   const id = positional[0];
@@ -211,6 +292,11 @@ export async function sendMessage(client, argv, defaults = {}) {
   return result;
 }
 
+/**
+ * @param {HubClient} client
+ * @param {string[]} argv
+ * @returns {Promise<void>}
+ */
 export async function queueCommand(client, argv) {
   const clear = argv.includes('--clear');
   const positional = argv.filter((arg) => !arg.startsWith('--'));
