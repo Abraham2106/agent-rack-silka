@@ -3,6 +3,50 @@
 Format: the most recent first. The why of each decision is in `docs/adr/` and requirements in
 `openspec/specs/`.
 
+## 0.1.0-beta.1 (unreleased, proposed tag `v0.1.0-beta.1`)
+
+First beta. It promises only what has tests and a measured or demonstrated result; the rest is
+experimental (default-off flags) or postponed (`FUTURE.md`). Evidence: `docs/reports/`.
+
+### What the beta promises
+- Delegate to Codex, OpenCode or Cursor in isolated worktrees; wait for and follow up on a session;
+  shared project sessions; review and merge queue; persistent runs with launch receipts.
+- Frozen contract (`test/contract/`, `npm run test:contract`): delegate → wait → follow-up → reconnect,
+  `silka review`, and run sync. They change only with the maintainer's OK.
+- Every newly minted receipt records the hub that minted it: `hub: { version, revision, nodeId? }` (§6.4).
+
+### Experimental, off by default
+`SILKA_RUN_MEMORY`, `SILKA_RUN_VARIANTS`, `SILKA_RUN_BUDGETS`, `SILKA_RUN_A2A`, `SILKA_RUN_SELFEDIT`,
+`SILKA_RUN_SNAPSHOTS`, `SILKA_RUN_SCHEDULER`, `SILKA_RUN_SYNC`, `SILKA_RUN_AUTOSYNC`. Variants and
+budgets/cache (tools only) gained their flags in this release. None has a measured outcome benefit
+(`docs/reports/beta-p2-verdicts.md`); self-edit cannot reach `accepted` through MCP because evaluation is
+not exposed.
+
+### Postponed
+See `FUTURE.md`: CRDT/multi-writer, automatic placement and remote wake, live trace viewer, in-place
+time-travel edits, webhook listener, email/calendar, real chat/voice clients, hosted registry and signed
+tarballs, microVM sandbox, an exercised real LLM judge.
+
+### Reliability
+- CI no longer hangs: on POSIX the benchmark runner kills the whole process group on timeout (a leaked
+  grandchild kept the test process alive for hours); `npm test` forces exit and the Linux job has a 25 min timeout.
+- `silka review approve|discard --version N` now parses `--version` (it never did).
+- The TUI "redirect" action imported nothing and threw a ReferenceError; fixed.
+- The T6 cross-process wake test has a realistic child startup deadline (assertions unchanged).
+
+### Code quality (lint ratchet, `docs/lint-baseline.json`, `npm run ratchet` in CI)
+- tsc strict + checkJs over all of `src/` and `shims/`: 5586 errors → 0 (JSDoc types only; no `any`,
+  no `@ts-ignore`, no double casts).
+- eslint over `src/`, `shims/`, `scripts/`, `test/`: 53 findings → 0 with `no-shadow`, `consistent-return`,
+  `prefer-const`, `no-unused-vars`, `import-x/no-cycle`, `import-x/no-unused-modules`; 0 suppressions.
+- Static import cycles 59 → 0 by moving code to leaf modules; 155 unused exports removed and the code that
+  became dead deleted.
+- New dev dependency: `eslint-plugin-import-x` 4.20.0 (pinned).
+
+### Known limits
+- Linux CI is the portability check; the Windows suite had one load-sensitive test (T6) before its deadline fix.
+- Benchmarks are single-machine, single-run; no outcome improvement is claimed for any experimental feature.
+
 ## Delivery version (2026-11-22)
 
 Stabilisation of the platform and closure of gaps against similar tools (gentile- ai, Driver).
