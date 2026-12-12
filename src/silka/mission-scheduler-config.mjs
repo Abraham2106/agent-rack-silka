@@ -15,7 +15,24 @@ export const AGING_CAP = 10;
 // per tick still bounds per-tick work regardless of the cap.
 export const DEFAULT_MAX_CONCURRENT = 5;
 
+/**
+ * @typedef {{ name: string, min: number, max: number }} CronRange
+ * @typedef {{ expression: string, minute: Set<number>, hour: Set<number>, dayOfMonth: Set<number>, month: Set<number>, dayOfWeek: Set<number>, domRestricted: boolean, dowRestricted: boolean }} ParsedCron
+ * @typedef {{ onMessageToDot: boolean, cron?: string, onFileChange?: string[] }} WakeConfig
+ * @typedef {{ priority: number, wake: WakeConfig, hasConfig: boolean }} NormalizedSchedulerConfig
+ */
+
+/**
+ * @param {string} code
+ * @param {string} message
+ * @returns {Error & { code: string }}
+ */
 const fail = (code, message) => Object.assign(new Error(message), { code });
+/**
+ * @param {string} field
+ * @param {string} detail
+ * @returns {Error & { code: string }}
+ */
 export const schedulerFieldError = (field, detail) =>
   fail('E_INPUT', `Invalid scheduler field "${field}": ${detail}.`);
 
@@ -25,18 +42,34 @@ export const schedulerFieldError = (field, detail) =>
  * low-priority mission eventually ties a high-priority one and then wins
  * the oldest-lastAdvancedAt tie-break (see mission-scheduler.mjs).
  */
+/**
+ * @param {number} priority
+ * @param {number} waitMs
+ * @param {{ stepMs?: number, cap?: number }} [options]
+ * @returns {number}
+ */
 export function computeEffectivePriority(priority, waitMs, { stepMs = AGING_STEP_MS, cap = AGING_CAP } = {}) {
   const waited = Number.isFinite(waitMs) && waitMs > 0 ? Math.floor(waitMs / stepMs) : 0;
   return priority + Math.min(cap, waited);
 }
 
+/**
+ * @param {unknown} value
+ * @param {string} [field]
+ * @returns {number}
+ */
 export function normalizePriority(value, field = 'priority') {
-  if (!Number.isSafeInteger(value) || value < -1000 || value > 1000) {
+  if (!Number.isSafeInteger(value) || /** @type {number} */ (value) < -1000 || /** @type {number} */ (value) > 1000) {
     throw schedulerFieldError(field, 'priority must be an integer between -1000 and 1000');
   }
-  return value;
+  return /** @type {number} */ (value);
 }
 
+/**
+ * @param {unknown} value
+ * @param {string} field
+ * @returns {string}
+ */
 export function assertRelativeSchedulerPath(value, field) {
   if (typeof value !== 'string' || !value.trim() || value.length > 512
       || /[\u0000-\u001f\u007f]/.test(value)
@@ -54,6 +87,7 @@ export function assertRelativeSchedulerPath(value, field) {
 // Matching follows the classic rule: minute/hour/month must all match;
 // for day-of-month/day-of-week, when both are restricted either may match,
 // otherwise the restricted one must match.
+/** @type {CronRange[]} */
 const CRON_RANGES = [
   { name: 'minute', min: 0, max: 59 },
   { name: 'hour', min: 0, max: 23 },
@@ -63,7 +97,14 @@ const CRON_RANGES = [
 ];
 const SEARCH_BOUND_MINUTES = 4 * 366 * 24 * 60;
 
+/**
+ * @param {string} spec
+ * @param {CronRange} range
+ * @param {string} field
+ * @returns {Set<number>}
+ */
 function parseCronField(spec, range, field) {
+  /** @type {Set<number>} */
   const values = new Set();
   for (const token of spec.split(',')) {
     const match = /^(\*|\d+-\d+|\d+)(?:\/(\d+))?$/.exec(token);
@@ -72,13 +113,17 @@ function parseCronField(spec, range, field) {
     if (!Number.isSafeInteger(step) || step < 1) {
       throw schedulerFieldError(field, `invalid cron step in "${spec}"`);
     }
-    let lo; let hi;
-    if (match[1] === '*') { lo = range.min; hi = range.max; }
-    else if (match[1].includes('-')) {
-      const [a, b] = match[1].split('-').map(Number);
-      lo = a; hi = b;
+    const base = /** @type {string} */ (match[1]);
+    /** @type {number} */
+    let lo;
+    /** @type {number} */
+    let hi;
+    if (base === '*') { lo = range.min; hi = range.max; }
+    else if (base.includes('-')) {
+      const [a, b] = base.split('-').map(Number);
+      lo = /** @type {number} */ (a); hi = /** @type {number} */ (b);
       if (lo > hi) throw schedulerFieldError(field, `reversed cron range in "${spec}"`);
-    } else { lo = hi = Number(match[1]); }
+    } else { lo = hi = Number(base); }
     if (lo < range.min || hi > range.max) {
       throw schedulerFieldError(field, `cron ${range.name} out of range ${range.min}-${range.max} in "${spec}"`);
     }
@@ -90,6 +135,11 @@ function parseCronField(spec, range, field) {
   return values;
 }
 
+/**
+ * @param {unknown} expression
+ * @param {string} [field]
+ * @returns {ParsedCron}
+ */
 export function parseCron(expression, field = 'cron') {
   if (typeof expression !== 'string' || !expression.trim()) {
     throw schedulerFieldError(field, 'cron must be a 5-field UTC cron string');
@@ -98,14 +148,19 @@ export function parseCron(expression, field = 'cron') {
   if (parts.length !== 5) {
     throw schedulerFieldError(field, 'cron must have exactly 5 fields (minute hour day-of-month month day-of-week)');
   }
-  const parsed = parts.map((spec, i) => parseCronField(spec, CRON_RANGES[i], field));
+  const parsed = parts.map((spec, i) => parseCronField(spec, /** @type {CronRange} */ (CRON_RANGES[i]), field));
   return {
     expression: parts.join(' '),
-    minute: parsed[0], hour: parsed[1], dayOfMonth: parsed[2], month: parsed[3], dayOfWeek: parsed[4],
+    minute: /** @type {Set<number>} */ (parsed[0]), hour: /** @type {Set<number>} */ (parsed[1]), dayOfMonth: /** @type {Set<number>} */ (parsed[2]), month: /** @type {Set<number>} */ (parsed[3]), dayOfWeek: /** @type {Set<number>} */ (parsed[4]),
     domRestricted: parts[2] !== '*', dowRestricted: parts[4] !== '*',
   };
 }
 
+/**
+ * @param {ParsedCron} parsed
+ * @param {number} atMs
+ * @returns {boolean}
+ */
 export function cronMatchesMinute(parsed, atMs) {
   const date = new Date(atMs);
   if (!parsed.minute.has(date.getUTCMinutes()) || !parsed.hour.has(date.getUTCHours())
@@ -118,7 +173,12 @@ export function cronMatchesMinute(parsed, atMs) {
   return true;
 }
 
-/** Next minute-aligned fire time strictly after fromMs, or null within the bound. Pure. */
+/**
+ * Next minute-aligned fire time strictly after fromMs, or null within the bound. Pure.
+ * @param {string | ParsedCron} expression
+ * @param {number} fromMs
+ * @returns {number | null}
+ */
 export function nextCronFire(expression, fromMs) {
   const parsed = typeof expression === 'string' ? parseCron(expression) : expression;
   if (!Number.isFinite(fromMs)) throw schedulerFieldError('cron', 'nextCronFire needs a finite fromMs');
@@ -130,6 +190,10 @@ export function nextCronFire(expression, fromMs) {
   return null;
 }
 
+/**
+ * @param {number} atMs
+ * @returns {number}
+ */
 export const minuteStartMs = (atMs) => Math.floor(atMs / 60000) * 60000;
 
 /**
@@ -138,32 +202,41 @@ export const minuteStartMs = (atMs) => Math.floor(atMs / 60000) * 60000;
  * including messages to Dot, wakes the watcher). onFileChange paths are
  * relative to the project root; duplicates are dropped preserving order.
  */
+/**
+ * @param {unknown} wake
+ * @param {string} [field]
+ * @returns {WakeConfig}
+ */
 export function normalizeWakeConfig(wake, field = 'wake') {
   if (wake === undefined) return { onMessageToDot: true };
   if (!wake || typeof wake !== 'object' || Array.isArray(wake)) {
     throw schedulerFieldError(field, 'wake must be an object');
   }
-  for (const key of Object.keys(wake)) {
+  const obj = /** @type {Record<string, unknown>} */ (wake);
+  for (const key of Object.keys(obj)) {
     if (!['cron', 'onMessageToDot', 'onFileChange'].includes(key)) {
       throw schedulerFieldError(`${field}.${key}`, 'unknown wake key');
     }
   }
+  /** @type {WakeConfig} */
   const normalized = { onMessageToDot: true };
-  if (wake.onMessageToDot !== undefined) {
-    if (typeof wake.onMessageToDot !== 'boolean') {
+  if (obj.onMessageToDot !== undefined) {
+    if (typeof obj.onMessageToDot !== 'boolean') {
       throw schedulerFieldError(`${field}.onMessageToDot`, 'onMessageToDot must be a boolean');
     }
-    normalized.onMessageToDot = wake.onMessageToDot;
+    normalized.onMessageToDot = obj.onMessageToDot;
   }
-  if (wake.cron !== undefined) {
-    normalized.cron = parseCron(wake.cron, `${field}.cron`).expression;
+  if (obj.cron !== undefined) {
+    normalized.cron = parseCron(obj.cron, `${field}.cron`).expression;
   }
-  if (wake.onFileChange !== undefined) {
-    if (!Array.isArray(wake.onFileChange) || wake.onFileChange.length > 32) {
+  if (obj.onFileChange !== undefined) {
+    if (!Array.isArray(obj.onFileChange) || obj.onFileChange.length > 32) {
       throw schedulerFieldError(`${field}.onFileChange`, 'onFileChange must be an array of at most 32 relative paths');
     }
+    /** @type {string[]} */
     const paths = [];
-    wake.onFileChange.forEach((entry, index) => {
+    const rawPaths = /** @type {unknown[]} */ (obj.onFileChange);
+    rawPaths.forEach((entry, index) => {
       const clean = assertRelativeSchedulerPath(entry, `${field}.onFileChange[${index}]`);
       if (!paths.includes(clean)) paths.push(clean);
     });
@@ -177,8 +250,14 @@ export function normalizeWakeConfig(wake, field = 'wake') {
  * whether either field was explicitly supplied (legacy runs have none and
  * read back as priority 0 / default wake).
  */
-export function normalizeSchedulerConfig({ priority, wake } = {},
+/**
+ * @param {unknown} [input]
+ * @param {{ priorityField?: string, wakeField?: string }} [options]
+ * @returns {NormalizedSchedulerConfig}
+ */
+export function normalizeSchedulerConfig(input = {},
     { priorityField = 'priority', wakeField = 'wake' } = {}) {
+  const { priority, wake } = /** @type {{ priority?: unknown, wake?: unknown }} */ (input);
   return {
     priority: priority === undefined ? 0 : normalizePriority(priority, priorityField),
     wake: normalizeWakeConfig(wake, wakeField),

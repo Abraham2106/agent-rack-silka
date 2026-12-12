@@ -3,6 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
+/**
+ * @typedef {{ pid: number, startedAt: number, mtimeMs: number, partial: boolean }} LockSnapshot
+ */
+
+/**
+ * @param {number} ms
+ * @returns {void}
+ */
 function sleepMs(ms) {
   try {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -12,13 +20,17 @@ function sleepMs(ms) {
   }
 }
 
+/**
+ * @param {number} pid
+ * @returns {boolean}
+ */
 function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    return err?.code === 'EPERM';
+    return (/** @type {{ code?: string }} */ (err)).code === 'EPERM';
   }
 }
 
@@ -29,7 +41,11 @@ function selfProcessStartMs() {
   return ownStartedAt;
 }
 
-/** Process start time in ms unix (epoch). */
+/**
+ * Process start time in ms unix (epoch).
+ * @param {number | string} pid
+ * @returns {number | null}
+ */
 export function readProcessStartMs(pid) {
   const id = Number(pid);
   if (!Number.isInteger(id) || id <= 0) return null;
@@ -68,6 +84,10 @@ export function readProcessStartMs(pid) {
  * legible content (its owner has just created it and has not written the pid) is NOT
  * "dead 'means the `partial` mark and only falls due to antiquity.
  */
+/**
+ * @param {string} lockPath
+ * @returns {LockSnapshot | null}
+ */
 function readLockSnapshot(lockPath) {
   let stat;
   try { stat = fs.statSync(lockPath); } catch { return null; }
@@ -79,13 +99,22 @@ function readLockSnapshot(lockPath) {
   }
 }
 
-/** Same lock instance: same owner and same mtime (a new lock never matches). */
+/**
+ * Same lock instance: same owner and same mtime (a new lock never matches).
+ * @param {LockSnapshot | null} left
+ * @param {LockSnapshot | null} right
+ * @returns {boolean}
+ */
 function snapshotsMatch(left, right) {
   if (!left || !right) return false;
   return Object.is(left.pid, right.pid) && Object.is(left.startedAt, right.startedAt) && left.mtimeMs === right.mtimeMs;
 }
 
-/** The owner of this photo is dead? It is decided on the photo, not by reading the file. */
+/**
+ * The owner of this photo is dead? It is decided on the photo, not by reading the file.
+ * @param {LockSnapshot | null} snap
+ * @returns {boolean}
+ */
 function snapshotDead(snap) {
   if (!snap) return false;
   // A living owner renews the mtime every second: a recent lock is alive, without more
@@ -96,7 +125,7 @@ function snapshotDead(snap) {
   if (!pidAlive(snap.pid)) return true;
   if (!Number.isFinite(snap.startedAt) || snap.startedAt <= 0) return stale;
   const liveStart = readProcessStartMs(snap.pid);
-  return Number.isFinite(liveStart) && Math.abs(liveStart - snap.startedAt) > 1500;
+  return liveStart !== null && Number.isFinite(liveStart) && Math.abs(liveStart - snap.startedAt) > 1500;
 }
 
 /**
@@ -107,13 +136,18 @@ function snapshotDead(snap) {
  * if the lock remains EXACTALY the dead instance you saw (same owner and mtime).
  * It returns true if you deleted the rancid lock (the caller retries to create it with `wx`).
  */
+/**
+ * @param {string} lockPath
+ * @param {LockSnapshot | null} seen
+ * @returns {boolean}
+ */
 export function tryClaimStaleLock(lockPath, seen) {
   const breaker = `${lockPath}.break`;
   let fd;
   try {
     fd = fs.openSync(breaker, 'wx');
   } catch (err) {
-    if (err?.code !== 'EEXIST') return false;
+    if ((/** @type {{ code?: string }} */ (err)).code !== 'EEXIST') return false;
     // A breaker who died in half leaves the file: it expires at 5 s (break hard more).
     try {
       if (Date.now() - fs.statSync(breaker).mtimeMs > 5000) fs.rmSync(breaker, { force: true });
@@ -133,7 +167,11 @@ export function tryClaimStaleLock(lockPath, seen) {
   }
 }
 
-/** The lock can be taken if the owner no longer exists or reused his PID (C-03). */
+/**
+ * The lock can be taken if the owner no longer exists or reused his PID (C-03).
+ * @param {string} lockPath
+ * @returns {boolean}
+ */
 export function lockHolderDead(lockPath) {
   return snapshotDead(readLockSnapshot(lockPath));
 }
@@ -141,10 +179,16 @@ export function lockHolderDead(lockPath) {
 /**
  * Exclusive Lock. If you don't get it, launch: it doesn't go on without it.
  * The owner renews the mtime while he works.
+ * @template T
+ * @param {string} lockPath
+ * @param {() => T} fn
+ * @param {{ timeoutMs?: number }} [options]
+ * @returns {T}
  */
 export function withFileLock(lockPath, fn, { timeoutMs = 20_000 } = {}) {
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
   const start = Date.now();
+  /** @type {number | undefined} */
   let fd;
   while (fd === undefined && Date.now() - start < timeoutMs) {
     try {
@@ -152,8 +196,8 @@ export function withFileLock(lockPath, fn, { timeoutMs = 20_000 } = {}) {
     } catch (err) {
       // In Windows, a newly deleted lock while another read it is "pending to delete"
       // and create a new EPERM/EBUSY da for an instant: it is transitory, it is retried.
-      if (err?.code === 'EPERM' || err?.code === 'EBUSY') { sleepMs(15); continue; }
-      if (err?.code !== 'EEXIST') throw err;
+      if ((/** @type {{ code?: string }} */ (err)).code === 'EPERM' || (/** @type {{ code?: string }} */ (err)).code === 'EBUSY') { sleepMs(15); continue; }
+      if ((/** @type {{ code?: string }} */ (err)).code !== 'EEXIST') throw err;
       // A single photo: "dead" is decided and stolen on the MISMA instance (C-01).
       const seen = readLockSnapshot(lockPath);
       if (snapshotDead(seen) && tryClaimStaleLock(lockPath, seen)) continue;
@@ -186,6 +230,11 @@ export function withFileLock(lockPath, fn, { timeoutMs = 20_000 } = {}) {
 
 /**
  * Read JSON with a reattempt if the file is missing (rename in progress, C-02 / I-7).
+ * @template T
+ * @template F
+ * @param {string} file
+ * @param {{ retries?: number, fallback?: F | null, parse?: (text: string) => T }} [options]
+ * @returns {T | F | null}
  */
 export function readJsonRetry(file, { retries = 1, fallback = null, parse = JSON.parse } = {}) {
   for (let attempt = 0; attempt <= retries; attempt += 1) {
@@ -202,19 +251,25 @@ export function readJsonRetry(file, { retries = 1, fallback = null, parse = JSON
   return fallback;
 }
 
-/** Write to a temporary and renombra it, with reattempt (Windows replaces without deleting before, C-02). */
+/**
+ * Write to a temporary and renombra it, with reattempt (Windows replaces without deleting before, C-02).
+ * @param {string} file
+ * @param {string} body
+ * @returns {void}
+ */
 export function writeAtomic(file, body) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`);
   fs.writeFileSync(tmp, body);
+  /** @type {Error | undefined} */
   let last;
   for (let attempt = 0; attempt < 6; attempt += 1) {
     try {
       fs.renameSync(tmp, file);
       return;
     } catch (err) {
-      last = err;
-      if (err?.code === 'EEXIST' || err?.code === 'EPERM') {
+      last = /** @type {Error} */ (err);
+      if ((/** @type {{ code?: string }} */ (err)).code === 'EEXIST' || (/** @type {{ code?: string }} */ (err)).code === 'EPERM') {
         sleepMs(20 * (attempt + 1));
         continue;
       }
@@ -229,6 +284,11 @@ export function writeAtomic(file, body) {
   }
 }
 // Crash-safe replacement for receipts: private, synced, no non-atomic copy fallback.
+/**
+ * @param {string} file
+ * @param {unknown} data
+ * @returns {void}
+ */
 export function writeDurableJson(file, data) {
   const tmp = file + '.' + randomUUID() + '.tmp';
   try {
