@@ -1,8 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { silkaError } from '../codemode/errors.mjs';
-import { inferVerifyCommands } from '../tasks/infer-verify.mjs';
-import { normalizeTaskInput } from '../tasks/model.mjs';
+import { normalizeTaskInput, resolveVerification } from '../tasks/model.mjs';
 import { newTaskId } from '../tasks/store.mjs';
 import { newPlanId } from './store.mjs';
 import { computeWaves } from './waves.mjs';
@@ -14,32 +13,13 @@ import { computeWaves } from './waves.mjs';
  */
 
 /**
- * @param {unknown} raw
- * @returns {string[]}
- */
-function parseVerify(raw) {
-  if (raw == null || raw === '') return [];
-  if (Array.isArray(raw)) return raw.map(String).filter(Boolean);
-  return String(raw).split(/\n|&&/).map((s) => s.trim()).filter(Boolean);
-}
-
-/**
- * @param {unknown} integration
- * @param {string | undefined} repoRoot
+ * @param {unknown} integration @param {string | undefined} repoRoot
  * @returns {import('./store.mjs').IntegrationConfig | null}
  */
 function parseIntegration(integration, repoRoot) {
   if (!integration || typeof integration !== 'object') return null;
   const raw = /** @type {IntegrationRaw} */ (integration);
-  let verify = parseVerify(raw.verify);
-  let verifySource = verify.length ? 'declarado' : 'pendiente';
-  if (!verify.length && repoRoot) {
-    const inferred = inferVerifyCommands(repoRoot);
-    if (inferred?.length) {
-      verify = inferred;
-      verifySource = 'inferido';
-    }
-  }
+  const { verify, verifySource } = resolveVerification(raw.verify, repoRoot);
   const maxRepairs = Number(raw.maxRepairs);
   const setup = raw.setup != null ? raw.setup : { mode: 'link' };
   return {
@@ -51,27 +31,17 @@ function parseIntegration(integration, repoRoot) {
   };
 }
 
-/**
- * @param {unknown} raw
- * @param {{ repoRoot?: string, planId?: string }} [options]
- * @returns {ParsedPlanDocument}
- */
+/** @param {unknown} raw @param {{ repoRoot?: string, planId?: string }} [options] @returns {ParsedPlanDocument} */
 export function parsePlanDocument(raw, { repoRoot, planId } = {}) {
   if (Array.isArray(raw)) {
-    /** @type {import('../tasks/model.mjs').TaskInput[]} */
     const items = /** @type {import('../tasks/model.mjs').TaskInput[]} */ (raw);
     const tasks = items.map((item) => normalizeTaskInput(item, { repoRoot, strictVerify: true }));
     return { tasks, plan: null };
   }
-  if (!raw || typeof raw !== 'object') {
-    throw silkaError('E_TASK_INVALID', 'The plan must be a list or an object with tasks.');
-  }
+  if (!raw || typeof raw !== 'object') throw silkaError('E_TASK_INVALID', 'The plan must be a list or an object with tasks.');
   const doc = /** @type {PlanDocumentRaw} */ (raw);
   const list = Array.isArray(doc.tasks) ? doc.tasks : null;
-  if (!list?.length) {
-    throw silkaError('E_TASK_INVALID', 'The plan should include non-empty tasks.');
-  }
-  /** @type {import('../tasks/model.mjs').TaskInput[]} */
+  if (!list?.length) throw silkaError('E_TASK_INVALID', 'The plan should include non-empty tasks.');
   const taskInputs = /** @type {import('../tasks/model.mjs').TaskInput[]} */ (list);
   const tasks = taskInputs.map((item) => normalizeTaskInput(item, {
     repoRoot,
@@ -109,16 +79,10 @@ export function parsePlanDocument(raw, { repoRoot, planId } = {}) {
   };
 }
 
-/**
- * @param {string} filePath
- * @param {string} [cwd]
- * @returns {ParsedPlanDocument}
- */
+/** @param {string} filePath @param {string} [cwd] @returns {ParsedPlanDocument} */
 export function planDocumentFromFile(filePath, cwd = process.cwd()) {
   const abs = path.resolve(cwd, filePath);
-  if (!fs.existsSync(abs)) {
-    throw silkaError('E_NOT_FOUND', `No existe el plan: ${abs}`);
-  }
+  if (!fs.existsSync(abs)) throw silkaError('E_NOT_FOUND', `No existe el plan: ${abs}`);
   const text = fs.readFileSync(abs, 'utf8');
   /** @type {unknown} */
   let parsed;

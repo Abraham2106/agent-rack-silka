@@ -40,22 +40,14 @@ const digest = (value) => createHash('sha256').update(JSON.stringify(value)).dig
 /** @type {(value: unknown, size: number) => string} */
 const safeText = (value, size) => typeof value === 'string' ? redactSecrets(value).replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, size) : '';
 
-/**
- * @param {unknown} raw
- * @param {string[]} keys
- * @returns {void}
- */
+/** @param {unknown} raw @param {string[]} keys @returns {void} */
 function assertFields(raw, keys) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some((key) => !keys.includes(key))) {
     throw fail('E_INPUT', 'Fields not valid for this operation.');
   }
 }
 
-/**
- * @param {unknown} text
- * @param {number} max
- * @returns {string}
- */
+/** @param {unknown} text @param {number} max @returns {string} */
 function promptText(text, max) {
   if (typeof text !== 'string' || !text.trim() || text.length > max || redactSecrets(text) !== text) {
     throw fail('E_INPUT', 'Empty text, too long or with a possible credential.');
@@ -63,10 +55,7 @@ function promptText(text, max) {
   return text.trim();
 }
 
-/**
- * @param {unknown} raw
- * @returns {DelegationSpec}
- */
+/** @param {unknown} raw @returns {DelegationSpec} */
 function request(raw) {
   assertFields(raw, ['workspace', 'role', 'task', 'access', 'acceptance', 'idempotencyKey', 'harness', 'attempt']);
   const rawSpec = /** @type {{ workspace?: unknown, role?: unknown, task?: unknown, access?: unknown, acceptance?: unknown, idempotencyKey?: unknown, harness?: unknown, attempt?: unknown, [key: string]: unknown }} */ (raw);
@@ -85,10 +74,7 @@ function request(raw) {
     ...(rawSpec.attempt ? { attempt: /** @type {number} */ (rawSpec.attempt) } : {}) };
 }
 
-/**
- * @param {string} file
- * @returns {LedgerState}
- */
+/** @param {string} file @returns {LedgerState} */
 function readLedger(file) {
   try {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -103,10 +89,7 @@ function readLedger(file) {
   }
 }
 
-/**
- * @param {unknown} text
- * @returns {ParsedResult}
- */
+/** @param {unknown} text @returns {ParsedResult} */
 function parseResult(text) {
   const raw = typeof text === 'string' ? /** @type {string} */ (text.split(/\n\n### Tool Calls Executed \(\d+\):/)[0]).trim().slice(0, 18000) : '';
   /** @type {(candidate: string) => string} */
@@ -193,27 +176,18 @@ function parseResult(text) {
   };
 }
 
-/**
- * @param {number} ms
- * @returns {Promise<void>}
- */
+/** @param {number} ms @returns {Promise<void>} */
 function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/**
- * @param {DelegationEntry} entry
- * @returns {Record<string, unknown>}
- */
+/** @param {DelegationEntry} entry @returns {Record<string, unknown>} */
 function metadataOf(entry) {
   const { fingerprint, workspace, root, agent, model, status, sessionId, ...metadata } = entry;
   return metadata;
 }
 
-/**
- * @param {DelegationDeps} deps
- * @returns {DelegationApi}
- */
+/** @param {DelegationDeps} deps @returns {DelegationApi} */
 export function createDelegation({ file, sharedFile = null, launchPollMs = 100, launchWaitMs = 10_000,
   resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume, ensureLaunchReady, durableLaunch, assertVariantSendable, resultFormatFor, assertSafetyAllowed, assertBudgetSpendable }) {
   // Per-run budget guard (COST-BUDGETS): optional host hook consulted like
@@ -281,11 +255,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
     if (sharedFile) clearIn(sharedFile);
   };
 
-  /**
-   * @param {unknown} args
-   * @param {string[]} fields
-   * @returns {DelegationEntry}
-   */
+  /** @param {unknown} args @param {string[]} fields @returns {DelegationEntry} */
   function sessionId(args, fields) {
     assertFields(args, fields);
     const argsObj = /** @type {{ sessionId?: unknown, text?: unknown }} */ (args);
@@ -297,10 +267,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
     return entry;
   }
 
-  /**
-   * @param {string} id
-   * @returns {Promise<HubInfo>}
-   */
+  /** @param {string} id @returns {Promise<HubInfo>} */
   async function lookup(id) {
     try {
       const info = await callHub('agent_session_status', { sessionId: id });
@@ -319,9 +286,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
   }
 
   /**
-   * @param {DelegationSpec} spec
-   * @param {string} key
-   * @param {string | undefined} followupId
+   * @param {DelegationSpec} spec @param {string} key @param {string | undefined} followupId
    * @returns {Promise<LaunchResult>}
    */
   async function start(spec, key, followupId) {
@@ -379,9 +344,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         // the hub does not confirm the launch was the one requested.
         if (info.agentId !== entry.agent) throw launchUnknown();
         clearLaunchUnverifiedFor(entry);
-      } else if (info.agentId !== undefined && info.agentId !== null && info.agentId !== entry.agent) {
-        throw launchUnknown();
-      }
+      } else if (info.agentId !== undefined && info.agentId !== null && info.agentId !== entry.agent) throw launchUnknown();
       return { sessionId: /** @type {string} */ (entry.sessionId), status: /** @type {string} */ (info.status), agent: /** @type {string} */ (entry.agent),
         ...(entry.model ? { model: entry.model } : {}), reused: true };
     };

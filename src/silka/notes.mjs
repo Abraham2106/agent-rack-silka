@@ -23,26 +23,17 @@ export function legacyNotesFile() {
   return path.join(silkaConfigDir(), 'notes.jsonl');
 }
 
-/**
- * @param {unknown} sessionId
- * @returns {string}
- */
+/** @param {unknown} sessionId @returns {string} */
 function fileKey(sessionId) {
   return String(sessionId).replace(/[^A-Za-z0-9_-]/g, '_');
 }
 
-/**
- * @param {unknown} sessionId
- * @returns {string}
- */
+/** @param {unknown} sessionId @returns {string} */
 function sessionFile(sessionId) {
   return path.join(notesDir(), `${fileKey(sessionId)}.jsonl`);
 }
 
-/**
- * @param {string} file
- * @returns {string}
- */
+/** @param {string} file @returns {string} */
 function sessionLock(file) {
   return file.replace(/\.jsonl$/, '.lock');
 }
@@ -55,10 +46,7 @@ function listFiles() {
   }
 }
 
-/**
- * @param {unknown} text
- * @returns {Note[]}
- */
+/** @param {unknown} text @returns {Note[]} */
 function parseLines(text) {
   return String(text).split(/\r?\n/).filter(Boolean).flatMap((line) => {
     try {
@@ -70,10 +58,7 @@ function parseLines(text) {
   });
 }
 
-/**
- * @param {string} file
- * @returns {Note[]}
- */
+/** @param {string} file @returns {Note[]} */
 function readFile(file) {
   try {
     return parseLines(fs.readFileSync(file, 'utf8'));
@@ -82,11 +67,7 @@ function readFile(file) {
   }
 }
 
-/**
- * @param {string} file
- * @param {readonly Note[]} notes
- * @returns {void}
- */
+/** @param {string} file @param {readonly Note[]} notes @returns {void} */
 function writeFile(file, notes) {
   const body = notes.map((note) => JSON.stringify(note)).join('\n');
   writeAtomic(file, body ? `${body}\n` : '');
@@ -94,8 +75,7 @@ function writeFile(file, notes) {
 
 /**
  * Session files that marry the id (exact or prefix as before).
- * @param {unknown} sessionId
- * @returns {string[]}
+ * @param {unknown} sessionId @returns {string[]}
  */
 function matchFiles(sessionId) {
   if (!sessionId) return listFiles();
@@ -105,10 +85,7 @@ function matchFiles(sessionId) {
   return exact ? [exact] : all.filter((file) => path.basename(file, '.jsonl').startsWith(key));
 }
 
-/**
- * @param {{ sessionId: unknown, text: unknown, kind?: unknown, workspace?: unknown }} options
- * @returns {Note}
- */
+/** @param {{ sessionId: unknown, text: unknown, kind?: unknown, workspace?: unknown }} options @returns {Note} */
 export function appendNote({ sessionId, text, kind, workspace }) {
   /** @type {Note} */
   const note = {
@@ -134,10 +111,7 @@ export function appendNote({ sessionId, text, kind, workspace }) {
  * (most recent) and the number of those left out. With markRead only
  * The ones that are returned are marked as read; the others remain unread.
  */
-/**
- * @param {{ sessionId?: unknown, markRead?: boolean, limit?: number }} [options]
- * @returns {ManagerNotesResult}
- */
+/** @param {{ sessionId?: unknown, markRead?: boolean, limit?: number }} [options] @returns {ManagerNotesResult} */
 export function managerNotes({ sessionId, markRead = true, limit = NOTE_PAGE } = {}) {
   const files = matchFiles(sessionId);
   if (files.length !== 1) {
@@ -182,8 +156,7 @@ export function notesSummary() {
 
 /**
  * Read notes: Fake all sessions (or one). With markRead make them.
- * @param {{ sessionId?: unknown, markRead?: boolean }} [options]
- * @returns {Note[]}
+ * @param {{ sessionId?: unknown, markRead?: boolean }} [options] @returns {Note[]}
  */
 export function unreadNotes({ sessionId, markRead = true } = {}) {
   /** @type {Note[]} */
@@ -203,33 +176,22 @@ export function unreadNotes({ sessionId, markRead = true } = {}) {
   return pending;
 }
 
-/**
- * @param {unknown} a
- * @param {unknown} b
- * @returns {boolean}
- */
+/** @param {unknown} a @param {unknown} b @returns {boolean} */
 function sameWorkspace(a, b) {
   if (!a || !b) return false;
-  /**
-   * @param {unknown} value
-   * @returns {string}
-   */
+  /** @param {unknown} value @returns {string} */
   const norm = (value) => path.resolve(String(value)).replaceAll('\\', '/').replace(/\/$/, '').toLowerCase();
   return norm(a) === norm(b);
 }
 
-/**
- * @returns {Note[]}
- */
+/** @returns {Note[]} */
 function allNotes() {
   return listFiles().flatMap((file) => readFile(file));
 }
 
 /**
  * User insertions into a workspace, the newest in the end.
- * @param {string | null | undefined} workspace
- * @param {number} [sinceMs]
- * @returns {Note[]}
+ * @param {string | null | undefined} workspace @param {number} [sinceMs] @returns {Note[]}
  */
 export function recentInsertions(workspace, sinceMs = 2 * 60 * 60 * 1000) {
   const cutoff = Date.now() - sinceMs;
@@ -241,17 +203,14 @@ export function recentInsertions(workspace, sinceMs = 2 * 60 * 60 * 1000) {
   });
 }
 
-/**
- * @returns {Set<string>}
- */
+/** @returns {Set<string>} */
 export function unreadSessionIds() {
   return new Set(allNotes().filter((note) => note.read === false && note.sessionId).map((note) => note.sessionId));
 }
 
 /**
  * Delete the notes from a session (merged or discarded task).
- * @param {unknown} sessionId
- * @returns {void}
+ * @param {unknown} sessionId @returns {void}
  */
 export function deleteSessionNotes(sessionId) {
   for (const file of matchFiles(sessionId).filter((f) => path.basename(f, '.jsonl') === fileKey(sessionId))) {
@@ -304,10 +263,7 @@ export function pruneNotes({ sessions, closedSessionIds = [], now = Date.now() }
  * discards the notices of conflict (now state) and those of sessions that already
  * The global file is renombed so that it does not migrate again.
  */
-/**
- * @param {{ liveSessionIds?: readonly unknown[] }} [options]
- * @returns {{ migrated: number, discarded: number }}
- */
+/** @param {{ liveSessionIds?: readonly unknown[] }} [options] @returns {{ migrated: number, discarded: number }} */
 export function migrateLegacyNotes({ liveSessionIds } = {}) {
   const legacy = legacyNotesFile();
   if (!fs.existsSync(legacy)) return { migrated: 0, discarded: 0 };

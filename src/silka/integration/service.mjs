@@ -10,18 +10,13 @@ import { integrationBlockedReason } from './blocked.mjs';
  * @typedef {{ planStatus: (planId: string) => PlanStatus, listPlans: () => string[] }} IntegrationService
  */
 
-/**
- * @param {string} repoRoot
- * @param {string} planId
- * @returns {PlanStatus | null}
- */
+/** @param {string} repoRoot @param {string} planId @returns {PlanStatus | null} */
 export function buildPlanStatus(repoRoot, planId) {
   const plan = getPlan(repoRoot, planId);
   if (!plan) return null;
   const waves = (plan.waves || []).map((taskIds, index) => {
     const ws = /** @type {import('./store.mjs').WaveState} */ (plan.wavesState?.[index] || { status: 'pending' });
     const tasks = taskIds.map((id) => {
-      /** @type {TaskWithMergeCommit | null} */
       const t = /** @type {TaskWithMergeCommit | null} */ (getTask(repoRoot, id));
       return {
         id,
@@ -52,10 +47,7 @@ export function buildPlanStatus(repoRoot, planId) {
   };
 }
 
-/**
- * @param {string} workspace
- * @returns {IntegrationService}
- */
+/** @param {string} workspace @returns {IntegrationService} */
 export function createIntegrationService(workspace) {
   return {
     planStatus(planId) {

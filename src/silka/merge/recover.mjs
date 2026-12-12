@@ -6,9 +6,7 @@ import { clearMergeRuntime, readMergeRuntime } from './state.mjs';
 
 /**
  * Resume or clean partial steps from the journal (FR-MQ-07).
- * @param {string} repoRoot
- * @param {number | undefined} fencingToken
- * @returns {void}
+ * @param {string} repoRoot @param {number | undefined} fencingToken @returns {void}
  */
 export function recoverIncompleteMerge(repoRoot, fencingToken) {
   assertFencing(repoRoot, fencingToken);

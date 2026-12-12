@@ -19,44 +19,29 @@ const NEAR_MS = 1500;
  * @typedef {{ tool: (info?: { name?: string, target?: string, detail?: string, line?: string, [key: string]: unknown }) => void, agent: (text: string) => void, conversation: (kind: string, id: string) => void, interrupt: (text: string) => void, finish: (text: string) => Promise<string> }} TurnLogLocal
  */
 
-/**
- * @returns {string}
- */
+/** @returns {string} */
 function transcriptsDir() {
   return path.join(silkaConfigDir(), 'transcripts');
 }
 
-/**
- * @param {unknown} turnId
- * @returns {string}
- */
+/** @param {unknown} turnId @returns {string} */
 export function turnTranscriptPath(turnId) {
   return path.join(transcriptsDir(), 'turns', `${safeId(turnId)}.jsonl`);
 }
 
-/**
- * @param {unknown} sessionId
- * @returns {string}
- */
+/** @param {unknown} sessionId @returns {string} */
 export function sessionTranscriptPath(sessionId) {
   return path.join(transcriptsDir(), `${safeId(sessionId)}.jsonl`);
 }
 
-/**
- * @param {unknown} value
- * @returns {string}
- */
+/** @param {unknown} value @returns {string} */
 function safeId(value) {
   const id = String(value || '');
   if (!/^[A-Za-z0-9._-]{1,80}$/.test(id)) throw new Error('Invalid transcript ID.');
   return id;
 }
 
-/**
- * @param {string} file
- * @param {unknown} event
- * @returns {void}
- */
+/** @param {string} file @param {unknown} event @returns {void} */
 function appendJsonl(file, event) {
   const line = `${JSON.stringify(event)}\n`;
   withFileLock(`${file}.lock`, () => {
@@ -65,10 +50,7 @@ function appendJsonl(file, event) {
   });
 }
 
-/**
- * @param {string} file
- * @returns {TranscriptEvent[]}
- */
+/** @param {string} file @returns {TranscriptEvent[]} */
 function readJsonl(file) {
   let raw = '';
   try { raw = fs.readFileSync(file, 'utf8'); } catch { return []; }
@@ -84,11 +66,7 @@ function readJsonl(file) {
   return events;
 }
 
-/**
- * @param {unknown} value
- * @param {number} [max]
- * @returns {string}
- */
+/** @param {unknown} value @param {number} [max] @returns {string} */
 function clipText(value, max = 4000) {
   const text = redactSecrets(String(value ?? ''));
   if (text.length <= max) return text;
@@ -113,10 +91,8 @@ function clipText(value, max = 4000) {
  *    `claimed` (sessionId → turnId).
  */
 /**
- * @param {TaskRecord | null | undefined} task
- * @param {readonly SessionLike[] | null | undefined} sessions
- * @param {Map<string, string>} [claimed]
- * @returns {string}
+ * @param {TaskRecord | null | undefined} task @param {readonly SessionLike[] | null | undefined} sessions
+ * @param {Map<string, string>} [claimed] @returns {string}
  */
 export function associateTurn(task, sessions, claimed = new Map()) {
   if (!task) return '';
@@ -145,8 +121,7 @@ export function associateTurn(task, sessions, claimed = new Map()) {
 
 /**
  * In-progress turns that already have session, for the untying of associateTurn.
- * @param {readonly TaskRecord[] | null | undefined} tasks
- * @returns {Map<string, string>}
+ * @param {readonly TaskRecord[] | null | undefined} tasks @returns {Map<string, string>}
  */
 function claimedSessions(tasks) {
   /** @type {Map<string, string>} */
@@ -157,11 +132,7 @@ function claimedSessions(tasks) {
   return map;
 }
 
-/**
- * @param {TranscriptCtx} ctx
- * @param {TranscriptFields} fields
- * @returns {TranscriptEvent}
- */
+/** @param {TranscriptCtx} ctx @param {TranscriptFields} fields @returns {TranscriptEvent} */
 function writeEvent(ctx, fields) {
   ctx.n = (ctx.n || 0) + 1;
   /** @type {TranscriptEvent} */
@@ -195,11 +166,7 @@ function writeEvent(ctx, fields) {
   return event;
 }
 
-/**
- * @param {string} turnId
- * @param {string} sessionId
- * @returns {void}
- */
+/** @param {string} turnId @param {string} sessionId @returns {void} */
 function copyTurn(turnId, sessionId) {
   const have = new Set(readJsonl(sessionTranscriptPath(sessionId)).map((event) => event.id));
   for (const event of readJsonl(turnTranscriptPath(turnId))) {
@@ -209,9 +176,7 @@ function copyTurn(turnId, sessionId) {
   }
 }
 
-/**
- * @returns {Promise<HubSession[]>}
- */
+/** @returns {Promise<HubSession[]>} */
 async function defaultListSessions() {
   const { loadSilkaConfig, readRuntime, pidAlive } = await import('./hub.mjs');
   const cfg = loadSilkaConfig();
@@ -228,11 +193,7 @@ async function defaultListSessions() {
   }
 }
 
-/**
- * @param {Promise<HubSession[]>} promise
- * @param {number} ms
- * @returns {Promise<HubSession[]>}
- */
+/** @param {Promise<HubSession[]>} promise @param {number} ms @returns {Promise<HubSession[]>} */
 function withTimeout(promise, ms) {
   const guarded = Promise.resolve(promise).catch(() => []);
   return Promise.race([
@@ -243,8 +204,7 @@ function withTimeout(promise, ms) {
 
 /**
  * Copy the turn to the jsonl of the session as soon as you can associate.
- * @param {TranscriptCtx | null | undefined} ctx
- * @param {() => Promise<HubSession[]>} [listSessions]
+ * @param {TranscriptCtx | null | undefined} ctx @param {() => Promise<HubSession[]>} [listSessions]
  * @returns {Promise<string>}
  */
 async function flushTurn(ctx, listSessions = defaultListSessions) {
@@ -359,10 +319,7 @@ export function readConversation(sessionId, { tasks = [], sessions = [] } = {}) 
   const events = [];
   /** @type {Set<string>} */
   const seen = new Set();
-  /**
-   * @param {TranscriptEvent} event
-   * @returns {void}
-   */
+  /** @param {TranscriptEvent} event @returns {void} */
   const push = (event) => {
     if (!event?.id || seen.has(event.id)) return;
     seen.add(event.id);

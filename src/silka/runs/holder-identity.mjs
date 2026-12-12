@@ -25,10 +25,7 @@ export const heldError = (run) => Object.assign(
 // 'node:<nodeId>:<participant>' stored by takeoverRun on node-configured
 // instances. Reads always split the form back apart, so legacy rows and
 // legacy instances keep matching by participant alone.
-/**
- * @param {string | null | undefined} holderId
- * @returns {HolderParts}
- */
+/** @param {string | null | undefined} holderId @returns {HolderParts} */
 export function holderParts(holderId) {
   if (typeof holderId !== 'string' || !holderId) return { nodeId: null, participantId: holderId ?? null };
   if (!holderId.startsWith('node:')) return { nodeId: null, participantId: holderId };
@@ -37,16 +34,10 @@ export function holderParts(holderId) {
   if (split < 1) return { nodeId: null, participantId: holderId };
   return { nodeId: rest.slice(0, split), participantId: rest.slice(split + 1) };
 }
-/**
- * @param {string} effective
- * @param {string | null | undefined} localNodeId
- * @returns {string}
- */
+/** @param {string} effective @param {string | null | undefined} localNodeId @returns {string} */
 export const storedHolderId = (effective, localNodeId) => (localNodeId ? `node:${localNodeId}:${effective}` : effective);
 /**
- * @param {HolderRun} run
- * @param {HolderCaller} caller
- * @param {string | null | undefined} localNodeId
+ * @param {HolderRun} run @param {HolderCaller} caller @param {string | null | undefined} localNodeId
  * @returns {boolean}
  */
 const isHolderCaller = (run, caller, localNodeId) => {
@@ -57,12 +48,7 @@ const isHolderCaller = (run, caller, localNodeId) => {
 };
 // A holder is live while its claim is fresh: the later of holderSince and
 // its latest presence heartbeat, within PRESENCE_TTL_MS of now.
-/**
- * @param {HolderDb} db
- * @param {HolderRun} run
- * @param {number} atMs
- * @returns {boolean}
- */
+/** @param {HolderDb} db @param {HolderRun} run @param {number} atMs @returns {boolean} */
 export function holderLive(db, run, atMs) {
   if (!run.holderId) return false;
   const holderParticipant = holderParts(run.holderId).participantId;
@@ -76,12 +62,8 @@ export function holderLive(db, run, atMs) {
   return Number.isFinite(last) && Number.isFinite(atMs) && (atMs - last) <= PRESENCE_TTL_MS;
 }
 /**
- * @param {HolderDb} db
- * @param {HolderRun} run
- * @param {HolderCaller} caller
- * @param {number} atMs
- * @param {string | null | undefined} localNodeId
- * @returns {void}
+ * @param {HolderDb} db @param {HolderRun} run @param {HolderCaller} caller @param {number} atMs
+ * @param {string | null | undefined} localNodeId @returns {void}
  */
 export function assertHolder(db, run, caller, atMs, localNodeId) {
   if (!run.holderId) return;
@@ -90,10 +72,7 @@ export function assertHolder(db, run, caller, atMs, localNodeId) {
   throw heldError(run);
 }
 /**
- * @param {HolderDb} db
- * @param {string} projectSessionId
- * @param {number} atMs
- * @param {PresenceRow[]} [expired]
+ * @param {HolderDb} db @param {string} projectSessionId @param {number} atMs @param {PresenceRow[]} [expired]
  * @returns {void}
  */
 export function prunePresence(db, projectSessionId, atMs, expired) {
@@ -107,10 +86,7 @@ export function prunePresence(db, projectSessionId, atMs, expired) {
     }
   }
 }
-/**
- * @param {PresenceRow} row
- * @returns {PresenceView}
- */
+/** @param {PresenceRow} row @returns {PresenceView} */
 export function presenceView(row) {
   return {
     participantId: row.participantId, effectiveParticipantId: row.effectiveParticipantId,

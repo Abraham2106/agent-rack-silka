@@ -16,8 +16,7 @@ const STATUSES = new Set(Object.values(STATUS));
 
 /**
  * Build a point with the fields in fixed order. Launch if the state is not valid.
- * @param {DoctorPointInput} input
- * @returns {DoctorPoint}
+ * @param {DoctorPointInput} input @returns {DoctorPoint}
  */
 export function point({ id, name, status, cause = '', fix = '' }) {
   if (!id || !name) throw new Error('doctor: each check needs an ID and name');
@@ -27,8 +26,7 @@ export function point({ id, name, status, cause = '', fix = '' }) {
 
 /**
  * Abstract: If there is any failure, the exit code is 1. Notices do not fail.
- * @param {DoctorPoint[]} points
- * @returns {DoctorSummary}
+ * @param {DoctorPoint[]} points @returns {DoctorSummary}
  */
 export function summarize(points) {
   const failed = points.filter((p) => p.status === STATUS.FAIL).length;
@@ -38,8 +36,7 @@ export function summarize(points) {
 
 /**
  * Salida JSON estable: { ok, failed, warned, points: [{ id, name, status, cause, fix }] }.
- * @param {DoctorPoint[]} points
- * @returns {string}
+ * @param {DoctorPoint[]} points @returns {string}
  */
 export function toJson(points) {
   const s = summarize(points);
@@ -56,8 +53,7 @@ const ICON = { [STATUS.OK]: 'OK   ', [STATUS.WARN]: 'WARN ', [STATUS.FAIL]: 'FAI
 
 /**
  * Text for the terminal: one line per point and, if not well, cause and fix below.
- * @param {DoctorPoint[]} points
- * @returns {string}
+ * @param {DoctorPoint[]} points @returns {string}
  */
 export function toText(points) {
   /** @type {string[]} */

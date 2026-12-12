@@ -14,20 +14,12 @@ import { openCodeSessionId, openCodeMessageId } from './opencode-ids.mjs';
  */
 
 export { openCodeSessionId, openCodeMessageId };
-/**
- * @param {string} code
- * @param {string} message
- * @returns {ObserverFailure}
- */
+/** @param {string} code @param {string} message @returns {ObserverFailure} */
 const failure = (code, message) => Object.assign(new Error(message), { code });
 /** @type {Map<string, string>} */
 const v2Outcome = new Map([['succeeded', 'completed'], ['failed', 'failed'], ['interrupted', 'cancelled']]);
 
-/**
- * @param {unknown} page
- * @param {string} messageId
- * @returns {ObserveResult}
- */
+/** @param {unknown} page @param {string} messageId @returns {ObserveResult} */
 function observeV2(page, messageId) {
   const pageRecord = /** @type {V2PageLike | null | undefined} */ (page);
   const messages = pageRecord?.data;
@@ -49,8 +41,7 @@ function observeV2(page, messageId) {
 }
 
 /**
- * @param {unknown} origin
- * @param {{ fetchImpl?: typeof fetch, env?: Record<string, string | undefined> }} [opts]
+ * @param {unknown} origin @param {{ fetchImpl?: typeof fetch, env?: Record<string, string | undefined> }} [opts]
  * @returns {OpenCodeObserver}
  */
 export function createOpenCodeObserver(origin, { fetchImpl = fetch, env = process.env } = {}) {
@@ -71,8 +62,7 @@ export function createOpenCodeObserver(origin, { fetchImpl = fetch, env = proces
   }
 
   /**
-   * @param {string} route
-   * @param {{ optionalRoute?: boolean }} [opts]
+   * @param {string} route @param {{ optionalRoute?: boolean }} [opts]
    * @returns {Promise<Record<string, unknown> | unknown[] | undefined>}
    */
   async function get(route, { optionalRoute = false } = {}) {
@@ -148,9 +138,7 @@ export function createOpenCodeObserver(origin, { fetchImpl = fetch, env = proces
     const phase = Object.hasOwn(status, sessionId) ? status[sessionId]?.type : 'idle';
     // V1 omits idle sessions. Absence is not itself evidence of a completed turn.
     const messagesRaw = await get(sessionPath + '/message' + scope + '&limit=128');
-    if (!Array.isArray(messagesRaw)) {
-      throw failure('E_OPENCODE', 'Unrecognized OpenCode messages.');
-    }
+    if (!Array.isArray(messagesRaw)) throw failure('E_OPENCODE', 'Unrecognized OpenCode messages.');
     const messages = /** @type {ObserverMessage[]} */ (messagesRaw);
     if (messages.some((m) => m?.info?.sessionID !== sessionId
       || !openCodeMessageId.test(/** @type {string} */ (m.info.id)) || !['assistant', 'user'].includes(/** @type {string} */ (m.info.role)))) {

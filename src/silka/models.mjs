@@ -26,10 +26,7 @@ const recentFile = () => path.join(silkaConfigDir(), 'recent-models.json');
  * @typedef {{ id: string, name?: string, provider?: string, available?: boolean, isDefault?: boolean, isRecent?: boolean, [key: string]: unknown }} PickerItemResult
  */
 
-/**
- * @param {string} name
- * @returns {string}
- */
+/** @param {string} name @returns {string} */
 const modelsLock = (name) => path.join(silkaConfigDir(), `${name}.lock`);
 
 /**
@@ -43,10 +40,7 @@ function readJson(file, fallback) {
 }
 
 // ---- model catalog parsers ---------------------------------------------------
-/**
- * @param {unknown} text
- * @returns {ModelEntry[]}
- */
+/** @param {unknown} text @returns {ModelEntry[]} */
 export function parseCursorModels(text) {
   /** @type {ModelEntry[]} */
   const out = [];
@@ -68,10 +62,7 @@ export function parseCursorModels(text) {
   return out;
 }
 
-/**
- * @param {unknown} text
- * @returns {ModelEntry[]}
- */
+/** @param {unknown} text @returns {ModelEntry[]} */
 export function parseOpencodeModels(text) {
   /** @type {ModelEntry[]} */
   const out = [];
@@ -91,14 +82,9 @@ export function parseOpencodeModels(text) {
   return out;
 }
 
-/**
- * @typedef {{ slug?: string, visibility?: string, priority?: number, display_name?: string, description?: unknown, [key: string]: unknown }} CodexCacheEntry
- */
+/** @typedef {{ slug?: string, visibility?: string, priority?: number, display_name?: string, description?: unknown, [key: string]: unknown }} CodexCacheEntry */
 
-/**
- * @param {unknown} json
- * @returns {ModelEntry[]}
- */
+/** @param {unknown} json @returns {ModelEntry[]} */
 export function parseCodexCache(json) {
   const cache = /** @type {{ models?: CodexCacheEntry[] }} */ (json ?? {});
   const list = Array.isArray(cache.models) ? cache.models : [];
@@ -116,10 +102,7 @@ export function parseCodexCache(json) {
     }));
 }
 
-/**
- * @param {unknown} id
- * @returns {string}
- */
+/** @param {unknown} id @returns {string} */
 function providerOf(id) {
   const s = String(id).toLowerCase();
   if (/claude|sonnet|opus|haiku|fable/.test(s)) return 'anthropic';
@@ -132,9 +115,7 @@ function providerOf(id) {
 
 // ---- reading of each ----------------------------------------------------- CLI
 /**
- * @param {string} cmd
- * @param {readonly string[]} args
- * @param {number} [timeout]
+ * @param {string} cmd @param {readonly string[]} args @param {number} [timeout]
  * @returns {Promise<{ ok: boolean, stdout: string, error: string }>}
  */
 function runCli(cmd, args, timeout = 30_000) {
@@ -167,27 +148,20 @@ const SOURCES = {
 };
 
 // ---- cache -------------------------------------------------------------------
-/**
- * @returns {CatalogCache}
- */
+/** @returns {CatalogCache} */
 export function readCatalogCache() {
   const raw = /** @type {CatalogCache} */ (readJson(cacheFile(), {}));
   return raw && typeof raw === 'object' ? raw : {};
 }
 
-/**
- * @param {CatalogEntry | null | undefined} entry
- * @param {number} [now]
- * @returns {boolean}
- */
+/** @param {CatalogEntry | null | undefined} entry @param {number} [now] @returns {boolean} */
 function fresh(entry, now = Date.now()) {
   return Boolean(entry) && Date.parse(/** @type {string} */ (entry?.at)) > now - MODELS_TTL_MS;
 }
 
 /**
  * Catalogue of an agent. Use the cache if fresh; `refresh` forces to read the CLI.
- * @param {string} agent
- * @param {{ refresh?: boolean, all?: boolean }} [options]
+ * @param {string} agent @param {{ refresh?: boolean, all?: boolean }} [options]
  * @returns {Promise<ModelCatalogResult>}
  */
 export async function loadModels(agent, { refresh = false, all = false } = {}) {
@@ -209,8 +183,7 @@ export async function loadModels(agent, { refresh = false, all = false } = {}) {
 
 /**
  * What's in cache, without waiting for any CLI (to paint instantly).
- * @param {string} agent
- * @returns {ModelCatalogResult}
+ * @param {string} agent @returns {ModelCatalogResult}
  */
 export function cachedModels(agent) {
   const entry = readCatalogCache()[agent];
@@ -222,19 +195,13 @@ export function cachedModels(agent) {
 // Each pattern is a regex (without distinguishing capital letters) over the id. Empty = all.
 const filtersFile = () => path.join(silkaConfigDir(), 'model-filters.json');
 
-/**
- * @returns {Record<string, string[]>}
- */
+/** @returns {Record<string, string[]>} */
 export function modelFilters() {
   const raw = /** @type {Record<string, string[]>} */ (readJson(filtersFile(), {}));
   return raw && typeof raw === 'object' ? raw : {};
 }
 
-/**
- * @param {string} agent
- * @param {string[]} patterns
- * @returns {string[]}
- */
+/** @param {string} agent @param {string[]} patterns @returns {string[]} */
 export function setModelFilter(agent, patterns) {
   const all = modelFilters();
   if (patterns?.length) all[agent] = patterns;
@@ -259,11 +226,8 @@ export function applyFilter(models, patterns) {
 }
 
 /**
- * @param {string} agent
- * @param {readonly ModelEntry[]} models
- * @param {string | undefined} error
- * @param {{ all?: boolean }} [options]
- * @returns {ModelCatalogResult}
+ * @param {string} agent @param {readonly ModelEntry[]} models @param {string | undefined} error
+ * @param {{ all?: boolean }} [options] @returns {ModelCatalogResult}
  */
 function decorate(agent, models, error, { all = false } = {}) {
   const bad = unavailableModels()[agent] || {};
@@ -277,9 +241,7 @@ function decorate(agent, models, error, { all = false } = {}) {
 }
 
 // ---- no disponibles y recientes ---------------------------------------------
-/**
- * @returns {Record<string, Record<string, string>>}
- */
+/** @returns {Record<string, Record<string, string>>} */
 export function unavailableModels() {
   return /** @type {Record<string, Record<string, string>>} */ (readJson(unavailableFile(), {})) || {};
 }
@@ -288,10 +250,7 @@ const UNSUPPORTED = /not supported|unsupported|model_not_found|no existe|not fou
 
 /**
  * If a mistake says that the model is not for this account, we remember.
- * @param {string} agent
- * @param {string} model
- * @param {unknown} errorText
- * @returns {boolean}
+ * @param {string} agent @param {string} model @param {unknown} errorText @returns {boolean}
  */
 export function noteModelError(agent, model, errorText) {
   if (!agent || !model || !UNSUPPORTED.test(String(errorText || ''))) return false;
@@ -307,20 +266,13 @@ export function noteModelError(agent, model, errorText) {
   return true;
 }
 
-/**
- * @param {string} agent
- * @returns {string[]}
- */
+/** @param {string} agent @returns {string[]} */
 export function recentModels(agent) {
   const all = /** @type {Record<string, string[]>} */ (readJson(recentFile(), {})) || {};
   return Array.isArray(all[agent]) ? all[agent] : [];
 }
 
-/**
- * @param {string} agent
- * @param {string} model
- * @returns {void}
- */
+/** @param {string} agent @param {string} model @returns {void} */
 export function rememberRecentModel(agent, model) {
   if (!agent || !model) return;
   try {
@@ -335,9 +287,7 @@ export function rememberRecentModel(agent, model) {
 // ---- search ----------------------------------------------------------------
 /**
  * Diffuse score: subsequent consultation in id + name; prefix and contiguity premium.
- * @param {unknown} query
- * @param {unknown} text
- * @returns {number}
+ * @param {unknown} query @param {unknown} text @returns {number}
  */
 export function fuzzyScore(query, text) {
   const q = String(query || '').toLowerCase().replace(/\s+/g, '');
@@ -372,11 +322,7 @@ export function pickerItems(catalog, { query = '', defaultModel = '', recents = 
   const models = catalog?.models || [];
   /** @type {Map<string, PickerModel>} */
   const byId = new Map(models.map((m) => [m.id, m]));
-  /**
-   * @param {PickerModel} m
-   * @param {Record<string, unknown>} [extra]
-   * @returns {PickerItemResult}
-   */
+  /** @param {PickerModel} m @param {Record<string, unknown>} [extra] @returns {PickerItemResult} */
   const tag = (m, extra) => ({ ...m, isDefault: m.id === defaultModel, isRecent: recents.includes(m.id), ...extra });
   if (String(query).trim()) {
     return models
@@ -393,9 +339,7 @@ export function pickerItems(catalog, { query = '', defaultModel = '', recents = 
 
 /**
  * Write the default model of an agent in agent-rack.config.json.
- * @param {string} configPath
- * @param {string} agent
- * @param {string | undefined} model
+ * @param {string} configPath @param {string} agent @param {string | undefined} model
  * @returns {{ model?: string, [key: string]: unknown }}
  */
 export function setDefaultModel(configPath, agent, model) {

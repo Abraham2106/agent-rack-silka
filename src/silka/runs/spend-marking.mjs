@@ -22,11 +22,7 @@ import { recordOf } from './run-primitives.mjs';
  * @typedef {{ emit: TelemetryEmit, blocked: (info: { taskId?: string, action: string, rule: string, message: string, now?: Date }) => { at: string, taskId: string, action: string, rule: string, message: string } }} SafetyAuditOptions
  */
 
-/**
- * @param {SpendDb} db
- * @param {SpendRun} run
- * @returns {SpendEventRecord[]}
- */
+/** @param {SpendDb} db @param {SpendRun} run @returns {SpendEventRecord[]} */
 function budgetRecordsOf(db, run) {
   return run.events.map((id) => recordOf(db.events, id)).filter(
     /** @param {SpendEventRecord | undefined} record @returns {record is SpendEventRecord} */
@@ -34,12 +30,7 @@ function budgetRecordsOf(db, run) {
   );
 }
 
-/**
- * @param {SpendDb} db
- * @param {SpendRun} run
- * @param {() => string} now
- * @returns {BudgetState}
- */
+/** @param {SpendDb} db @param {SpendRun} run @param {() => string} now @returns {BudgetState} */
 export function budgetStateOf(db, run, now) {
   const records = budgetRecordsOf(db, run);
   let startedAtMs = Date.parse(run.createdAt ?? '');
@@ -57,10 +48,7 @@ export function budgetStateOf(db, run, now) {
   };
 }
 /**
- * @param {SpendDb} db
- * @param {SpendRun} run
- * @param {BudgetState} view
- * @param {() => string} now
+ * @param {SpendDb} db @param {SpendRun} run @param {BudgetState} view @param {() => string} now
  * @param {(db: SpendDb, run: SpendRun, view: { source: string, to: string, text: string }) => string} append
  * @returns {BudgetMarking|null}
  */
@@ -74,12 +62,7 @@ export function markBudgetPausedInTx(db, run, view, now, append) {
     text: `budget:paused:${view.exhaustReason}` });
   return { reason: view.exhaustReason, at, spend, projectSessionId: run.projectId, runId: run.id };
 }
-/**
- * @param {BudgetMarking|null} marking
- * @param {number} startedAt
- * @param {TelemetryEmit} emit
- * @returns {void}
- */
+/** @param {BudgetMarking|null} marking @param {number} startedAt @param {TelemetryEmit} emit @returns {void} */
 export function emitBudgetMarking(marking, startedAt, emit) {
   if (!emit.enabled || !marking) return;
   const attributes = {

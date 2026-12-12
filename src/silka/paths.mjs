@@ -14,10 +14,7 @@ import path from 'node:path';
  * separators and case; on POSIX it only removes trailing separators
  * (case and literal backslashes are distinct).
  */
-/**
- * @param {unknown} value
- * @returns {string}
- */
+/** @param {unknown} value @returns {string} */
 export function pathKey(value) {
   let out = String(value ?? '');
   if (process.platform === 'win32') {
@@ -29,11 +26,7 @@ export function pathKey(value) {
   return out;
 }
 
-/**
- * @param {unknown} a
- * @param {unknown} b
- * @returns {boolean}
- */
+/** @param {unknown} a @param {unknown} b @returns {boolean} */
 export function pathsEqual(a, b) {
   return pathKey(a) === pathKey(b);
 }
@@ -61,10 +54,7 @@ export function silkaDataDir() {
  * lose with an agent inside, git can no longer upload folder and fall into the main repo.
  * Short path on purpose (260-character limit on Windows with deep node_modules).
  */
-/**
- * @param {string} repoRoot
- * @returns {string}
- */
+/** @param {string} repoRoot @returns {string} */
 export function worktreesBase(repoRoot) {
   const abs = path.resolve(repoRoot);
   const slug = path.basename(abs).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'repo';

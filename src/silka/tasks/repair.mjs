@@ -5,21 +5,14 @@ const SNIPPET_MAX = 6000;
  * @typedef {{ ok?: boolean, kind?: string, type?: string, cmd?: string, exitCode?: number | string | null, logSnippet?: string, ref?: string, detail?: string, pattern?: string, path?: string }} RepairEvidence
  */
 
-/**
- * @param {unknown} text
- * @param {string} [ref]
- * @returns {string}
- */
+/** @param {unknown} text @param {string} [ref] @returns {string} */
 function truncateForRepair(text, ref) {
   const s = String(text ?? '');
   if (s.length <= SNIPPET_MAX) return s;
   return `${s.slice(0, SNIPPET_MAX)}\n…[output truncated; full log: ${ref}]`;
 }
 
-/**
- * @param {{ evidence?: RepairEvidence[], verifyRef?: string | null }} options
- * @returns {string}
- */
+/** @param {{ evidence?: RepairEvidence[], verifyRef?: string | null }} options @returns {string} */
 export function buildRepairMessage({ evidence, verifyRef }) {
   const parts = ['Silka verification failed. Fix the issues and resubmit.', ''];
   for (const e of evidence || []) {

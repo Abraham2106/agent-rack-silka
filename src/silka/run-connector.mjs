@@ -1,3 +1,5 @@
+import { runMethods } from './run-methods.mjs';
+import { runToolsContract } from './run-tools-v2.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createOpenCodeObserver, openCodeMessageId } from './opencode-observer.mjs';
@@ -7,52 +9,12 @@ import { silkaConfigDir } from './paths.mjs';
 import { runFeatureStates } from './feature-flags.mjs';
 import { createJsonlTelemetrySink, resolveTelemetryEmitter, telemetryFileFromConfig } from './telemetry.mjs';
 
-// Feature-flag lazy seams (TRIAGE-A2-FLAGS): run-sync.mjs,
-// run-sync-server.mjs, a2a-protocol.mjs and the connector side of
-// run-snapshots.mjs are NOT imported here any more. Their actions
-// dynamic-import the module on first use, and only when the matching
-// env flag is on, so with every flag off (the default) none of them
-// loads on the bridge startup path. The handful of constants their
-// schemas need are mirrored locally below (drift-guarded by
-// test/feature-flags.test.mjs against the owning modules):
-// NODE_ID_PATTERN (run-sync.mjs), SYNC_TLS_CA_ENV
-// (run-sync-server.mjs), A2A_KINDS (a2a-protocol.mjs).
+// Keep optional transports lazy. feature-flags.test.mjs checks these schema constants for drift.
 const SYNC_NODE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const SYNC_TLS_CA_ENV = 'SILKA_SYNC_TLS_CA';
 const A2A_KIND_NAMES = Object.freeze([
   'discover', 'delegate', 'accept', 'reject', 'result', 'question', 'decision',
 ]);
-// Contract tools gated by feature flags (the pinned run-tools-v2
-// contract itself is unchanged; the connector filters exposure).
-// silka_run_list_scheduler_runs is deliberately NOT gated: it is the
-// store's read-only run-discovery RPC that rack-view, the scheduler
-// library and autosync discovery all depend on (see report deviation).
-const MEMORY_TOOL_NAMES = new Set([
-  'silka_run_memory_write', 'silka_run_memory_search', 'silka_run_summarize_run', 'silka_run_memory_state',
-]);
-const SCHEDULER_WRITE_TOOL_NAMES = new Set([
-  'silka_run_update_scheduler_state', 'silka_run_set_scheduler_config',
-]);
-const SNAPSHOT_TOOL_NAMES = new Set([
-  'silka_run_snapshot', 'silka_run_fork', 'silka_run_replay', 'silka_run_diff',
-]);
-const VARIANT_TOOL_NAMES = new Set([
-  'silka_run_spawn_variants', 'silka_run_variants', 'silka_run_select_variant', 'silka_run_mark_variant_exhausted',
-]);
-const BUDGET_TOOL_NAMES = new Set([
-  'silka_run_budget_state', 'silka_run_set_budget', 'silka_run_mark_budget_paused',
-  'silka_run_semantic_cache_lookup', 'silka_run_semantic_cache_store',
-]);
-const SELF_EDIT_TOOL_NAMES = new Set([
-  'silka_run_self_edit_propose', 'silka_run_self_edits', 'silka_run_self_edit_apply', 'silka_run_self_edit_rollback',
-]);
-
-// silka_run_sync_fetch TLS plumbing: TLS material comes ONLY from the
-// bridge process env (SILKA_SYNC_TLS_CA, a PEM file path), never from
-// tool arguments. Attached only for https URLs (plaintext http keeps the
-// loopback-only path unchanged; non-loopback https without the env CA is
-// refused by validateSyncBaseUrl). Read failures refuse typed, echoing
-// neither the material nor credentials.
 /**
  * @typedef {import('./delegation-bridge.mjs').SchemaProp} SchemaProp
  * @typedef {import('./delegation-bridge.mjs').ToolDefinition} ToolDefinition
@@ -65,10 +27,7 @@ const SELF_EDIT_TOOL_NAMES = new Set([
  * @typedef {{ settings: ConnectorSettings, projects: import('./delegation-bridge.mjs').ProjectSessions, ensureReady: () => Promise<void>, connectorId: string, schema: (name: string, description: string, properties: Record<string, SchemaProp>, required?: string[]) => ToolDefinition, projectSessionIdProp: SchemaProp, sessionIdProp: SchemaProp }} CreateRunToolsOptions
  */
 
-/**
- * @param {unknown} url
- * @returns {{ tls: { ca: Buffer } } | Record<string, never>}
- */
+/** @param {unknown} url @returns {{ tls: { ca: Buffer } } | Record<string, never>} */
 function syncFetchTlsOption(url) {
   let protocol;
   try { protocol = new URL(/** @type {string} */ (url)).protocol; } catch { return {}; }
@@ -86,10 +45,7 @@ function syncFetchTlsOption(url) {
   return { tls: { ca } };
 }
 
-/**
- * @param {CreateRunToolsOptions} options
- * @returns {RunToolsResult}
- */
+/** @param {CreateRunToolsOptions} options @returns {RunToolsResult} */
 export function createRunTools({ settings, projects, ensureReady, connectorId, schema, projectSessionIdProp, sessionIdProp }) {
   // Feature flags read once per construction (the bridge constructs run
   // tools once at startup). Default off: gated features are not exposed,
@@ -172,8 +128,6 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
    * @returns {RunAction}
    */
   const bindRunAction = (fn) => /** @type {RunAction} */ (fn);
-  /** @type {{ tools: ToolDefinition[] }} */
-  const contract = JSON.parse(fs.readFileSync(new URL('./run-tools-v2.json', import.meta.url), 'utf8'));
   // Scheduler seed props (mission-scheduler.mjs): validated server-side
   // with field-named errors; the schema only bounds shapes (fail-closed
   // validation stays in persistent-runs, like variant budgets).
@@ -344,19 +298,7 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     sentAt: { type: 'string', minLength: 1, maxLength: 64 },
     expiresAt: { type: ['string', 'null'], maxLength: 64 },
   }, required: ['protocol', 'version', 'kind', 'from', 'to', 'projectSessionId', 'payload'] };
-  // Feature-flag filtering of the contract exposure: with a flag off its
-  // contract tools are not listed and their actions are not bound below.
-  // silka_run_list_scheduler_runs always stays (read-only discovery RPC).
-  const contractTools = contract.tools.filter((tool) => {
-    if (!features.memory && MEMORY_TOOL_NAMES.has(tool.name)) return false;
-    if (!features.scheduler && SCHEDULER_WRITE_TOOL_NAMES.has(tool.name)) return false;
-    if (!features.snapshots && SNAPSHOT_TOOL_NAMES.has(tool.name)) return false;
-    if (!features.selfEdit && SELF_EDIT_TOOL_NAMES.has(tool.name)) return false;
-    if (!features.variants && VARIANT_TOOL_NAMES.has(tool.name)) return false;
-    if (!features.budgets && BUDGET_TOOL_NAMES.has(tool.name)) return false;
-    return true;
-  });
-  const exposed = [...contractTools,
+  const exposed = [
     schema('silka_run_open', 'Open a run in an authorized project.', {
       projectSessionId: projectSessionIdProp,
       // Scheduler seeding props only while SILKA_RUN_SCHEDULER is on; the
@@ -461,69 +403,17 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     return runs.setup(/** @type {import('./persistent-runs.mjs').SetupArgs} */ (args));
   });
   runActions.set('silka_run_find_setup', (args) => ({ setup: runs.findSetup(/** @type {import('./persistent-runs.mjs').SetupArgs} */ (args)) }));
-  runActions.set('silka_run_inbox', bindRunAction(runs.inbox));
+  for (const [name, method, feature] of runMethods) {
+    if (!feature || features[feature]) runActions.set(name, bindRunAction(runs[method]));
+  }
   runActions.set('silka_run_send', bindRunAction(runs.send));
   runActions.set('silka_run_accept_decision', bindRunAction(runs.acceptDecision));
   runActions.set('silka_run_reply_worker', bindRunAction(runs.replyWorker));
-  runActions.set('silka_run_evidence', bindRunAction(runs.evidence));
-  runActions.set('silka_run_observe', bindRunAction(runs.observe));
-  // Variant spawning (§7.6 slice): spawn/list/select/mark are contract tools
-  // (run-tools-v2.json) bound here like acceptDecision; every method
-  // re-authorizes the project and re-checks budget server-side.
-  // Bound only while SILKA_RUN_VARIANTS is on (experimental, unmeasured).
-  if (features.variants) {
-    runActions.set('silka_run_spawn_variants', bindRunAction(runs.spawnVariants));
-    runActions.set('silka_run_variants', bindRunAction(runs.listVariants));
-    runActions.set('silka_run_select_variant', bindRunAction(runs.selectVariant));
-    runActions.set('silka_run_mark_variant_exhausted', bindRunAction(runs.markVariantExhausted));
-  }
-  // Run memory (SHARED-MEMORY slice): contract tools bound like variants.
-  // There is no pre-existing bridge memory tool that creates index rows
-  // (Code Mode memory.add writes the workspace store directly and would
-  // only ever surface here as dangling facts-without-index), so write,
-  // search, summarize and state ship together; get/supersede stay
-  // library-only. Bound only while SILKA_RUN_MEMORY is on.
   if (features.memory) {
     runActions.set('silka_run_memory_write', bindRunAction(runs.writeMemory));
     runActions.set('silka_run_memory_search', bindRunAction(runs.searchMemory));
-    runActions.set('silka_run_summarize_run', bindRunAction(runs.summarizeRun));
-    runActions.set('silka_run_memory_state', bindRunAction(runs.memoryState));
   }
-  // Multi-mission scheduler (mission-scheduler.mjs): contract tools bound
-  // like variants/memory; every method re-authorizes and re-validates
-  // server-side (priority/wake rules live in mission-scheduler-config.mjs).
-  // The read-only discovery listing stays bound unconditionally (rack/
-  // autosync/scheduler depend on it); the writing tools are gated.
-  runActions.set('silka_run_list_scheduler_runs', bindRunAction(runs.listSchedulerRuns));
-  if (features.scheduler) {
-    runActions.set('silka_run_update_scheduler_state', bindRunAction(runs.updateSchedulerState));
-    runActions.set('silka_run_set_scheduler_config', bindRunAction(runs.setSchedulerConfig));
-  }
-  // Per-run budgets + exact-hash cache (contract tools in run-tools-v2.json):
-  // bound like scheduler config; every method re-authorizes and revalidates
-  // server-side (budget rules live in budget.mjs).
-  runActions.set('silka_run_halt_state', bindRunAction(runs.haltState));
-  runActions.set('silka_run_set_halted', bindRunAction(runs.setHalted));
-  // Bound only while SILKA_RUN_BUDGETS is on (experimental, unmeasured);
-  // the store still enforces any budget a run already carries.
-  if (features.budgets) {
-    runActions.set('silka_run_budget_state', bindRunAction(runs.budgetState));
-    runActions.set('silka_run_set_budget', bindRunAction(runs.setBudget));
-    runActions.set('silka_run_mark_budget_paused', bindRunAction(runs.markBudgetPaused));
-    runActions.set('silka_run_semantic_cache_lookup', bindRunAction(runs.lookupSemanticCache));
-    runActions.set('silka_run_semantic_cache_store', bindRunAction(runs.storeSemanticCache));
-  }
-  // Multiplayer (contract tools in run-tools-v2.json): presence/grants/
-  // takeover. Participant identity resolution lives in persistent-runs
-  // (callerOf): the connector actor is the authorization identity, a
-  // participantId arg is a claimed display identity recorded beside it.
-  // The delegation bridge defaults heartbeat meta.clientName from the MCP
-  // client name when omitted (see delegation-bridge.mjs).
-  // Self-improving (§7.5 contract tools): propose/list/apply/rollback bound
-  // like acceptDecision. Evaluate is intentionally library-only (injected
-  // runner); list maps to summaries so patch values stay out of the MCP
-  // surface. Every method re-authorizes and re-checks roles server-side.
-  // Bound only while SILKA_RUN_SELFEDIT is on.
+  // Keep evaluation internal and omit patch values from the public summaries.
   if (features.selfEdit) {
     runActions.set('silka_run_self_edit_propose', bindRunAction(runs.proposeSelfEdit));
     runActions.set('silka_run_self_edits', (args) => {
@@ -539,20 +429,6 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     runActions.set('silka_run_self_edit_apply', bindRunAction(runs.applySelfEdit));
     runActions.set('silka_run_self_edit_rollback', bindRunAction(runs.rollbackSelfEdit));
   }
-  runActions.set('silka_run_heartbeat_presence', bindRunAction(runs.heartbeatPresence));
-  runActions.set('silka_run_list_presence', bindRunAction(runs.listPresence));
-  runActions.set('silka_run_grant', bindRunAction(runs.grantRun));
-  runActions.set('silka_run_revoke_grant', bindRunAction(runs.revokeGrant));
-  runActions.set('silka_run_list_grants', bindRunAction(runs.listGrants));
-  runActions.set('silka_run_takeover', bindRunAction(runs.takeoverRun));
-  // Time travel (§7.4, contract tools): snapshot/fork bind straight to the
-  // store methods; replay/diff snapshot server-side and derive here, so
-  // event texts never round-trip merely to be re-derived. Replay drops the
-  // event records (ids/hashes only); diff is ids/hashes by construction.
-  // Sandbox-safety approvals (§7.10 contract tools): request/decide/list
-  // bound straight to the store; decide enforces coordinator+ server-side.
-  // Policy evaluation itself stays internal (agents receive typed
-  // deny/approve-required errors from delegation dispatch, never a tool).
   runActions.set('silka_run_request_approval', bindRunAction(runs.requestApproval));
   runActions.set('silka_run_decide_approval', bindRunAction(runs.decideApproval));
   runActions.set('silka_run_list_approvals', bindRunAction(runs.listApprovals));
@@ -637,8 +513,6 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
   // imported on first use; the module still loads via persistent-runs'
   // canonical-projection use (documented residual, storage untouched).
   if (features.snapshots) {
-    runActions.set('silka_run_snapshot', bindRunAction(runs.runSnapshot));
-    runActions.set('silka_run_fork', bindRunAction(runs.forkRun));
     runActions.set('silka_run_replay', async (args) => {
       const { replayRun, replaySummary } = await loadSnapshotsModule();
       return replaySummary(await replayRun(
@@ -662,7 +536,9 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
       runActions.set('silka_run_follow', bindRunAction(runs.follow));
     }
   }
-  return { tools: exposed, actions: runActions, features,
+  // Registration is the single feature gate for both discovery and invocation.
+  const enabled = runToolsContract().tools.filter(({ name }) => runActions.has(name));
+  return { tools: [...enabled, ...exposed], actions: runActions, features,
     // Approvals adapter + shared telemetry emitter for the bridge's safety
     // guard (late-bound there, mirroring assertVariantSendable): the guard
     // consumes one-time approvals from this same store and emits

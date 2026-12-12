@@ -3,20 +3,11 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { gitRun } from './tasks/git.mjs';
 
-/**
- * @typedef {{ files: string[], added: number, removed: number }} ObservedDiff
- */
+/** @typedef {{ files: string[], added: number, removed: number }} ObservedDiff */
 
-/**
- * @param {string | undefined} cwd
- * @param {Array<string | undefined>} args
- * @returns {ReturnType<typeof gitRun>}
- */
+/** @param {string | undefined} cwd @param {Array<string | undefined>} args @returns {ReturnType<typeof gitRun>} */
 const git = (cwd, args) => gitRun(/** @type {string} */ (cwd), /** @type {string[]} */ (args), { timeoutMs: 5000 });
-/**
- * @param {string | undefined} cwd
- * @returns {string[] | null}
- */
+/** @param {string | undefined} cwd @returns {string[] | null} */
 const untracked = (cwd) => {
   const r = git(cwd, ['ls-files', '--others', '--exclude-standard', '-z']);
   return r.ok ? r.stdout.split('\0').filter((f) => f && f !== '.silka/tasks.json') : null;
@@ -24,11 +15,7 @@ const untracked = (cwd) => {
 
 // One machine-readable diff gives both names and counts. Avoid separate
 // --stat and --name-only processes, and distinguish failures from empty diffs.
-/**
- * @param {string | undefined} cwd
- * @param {string | undefined} base
- * @returns {ObservedDiff | null}
- */
+/** @param {string | undefined} cwd @param {string | undefined} base @returns {ObservedDiff | null} */
 export function observedDiff(cwd, base) {
   const d = git(cwd, ['diff', '--no-ext-diff', '--no-textconv', '--numstat', '-z', base, '--']);
   if (!d.ok) return null;
@@ -55,21 +42,14 @@ export function observedDiff(cwd, base) {
 // Hash the working artifact, not the JSON summary or the truncated file list.
 // Files excluded by Git are out of the artifact. Unsupported or changing
 // filesystem entries make verification unavailable, never accepted.
-/**
- * @param {string | undefined} cwd
- * @param {string | undefined} base
- * @returns {string | null}
- */
+/** @param {string | undefined} cwd @param {string | undefined} base @returns {string | null} */
 export function worktreeArtifactIdentity(cwd, base) {
   const diff = git(cwd, ['diff', '--no-ext-diff', '--no-textconv', '--binary', '--full-index', '--no-renames', base, '--']);
   const head = git(cwd, ['rev-parse', 'HEAD']);
   const paths = untracked(cwd);
   if (!diff.ok || !head.ok || !paths || paths.length > 1024) return null;
   const hash = createHash('sha256');
-  /**
-   * @param {string | Buffer} value
-   * @returns {void}
-   */
+  /** @param {string | Buffer} value @returns {void} */
   const part = (value) => {
     const data = Buffer.isBuffer(value) ? value : Buffer.from(value);
     hash.update(String(data.length) + ':').update(data);

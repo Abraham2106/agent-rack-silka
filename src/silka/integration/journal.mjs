@@ -1,23 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-/**
- * @typedef {{ kind?: string, planId?: string, waveIndex?: number, runId?: string | null, at?: string, [key: string]: unknown }} IntegrationJournalRow
- */
+/** @typedef {{ kind?: string, planId?: string, waveIndex?: number, runId?: string | null, at?: string, [key: string]: unknown }} IntegrationJournalRow */
 
-/**
- * @param {string} repoRoot
- * @returns {string}
- */
+/** @param {string} repoRoot @returns {string} */
 function journalPath(repoRoot) {
   return path.join(repoRoot, '.silka', 'tasks-v1', 'integration-journal.jsonl');
 }
 
-/**
- * @param {string} repoRoot
- * @param {IntegrationJournalRow} row
- * @returns {IntegrationJournalRow}
- */
+/** @param {string} repoRoot @param {IntegrationJournalRow} row @returns {IntegrationJournalRow} */
 export function appendIntegrationJournal(repoRoot, row) {
   const line = `${JSON.stringify({ at: new Date().toISOString(), ...row })}\n`;
   const file = journalPath(repoRoot);
@@ -26,10 +17,7 @@ export function appendIntegrationJournal(repoRoot, row) {
   return row;
 }
 
-/**
- * @param {string} repoRoot
- * @returns {IntegrationJournalRow[]}
- */
+/** @param {string} repoRoot @returns {IntegrationJournalRow[]} */
 export function readIntegrationJournal(repoRoot) {
   const file = journalPath(repoRoot);
   if (!fs.existsSync(file)) return [];
@@ -42,9 +30,7 @@ export function readIntegrationJournal(repoRoot) {
 }
 
 /**
- * @param {string} repoRoot
- * @param {string} planId
- * @param {number} waveIndex
+ * @param {string} repoRoot @param {string} planId @param {number} waveIndex
  * @returns {{ runId: string | null, phase: string | null, entries: IntegrationJournalRow[] }}
  */
 export function lastOpenIntegrationRun(repoRoot, planId, waveIndex) {

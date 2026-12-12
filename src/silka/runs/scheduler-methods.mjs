@@ -32,20 +32,14 @@ import { assertWriter } from './writer-lineage.mjs';
  * @typedef {{ listSchedulerRuns: (args: ListSchedulerRunsArgs) => ListSchedulerRunsResult, setSchedulerConfig: (args: SetSchedulerConfigArgs) => SetSchedulerConfigResult, updateSchedulerState: (args: UpdateSchedulerStateArgs) => UpdateSchedulerStateResult }} SchedulerMethods
  */
 
-/**
- * @param {SchedulerCore} core
- * @returns {SchedulerMethods}
- */
+/** @param {SchedulerCore} core @returns {SchedulerMethods} */
 export function createSchedulerMethods(core) {
   return {
     // Discovery for the multi-mission scheduler: every run of one authorized
     // project with its stored scheduler config + state (read-only tx: no
     // write, no notification). Runs without a stored config report defaults
     // with hasConfig=false so callers can apply explicit-config fallbacks.
-    /**
-     * @param {ListSchedulerRunsArgs} args
-     * @returns {ListSchedulerRunsResult}
-     */
+    /** @param {ListSchedulerRunsArgs} args @returns {ListSchedulerRunsResult} */
     listSchedulerRuns(args) {
       fields(args, ['projectSessionId']);
       const { projectSessionId } = args;
@@ -73,10 +67,7 @@ export function createSchedulerMethods(core) {
     // Seed/replace one run's scheduler config (the seed path for runs opened
     // before open() carried priority/wake). Whole-config replace with the
     // same normalization as open(); unchanged rewrites do not write.
-    /**
-     * @param {SetSchedulerConfigArgs} args
-     * @returns {SetSchedulerConfigResult}
-     */
+    /** @param {SetSchedulerConfigArgs} args @returns {SetSchedulerConfigResult} */
     setSchedulerConfig(args) {
       fields(args, ['runId', 'priority', 'wake', 'participantId'], ['runId']);
       assertUuid(args.runId);
@@ -101,10 +92,7 @@ export function createSchedulerMethods(core) {
     // fields (fileSnapshots merge per path), and only writes/notifies when a
     // value actually changes — scheduler ticks evaluate state every pass,
     // so unchanged patches must stay free of store writes.
-    /**
-     * @param {UpdateSchedulerStateArgs} args
-     * @returns {UpdateSchedulerStateResult}
-     */
+    /** @param {UpdateSchedulerStateArgs} args @returns {UpdateSchedulerStateResult} */
     updateSchedulerState(args) {
       fields(args, ['runId', 'lastAdvancedAt', 'readySince', 'fileSnapshots', 'lastCronFireMinute', 'lastMessageEventId'],
         ['runId']);

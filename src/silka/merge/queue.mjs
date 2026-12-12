@@ -8,10 +8,7 @@ import { readMergeRuntime } from './state.mjs';
  * @typedef {{ id: string, state: string | undefined, position: number | null, step: string | null | undefined, enqueuedAt: string, mergeFailure: unknown, builderDeferred: boolean, deferredReason: string | null }} MergeTaskStatus
  */
 
-/**
- * @param {TaskWithMergeFields} task
- * @returns {string}
- */
+/** @param {TaskWithMergeFields} task @returns {string} */
 function enqueueAt(task) {
   const tr = (task.transitions || []).filter((t) => t.to === STATES.QUEUED_FOR_MERGE);
   const last = tr[tr.length - 1];
@@ -19,13 +16,9 @@ function enqueueAt(task) {
   return task.mergeEnqueuedAt || task.createdAt || '';
 }
 
-/**
- * @param {string} repoRoot
- * @returns {MergeQueueItem[]}
- */
+/** @param {string} repoRoot @returns {MergeQueueItem[]} */
 export function listMergeQueue(repoRoot) {
   const mgr = createTaskManager(repoRoot);
-  /** @type {TaskWithMergeFields[]} */
   const queued = /** @type {TaskWithMergeFields[]} */ (mgr
     .list()
     .filter((t) => t.state === STATES.QUEUED_FOR_MERGE)
@@ -41,14 +34,9 @@ export function listMergeQueue(repoRoot) {
   }));
 }
 
-/**
- * @param {string} repoRoot
- * @param {string} taskId
- * @returns {MergeTaskStatus | null}
- */
+/** @param {string} repoRoot @param {string} taskId @returns {MergeTaskStatus | null} */
 export function mergeTaskStatus(repoRoot, taskId) {
   const mgr = createTaskManager(repoRoot);
-  /** @type {TaskWithMergeFields | undefined} */
   const task = /** @type {TaskWithMergeFields | undefined} */ (mgr.list().find((t) => t.id === taskId));
   if (!task) return null;
   const queue = listMergeQueue(repoRoot);

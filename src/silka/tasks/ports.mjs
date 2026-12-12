@@ -2,40 +2,25 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { readJsonRetry, withFileLock, writeAtomic } from '../lock.mjs';
 
-/**
- * @typedef {{ allocated: Record<string, number[]>, next: number }} PortsData
- */
+/** @typedef {{ allocated: Record<string, number[]>, next: number }} PortsData */
 
-/**
- * @param {string} repoRoot
- * @returns {string}
- */
+/** @param {string} repoRoot @returns {string} */
 function portsFile(repoRoot) {
   return path.join(repoRoot, '.silka', 'ports.json');
 }
 
-/**
- * @param {string} repoRoot
- * @returns {string}
- */
+/** @param {string} repoRoot @returns {string} */
 function portsLock(repoRoot) {
   return `${portsFile(repoRoot)}.lock`;
 }
 
-/**
- * @param {string} repoRoot
- * @returns {PortsData}
- */
+/** @param {string} repoRoot @returns {PortsData} */
 function readPorts(repoRoot) {
   const data = readJsonRetry(portsFile(repoRoot), { retries: 1 });
   return data ?? { allocated: {}, next: 19000 };
 }
 
-/**
- * @param {string} repoRoot
- * @param {PortsData} data
- * @returns {void}
- */
+/** @param {string} repoRoot @param {PortsData} data @returns {void} */
 function writePorts(repoRoot, data) {
   writeAtomic(portsFile(repoRoot), `${JSON.stringify(data, null, 2)}\n`);
 }
@@ -50,10 +35,7 @@ const MAX_PROBE_ROUNDS = 40;
  * This matters: on Windows, listening on all
  * interfaces does not detect a server listening only on 127.0.0.1 (and vice versa).
  */
-/**
- * @param {readonly number[]} ports
- * @returns {boolean}
- */
+/** @param {readonly number[]} ports @returns {boolean} */
 export function portsAreFree(ports) {
   if (!ports.length) return true;
   const code = `
@@ -83,11 +65,8 @@ export function portsAreFree(ports) {
  * is released and the next one is sought.
  */
 /**
- * @param {string} repoRoot
- * @param {string} taskId
- * @param {number} count
- * @param {{ probe?: (ports: number[]) => boolean }} [options]
- * @returns {number[]}
+ * @param {string} repoRoot @param {string} taskId @param {number} count
+ * @param {{ probe?: (ports: number[]) => boolean }} [options] @returns {number[]}
  */
 export function allocatePorts(repoRoot, taskId, count, { probe = portsAreFree } = {}) {
   if (!count) return [];
@@ -128,11 +107,7 @@ export function allocatePorts(repoRoot, taskId, count, { probe = portsAreFree } 
   throw new Error(`I did not find a free range of ${count} ports after ${MAX_PROBE_ROUNDS} attempts`);
 }
 
-/**
- * @param {string} repoRoot
- * @param {string} taskId
- * @returns {void}
- */
+/** @param {string} repoRoot @param {string} taskId @returns {void} */
 export function releasePorts(repoRoot, taskId) {
   withFileLock(portsLock(repoRoot), () => {
     const data = readPorts(repoRoot);
@@ -142,10 +117,7 @@ export function releasePorts(repoRoot, taskId) {
   });
 }
 
-/**
- * @param {readonly number[] | null | undefined} ports
- * @returns {Record<string, string>}
- */
+/** @param {readonly number[] | null | undefined} ports @returns {Record<string, string>} */
 export function portsEnv(ports) {
   /** @type {Record<string, string>} */
   const env = {};

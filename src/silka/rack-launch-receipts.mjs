@@ -16,24 +16,16 @@ import { pathKey } from './paths.mjs';
 
 export const launchTool = 'silka_internal_launch';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-/**
- * @param {unknown} value
- * @returns {string}
- */
+/** @param {unknown} value @returns {string} */
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-/**
- * @param {unknown} result
- * @returns {{ content: Array<{ type: string, text: string }> }}
- */
+/** @param {unknown} result @returns {{ content: Array<{ type: string, text: string }> }} */
 const reply = (result) => ({ content: [{ type: 'text', text: JSON.stringify(result) }] });
 
 /**
  * Rack 0.12.1 calls trackRun after assigning the ID and before starting
  * the worker. Persist at that boundary, not after the transport responds.
  * Never persist prompts, output, credentials, or workspace paths.
- * @param {import('agent-rack').AgentMCPServerContext} ctx
- * @param {string} directory
- * @returns {void}
+ * @param {import('agent-rack').AgentMCPServerContext} ctx @param {string} directory @returns {void}
  */
 export function installLaunchReceipts(ctx, directory) {
   const manager = ctx.sessionManager;

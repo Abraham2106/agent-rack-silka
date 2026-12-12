@@ -1,9 +1,7 @@
 import { charTokens } from '../codemode/token-metrics.mjs';
 import { NO_DATA } from './fields.mjs';
 
-/**
- * @typedef {{ tokensIn: number | null, tokensOut: number | null, tokensCache: number | null, sources: Record<string, string> }} TokenReport
- */
+/** @typedef {{ tokensIn: number | null, tokensOut: number | null, tokensCache: number | null, sources: Record<string, string> }} TokenReport */
 
 /** @type {Record<string, string>} */
 const EVENT_MAP = {
@@ -14,9 +12,7 @@ const EVENT_MAP = {
 
 /**
  * The agent's real tokens if the event reports them; if not, null (never in silence).
- * @param {string} agent
- * @param {unknown} event
- * @returns {TokenReport}
+ * @param {string} agent @param {unknown} event @returns {TokenReport}
  */
 export function tokensFromAgentReport(agent, event) {
   const src = EVENT_MAP[agent] || `${agent}:evento`;
@@ -45,11 +41,7 @@ export function tokensFromAgentReport(agent, event) {
   };
 }
 
-/**
- * @param {Record<string, unknown> | null | undefined} obj
- * @param {string[]} keys
- * @returns {number | null}
- */
+/** @param {Record<string, unknown> | null | undefined} obj @param {string[]} keys @returns {number | null} */
 function pickNumber(obj, keys) {
   for (const key of keys) {
     const n = Number(obj?.[key]);
@@ -60,9 +52,7 @@ function pickNumber(obj, keys) {
 
 /**
  * explicit estimate (chars/4), never mixed with real measurement.
- * @param {unknown} text
- * @param {string} [field]
- * @returns {Record<string, unknown>}
+ * @param {unknown} text @param {string} [field] @returns {Record<string, unknown>}
  */
 export function estimateTokensFromText(text, field = 'tokensIn') {
   const n = charTokens(text);

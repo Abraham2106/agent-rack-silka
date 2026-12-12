@@ -7,16 +7,12 @@ import path from 'node:path';
 import { withFileLock, writeAtomic } from '../lock.mjs';
 import { silkaConfigDir } from '../paths.mjs';
 
-/**
- * @returns {string}
- */
+/** @returns {string} */
 function registryPath() {
   return path.join(silkaConfigDir(), 'task-repos.json');
 }
 
-/**
- * @returns {string[]}
- */
+/** @returns {string[]} */
 function readRaw() {
   try {
     const parsed = JSON.parse(fs.readFileSync(registryPath(), 'utf8'));
@@ -26,9 +22,7 @@ function readRaw() {
   }
 }
 
-/**
- * @type {(p: string) => string}
- */
+/** @type {(p: string) => string} */
 const norm = (p) => path.resolve(p).replaceAll('\\', '/').replace(/\/$/, '').toLowerCase();
 
 /** Repos under the system's time folder: only recorded if the configuration is also temporary (tests).
@@ -40,10 +34,7 @@ function isTempRepo(repoRoot) {
   return norm(repoRoot).startsWith(`${tmp}/`) && !norm(silkaConfigDir()).startsWith(`${tmp}/`);
 }
 
-/**
- * @param {string} repoRoot
- * @returns {void}
- */
+/** @param {string} repoRoot @returns {void} */
 export function registerTaskRepo(repoRoot) {
   if (!repoRoot) return;
   // Second barrier (BUG-01): a test process without isolated config does not dirty the real registry.

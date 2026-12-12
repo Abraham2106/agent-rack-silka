@@ -11,8 +11,7 @@ const lastWarned = new Map();
 /**
  * NFR-DISK-01: tell if there is more worktrees alive than the soft top.
  * the supervisor calls him in each cycle and before he repeated the same line every 400 ms.
- * @param {string} repoRoot
- * @param {{ log?: (msg: string) => void }} [options]
+ * @param {string} repoRoot @param {{ log?: (msg: string) => void }} [options]
  * @returns {{ alive: number, limit: number }}
  */
 export function warnLiveWorktreeBudget(repoRoot, { log = console.warn } = {}) {

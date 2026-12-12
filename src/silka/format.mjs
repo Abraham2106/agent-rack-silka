@@ -7,38 +7,24 @@
  * @typedef {{ type?: string, changes?: FormatChange[], command?: string, text?: string, query?: unknown }} FormatItem
  */
 
-/**
- * @param {unknown} [sessionId]
- * @returns {string}
- */
+/** @param {unknown} [sessionId] @returns {string} */
 export function shortId(sessionId) {
   return String(sessionId ?? '').slice(0, 8);
 }
 
-/**
- * @param {unknown} value
- * @param {number} width
- * @returns {string}
- */
+/** @param {unknown} value @param {number} width @returns {string} */
 export function pad(value, width) {
   const text = String(value ?? '');
   // Siempre deja al menos un espacio entre columnas.
   return text.length >= width ? `${text.slice(0, width - 2)}… ` : text.padEnd(width);
 }
 
-/**
- * @param {unknown} text
- * @returns {string}
- */
+/** @param {unknown} text @returns {string} */
 export function promptPreview(text) {
   return String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 50);
 }
 
-/**
- * @param {unknown} text
- * @param {number} width
- * @returns {string}
- */
+/** @param {unknown} text @param {number} width @returns {string} */
 export function clip(text, width) {
   const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
   if (width <= 0) return '';
@@ -47,19 +33,12 @@ export function clip(text, width) {
   return `${clean.slice(0, width - 1)}…`;
 }
 
-/**
- * @param {unknown} status
- * @returns {boolean}
- */
+/** @param {unknown} status @returns {boolean} */
 export function isBusy(status) {
   return status === 'running' || status === 'cancelling';
 }
 
-/**
- * @param {FormatSession | null | undefined} session
- * @param {number} [now]
- * @returns {string}
- */
+/** @param {FormatSession | null | undefined} session @param {number} [now] @returns {string} */
 export function formatDuration(session, now = Date.now()) {
   const start = Date.parse(session?.createdAt ?? '');
   if (!Number.isFinite(start)) return '—';
@@ -75,11 +54,7 @@ export function formatDuration(session, now = Date.now()) {
   return `${seconds}s`;
 }
 
-/**
- * @param {string} prev
- * @param {string} next
- * @returns {boolean}
- */
+/** @param {string} prev @param {string} next @returns {boolean} */
 function continuesCut(prev, next) {
   const size = prev.length;
   if (size < 64 || size > 73) return false;
@@ -89,8 +64,7 @@ function continuesCut(prev, next) {
 
 /**
  * Unite fragments, cut in half a word to the end of that blast.
- * @param {string[]} lines
- * @returns {string[]}
+ * @param {string[]} lines @returns {string[]}
  */
 export function groupActivity(lines) {
   /** @type {string[]} */
@@ -126,11 +100,7 @@ export function groupActivity(lines) {
   return out;
 }
 
-/**
- * @param {unknown} agentId
- * @param {unknown} from
- * @returns {boolean}
- */
+/** @param {unknown} agentId @param {unknown} from @returns {boolean} */
 function sameAgent(agentId, from) {
   const agent = String(agentId || '').toLowerCase();
   const source = String(from || '').toLowerCase();
@@ -138,10 +108,7 @@ function sameAgent(agentId, from) {
   return agent === source || source.includes(agent) || agent.includes(source);
 }
 
-/**
- * @param {FormatOrigin | null | undefined} origin
- * @returns {string}
- */
+/** @param {FormatOrigin | null | undefined} origin @returns {string} */
 export function originLabel(origin) {
   const from = origin?.from;
   return from ? String(from) : 'tú';
@@ -149,10 +116,8 @@ export function originLabel(origin) {
 
 /**
  * It lists the sessions with the child sessions under their parent, when the origin or the steer allows it.
- * @param {FormatSession[]} sessions
- * @param {Record<string, FormatOrigin>} [origins]
- * @param {Record<string, FormatMeta>} [meta]
- * @returns {{ session: FormatSession, depth: number }[]}
+ * @param {FormatSession[]} sessions @param {Record<string, FormatOrigin>} [origins]
+ * @param {Record<string, FormatMeta>} [meta] @returns {{ session: FormatSession, depth: number }[]}
  */
 export function nestSessions(sessions, origins = {}, meta = {}) {
   const list = Array.isArray(sessions) ? sessions : [];
@@ -197,9 +162,7 @@ export function nestSessions(sessions, origins = {}, meta = {}) {
   /** @type {{ session: FormatSession, depth: number }[]} */
   const out = [];
   /**
-   * @param {FormatSession | null | undefined} session
-   * @param {number} depth
-   * @param {Set<string>} stack
+   * @param {FormatSession | null | undefined} session @param {number} depth @param {Set<string>} stack
    * @returns {void}
    */
   const walk = (session, depth, stack) => {
@@ -221,10 +184,7 @@ export function nestSessions(sessions, origins = {}, meta = {}) {
   return out;
 }
 
-/**
- * @param {unknown} status
- * @returns {string}
- */
+/** @param {unknown} status @returns {string} */
 export function statusIcon(status) {
   if (status === 'running') return '▶';
   if (status === 'cancelling') return '◐';

@@ -24,35 +24,26 @@ export const TOOL_WAIT_MS = 5_000;
 
 const READ_ONLY = /read|grep|glob|list|^ls$|search|find|view|fetch|web|todo|reasoning|think/i;
 /** We only expect tools that write or run; a reading can be cut without risk. Unknown = wait. */
-/**
- * @param {unknown} kind
- * @returns {boolean}
- */
+/** @param {unknown} kind @returns {boolean} */
 export function isMutatingTool(kind) {
   const name = String(kind || '');
   if (!name) return true;
   return !READ_ONLY.test(name);
 }
 
-/**
- * @returns {string}
- */
+/** @returns {string} */
 export function interruptDir() {
   return path.join(silkaConfigDir(), 'interrupt');
 }
 
-/**
- * @param {unknown} turnId
- * @returns {string}
- */
+/** @param {unknown} turnId @returns {string} */
 function safeTurnId(turnId) {
   return String(turnId || '').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120);
 }
 
 /**
  * The orders are indexed by turn id (C-05), not by PID.
- * @param {unknown} turnId
- * @returns {string}
+ * @param {unknown} turnId @returns {string}
  */
 export function interruptPath(turnId) {
   const id = String(turnId || '').trim();
@@ -60,25 +51,17 @@ export function interruptPath(turnId) {
   return path.join(interruptDir(), `${safeTurnId(id)}.json`);
 }
 
-/**
- * @returns {string}
- */
+/** @returns {string} */
 export function sessionTurnDir() {
   return path.join(silkaConfigDir(), 'session-turn');
 }
 
-/**
- * @param {unknown} sessionId
- * @returns {string}
- */
+/** @param {unknown} sessionId @returns {string} */
 function safeSessionId(sessionId) {
   return String(sessionId || '').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120);
 }
 
-/**
- * @param {unknown} sessionId
- * @returns {string}
- */
+/** @param {unknown} sessionId @returns {string} */
 export function sessionTurnPath(sessionId) {
   const id = String(sessionId || '').trim();
   if (!id) throw new Error('sessionId invalid.');
@@ -103,10 +86,7 @@ export function writeSessionTurnLink({ sessionId, turnId, workspace = '' } = {})
   return body;
 }
 
-/**
- * @param {unknown} sessionId
- * @returns {SessionTurnLink | null}
- */
+/** @param {unknown} sessionId @returns {SessionTurnLink | null} */
 export function readSessionTurnLink(sessionId) {
   try {
     const parsed = JSON.parse(fs.readFileSync(sessionTurnPath(sessionId), 'utf8'));
@@ -116,19 +96,7 @@ export function readSessionTurnLink(sessionId) {
   }
 }
 
-/**
- * @param {unknown} sessionId
- * @returns {void}
- */
-export function clearSessionTurnLink(sessionId) {
-  try { fs.rmSync(sessionTurnPath(sessionId), { force: true }); } catch { /* It's gone. */ }
-}
-
-/**
- * @param {InterruptSession | null | undefined} session
- * @param {unknown} tasks
- * @returns {TaskRecord[]}
- */
+/** @param {InterruptSession | null | undefined} session @param {unknown} tasks @returns {TaskRecord[]} */
 function tasksFor(session, tasks) {
   if (Array.isArray(tasks)) return tasks;
   if (session?.workspace) return readStore(/** @type {string} */ (session.workspace)).tasks;
@@ -137,9 +105,7 @@ function tasksFor(session, tasks) {
 
 /**
  * Active session time: explicit link or task with sessionId (without temporary heuristics).
- * @param {InterruptSession | null | undefined} session
- * @param {unknown} [tasks]
- * @returns {string}
+ * @param {InterruptSession | null | undefined} session @param {unknown} [tasks] @returns {string}
  */
 export function turnForSession(session, tasks) {
   if (!session?.sessionId) return '';
@@ -151,10 +117,7 @@ export function turnForSession(session, tasks) {
   return '';
 }
 
-/**
- * @param {InterruptOrder | null | undefined} order
- * @returns {InterruptBody}
- */
+/** @param {InterruptOrder | null | undefined} order @returns {InterruptBody} */
 export function writeInterrupt(order) {
   const turnId = String(order?.turnId || order?.id || '').trim();
   if (!turnId) throw new Error('The interrupt request requires turnId.');
@@ -173,10 +136,7 @@ export function writeInterrupt(order) {
   return body;
 }
 
-/**
- * @param {unknown} turnId
- * @returns {InterruptOrder | null}
- */
+/** @param {unknown} turnId @returns {InterruptOrder | null} */
 export function readInterrupt(turnId) {
   try {
     const parsed = JSON.parse(fs.readFileSync(interruptPath(turnId), 'utf8'));
@@ -186,26 +146,9 @@ export function readInterrupt(turnId) {
   }
 }
 
-/**
- * @param {unknown} turnId
- * @returns {void}
- */
+/** @param {unknown} turnId @returns {void} */
 export function clearInterrupt(turnId) {
   try { fs.rmSync(interruptPath(turnId), { force: true }); } catch { /* It's gone. */ }
-}
-
-/**
- * Compatibility: the shim pid of the turn linked to the session.
- * @param {InterruptSession | null | undefined} session
- * @param {unknown} [tasks]
- * @returns {number}
- */
-export function shimPidForSession(session, tasks) {
-  const turnId = turnForSession(session, tasks);
-  if (!turnId) return 0;
-  const task = tasksFor(session, tasks).find((item) => String(item?.id) === turnId);
-  const pid = Number(task?.pid);
-  return Number.isInteger(pid) && pid > 0 ? pid : 0;
 }
 
 /**
@@ -213,8 +156,7 @@ export function shimPidForSession(session, tasks) {
  * the same workspace and agent (minimum bridge C-06).
  */
 /**
- * @param {unknown} sessionId
- * @param {{ workspace?: unknown, agentId?: unknown, tasks?: unknown }} [options]
+ * @param {unknown} sessionId @param {{ workspace?: unknown, agentId?: unknown, tasks?: unknown }} [options]
  * @returns {boolean}
  */
 export function linkSessionToStartingTurn(sessionId, { workspace, agentId, tasks } = {}) {
@@ -228,10 +170,7 @@ export function linkSessionToStartingTurn(sessionId, { workspace, agentId, tasks
   return true;
 }
 
-/**
- * @param {unknown} ev
- * @returns {ToolPhase | null}
- */
+/** @param {unknown} ev @returns {ToolPhase | null} */
 export function cursorToolPhase(ev) {
   const event = /** @type {CursorEvent} */ (ev);
   if (!ev || String(event.type || '') !== 'tool_call') return null;
@@ -244,10 +183,7 @@ export function cursorToolPhase(ev) {
   return null;
 }
 
-/**
- * @param {unknown} ev
- * @returns {ToolPhase | null}
- */
+/** @param {unknown} ev @returns {ToolPhase | null} */
 export function opencodeToolPhase(ev) {
   const event = /** @type {OpencodeEventLike} */ (ev);
   if (!ev || (event.type !== 'tool_use' && event.type !== 'tool')) return null;
@@ -260,10 +196,7 @@ export function opencodeToolPhase(ev) {
   return null;
 }
 
-/**
- * @param {unknown} data
- * @returns {ToolPhase | null}
- */
+/** @param {unknown} data @returns {ToolPhase | null} */
 export function codexToolPhase(data) {
   const datum = /** @type {CodexDataLike} */ (data);
   const type = String(datum?.type || '');
@@ -291,10 +224,7 @@ export function createToolGate() {
     for (const done of list) done();
   };
   return {
-    /**
-     * @param {ToolPhase | null | undefined} phase
-     * @returns {void}
-     */
+    /** @param {ToolPhase | null | undefined} phase @returns {void} */
     observe(phase) {
       if (!phase?.id) return;
       if (phase.phase === 'start' && phase.mutating !== false) open.add(phase.id);
@@ -321,11 +251,7 @@ export function createToolGate() {
   };
 }
 
-/**
- * @param {ToolGate} gate
- * @param {number} [timeoutMs]
- * @returns {Promise<string>}
- */
+/** @param {ToolGate} gate @param {number} [timeoutMs] @returns {Promise<string>} */
 export function holdForCurrentTool(gate, timeoutMs = TOOL_WAIT_MS) {
   return gate.wait(timeoutMs);
 }

@@ -1,14 +1,17 @@
-// Persistent-runs tool contract guard (run-tools-v2.json): pin the tool set,
+// Persistent-runs tool contract guard (run-tools-v2.mjs): pin the tool set,
 // require closed object schemas, compile every pattern, and validate minimal
 // synthetic fixture outputs with a dependency-free subset validator.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { runToolsContract } from '../src/silka/run-tools-v2.mjs';
 
-const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const contract = JSON.parse(fs.readFileSync(path.join(root, 'src/silka/run-tools-v2.json'), 'utf8'));
+const contract = runToolsContract();
+
+test('v2 wire schemas and descriptions match the original JSON contract', () => {
+  assert.equal(createHash('sha256').update(JSON.stringify(contract)).digest('hex'),
+    '2e4a43c4a747c5dcc7b383115988263b7f59b691b24a2675fd144063c4fbf4c3');
+});
 
 const EXPECTED_TOOL_NAMES = ['silka_run_accept_decision', 'silka_run_budget_state', 'silka_run_decide_approval', 'silka_run_diff', 'silka_run_evidence',
   'silka_run_fork', 'silka_run_grant',

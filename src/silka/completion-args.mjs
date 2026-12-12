@@ -2,25 +2,14 @@ import path from 'node:path';
 import { openCodeSessionId, openCodeMessageId } from './opencode-ids.mjs';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const repoPattern = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/;
-/**
- * @param {unknown} n
- * @returns {boolean}
- */
+/** @param {unknown} n @returns {boolean} */
 const positive = (n) => typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
-/**
- * @param {string} message
- * @returns {Error}
- */
+/** @param {string} message @returns {Error} */
 const fail = (message) => new Error(message);
 
-/**
- * @typedef {{ projectSessionId: string, sessionId: string, turn?: number, messageId?: string, repo: string, pr: number, stateFile: string, timeoutMs: number, runId?: string, profile: string }} CompletionArgsOpts
- */
+/** @typedef {{ projectSessionId: string, sessionId: string, turn?: number, messageId?: string, repo: string, pr: number, stateFile: string, timeoutMs: number, runId?: string, profile: string }} CompletionArgsOpts */
 
-/**
- * @param {string[]} argv
- * @returns {CompletionArgsOpts}
- */
+/** @param {string[]} argv @returns {CompletionArgsOpts} */
 export function parseCompletionArgs([projectSessionId, sessionId, ...args]) {
   /** @type {Map<string, string>} */
   const fields = new Map();

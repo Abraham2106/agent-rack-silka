@@ -41,71 +41,18 @@ import { redactSecrets } from './redact.mjs';
  * @typedef {{ pattern: RegExp, method: string, kind: string }} SyncRouteDef
  */
 
-// Authenticated HTTP/HTTPS transport for run sync packets (MISSION §7.13
-// network slice). The packet format and every import/failover claim are
-// reused UNCHANGED from run-sync.mjs / persistent-runs.mjs: this module
-// only moves bytes between two processes and maps the existing typed domain
-// errors onto HTTP statuses. There is NO auto-sync loop here (each verb is
-// an explicit request) and NO consensus/CRDT. Transport policy defaults to
-// resistance: plaintext HTTP binds/targets loopback only, exactly as the
-// loopback slice did, because a bearer token over plaintext is only
-// defensible on loopback. A complete `tls` option ({key, cert} PEM strings
-// or Buffers supplied by the caller — paths are resolved by callers, this
-// module never reads profile files for key material; `pfx` is not accepted)
-// additionally allows non-loopback binds/targets over HTTPS, with the
-// bearer token retained as defense in depth (TLS provides
-// confidentiality/integrity, the token provides authorization). An optional
-// `ca` turns on mTLS client-certificate verification (requestCert +
-// rejectUnauthorized): a client presenting no/invalid cert fails the
-// handshake and sees a connection error client-side, never an ambiguous
-// 401. Mutating routes reach the store only after bearer auth
-// (constant-time compare over hashed tokens) and a closed-shape JSON body
-// within the size cap; every refusal is a typed error with zero writes and
-// no packet/token echo.
+// The transport authenticates requests and checks body shape and size.
+// run-sync owns the packet format and writer claims. Never echo packets or tokens.
 //
-// Auth secret: the token is read by CALLERS from the SILKA_SYNC_TOKEN
-// environment variable and passed in as a string. It is never stored in a
-// profile, the run store, packets, logs or telemetry, and tool arguments
-// never carry it (see the silka_run_sync_fetch MCP extra).
+// Plain HTTP is loopback-only. HTTPS requires caller-supplied PEM material,
+// with optional mTLS. Bearer auth still applies. A configured token ring
+// replaces single-token auth and is consulted on every request for revocation.
+// Clients set rejectUnauthorized explicitly. Disabling it requires loopback,
+// an environment opt-in and a warning on every attempt.
 //
-// Token ring (per-client revocable tokens): createSyncServer also accepts
-// `tokenRing` — an object mapping clientId -> {tokenHash (sha256 hex),
-// revoked} or a getter function returning the current ring, consulted per
-// request so revocation applies without a restart. Backward-compat rule:
-// with NO ring configured, the legacy single env token works exactly as
-// before (clientId legacy). WITH a ring configured, a token must match a
-// non-revoked ring entry (constant-time compare of sha256 digests; raw
-// tokens never enter the ring); the legacy env token is accepted only if
-// a matching entry exists. hashTokenForRing/loadTokenRingFile build and
-// validate ring files (hashes only, closed shape).
-//
-// Failed-auth rate limiting: per-client-IP in-process memory (residual:
-// a restart clears it and limits are per server process). Failed
-// authentications increment a counter; reaching maxFailures inside the
-// window locks the IP until now + backoff (lockoutMs floor, exponential
-// from baseBackoffMs, capped at maxBackoffMs, doubling per consecutive
-// lockout cycle). During lockout EVERY attempt from that IP gets 429
-// with Retry-After — including a correct token; that is deliberate, so a
-// lockout cannot be probed for validity. A successful auth outside
-// lockout resets the counter and the cycle. Windows expire lazily.
-// Shipped defaults set the lockout floor equal to the cap (30000 ms), so
-// every lockout lasts exactly 30000 ms; doubling across cycles is
-// observable only when an operator lowers lockoutMs below maxBackoffMs
-// (lockoutMs > maxBackoffMs refuses E_INPUT). Tracked IPs are capped
-// (maxTrackedIps): expired entries evict first, then oldest unlocked;
-// locked entries are never evicted early, and a brand-new IP is left
-// untracked (fail-open) only while every slot is locked.
-//
-// Insecure TLS fails closed: client tls.rejectUnauthorized === false is
-// refused (E_POLICY, before any dial) unless SYNC_TLS_INSECURE_ENV is
-// exactly "1" AND the host is loopback; non-loopback insecure is refused
-// even with the opt-in. Every connection attempt under the opt-in warns
-// via the injectable onWarning hook (default: stderr). The normalized
-// client tls always carries explicit rejectUnauthorized (true by default),
-// and https dispatch rides the node:https transport, so a process-wide
-// NODE_TLS_REJECT_UNAUTHORIZED=0 in the operator environment cannot
-// silently downgrade verification on either transport (SECFIX F6; the
-// caller-injected-fetch seam is documented at the client header).
+// Failed-auth limits are per process and IP. Locked entries resist eviction,
+// so a new IP goes untracked while all slots are locked. The default backoff
+// floor equals the 30s ceiling. Lower the floor to enable exponential backoff.
 
 export const SYNC_TOKEN_ENV = 'SILKA_SYNC_TOKEN';
 export const SYNC_TLS_INSECURE_ENV = 'SILKA_SYNC_TLS_INSECURE';
@@ -120,23 +67,14 @@ export const DEFAULT_SYNC_TIMEOUT_MS = 10000;
 export const DEFAULT_MAX_TRACKED_AUTH_IPS = 10000;
 export const LOOPBACK_HOSTS = Object.freeze(['127.0.0.1', '::1', 'localhost']);
 
-/**
- * @type {(code: string, message: string, extra?: Record<string, unknown>) => SyncCodedError}
- */
+/** @type {(code: string, message: string, extra?: Record<string, unknown>) => SyncCodedError} */
 const fail = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra);
-/**
- * @type {(message?: string) => SyncCodedError}
- */
+/** @type {(message?: string) => SyncCodedError} */
 const input = (message = 'Invalid sync arguments.') => fail('E_INPUT', message);
-/**
- * @type {(message: string) => SyncCodedError}
- */
+/** @type {(message: string) => SyncCodedError} */
 const policy = (message) => fail('E_POLICY', message);
 
-/**
- * @param {string | undefined} host
- * @returns {boolean}
- */
+/** @param {string | undefined} host @returns {boolean} */
 export function isLoopbackHost(host) {
   if (typeof host !== 'string') return false;
   const normalized = host.trim().toLowerCase().replace(/^\[(.*)\]$/, '$1');
@@ -150,11 +88,7 @@ export function isLoopbackHost(host) {
 const SERVER_TLS_KEYS = ['key', 'cert', 'ca'];
 const CLIENT_TLS_KEYS = ['ca', 'cert', 'key', 'rejectUnauthorized'];
 
-/**
- * @param {PemMaterial | undefined} value
- * @param {string} field
- * @returns {PemMaterial}
- */
+/** @param {PemMaterial | undefined} value @param {string} field @returns {PemMaterial} */
 function pemMaterial(value, field) {
   if (typeof value === 'string' && value.trim()) return value;
   if (Buffer.isBuffer(value) && value.length > 0) return value;
@@ -166,11 +100,7 @@ function pemMaterial(value, field) {
 // mTLS client verification. Incomplete options refuse E_POLICY; malformed
 // material/E_INPUT shape refuse E_INPUT (PEM validity itself is proven by
 // https.createServer construction in createSyncServer).
-/**
- * @param {ServerTlsOptions | undefined} tls
- * @param {string | undefined} host
- * @returns {ServerTlsNormalized | null}
- */
+/** @param {ServerTlsOptions | undefined} tls @param {string | undefined} host @returns {ServerTlsNormalized | null} */
 function normalizeServerTls(tls, host) {
   if (tls === undefined) {
     if (!isLoopbackHost(host)) {
@@ -208,10 +138,7 @@ function normalizeServerTls(tls, host) {
 // (Node's verification). false fails closed: validateSyncBaseUrl refuses
 // it unless the SILKA_SYNC_TLS_INSECURE=1 opt-in AND a loopback host
 // both hold (see the header), and syncRequest warns per connection.
-/**
- * @param {ClientTlsOptions | undefined} tls
- * @returns {ClientTlsNormalized | undefined}
- */
+/** @param {ClientTlsOptions | undefined} tls @returns {ClientTlsNormalized | undefined} */
 function normalizeClientTls(tls) {
   if (tls === undefined) return undefined;
   if (!tls || typeof tls !== 'object' || Array.isArray(tls)) {
@@ -267,20 +194,14 @@ function normalizeClientTls(tls) {
 // check below reads the snapshot, never the raw caller object again, and
 // syncRequest dispatches with the same snapshot (no second normalization,
 // no re-read of caller properties).
-/**
- * @param {string | undefined} baseUrl
- * @param {ValidateSyncBaseUrlOpts} [opts]
- * @returns {ValidatedSyncBaseUrl}
- */
+/** @param {string | undefined} baseUrl @param {ValidateSyncBaseUrlOpts} [opts] @returns {ValidatedSyncBaseUrl} */
 function validateSyncBaseUrlInternal(baseUrl, opts = {}) {
   const tlsInput = opts?.tls;
   const env = opts?.env ?? process.env;
   if (typeof baseUrl !== 'string' || !baseUrl.trim()) throw input('A sync base URL is required.');
   let url;
   try { url = new URL(baseUrl); } catch { throw input('Invalid sync base URL.'); }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw policy('Sync server URLs must use http or https.');
-  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw policy('Sync server URLs must use http or https.');
   if (url.username || url.password) throw policy('Sync base URLs must not embed credentials.');
   // Normalize once; the snapshot binds validation and dispatch (F1).
   const clientTls = tlsInput !== undefined ? normalizeClientTls(tlsInput) : undefined;
@@ -311,21 +232,13 @@ function validateSyncBaseUrlInternal(baseUrl, opts = {}) {
   return { url, tls: clientTls };
 }
 
-/**
- * @param {string | undefined} baseUrl
- * @param {ValidateSyncBaseUrlOpts} [opts]
- * @returns {URL}
- */
+/** @param {string | undefined} baseUrl @param {ValidateSyncBaseUrlOpts} [opts] @returns {URL} */
 export function validateSyncBaseUrl(baseUrl, opts = {}) {
   return validateSyncBaseUrlInternal(baseUrl, opts).url;
 }
 
-/**
- * @param {string | undefined} token
- * @param {Record<string, string | undefined>} [env]
- * @returns {string}
- */
-function resolveTokenParam(token, env = process.env) {
+/** @param {string | undefined} token @param {Record<string, string | undefined>} [env] @returns {string} */
+export function resolveTokenParam(token, env = process.env) {
   const value = (typeof token === 'string' && token) ? token : env?.[SYNC_TOKEN_ENV];
   if (typeof value !== 'string' || !value) {
     throw policy(`Sync authentication requires the ${SYNC_TOKEN_ENV} environment variable (or an explicit token); refusing without it.`);
@@ -333,29 +246,19 @@ function resolveTokenParam(token, env = process.env) {
   return value;
 }
 
-/**
- * @param {unknown} text
- * @param {string | null | undefined} token
- * @returns {string}
- */
-function redactForLog(text, token) {
+/** @param {unknown} text @param {string | null | undefined} token @returns {string} */
+export function redactForLog(text, token) {
   let out = redactSecrets(String(text ?? ''));
   if (typeof token === 'string' && token) out = out.split(token).join('[redacted]');
   return out;
 }
 
-/**
- * @type {(value: unknown) => Buffer}
- */
+/** @type {(value: unknown) => Buffer} */
 const sha256Digest = (value) => createHash('sha256').update(String(value)).digest();
 // Constant-time compare: hashing both sides first makes the compared
 // buffers fixed-length, so timingSafeEqual never leaks length and never
 // throws on a length mismatch.
-/**
- * @param {unknown} provided
- * @param {string | null | undefined} expected
- * @returns {boolean}
- */
+/** @param {unknown} provided @param {string | null | undefined} expected @returns {boolean} */
 function tokenMatches(provided, expected) {
   if (typeof provided !== 'string' || !provided) return false;
   return timingSafeEqual(sha256Digest(provided), sha256Digest(expected));
@@ -367,20 +270,13 @@ function tokenMatches(provided, expected) {
 const TOKEN_HASH_PATTERN = /^[0-9a-f]{64}$/;
 const TOKEN_RING_CLIENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
-/**
- * @param {string | undefined} token
- * @returns {string}
- */
+/** @param {string | undefined} token @returns {string} */
 export function hashTokenForRing(token) {
   if (typeof token !== 'string' || !token) throw input('A sync token is required to compute its ring hash.');
   return createHash('sha256').update(token).digest('hex');
 }
 
-/**
- * @param {string} clientId
- * @param {TokenRingEntry | undefined} entry
- * @returns {NormalizedRingEntry}
- */
+/** @param {string} clientId @param {TokenRingEntry | undefined} entry @returns {NormalizedRingEntry} */
 function normalizeRingEntry(clientId, entry) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
     throw input('Invalid sync token ring entry for client "' + clientId + '".');
@@ -399,10 +295,7 @@ function normalizeRingEntry(clientId, entry) {
   return { hashBuf: Buffer.from(entry.tokenHash, 'hex'), revoked: entry.revoked === true };
 }
 
-/**
- * @param {TokenRingMap | undefined} ring
- * @returns {Map<string, NormalizedRingEntry>}
- */
+/** @param {TokenRingMap | undefined} ring @returns {Map<string, NormalizedRingEntry>} */
 function normalizeTokenRing(ring) {
   if (!ring || typeof ring !== 'object' || Array.isArray(ring)) {
     throw input('Sync token ring must be an object mapping clientId to {tokenHash, revoked}.');
@@ -421,10 +314,7 @@ function normalizeTokenRing(ring) {
 // malformed JSON, non-array top level, unknown fields, bad clientId, bad
 // hash format, non-boolean revoked, and duplicate clientIds all refuse
 // typed E_INPUT. Error text names clientIds only — never token material.
-/**
- * @param {string | undefined} filePath
- * @returns {TokenRingMap}
- */
+/** @param {string | undefined} filePath @returns {TokenRingMap} */
 export function loadTokenRingFile(filePath) {
   if (typeof filePath !== 'string' || !filePath) throw input('A sync token ring file path is required.');
   let text;
@@ -439,9 +329,7 @@ export function loadTokenRingFile(filePath) {
   /** @type {TokenRingMap} */
   const ring = {};
   for (const entry of parsed) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      throw input('Invalid sync token ring file entry.');
-    }
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw input('Invalid sync token ring file entry.');
     for (const key of Object.keys(entry)) {
       if (!['clientId', 'tokenHash', 'revoked'].includes(key)) {
         throw input('Sync token ring file entry has an unsupported field.');
@@ -451,56 +339,24 @@ export function loadTokenRingFile(filePath) {
     if (typeof clientId !== 'string' || !TOKEN_RING_CLIENT_ID_PATTERN.test(clientId)) {
       throw input('Invalid sync token ring clientId.');
     }
-    if (Object.hasOwn(ring, clientId)) {
-      throw input('Sync token ring file repeats client "' + clientId + '".');
-    }
+    if (Object.hasOwn(ring, clientId)) throw input('Sync token ring file repeats client "' + clientId + '".');
     const normalized = normalizeRingEntry(clientId, rest);
     ring[clientId] = { tokenHash: rest.tokenHash, revoked: normalized.revoked };
   }
   return ring;
 }
 
-// --- Failed-authentication rate limiting (per client IP, per process) ------
-// Semantics (stated in the module header): failures increment a counter in
-// a fixed window; reaching maxFailures locks the IP for a backoff duration
-// (lockoutMs floor, exponential from baseBackoffMs doubling per consecutive
-// lockout cycle, capped at maxBackoffMs). During lockout check() refuses
-// every attempt — the server answers 429 even for a correct token, so a
-// lockout cannot be probed for validity. recordSuccess clears counter AND
-// cycle. Expired windows reset the count lazily on the next failure;
-// attempts during lockout do not extend it. State is process memory only.
-//
-// SECFIX F2 (defaults coherence): shipped defaults are baseBackoffMs=1000,
-// lockoutMs=30000 (floor) and maxBackoffMs=30000 (cap). Every lockout then
-// lasts exactly min(30000, max(30000, 1000*2^(cycle-1))) = 30000 ms — the
-// same effective first-lockout duration the previous incoherent defaults
-// (floor 60000 over cap 30000) actually shipped, so the security posture
-// is unchanged, while the documented model is now true: the floor
-// dominates at the defaults, and exponential doubling governs later
-// cycles only when an operator sets lockoutMs below maxBackoffMs.
-// lockoutMs > maxBackoffMs refuses E_INPUT at construction.
-//
-// SECFIX F3 (bounded retention): at most maxTrackedIps entries are kept
-// (default DEFAULT_MAX_TRACKED_AUTH_IPS). On inserting a NEW IP at cap:
-// expired entries (unlocked and window elapsed) are evicted first, then
-// the oldest unlocked entries (insertion order); a locked entry is NEVER
-// evicted early (that would reopen brute force). If every slot is locked,
-// the new IP is simply not tracked (fail-open for brand-new IPs only) and
-// starts counting once a slot frees. check() also drops its own expired
-// entry opportunistically. Tracked IPs keep identical per-IP semantics.
-/**
- * @param {AuthRateLimitOpts} [opts]
- * @returns {RateLimiter}
- */
+// The limiter tracks failed authentication by client IP in this process.
+// Never evict a locked entry early. When every slot is locked, new IPs
+// remain untracked until a slot expires. A successful auth resets backoff.
+/** @param {AuthRateLimitOpts} [opts] @returns {RateLimiter} */
 export function createAuthRateLimiter(opts = {}) {
   const {
     maxFailures = 5, windowMs = 60000, baseBackoffMs = 1000,
     maxBackoffMs = 30000, lockoutMs = 30000, maxTrackedIps = DEFAULT_MAX_TRACKED_AUTH_IPS,
     now = Date.now,
   } = opts ?? {};
-  /**
-   * @type {(v: number | undefined, min: number) => boolean}
-   */
+  /** @type {(v: number | undefined, min: number) => boolean} */
   const bad = (v, min) => !Number.isSafeInteger(v) || /** @type {number} */ (v) < min;
   if (bad(maxFailures, 1) || bad(windowMs, 1) || bad(baseBackoffMs, 1)
       || bad(maxBackoffMs, 1) || bad(lockoutMs, 0) || bad(maxTrackedIps, 1)
@@ -510,26 +366,19 @@ export function createAuthRateLimiter(opts = {}) {
   if (maxBackoffMs < baseBackoffMs) {
     throw input('Invalid sync auth rate limit options: maxBackoffMs must be >= baseBackoffMs.');
   }
-  if (lockoutMs > maxBackoffMs) {
-    throw input('Invalid sync auth rate limit options: lockoutMs must be <= maxBackoffMs.');
-  }
+  if (lockoutMs > maxBackoffMs) throw input('Invalid sync auth rate limit options: lockoutMs must be <= maxBackoffMs.');
   /** @type {Map<string, RateLimitEntry>} */
   const entries = new Map();
   const clockMs = () => {
     const value = Number(now());
     return Number.isFinite(value) ? value : Date.now();
   };
-  /**
-   * @type {(entry: RateLimitEntry, t: number) => boolean}
-   */
+  /** @type {(entry: RateLimitEntry, t: number) => boolean} */
   const isExpired = (entry, t) => entry.lockedUntil <= t && t - entry.windowStart >= windowMs;
   // Make room for a NEW entry: expired first, then oldest unlocked; locked
   // entries are never evicted. Returns false when every slot is locked
   // (caller then fails open for this brand-new IP only).
-  /**
-   * @param {number} t
-   * @returns {boolean}
-   */
+  /** @param {number} t @returns {boolean} */
   function makeRoom(t) {
     if (entries.size < maxTrackedIps) return true;
     for (const [key, entry] of entries) {
@@ -546,9 +395,7 @@ export function createAuthRateLimiter(opts = {}) {
       const key = String(ip);
       const entry = entries.get(key);
       const t = clockMs();
-      if (entry && entry.lockedUntil > t) {
-        return { allowed: false, retryAfterMs: entry.lockedUntil - t };
-      }
+      if (entry && entry.lockedUntil > t) return { allowed: false, retryAfterMs: entry.lockedUntil - t };
       if (entry && isExpired(entry, t)) entries.delete(key);
       return { allowed: true, retryAfterMs: 0 };
     },
@@ -561,9 +408,7 @@ export function createAuthRateLimiter(opts = {}) {
         entry = { count: 0, windowStart: t, lockedUntil: 0, cycle: 0 };
         entries.set(key, entry);
       }
-      if (entry.lockedUntil > t) {
-        return { locked: true, retryAfterMs: entry.lockedUntil - t };
-      }
+      if (entry.lockedUntil > t) return { locked: true, retryAfterMs: entry.lockedUntil - t };
       if (t - entry.windowStart >= windowMs) {
         entry.count = 0;
         entry.windowStart = t;
@@ -591,9 +436,7 @@ export function createAuthRateLimiter(opts = {}) {
 // Domain error -> HTTP status, mirroring the codes persistent-runs and
 // run-sync already carry on .code. Conflict and held are both 409 (the
 // wire-visible split-brain/stale-writer refusals).
-/**
- * @type {Record<string, number>}
- */
+/** @type {Record<string, number>} */
 export const SYNC_ERROR_STATUS = Object.freeze({
   E_INPUT: 400,
   E_UNAUTHORIZED: 401,
@@ -613,11 +456,8 @@ export const SYNC_ERROR_STATUS = Object.freeze({
  * @type {Array<'divergenceIndex' | 'actualEpoch' | 'writerNodeId' | 'actualWriterNodeId' | 'writeEpoch' | 'holderId'>}
  */
 const ERROR_EXTRA_FIELDS = ['divergenceIndex', 'actualEpoch', 'writerNodeId', 'actualWriterNodeId', 'writeEpoch', 'holderId'];
-/**
- * @param {unknown} err
- * @returns {ErrorExtras}
- */
-function errorExtras(err) {
+/** @param {unknown} err @returns {ErrorExtras} */
+export function errorExtras(err) {
   const errRecord = /** @type {SyncCodedError} */ (err);
   /** @type {ErrorExtras} */
   const extras = {};
@@ -630,11 +470,7 @@ function errorExtras(err) {
   return extras;
 }
 
-/**
- * @param {unknown} err
- * @param {string} [fallback]
- * @returns {string}
- */
+/** @param {unknown} err @param {string} [fallback] @returns {string} */
 function codeOf(err, fallback = 'E_INTERNAL') {
   const errRecord = /** @type {SyncCodedError} */ (err);
   return typeof errRecord?.code === 'string' && /^E_[A-Z_]+$/.test(errRecord.code) ? errRecord.code : fallback;
@@ -653,10 +489,7 @@ function codeOf(err, fallback = 'E_INTERNAL') {
 // plaintext HTTP and binds loopback only. Returns {listen(), close(), url,
 // port, address()} where url/port reflect the bound ephemeral port after
 // listen() and url carries the https scheme exactly when tls was supplied.
-/**
- * @param {SyncServerOpts} [opts]
- * @returns {SyncServerHandle}
- */
+/** @param {SyncServerOpts} [opts] @returns {SyncServerHandle} */
 export function createSyncServer(opts = {}) {
   const {
     runs, handlers, token, tokenRing, authRateLimit, host = '127.0.0.1', port = 0, now, telemetry,
@@ -683,9 +516,7 @@ export function createSyncServer(opts = {}) {
   const RING_DENY = Symbol('sync-token-ring-deny');
   /** @type {Map<string, NormalizedRingEntry>} */
   const EMPTY_RING = new Map();
-  /**
-   * @returns {Map<string, NormalizedRingEntry> | typeof RING_DENY | null}
-   */
+  /** @returns {Map<string, NormalizedRingEntry> | typeof RING_DENY | null} */
   function currentRingMap() {
     if (!ringConfigured) return null;
     if (staticRingMap) return staticRingMap;
@@ -698,10 +529,7 @@ export function createSyncServer(opts = {}) {
     if (raw == null) return EMPTY_RING;
     try { return normalizeTokenRing(raw); } catch { return RING_DENY; }
   }
-  /**
-   * @param {string | null | undefined} provided
-   * @returns {{ ok: boolean, clientId?: string }}
-   */
+  /** @param {string | null | undefined} provided @returns {{ ok: boolean, clientId?: string }} */
   function authenticate(provided) {
     const ring = currentRingMap();
     if (ring === RING_DENY) return { ok: false };
@@ -722,9 +550,7 @@ export function createSyncServer(opts = {}) {
   }
   const hasRuns = Boolean(runs);
   const hasHandlers = Boolean(handlers);
-  if (hasRuns === hasHandlers) {
-    throw input('createSyncServer requires exactly one of runs or handlers.');
-  }
+  if (hasRuns === hasHandlers) throw input('createSyncServer requires exactly one of runs or handlers.');
   if (handlers && (typeof handlers.exportPacket !== 'function'
       || typeof handlers.importPacket !== 'function'
       || typeof handlers.failoverPacket !== 'function')) {
@@ -736,50 +562,37 @@ export function createSyncServer(opts = {}) {
   }
 
   const serverNodeId = nodeId ?? null;
+  const localOptions = {
+    ...(now !== undefined ? { now } : {}),
+    ...(telemetry !== undefined ? { telemetry } : {}),
+  };
+  const transferOptions = {
+    ...localOptions,
+    ...(deliveryDirectory !== undefined ? { deliveryDirectory } : {}),
+  };
+  const store = /** @type {import('./run-sync.mjs').SyncRunsStore} */ (runs);
 
-  /**
-   * @param {string} runId
-   * @param {SyncRequestBody} body
-   * @returns {Promise<unknown>}
-   */
+  /** @param {string} runId @param {SyncRequestBody} body @returns {Promise<unknown>} */
   async function doExport(runId, body) {
     const callOpts = {
       ...(body.cursor !== undefined ? { cursor: body.cursor } : {}),
       ...(body.nodeId !== undefined ? { nodeId: body.nodeId } : serverNodeId ? { nodeId: serverNodeId } : {}),
     };
     if (handlers) return handlers.exportPacket(runId, callOpts);
-    return exportRun(/** @type {import('./run-sync.mjs').SyncRunsStore} */ (runs), runId, {
-      ...callOpts,
-      ...(deliveryDirectory !== undefined ? { deliveryDirectory } : {}),
-      ...(now !== undefined ? { now } : {}),
-      ...(telemetry !== undefined ? { telemetry } : {}),
-    });
+    return exportRun(store, runId, { ...callOpts, ...transferOptions });
   }
 
-  /**
-   * @param {import('./run-sync.mjs').SyncPacket} packet
-   * @param {SyncRequestBody} body
-   * @returns {Promise<unknown>}
-   */
+  /** @param {import('./run-sync.mjs').SyncPacket} packet @param {SyncRequestBody} body @returns {Promise<unknown>} */
   async function doImport(packet, body) {
     const callOpts = {
       ...(body.participantId !== undefined ? { participantId: body.participantId } : {}),
       ...(body.nodeId !== undefined ? { nodeId: body.nodeId } : serverNodeId ? { nodeId: serverNodeId } : {}),
     };
     if (handlers) return handlers.importPacket(packet, callOpts);
-    return importRun(/** @type {import('./run-sync.mjs').SyncRunsStore} */ (runs), packet, {
-      ...callOpts,
-      ...(deliveryDirectory !== undefined ? { deliveryDirectory } : {}),
-      ...(now !== undefined ? { now } : {}),
-      ...(telemetry !== undefined ? { telemetry } : {}),
-    });
+    return importRun(store, packet, { ...callOpts, ...transferOptions });
   }
 
-  /**
-   * @param {string} runId
-   * @param {SyncRequestBody} body
-   * @returns {Promise<unknown>}
-   */
+  /** @param {string} runId @param {SyncRequestBody} body @returns {Promise<unknown>} */
   async function doFailover(runId, body) {
     /** @type {string | null | undefined} */
     let toNodeId = body.toNodeId ?? serverNodeId;
@@ -796,19 +609,10 @@ export function createSyncServer(opts = {}) {
       ...(body.participantId !== undefined ? { participantId: body.participantId } : {}),
     };
     if (handlers) return handlers.failoverPacket(runId, callOpts);
-    return failoverRun(/** @type {import('./run-sync.mjs').SyncRunsStore} */ (runs), runId, {
-      ...callOpts,
-      ...(now !== undefined ? { now } : {}),
-      ...(telemetry !== undefined ? { telemetry } : {}),
-    });
+    return failoverRun(store, runId, { ...callOpts, ...localOptions });
   }
 
-  /**
-   * @param {import('node:http').ServerResponse} res
-   * @param {number} status
-   * @param {unknown} value
-   * @returns {void}
-   */
+  /** @param {import('node:http').ServerResponse} res @param {number} status @param {unknown} value @returns {void} */
   function sendJson(res, status, value) {
     const payload = JSON.stringify(value);
     res.writeHead(status, {
@@ -820,12 +624,8 @@ export function createSyncServer(opts = {}) {
   }
 
   /**
-   * @param {import('node:http').ServerResponse} res
-   * @param {number} status
-   * @param {string} code
-   * @param {string} message
-   * @param {ErrorExtras} [extras]
-   * @param {Record<string, string>} [headers]
+   * @param {import('node:http').ServerResponse} res @param {number} status @param {string} code
+   * @param {string} message @param {ErrorExtras} [extras] @param {Record<string, string>} [headers]
    * @returns {void}
    */
   function sendError(res, status, code, message, extras = {}, headers = {}) {
@@ -841,11 +641,7 @@ export function createSyncServer(opts = {}) {
     res.end(payload);
   }
 
-  /**
-   * @param {import('node:http').ServerResponse} res
-   * @param {unknown} err
-   * @returns {void}
-   */
+  /** @param {import('node:http').ServerResponse} res @param {unknown} err @returns {void} */
   function sendDomainError(res, err) {
     const errRecord = /** @type {SyncCodedError} */ (err);
     const code = codeOf(err);
@@ -860,10 +656,7 @@ export function createSyncServer(opts = {}) {
   // Past the cap the rest of the body is drained and discarded (destroying
   // the socket mid-upload would eat the 413 itself), with a hard drain
   // ceiling so an endless authenticated stream cannot pin the handler.
-  /**
-   * @param {import('node:http').IncomingMessage} req
-   * @returns {Promise<SyncRequestBody>}
-   */
+  /** @param {import('node:http').IncomingMessage} req @returns {Promise<SyncRequestBody>} */
   async function readJsonBody(req) {
     const drainCeiling = maxBodyBytes + 8 * 1024 * 1024;
     return /** @type {Promise<SyncRequestBody>} */ (new Promise((resolve, reject) => {
@@ -912,11 +705,7 @@ export function createSyncServer(opts = {}) {
     }));
   }
 
-  /**
-   * @param {SyncRequestBody} body
-   * @param {string[]} allow
-   * @returns {void}
-   */
+  /** @param {SyncRequestBody} body @param {string[]} allow @returns {void} */
   function assertClosedKeys(body, allow) {
     if (Object.keys(body).some((key) => !allow.includes(key))) throw input('Sync request body has unexpected fields.');
   }
@@ -928,9 +717,7 @@ export function createSyncServer(opts = {}) {
     { pattern: /^\/runs\/([^/]+)\/failover$/, method: 'POST', kind: 'failover' },
   ];
 
-  /**
-   * @type {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void>}
-   */
+  /** @type {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void>} */
   const onRequest = async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -1022,10 +809,7 @@ export function createSyncServer(opts = {}) {
     async listen() {
       if (listening) return handle;
       await /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
-        /**
-         * @param {Error} err
-         * @returns {void}
-         */
+        /** @param {Error} err @returns {void} */
         const onError = (err) => { httpServer.off('listening', onListening); reject(err); };
         const onListening = () => {
           httpServer.off('error', onError);
@@ -1078,10 +862,7 @@ export function createSyncServer(opts = {}) {
 // (including TLS handshake failures) reject E_NETWORK and timeouts
 // E_TIMEOUT identically on both transports. Nothing here logs the token.
 
-/**
- * @param {HttpsSyncRequestOpts} opts
- * @returns {Promise<SyncFetchResponse>}
- */
+/** @param {HttpsSyncRequestOpts} opts @returns {Promise<SyncFetchResponse>} */
 function httpsSyncRequest({ url, bodyText, token, tls, signal }) {
   return /** @type {Promise<SyncFetchResponse>} */ (new Promise((resolve, reject) => {
     let settled = false;
@@ -1142,10 +923,7 @@ function httpsSyncRequest({ url, bodyText, token, tls, signal }) {
 
 const TLS_INSECURE_WARNING = 'WARNING: silka sync TLS certificate verification is disabled (rejectUnauthorized=false) under ' + SYNC_TLS_INSECURE_ENV + '=1 for a loopback host; the server identity is NOT authenticated.';
 
-/**
- * @param {SyncRequestOpts} opts
- * @returns {Promise<unknown>}
- */
+/** @param {SyncRequestOpts} opts @returns {Promise<unknown>} */
 async function syncRequest({ baseUrl, token, route, body, fetchImpl, timeoutMs, signal, tls, onWarning }) {
   // Single normalized tls snapshot binds validation policy (inside
   // validateSyncBaseUrlInternal) and dispatch below; caller properties
@@ -1239,9 +1017,7 @@ async function syncRequest({ baseUrl, token, route, body, fetchImpl, timeoutMs, 
   return parsed.result;
 }
 
-/**
- * @type {(runId: string | undefined, field?: string) => string}
- */
+/** @type {(runId: string | undefined, field?: string) => string} */
 const uuidSegment = (runId, field = 'runId') => {
   if (typeof runId !== 'string' || !runId) throw input('A sync ' + field + ' is required.');
   return encodeURIComponent(runId);
@@ -1250,10 +1026,7 @@ const uuidSegment = (runId, field = 'runId') => {
 // fetchSyncPacket({baseUrl, token, runId, cursor?, nodeId?, fetch?, tls?, onWarning?, timeoutMs?, signal?})
 // -> the exportRun packet from the remote sync server (loopback http, or
 // https on any host when tls options are supplied).
-/**
- * @param {FetchSyncPacketOpts} [opts]
- * @returns {Promise<import('./run-sync.mjs').SyncPacket>}
- */
+/** @param {FetchSyncPacketOpts} [opts] @returns {Promise<import('./run-sync.mjs').SyncPacket>} */
 export async function fetchSyncPacket(opts = {}) {
   const { baseUrl, token, runId, cursor, nodeId, fetch: fetchImpl, tls, onWarning, timeoutMs, signal } = opts ?? {};
   return /** @type {import('./run-sync.mjs').SyncPacket} */ (await syncRequest({
@@ -1268,10 +1041,7 @@ export async function fetchSyncPacket(opts = {}) {
 
 // pushSyncPacket({baseUrl, token, packet, participantId?, nodeId?, fetch?, tls?, onWarning?, timeoutMs?, signal?})
 // -> the import result from the remote sync server.
-/**
- * @param {PushSyncPacketOpts} [opts]
- * @returns {Promise<unknown>}
- */
+/** @param {PushSyncPacketOpts} [opts] @returns {Promise<unknown>} */
 export async function pushSyncPacket(opts = {}) {
   const { baseUrl, token, packet, participantId, nodeId, fetch: fetchImpl, tls, onWarning, timeoutMs, signal } = opts ?? {};
   if (!packet || typeof packet !== 'object' || Array.isArray(packet)) throw input('A sync packet is required.');
@@ -1289,10 +1059,7 @@ export async function pushSyncPacket(opts = {}) {
 // remoteFailover({baseUrl, token, runId, toNodeId?, expectedEpoch, expectedWriterNodeId?, participantId?, fetch?, tls?, onWarning?, timeoutMs?, signal?})
 // -> the failover result. Without toNodeId the remote node takes writer
 // itself (the server's configured node identity).
-/**
- * @param {RemoteFailoverOpts} [opts]
- * @returns {Promise<unknown>}
- */
+/** @param {RemoteFailoverOpts} [opts] @returns {Promise<unknown>} */
 export async function remoteFailover(opts = {}) {
   const {
     baseUrl, token, runId, toNodeId, expectedEpoch, expectedWriterNodeId,

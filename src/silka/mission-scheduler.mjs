@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createMissionSupervisor, callFromRuns } from './mission-supervisor.mjs';
+import { createMissionSupervisor, callFromRuns, watchMissionPasses } from './mission-supervisor.mjs';
 import { completionTarget } from './run-followup.mjs';
 import { connectorRegistryForTarget } from './connectors.mjs';
 import {
-  FALLBACK_POLL_MS, RECONNECT_DELAY_MS, createCoalescingWake, createStoreWatchWake,
+  FALLBACK_POLL_MS, createCoalescingWake,
 } from './watch-wake.mjs';
 import { silkaConfigDir } from './paths.mjs';
 import {
@@ -19,7 +19,6 @@ import { assertRunFeatureEnabled, runFeatureEnabled } from './feature-flags.mjs'
 
 /**
  * @typedef {{ onMessageToDot: boolean, cron?: string, onFileChange?: string[] }} WakeConfig
- * @typedef {{ priority: number, wake: WakeConfig, hasConfig: boolean }} NormalizedSchedulerConfig
  * @typedef {{ expression: string, minute: Set<number>, hour: Set<number>, dayOfMonth: Set<number>, month: Set<number>, dayOfWeek: Set<number>, domRestricted: boolean, dowRestricted: boolean }} ParsedCron
  * @typedef {{ lastAdvancedAt: string | null, readySince: string | null, fileSnapshots: Record<string, number | null>, lastCronFireMinute: number | null, lastMessageEventId: string | null }} SchedulerState
  * @typedef {{ readySince?: string | null, lastAdvancedAt?: string, lastCronFireMinute?: number, fileSnapshots?: Record<string, number | null>, lastMessageEventId?: string | null, [key: string]: unknown }} SchedulerPatch
@@ -34,7 +33,7 @@ import { assertRunFeatureEnabled, runFeatureEnabled } from './feature-flags.mjs'
  * @typedef {{ [key: string]: unknown, state: string, reason?: string, runId?: string, blockedRunId?: string, holderId?: unknown, holderSince?: unknown, holderRunId?: string, pass?: SupervisorPass | null, action?: string, trigger?: string | null, via?: string, priority?: number, effectivePriority?: number, waitMs?: number, checked: number, statCalls: number, activeCount: number, allTerminal: boolean }} TickResult
  * @typedef {(name: string, payload: Record<string, unknown>, startedAt?: number) => void} TelemetryEmitFn
  * @typedef {TelemetryEmitFn & { enabled?: boolean }} TelemetryEmit
- * @typedef {(name: string, args?: Record<string, unknown>) => Promise<unknown>} CallFn
+ * @typedef {(name: string, args: Record<string, unknown>) => Promise<unknown>} CallFn
  * @typedef {import('./mission-supervisor.mjs').RunsStore} RunsAdapter
  * @typedef {{ list: (projectSessionId?: string) => StoredSchedulerRun[] | Promise<StoredSchedulerRun[]>, update: (runId: string, patch: SchedulerPatch) => unknown, setConfig?: (args: { runId: string, priority: number, wake: WakeConfig }) => unknown, dotPendingByRun?: () => Record<string, string> | Promise<Record<string, string>> }} SchedulerStore
  * @typedef {{ list: () => StoredSchedulerRun[] | Promise<StoredSchedulerRun[]>, update: (runId: string, patch: SchedulerPatch) => unknown, setConfig?: (args: { runId: string, priority: number, wake: WakeConfig }) => unknown, dotPendingByRun: () => Record<string, string> | Promise<Record<string, string>> }} SchedulerAdapter
@@ -50,92 +49,20 @@ import { assertRunFeatureEnabled, runFeatureEnabled } from './feature-flags.mjs'
  * @typedef {{ runCompletion?: unknown, missions?: MissionEntryInput[], scheduler?: { maxConcurrent?: number } | null, nodeId?: unknown, [key: string]: unknown }} SchedulerProfileConfig
  */
 
-// Multi-mission scheduler (MISSION §7.8 smallest slice): ONE loop over MANY
-// runs replacing N single-mission watcher loops, deriving everything from
-// durable state (the supervisor journal + scheduler state on the run
-// records, persistent-runs.mjs). Single-mission semantics are untouched:
-// the scheduler only chooses WHICH mission gets the next pass; the pass
-// itself is the existing mission-supervisor pass (delegate/publish/
-// advance, one action per pass, noop first-class).
-//
-// Selection rule (deterministic; one mission action per tick):
-//   candidates  = missions whose supervisor peek() predicts an action
-//                 (delegate/publish/select-variant) OR whose wake trigger
-//                 fired this tick (cron minute reached, watched-file mtime
-//                 changed vs the stored snapshot, Dot message pending).
-//   ranking     = effective priority desc, then oldest lastAdvancedAt
-//                 (never advanced = oldest), then runId lexical.
-//   aging       = effective = priority + min(AGING_CAP=10,
-//                 floor(waitMs / AGING_STEP_MS=60000)); waitMs counts from
-//                 the durable readySince (seeded the first tick a mission
-//                 is observed ready, cleared when its pass runs — so time
-//                 since last advance never counts as waiting). A ready mission
-//                 therefore gains +1/minute and eventually ties a higher
-//                 priority rival, then wins on oldest lastAdvancedAt:
-//                 starvation is bounded by the cap/step above.
-//   discovery   = when nothing is a candidate but a started mission is
-//                 waiting on its worker, one tick runs ONE pass on the
-//                 highest-ranked started mission. peek() cannot see an
-//                 externally completed worker (observe-on-pass is the
-//                 existing mechanism, watch-wake.mjs header), so without
-//                 this pass a scheduler-only deployment could never
-//                 publish. Bounded: at most one extra pass per tick.
-//
-// Backpressure (two sources, both pre-existing mechanisms, no second cap):
-//   - maxConcurrent (default 5 = tasks maxConcurrentTasks default and the
-//     agent-rack session cap) limits how many missions may be actively
-//     in-flight (launched, not terminal). A fresh candidate over the cap
-//     reports {state:'backpressured', reason:'max-concurrent'} and is NOT
-//     admitted; instead one pass runs on the best slot holder so publishes
-//     and verifications still free slots deterministically (admitting
-//     nothing at all would deadlock the cap).
-//   - the global session limit: capacityReached() defaults to the
-//     session-capacity backoff (tasks/session-capacity.mjs) that the task
-//     manager already maintains. While active, ticks report
-//     {state:'backpressured', reason:'session-capacity'} and advance
-//     nothing; a delegate that still hits the hub cap feeds the same
-//     backoff via noteSessionLimit and reports backpressured instead of
-//     throwing.
-//
-// Triggers are wake sources, never gates: derivation-ready missions run
-// regardless of wake config (single-mission behavior preserved), and a
-// fired trigger additionally makes a waiting mission pass-ready for one
-// tick. Consumption (lastCronFireMinute, file snapshots, last message
-// event id) is recorded durably in the same tick that runs the pass, so a
-// restarted scheduler neither refires nor misses a trigger. File-change
-// polling is the one deliberate stat loop: one stat per declared path per
-// mission per tick (missing file = null snapshot, never an error).
-// Message-to-Dot rides the existing store-mutation wake (watch-wake):
-// one coalescing gate carries N missions (see watch()).
-//
-// Idle cost per tick: one peek derivation per mission (snapshot reads, no
-// delegate/publish/verify writes), one stat per declared watched path, one
-// followups read when message triggers are enabled, and at most ONE real
-// pass. Between ticks the watch loop sleeps on the gate: zero passes.
-//
-// Priority/wake source of truth: the run record (seeded via runs.open
-// {priority, wake} or setSchedulerConfig). Explicit mission config passed
-// to the scheduler is the fallback for legacy runs without a stored
-// config, then defaults (priority 0, onMessageToDot true). Checkpoint
-// plans are NOT stored in the run record today (they live in the profile,
-// missionFromProfile/watchMission), so watchMissions profiles list
-// missions:[{runId, checkpoints, priority?, wake?}] and discovery reads
-// priority/wake/state back from the store for exactly those runs.
+// Pick at most one mission per tick. Rank ready or triggered runs by priority
+// plus capped aging, then oldest advance and lexical ID. Age from durable
+// readySince, which resets when the mission gets a pass.
+// Triggers wake the scheduler without blocking ordinary ready work. When
+// nothing is ready, probe one started mission for an unpublished completion.
+// Keep discovery project-scoped and respect both capacity and budget limits.
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-/**
- * @type {(code: string, message: string) => Error & { code: string }}
- */
+/** @type {(code: string, message: string) => Error & { code: string }} */
 const fail = (code, message) => Object.assign(new Error(message), { code });
-/**
- * @type {() => Error & { code: string }}
- */
+/** @type {() => Error & { code: string }} */
 const input = () => fail('E_INPUT', 'Invalid mission scheduler arguments.');
 
-/**
- * @param {(() => unknown) | undefined} now
- * @returns {number}
- */
+/** @param {(() => unknown) | undefined} now @returns {number} */
 function nowMsOf(now) {
   const value = now ? now() : new Date().toISOString();
   const parsed = value instanceof Date ? value.getTime()
@@ -144,9 +71,7 @@ function nowMsOf(now) {
 }
 
 /**
- * @param {MissionEntryInput} entry
- * @param {number} index
- * @param {{ requireCheckpoints: boolean }} options
+ * @param {MissionEntryInput} entry @param {number} index @param {{ requireCheckpoints: boolean }} options
  * @returns {ExplicitMission}
  */
 function normalizeMissionEntry(entry, index, { requireCheckpoints }) {
@@ -176,10 +101,7 @@ function normalizeMissionEntry(entry, index, { requireCheckpoints }) {
   };
 }
 
-/**
- * @param {string} absolutePath
- * @returns {number | null}
- */
+/** @param {string} absolutePath @returns {number | null} */
 function defaultStatSync(absolutePath) {
   try { return fs.statSync(absolutePath).mtimeMs; } catch { return null; }
 }
@@ -217,9 +139,7 @@ export function createMissionScheduler(deps = {}) {
   if (typeof capacityReached !== 'function') {
     throw schedulerFieldError('capacityReached', 'capacityReached must be a function');
   }
-  /**
-   * @type {(line: string) => void}
-   */
+  /** @type {(line: string) => void} */
   const log = deps.log ?? ((line) => console.error(line));
   const emit = /** @type {TelemetryEmit} */ (resolveTelemetryEmitter(deps.telemetry, { now: deps.now }));
 
@@ -272,9 +192,7 @@ export function createMissionScheduler(deps = {}) {
   } else {
     throw schedulerFieldError('runs', 'mission scheduler needs a persistent-runs store (runs, call, or store)');
   }
-  /**
-   * @type {CallFn | undefined}
-   */
+  /** @type {CallFn | undefined} */
   const callAdapter = deps.call ?? (deps.runs ? /** @type {CallFn} */ (callFromRuns(deps.runs)) : undefined);
   if (!deps.makeSupervisor) {
     if (typeof callAdapter !== 'function') {
@@ -311,10 +229,7 @@ export function createMissionScheduler(deps = {}) {
 
   /** @type {Map<string, MissionSupervisor>} */
   const supervisors = new Map();
-  /**
-   * @param {ResolvedMission} mission
-   * @returns {MissionSupervisor}
-   */
+  /** @param {ResolvedMission} mission @returns {MissionSupervisor} */
   function supervisorOf(mission) {
     let sup = supervisors.get(mission.runId);
     if (sup) return sup;
@@ -343,19 +258,14 @@ export function createMissionScheduler(deps = {}) {
 
   /** @type {Map<string, ParsedCron>} */
   const cronCache = new Map();
-  /**
-   * @param {string} expression
-   * @returns {ParsedCron}
-   */
+  /** @param {string} expression @returns {ParsedCron} */
   const parsedCron = (expression) => {
     let parsed = cronCache.get(expression);
     if (!parsed) { parsed = /** @type {ParsedCron} */ (parseCron(expression, 'wake.cron')); cronCache.set(expression, parsed); }
     return parsed;
   };
 
-  /**
-   * @returns {Promise<ResolvedMission[]>}
-   */
+  /** @returns {Promise<ResolvedMission[]>} */
   async function resolveMissions() {
     const stored = await adapter.list();
     /** @type {Map<string, StoredSchedulerRun>} */
@@ -417,9 +327,7 @@ export function createMissionScheduler(deps = {}) {
     });
   };
 
-  /**
-   * @returns {Promise<TickResult>}
-   */
+  /** @returns {Promise<TickResult>} */
   async function tick() {
     const startedAt = emit.enabled ? performance.now() : 0;
     const now = nowMsOf(deps.now);
@@ -538,8 +446,7 @@ export function createMissionScheduler(deps = {}) {
       || a.mission.runId.localeCompare(b.mission.runId));
 
     /**
-     * @param {MissionEval} ev
-     * @param {string} via
+     * @param {MissionEval} ev @param {string} via
      * @returns {Promise<{ backpressured: true, pass: null, trigger?: undefined } | { backpressured: false, pass: SupervisorPass, trigger: string }>}
      */
     async function runPass(ev, via) {
@@ -638,10 +545,7 @@ export function createMissionScheduler(deps = {}) {
   // One gate for N missions: the injected wake (or, co-located, this
   // scheduler's runs subscription) is the only wake source besides the
   // labeled fallback timeout; idle produces zero ticks.
-  /**
-   * @param {WatchOptions} [opts]
-   * @returns {Promise<TickResult | undefined>}
-   */
+  /** @param {WatchOptions} [opts] @returns {Promise<TickResult | undefined>} */
   async function watch({ once = false, sleep, intervalMs, fallbackMs, wake, timers, signal, onPass, onTick, maxPasses = Infinity } = {}) {
     const timeoutMs = fallbackMs ?? intervalMs ?? FALLBACK_POLL_MS;
     if (typeof timeoutMs !== 'number' || Number.isNaN(timeoutMs) || timeoutMs < 0) {
@@ -691,40 +595,20 @@ export function createMissionScheduler(deps = {}) {
 
 export { computeEffectivePriority };
 
-/**
- * @param {SchedulerProfileConfig} config
- * @returns {MissionEntryInput[]}
- */
+/** @param {SchedulerProfileConfig} config @returns {MissionEntryInput[]} */
 export function missionsFromProfile(config) {
   const missions = config?.missions;
   if (!Array.isArray(missions) || missions.length < 1 || missions.length > 64) {
     throw fail('E_INPUT', 'The profile requires missions: [{runId, checkpoints}].');
   }
   return missions.map((entry, index) => {
-    const field = `missions[${index}]`;
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      throw schedulerFieldError(field, 'mission entries must be objects');
-    }
-    for (const key of Object.keys(entry)) {
-      if (!['runId', 'checkpoints', 'priority', 'wake'].includes(key)) {
-        throw schedulerFieldError(`${field}.${key}`, 'unknown mission key');
-      }
-    }
-    if (typeof entry.runId !== 'string' || !uuid.test(entry.runId)) {
-      throw schedulerFieldError(`${field}.runId`, 'runId must be a uuid');
-    }
-    const normalized = /** @type {NormalizedSchedulerConfig} */ (normalizeSchedulerConfig(
-      { priority: entry.priority, wake: entry.wake },
-      { priorityField: `${field}.priority`, wakeField: `${field}.wake` },
-    ));
-    if (entry.checkpoints === undefined) {
-      throw schedulerFieldError(`${field}.checkpoints`,
+    const { runId, checkpoints, priority, wake, hasExplicitConfig } =
+      normalizeMissionEntry(entry, index, { requireCheckpoints: false });
+    if (checkpoints === undefined) {
+      throw schedulerFieldError(`missions[${index}].checkpoints`,
         'checkpoints are required (the run store does not carry checkpoint plans)');
     }
-    return {
-      runId: entry.runId, checkpoints: entry.checkpoints,
-      ...(normalized.hasConfig ? { priority: normalized.priority, wake: normalized.wake } : {}),
-    };
+    return { runId, checkpoints, ...(hasExplicitConfig ? { priority, wake } : {}) };
   });
 }
 
@@ -735,11 +619,7 @@ export function missionsFromProfile(config) {
 // Priority/wake/state are discovered from the store per run (the profile
 // lists runs + checkpoint plans only, plus optional priority/wake seeds
 // for legacy runs without a stored config).
-/**
- * @param {string} profile
- * @param {WatchMissionsOpts} [opts]
- * @returns {Promise<TickResult | undefined>}
- */
+/** @param {string} profile @param {WatchMissionsOpts} [opts] @returns {Promise<TickResult | undefined>} */
 export async function watchMissions(profile, opts = {}) {
   // The scheduler loop is default-off: refuse before any file read,
   // directory creation or wake-gate allocation while
@@ -770,33 +650,11 @@ export async function watchMissions(profile, opts = {}) {
         || ['webhook', 'chat', 'voice'].includes(target.connector ?? 'github'))
       ? connectorRegistryForTarget(target, { telemetry, now: opts.now, webhook: opts.webhook, github: opts.github, chat: opts.chat, voice: opts.voice })
       : undefined);
-  const fallbackMs = opts.fallbackMs ?? opts.intervalMs ?? FALLBACK_POLL_MS;
-  const reconnectDelayMs = opts.reconnectDelayMs ?? opts.intervalMs ?? RECONNECT_DELAY_MS;
-  for (const value of [fallbackMs, reconnectDelayMs]) {
-    if (typeof value !== 'number' || Number.isNaN(value) || value < 0) throw input();
-  }
-  /**
-   * @type {() => Promise<SchedulerConnection>}
-   */
-  const connect = opts.connect ?? (async () => {
-    const env = Object.fromEntries(Object.entries(process.env)
-      .filter(([key]) => !/^(?:(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN|SILKA_CHAT_TOKEN|SILKA_VOICE_TOKEN)$/i.test(key)));
-    const { connectProjectClient } = await import('./project-reconnect.mjs');
-    return connectProjectClient(profile, { env });
-  });
-  /** @type {SchedulerConnection | undefined} */
-  let connection;
   /** @type {Map<string, string>} */
   const shown = new Map();
-  /**
-   * @param {TickResult} r
-   * @returns {void}
-   */
+  /** @param {TickResult} r @returns {void} */
   const defaultTickHandler = (r) => console.log(JSON.stringify(r.pass ?? r));
-  /**
-   * @param {TickResult} result
-   * @returns {Promise<boolean>}
-   */
+  /** @param {TickResult} result @returns {Promise<boolean>} */
   const emitTick = async (result) => {
     const key = result.runId ?? result.blockedRunId ?? 'scheduler';
     const line = JSON.stringify(result.pass ?? { state: result.state, reason: result.reason ?? null, runId: result.runId ?? null });
@@ -805,9 +663,8 @@ export async function watchMissions(profile, opts = {}) {
     (opts.onTick ?? opts.onPass ?? defaultTickHandler)(result);
     return true;
   };
-  const runTick = async () => {
-    connection ??= await connect();
-    const conn = connection;
+  /** @param {import('./mission-supervisor.mjs').SupervisorConnection} conn */
+  const runTick = async (conn) => {
     const delegateFn = /** @type {SchedulerDelegateFn} */ ((args, _beforeLaunch, runId) => conn.call('silka_delegate',
       { projectSessionId: target.projectSessionId, runId, ...args }));
     const readStatusEvidenceFn = /** @type {(ctx: import('./mission-supervisor.mjs').LooseObject) => Promise<unknown>} */ (opts.readStatusEvidence ?? (async ({ sessionId }) => {
@@ -840,71 +697,8 @@ export async function watchMissions(profile, opts = {}) {
     });
     return scheduler.tick();
   };
-  if (opts.once) {
-    try {
-      const result = await runTick();
-      await emitTick(result);
-      return result;
-    } finally { await connection?.close().catch(() => {}); }
-  }
-  if (opts.wake !== undefined && (typeof opts.wake?.wait !== 'function' || typeof opts.wake?.notify !== 'function')) throw input();
-  /**
-   * @param {unknown} err
-   * @returns {void}
-   */
-  const onStoreWatchError = (err) => {
-    if (!opts.quiet) console.error(`[silka watch-missions] store watch unavailable (${(/** @type {{ message?: unknown }} */ (err))?.message ?? err}); safety-net poll every ${fallbackMs}ms`);
-  };
-  /** @type {{ wake: WakeGate, error: unknown, close: () => void } | null} */
-  let storeWatch = null;
-  /** @type {WakeGate | undefined} */
-  let wakeGate = opts.wake;
-  if (!wakeGate) {
-    storeWatch = /** @type {{ wake: WakeGate, error: unknown, close: () => void }} */ (createStoreWatchWake(/** @type {{ directory: string, debounceMs?: number, onError: (err: unknown) => void }} */ ({
-      directory: opts.runsDirectory ?? path.join(silkaConfigDir(), 'persistent-runs'),
-      onError: onStoreWatchError,
-    })));
-    wakeGate = storeWatch.wake;
-    if (!opts.quiet && !storeWatch.error) {
-      console.error(`[silka watch-missions] event-driven wake via fs.watch on the run store (runs.json/runs.log/runs.snapshot.json); safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
-    }
-  } else if (!opts.quiet) {
-    console.error(`[silka watch-missions] event-driven wake via injected gate; safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
-  }
-  let wakeKind = 'initial';
-  /** @type {TickResult | undefined} */
-  let result;
-  try {
-    do {
-      if (opts.signal?.aborted) break;
-      wakeGate.clearPending?.();
-      let failed = false;
-      try {
-        result = await runTick();
-        const changed = await emitTick(result);
-        if (wakeKind === 'fallback' && changed && result.runId) {
-          if (emit.enabled) {
-            emit('watch.fallback_pickup', { runId: result.runId, projectSessionId: target.projectSessionId,
-              outcome: 'fallback', attributes: { via: 'fallback-poll', state: result.state } });
-          }
-          if (opts.onFallbackPickup) opts.onFallbackPickup(result);
-          else if (!opts.quiet) console.error('[silka watch-missions] fallback poll picked up work the event wake missed');
-        }
-        if (result.allTerminal) return result;
-      } catch {
-        failed = true;
-        await connection?.close().catch(() => {});
-        connection = undefined;
-      }
-      if (opts.signal?.aborted) break;
-      wakeKind = await wakeGate.wait({
-        timeoutMs: failed ? reconnectDelayMs : fallbackMs,
-        sleep: opts.sleep, timers: opts.timers, signal: opts.signal,
-      });
-    } while (wakeKind !== 'aborted');
-    return result;
-  } finally {
-    storeWatch?.close();
-    await connection?.close().catch(() => {});
-  }
+  return watchMissionPasses(profile, opts, {
+    command: 'watch-missions', input, emit, projectSessionId: target.projectSessionId,
+    run: runTick, report: emitTick, terminal: (r) => Boolean(r.allTerminal),
+  });
 }

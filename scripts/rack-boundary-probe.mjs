@@ -19,7 +19,7 @@ export function initialize(data) {
   config = data;
 }
 
-export const isRuns = (file) => ['opencode-observer.mjs', 'project-completion.mjs', 'run-tools-v2.json'].includes(file)
+export const isRuns = (file) => ['opencode-observer.mjs', 'project-completion.mjs', 'run-tools-v2.mjs'].includes(file)
   || /^(?:run-connector|run-followup|persistent-runs|runs)[./-]/.test(file);
 const isTui = (file) => file === 'ui.mjs' || file.startsWith('ui/');
 

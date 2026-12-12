@@ -29,11 +29,7 @@ export async function taskRunFromFile(planFile, opts = {}) {
   return launched;
 }
 
-/**
- * @param {string} taskId
- * @param {string} [workspace]
- * @returns {unknown}
- */
+/** @param {string} taskId @param {string} [workspace] @returns {unknown} */
 export function taskVerify(taskId, workspace = process.cwd()) {
   const mgr = createTaskManager(workspace);
   const card = mgr.verifyTask(taskId);
@@ -65,10 +61,7 @@ export function taskWorkspaceCommand(action, taskId, name, workspace = process.c
   return out;
 }
 
-/**
- * @param {string} [workspace]
- * @returns {unknown[]}
- */
+/** @param {string} [workspace] @returns {unknown[]} */
 export function taskList(workspace = process.cwd()) {
   const mgr = createTaskManager(workspace);
   const tasks = mgr.list();

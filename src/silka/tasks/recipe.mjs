@@ -71,10 +71,7 @@ function checkCommandSpec(value, where, errors) {
  * Valid the raw recipe. Return the standard recipe and list of errors (empty if valid).
  * The unknown keys are error: a type (e.g. "runmode") should not pass in silence.
  */
-/**
- * @param {unknown} raw
- * @returns {{ recipe: Recipe | null, errors: string[] }}
- */
+/** @param {unknown} raw @returns {{ recipe: Recipe | null, errors: string[] }} */
 export function validateRecipe(raw) {
   /** @type {string[]} */
   const errors = [];
@@ -150,10 +147,7 @@ export function validateRecipe(raw) {
  * Read `silka.json` from the root of the repo. `present: false` if it does not exist (behavior of before).
  * A file that does not stop or is not valid is not ignored in silence: `errors` says so.
  */
-/**
- * @param {string} repoRoot
- * @returns {{ present: boolean, recipe: Recipe | null, errors: string[], file: string }}
- */
+/** @param {string} repoRoot @returns {{ present: boolean, recipe: Recipe | null, errors: string[], file: string }} */
 export function readRecipe(repoRoot) {
   const file = path.join(path.resolve(repoRoot), RECIPE_FILE);
   if (!fs.existsSync(file)) return { present: false, recipe: null, errors: [], file };
@@ -168,10 +162,7 @@ export function readRecipe(repoRoot) {
 }
 
 // No recipe keeps the current default. Invalid settings never cause optional writes or prompt injection.
-/**
- * @param {string} repoRoot
- * @returns {boolean}
- */
+/** @param {string} repoRoot @returns {boolean} */
 export function automaticMemoryEnabled(repoRoot) {
   const { present, recipe } = readRecipe(repoRoot);
   return !present || recipe?.automaticMemory === true;
@@ -181,11 +172,7 @@ export function automaticMemoryEnabled(repoRoot) {
  * Choose the variant of a command for the platform: `{win, posix}` - > the one that touches.
  * without variants is valid for all. Return `null` if there is nothing for this platform.
  */
-/**
- * @param {unknown} value
- * @param {string} [platform]
- * @returns {string | string[] | null}
- */
+/** @param {unknown} value @param {string} [platform] @returns {string | string[] | null} */
 export function pickVariant(value, platform = process.platform) {
   if (value == null) return null;
   if (typeof value === 'string' || Array.isArray(value)) return value;
@@ -210,11 +197,7 @@ export function commandsFor(value, platform = process.platform) {
  * same in pwsh, cmd and bash (each shell has a different syntax for variables).
  * is not in `env` is left as.
  */
-/**
- * @param {string} cmd
- * @param {Record<string, string>} [env]
- * @returns {string}
- */
+/** @param {string} cmd @param {Record<string, string>} [env] @returns {string} */
 export function expandCommand(cmd, env = {}) {
   return String(cmd).replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (whole, name) =>
     Object.prototype.hasOwnProperty.call(env, name) ? String(env[/** @type {string} */ (name)]) : whole);
@@ -236,9 +219,7 @@ function gitBashPath() {
 
 /** @type {string | undefined} */
 let pwshCache;
-/**
- * @returns {string}
- */
+/** @returns {string} */
 function windowsPowerShell() {
   if (pwshCache !== undefined) return pwshCache;
   const probe = spawnSync('where.exe', ['pwsh'], { encoding: 'utf8', windowsHide: true });
@@ -251,17 +232,13 @@ function windowsPowerShell() {
  * Windows: pwsh (pwsh o powershell.exe), cmd o bash de Git. Posix: sh/bash.
  */
 /**
- * @param {string | null | undefined} shell
- * @param {string} cmd
- * @param {string} [platform]
+ * @param {string | null | undefined} shell @param {string} cmd @param {string} [platform]
  * @returns {{ file: string, args: string[], verbatim: boolean }}
  */
 export function shellInvocation(shell, cmd, platform = process.platform) {
   const chosen = shell || (platform === 'win32' ? 'cmd' : 'bash');
   if (platform === 'win32') {
-    if (chosen === 'cmd') {
-      return { file: 'cmd.exe', args: ['/d', '/s', '/c', `"${cmd}"`], verbatim: true };
-    }
+    if (chosen === 'cmd') return { file: 'cmd.exe', args: ['/d', '/s', '/c', `"${cmd}"`], verbatim: true };
     if (chosen === 'pwsh') {
       return { file: windowsPowerShell(), args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd], verbatim: false };
     }
@@ -272,9 +249,7 @@ export function shellInvocation(shell, cmd, platform = process.platform) {
     }
     throw new Error(`unknown shell: ${chosen}`);
   }
-  if (chosen === 'cmd' || chosen === 'pwsh') {
-    throw new Error(`shell ${chosen} solo existe en Windows en esta receta`);
-  }
+  if (chosen === 'cmd' || chosen === 'pwsh') throw new Error(`shell ${chosen} solo existe en Windows en esta receta`);
   return { file: 'bash', args: ['-c', cmd], verbatim: false };
 }
 

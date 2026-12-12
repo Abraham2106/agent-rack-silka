@@ -16,10 +16,7 @@ export function nodeLockfilesMatch(repoRoot, worktreePath) {
     const pb = path.join(b, name);
     if (fs.existsSync(pa) || fs.existsSync(pb)) {
       if (!fs.existsSync(pa) || !fs.existsSync(pb)) return false;
-      /**
-       * @param {string} p
-       * @returns {string}
-       */
+      /** @param {string} p @returns {string} */
       const norm = (p) => fs.readFileSync(p).toString('utf8').replace(/\r\n/g, '\n');
       return norm(pa) === norm(pb);
     }
@@ -90,10 +87,7 @@ export function prepareWorktreeRemoval(repoRoot, worktreePath) {
   return { ...unlink, mainNodeModulesIntact: mainOk };
 }
 
-/**
- * @param {string} dir
- * @returns {string[]}
- */
+/** @param {string} dir @returns {string[]} */
 function safeReaddir(dir) {
   try { return fs.readdirSync(dir); } catch { return []; }
 }

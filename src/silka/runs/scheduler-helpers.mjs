@@ -20,19 +20,13 @@ import { integer } from './run-primitives.mjs';
 /** @typedef {{ lastAdvancedAt?: unknown, readySince?: unknown, fileSnapshots?: Record<string, number | null>, lastCronFireMinute?: unknown, lastMessageEventId?: unknown }} SchedulerStateRaw */
 /** @typedef {{ lastAdvancedAt: string | null, readySince: string | null, fileSnapshots: Record<string, number | null>, lastCronFireMinute: number | null, lastMessageEventId: string | null }} SchedulerStateView */
 /** @typedef {{ schedulerConfig?: SchedulerConfigInput | null, schedulerState?: SchedulerStateRaw | null }} SchedulerRun */
-/**
- * @param {SchedulerRun} run
- * @returns {SchedulerConfigView | null}
- */
+/** @param {SchedulerRun} run @returns {SchedulerConfigView | null} */
 export function schedulerConfigOf(run) {
   if (!run.schedulerConfig) return null;
   const { priority, wake } = normalizeSchedulerConfig(run.schedulerConfig);
   return { priority, wake };
 }
-/**
- * @param {SchedulerRun} run
- * @returns {SchedulerStateView}
- */
+/** @param {SchedulerRun} run @returns {SchedulerStateView} */
 export function schedulerStateOf(run) {
   const state = run.schedulerState && typeof run.schedulerState === 'object' && !Array.isArray(run.schedulerState)
     ? run.schedulerState : {};

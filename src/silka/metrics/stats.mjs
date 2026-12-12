@@ -6,10 +6,7 @@ import { readMetrics } from './read.mjs';
  * @typedef {{ agent: string, model: string, samples: number, firstPassRate: number | null, verifyRate: number | null, medianTokensIn: number | null, medianDurationMs: number | null }} AgentStats
  */
 
-/**
- * @param {Array<number | null | undefined>} nums
- * @returns {number | null}
- */
+/** @param {Array<number | null | undefined>} nums @returns {number | null} */
 function median(nums) {
   const list = nums.filter((n) => Number.isFinite(n)).sort((a, b) => (/** @type {number} */ (a)) - (/** @type {number} */ (b)));
   if (!list.length) return null;
@@ -17,11 +14,7 @@ function median(nums) {
   return list.length % 2 ? /** @type {number} */ (list[mid]) : (/** @type {number} */ (list[mid - 1]) + /** @type {number} */ (list[mid])) / 2;
 }
 
-/**
- * @param {MetricRow[]} rows
- * @param {MetricFilter} [filter]
- * @returns {MetricRow[]}
- */
+/** @param {MetricRow[]} rows @param {MetricFilter} [filter] @returns {MetricRow[]} */
 function filterMetrics(rows, { agent, model } = {}) {
   return rows.filter((row) => {
     if (agent && row.agent !== agent) return false;
@@ -32,9 +25,7 @@ function filterMetrics(rows, { agent, model } = {}) {
 
 /**
  * FR-ME-03: first-try success, median tokens and median time.
- * @param {string} workspace
- * @param {MetricFilter} [filter]
- * @returns {AgentStats}
+ * @param {string} workspace @param {MetricFilter} [filter] @returns {AgentStats}
  */
 export function aggregateAgentStats(workspace, { agent, model } = {}) {
   const rows = filterMetrics(readMetrics(workspace), { agent, model });

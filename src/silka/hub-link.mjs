@@ -14,8 +14,7 @@ const READ_TOOL = /(_list|_status|_logs|_identity|list_available|_search|_state|
 
 /**
  * Legible text for network errors: "fetch failed" says nothing on its own.
- * @param {unknown} err
- * @returns {string}
+ * @param {unknown} err @returns {string}
  */
 export function describeNetError(err) {
   const record = /** @type {NetErrorLike | null | undefined} */ (err);
@@ -29,8 +28,7 @@ export function describeNetError(err) {
 
 /**
  * The request never came to the hub: retry cannot duplicate anything.
- * @param {unknown} err
- * @returns {boolean}
+ * @param {unknown} err @returns {boolean}
  */
 export function isNotSentError(err) {
   const record = /** @type {NetErrorLike | null | undefined} */ (err);
@@ -42,8 +40,7 @@ export function isNotSentError(err) {
 
 /**
  * Connection error (not tool logic).
- * @param {unknown} err
- * @returns {boolean}
+ * @param {unknown} err @returns {boolean}
  */
 export function isConnectionError(err) {
   if (isNotSentError(err)) return true;
@@ -53,11 +50,7 @@ export function isConnectionError(err) {
   return /fetch failed|terminated|socket hang up|other side closed|connection closed|network/i.test(String(record?.message || err));
 }
 
-/**
- * @param {string} method
- * @param {unknown[]} args
- * @returns {boolean}
- */
+/** @param {string} method @param {unknown[]} args @returns {boolean} */
 function isReadCall(method, args) {
   if (READ_METHOD.test(method)) return true;
   if (method === 'callTool') {
@@ -71,9 +64,7 @@ function isReadCall(method, args) {
  * Returns an object with the same methods as the client that creates `open()`, but that
  * It reconnects automatically. `open()` must return a connected client with `close()`.
  * Retry once after reconnect if the request did not reach the hub, or if it is read.
- * @param {() => Promise<object>} open
- * @param {HubLinkOpts} [opts]
- * @returns {unknown}
+ * @param {() => Promise<object>} open @param {HubLinkOpts} [opts] @returns {unknown}
  */
 export function createHubLink(open, { onState } = {}) {
   /** @type {object | null} */
@@ -82,9 +73,7 @@ export function createHubLink(open, { onState } = {}) {
   let opening = null;
   let closed = false;
 
-  /**
-   * @returns {Promise<object>}
-   */
+  /** @returns {Promise<object>} */
   async function current() {
     if (closed) throw new Error('The hub connection is closed.');
     if (client) return client;
@@ -107,20 +96,14 @@ export function createHubLink(open, { onState } = {}) {
     return opening;
   }
 
-  /**
-   * @returns {Promise<void>}
-   */
+  /** @returns {Promise<void>} */
   async function drop() {
     const old = client;
     client = null;
     if (old) await /** @type {{ close?: () => Promise<unknown> }} */ (old).close?.().catch(() => {});
   }
 
-  /**
-   * @param {string} method
-   * @param {unknown[]} args
-   * @returns {Promise<unknown>}
-   */
+  /** @param {string} method @param {unknown[]} args @returns {Promise<unknown>} */
   async function call(method, args) {
     let c = await current();
     try {

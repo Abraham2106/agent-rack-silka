@@ -18,10 +18,7 @@ if (!kind || !['setup', 'verify', 'merge', 'integration'].includes(kind) || !rep
 
 // Own start time: with it the hub distinguishes this process from another that reuses your pid.
 const startedAt = Math.round(Date.now() - process.uptime() * 1000);
-/**
- * @param {import('./store.mjs').JobRecord | null} value
- * @returns {void}
- */
+/** @param {import('./store.mjs').JobRecord | null} value @returns {void} */
 const setJob = (value) => { mutateTaskStore(repoRoot, (store) => {
   const row = store.tasks.find((t) => t.id === taskId);
   if (!row) return store;

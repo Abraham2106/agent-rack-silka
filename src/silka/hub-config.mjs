@@ -16,17 +16,13 @@ export function repoRoot() {
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 }
 
-/**
- * @returns {SilkaConfig}
- */
+/** @returns {SilkaConfig} */
 export function loadSilkaConfig() {
   const root = repoRoot();
   const configPath = process.env.SILKA_CONFIG
     ? path.resolve(process.env.SILKA_CONFIG)
     : path.join(root, 'agent-rack.config.json');
-  if (!fs.existsSync(configPath)) {
-    throw new Error('Missing agent-rack.config.json. Run: npm run setup');
-  }
+  if (!fs.existsSync(configPath)) throw new Error('Missing agent-rack.config.json. Run: npm run setup');
   /** @type {AgentRackConfig} */
   let config;
   try {
@@ -40,30 +36,14 @@ export function loadSilkaConfig() {
   return { root, configPath, config, port, agents };
 }
 
-/**
- * @param {number} pid
- * @returns {boolean}
- */
-export function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    const e = /** @type {{ code?: unknown } | null | undefined} */ (err);
-    return e?.code === 'EPERM';
-  }
-}
+export { pidAlive } from './lock.mjs';
 
 /**
  * No-variable environment of the Harness that launched Silka (TH-11): if the hub is born within
  * Claude Code, would inherit CLAUDE_CODE_* (messaging, email, account ids) and CI,
  * And I'd pass them to every subagent.
  */
-/**
- * @param {Record<string, string | undefined>} [env]
- * @returns {Record<string, string | undefined>}
- */
+/** @param {Record<string, string | undefined>} [env] @returns {Record<string, string | undefined>} */
 export function harnessFreeEnv(env = process.env) {
   /** @type {Record<string, string | undefined>} */
   const out = {};

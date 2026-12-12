@@ -43,11 +43,7 @@ import { normalizeBudget } from '../budget.mjs';
 export const syncConflict = (message, extra = {}) => Object.assign(fail('E_CONFLICT', message), extra);
 /** @param {unknown} value @returns {value is Record<string, unknown>} */
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-/**
- * @param {unknown} obj
- * @param {string[]} allow
- * @returns {boolean}
- */
+/** @param {unknown} obj @param {string[]} allow @returns {boolean} */
 const closedKeys = (obj, allow) => isPlainObject(obj) && Object.keys(obj).every((key) => allow.includes(key));
 /** @param {unknown} value @returns {value is string} */
 const isoStamp = (value) => typeof value === 'string' && value.length >= 1 && value.length <= 64
@@ -265,9 +261,7 @@ export function validateSyncPacket(raw) {
   if (recomputed !== packet.stateHash || recomputed !== packet.sync.stateHash) {
     throw syncConflict('Sync packet state hash mismatch.');
   }
-  if (hash(packet.events) !== packet.sync.eventsHash) {
-    throw syncConflict('Sync packet events hash mismatch.');
-  }
+  if (hash(packet.events) !== packet.sync.eventsHash) throw syncConflict('Sync packet events hash mismatch.');
   packet.followups ??= [];
   packet.grants ??= [];
   packet.variants ??= [];

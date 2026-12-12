@@ -33,10 +33,7 @@ export const RUN_SYNC_USAGE = 'Usage: silka runs sync export <runId> --config <f
   + ' | silka runs sync pull --url <baseUrl> --run <runId> --config <file> [--failover] [--node <id>] [--participant <id>] [--delivery-dir <dir>] [--tls-ca <pemFile>] [--tls-cert <pemFile> --tls-key <pemFile>] [--insecure] (fetch a packet and import it locally; http is loopback-only, non-loopback https requires the tls flags (--insecure requires SILKA_SYNC_TLS_INSECURE=1 and a loopback url and warns per connection; refused otherwise); --failover reads the expected epoch from the local writerState)'
   + ' | silka runs sync watch --config <file> --url <baseUrl> [--run <runId>]... [--node <id>] [--participant <id>] [--delivery-dir <dir>] [--tls-ca <pemFile>] [--tls-cert <pemFile> --tls-key <pemFile>] [--insecure] (auto-sync loop until SIGINT: push-then-fetch per tracked run on store wake/fs.watch with the labeled 30s fallback safety net; divergence fails closed and surfaces, never merges; token from SILKA_SYNC_TOKEN env only, refused when unset; --insecure requires SILKA_SYNC_TLS_INSECURE=1 and a loopback url; without --run, runs are discovered for the profile project)';
 
-/**
- * @param {string[]} [argv]
- * @returns {ParsedSyncArgs}
- */
+/** @param {string[]} [argv] @returns {ParsedSyncArgs} */
 export function parseSyncArgs(argv = []) {
   if (!Array.isArray(argv)) throw input(RUN_SYNC_USAGE);
   const verb = /** @type {string} */ (argv[0]);
@@ -81,9 +78,7 @@ export function parseSyncArgs(argv = []) {
   let failover = false;
   /** @type {string[]} */
   const positional = [];
-  /**
-   * @type {(i: number) => string}
-   */
+  /** @type {(i: number) => string} */
   const valueOf = (i) => {
     if (i + 1 >= argv.length) throw input(RUN_SYNC_USAGE);
     return /** @type {string} */ (argv[i + 1]);
@@ -157,10 +152,7 @@ export function parseSyncArgs(argv = []) {
   };
 }
 
-/**
- * @param {string} profile
- * @returns {Promise<SyncConnection>}
- */
+/** @param {string} profile @returns {Promise<SyncConnection>} */
 async function defaultSyncConnect(profile) {
   const env = Object.fromEntries(Object.entries(process.env)
     .filter(([key]) => !/^(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN$/i.test(key)));
@@ -171,10 +163,7 @@ async function defaultSyncConnect(profile) {
 // Network verbs (serve/pull) authenticate with a bearer token resolved
 // only from deps.token or the SILKA_SYNC_TOKEN environment variable —
 // never from a profile file, never printed, never passed as a tool arg.
-/**
- * @param {RunSyncCommandDeps} [deps]
- * @returns {string}
- */
+/** @param {RunSyncCommandDeps} [deps] @returns {string} */
 function resolveSyncToken(deps = {}) {
   const value = (typeof deps.token === 'string' && deps.token) ? deps.token : process.env.SILKA_SYNC_TOKEN;
   if (typeof value !== 'string' || !value) {
@@ -188,20 +177,13 @@ function resolveSyncToken(deps = {}) {
 // material). Read failures are typed and never echo file contents.
 // Completeness (key+cert pairing) is refused by the server/client
 // normalizers, so a lone --tls-cert / --tls-key surfaces typed there.
-/**
- * @param {string} file
- * @param {string} field
- * @returns {Buffer}
- */
+/** @param {string} file @param {string} field @returns {Buffer} */
 function readSyncPemFile(file, field) {
   try { return fs.readFileSync(file); }
   catch { throw input('Cannot read sync TLS ' + field + ' file.'); }
 }
 
-/**
- * @param {ParsedSyncArgs} args
- * @returns {import('./run-sync-server.mjs').ServerTlsOptions | undefined}
- */
+/** @param {ParsedSyncArgs} args @returns {import('./run-sync-server.mjs').ServerTlsOptions | undefined} */
 function resolveServeTls(args) {
   if (args.tlsCert === undefined && args.tlsKey === undefined && args.tlsCa === undefined) return undefined;
   return {
@@ -220,8 +202,7 @@ function resolveServeTls(args) {
 // and the client's URL policy refuses non-loopback targets (plaintext or
 // bare https alike).
 /**
- * @param {ParsedSyncArgs} args
- * @param {(line: string) => void} warn
+ * @param {ParsedSyncArgs} args @param {(line: string) => void} warn
  * @returns {import('./run-sync-server.mjs').ClientTlsOptions | undefined}
  */
 function resolvePullTls(args, warn) {
@@ -229,8 +210,7 @@ function resolvePullTls(args, warn) {
 }
 
 /**
- * @param {ParsedSyncArgs} args
- * @param {(line: string) => void} warn
+ * @param {ParsedSyncArgs} args @param {(line: string) => void} warn
  * @returns {import('./run-sync-server.mjs').ClientTlsOptions | undefined}
  */
 function resolveWatchTls(args, warn) {
@@ -238,9 +218,7 @@ function resolveWatchTls(args, warn) {
 }
 
 /**
- * @param {ParsedSyncArgs} args
- * @param {(line: string) => void} warn
- * @param {string} verb
+ * @param {ParsedSyncArgs} args @param {(line: string) => void} warn @param {string} verb
  * @returns {import('./run-sync-server.mjs').ClientTlsOptions | undefined}
  */
 function resolveClientTls(args, warn, verb) {
@@ -257,10 +235,7 @@ function resolveClientTls(args, warn, verb) {
   };
 }
 
-/**
- * @param {AbortSignal | undefined} abortSignal
- * @returns {Promise<void>}
- */
+/** @param {AbortSignal | undefined} abortSignal @returns {Promise<void>} */
 function waitForStopSignal(abortSignal) {
   if (abortSignal?.aborted) return Promise.resolve();
   return /** @type {Promise<void>} */ (new Promise((resolve) => {
@@ -275,29 +250,39 @@ function waitForStopSignal(abortSignal) {
   }));
 }
 
-/**
- * @param {string[]} argv
- * @param {RunSyncCommandDeps} [deps]
- * @returns {Promise<SyncCommandSummary>}
- */
+/** @param {string[]} argv @param {RunSyncCommandDeps} [deps] @returns {Promise<SyncCommandSummary>} */
 export async function runSyncCommand(argv, deps = {}) {
   const args = parseSyncArgs(argv);
   // Sync is default-off (SILKA_RUN_SYNC): every verb refuses here while
   // the flag is unset, before any profile read, token read or import of
   // the server/loop modules below. Usage errors above stay usage errors.
   assertRunFeatureEnabled('sync');
-  /**
-   * @type {(line: string) => void}
-   */
+  /** @type {(line: string) => void} */
   const print = deps.print ?? ((line) => console.log(line));
-  /**
-   * @type {(line: string) => void}
-   */
+  /** @type {(line: string) => void} */
   const warn = deps.warn ?? ((line) => process.stderr.write(String(line) + '\n'));
   const profilePath = args.config ?? deps.profile ?? null;
   /** @type {SyncProfileConfig | null} */
   let config = deps.config ?? null;
   if (profilePath && !config) config = requireRunsProfile(profilePath);
+
+  function connect() {
+    if (deps.connect) return deps.connect({ profile: profilePath, config });
+    if (!profilePath) throw input(RUN_SYNC_USAGE);
+    return defaultSyncConnect(profilePath);
+  }
+
+  const configNodeId = config?.nodeId;
+  const serverNodeId = args.nodeId ?? deps.nodeId
+    ?? (typeof configNodeId === 'string' && NODE_ID_PATTERN.test(configNodeId) ? configNodeId : undefined);
+  const deliveryDirectory = args.deliveryDirectory ?? deps.deliveryDirectory;
+  const delivery = deliveryDirectory === undefined ? {} : { deliveryDirectory };
+  const participant = args.participantId === undefined ? {} : { participantId: args.participantId };
+  const node = args.nodeId === undefined ? {} : { nodeId: args.nodeId };
+  const localOptions = {
+    ...(deps.now !== undefined ? { now: deps.now } : {}),
+    ...(deps.telemetry !== undefined ? { telemetry: deps.telemetry } : {}),
+  };
 
   if (args.verb === 'serve') {
     if (args.insecure) {
@@ -343,27 +328,16 @@ export async function runSyncCommand(argv, deps = {}) {
     /** @type {import('./run-sync-server.mjs').SyncServerHandle | null} */
     let server = null;
     try {
-      const configNodeId = config?.nodeId;
-      const serverNodeId = args.nodeId ?? deps.nodeId
-        ?? (typeof configNodeId === 'string' && NODE_ID_PATTERN.test(configNodeId) ? configNodeId : undefined);
-      const deliveryDirectory = args.deliveryDirectory ?? deps.deliveryDirectory;
+      const options = {
+        token, host: serveHost, port: args.port ?? 0,
+        ...(tokenRingOption !== undefined ? { tokenRing: tokenRingOption } : {}),
+        ...(serveTls !== undefined ? { tls: serveTls } : {}),
+        ...(serverNodeId !== undefined ? { nodeId: serverNodeId } : {}),
+      };
       if (deps.runs) {
-        server = createSyncServer({
-          runs: deps.runs, token, host: serveHost, port: args.port ?? 0,
-          ...(tokenRingOption !== undefined ? { tokenRing: tokenRingOption } : {}),
-          ...(serveTls !== undefined ? { tls: serveTls } : {}),
-          ...(serverNodeId !== undefined ? { nodeId: serverNodeId } : {}),
-          ...(deliveryDirectory !== undefined ? { deliveryDirectory } : {}),
-          ...(deps.now !== undefined ? { now: deps.now } : {}),
-          ...(deps.telemetry !== undefined ? { telemetry: deps.telemetry } : {}),
-        });
+        server = createSyncServer({ runs: deps.runs, ...options, ...delivery, ...localOptions });
       } else {
-        if (deps.connect) {
-          connection = await deps.connect({ profile: profilePath, config });
-        } else {
-          if (!profilePath) throw input(RUN_SYNC_USAGE);
-          connection = await defaultSyncConnect(profilePath);
-        }
+        connection = await connect();
         const call = connection.call;
         // Bridge adapter: the HTTP server drives the same bridge store the
         // file verbs use, through the existing sync MCP extras.
@@ -373,25 +347,20 @@ export async function runSyncCommand(argv, deps = {}) {
             runId,
             ...(o.cursor !== undefined ? { cursor: o.cursor } : {}),
             ...(o.nodeId !== undefined ? { nodeId: o.nodeId } : {}),
-            ...(deliveryDirectory !== undefined ? { deliveryDirectory } : {}),
+            ...delivery,
           }),
           importPacket: (packet, o = {}) => call('silka_run_sync_import', {
             packet,
             ...(o.participantId !== undefined ? { participantId: o.participantId } : {}),
             ...(o.nodeId !== undefined ? { nodeId: o.nodeId } : {}),
-            ...(deliveryDirectory !== undefined ? { deliveryDirectory } : {}),
+            ...delivery,
           }),
           failoverPacket: (runId, o = {}) => {
             if (!o.toNodeId) throw input('Sync failover requires a target node (--node on serve, or toNodeId in the request).');
             return call('silka_run_sync_failover', { runId, ...o });
           },
         };
-        server = createSyncServer({
-          handlers, token, host: serveHost, port: args.port ?? 0,
-          ...(tokenRingOption !== undefined ? { tokenRing: tokenRingOption } : {}),
-          ...(serveTls !== undefined ? { tls: serveTls } : {}),
-          ...(serverNodeId !== undefined ? { nodeId: serverNodeId } : {}),
-        });
+        server = createSyncServer({ handlers, ...options });
       }
       await server.listen();
       const summary = {
@@ -422,60 +391,33 @@ export async function runSyncCommand(argv, deps = {}) {
     if (!packet || typeof packet !== 'object' || Array.isArray(packet) || packet.runId !== args.runId) {
       throw input('Sync pull returned a packet for a different run.');
     }
-    const deliveryDirectory = args.deliveryDirectory ?? deps.deliveryDirectory;
     /** @type {SyncConnection | null} */
     let connection = null;
     try {
-      /** @type {ImportRunResult} */
-      let imported;
-      /** @type {import('./persistent-runs.mjs').FailoverSyncResult | undefined} */
+      if (!deps.runs) connection = await connect();
+      const call = connection?.call ?? (() => { throw input(RUN_SYNC_USAGE); });
+      const runId = /** @type {string} */ (args.runId);
+      const options = { ...node, ...participant, ...delivery };
+      const imported = deps.runs
+        ? importRun(deps.runs, packet, { ...options, ...localOptions })
+        : /** @type {ImportRunResult} */ (await call('silka_run_sync_import', { packet, ...options }));
       let failoverResult;
-      if (deps.runs) {
-        imported = importRun(deps.runs, packet, {
-          ...(args.nodeId !== undefined ? { nodeId: args.nodeId } : {}),
-          ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
-          ...(deliveryDirectory !== undefined ? { deliveryDirectory } : {}),
-          ...(deps.now !== undefined ? { now: deps.now } : {}),
-          ...(deps.telemetry !== undefined ? { telemetry: deps.telemetry } : {}),
-        });
-        if (args.failover) {
-          const writer = deps.runs.writerState({ runId: /** @type {string} */ (args.runId) });
-          const toNodeId = args.nodeId ?? writer?.nodeId;
-          if (!toNodeId) throw input('Sync pull --failover requires the local node id (--node or a node-configured store).');
-          failoverResult = failoverRun(deps.runs, /** @type {string} */ (args.runId), {
-            toNodeId, expectedEpoch: writer.writeEpoch,
-            ...(writer.writerNodeId ? { expectedWriterNodeId: writer.writerNodeId } : {}),
-            ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
-            ...(deps.now !== undefined ? { now: deps.now } : {}),
-            ...(deps.telemetry !== undefined ? { telemetry: deps.telemetry } : {}),
-          });
+      if (args.failover) {
+        const writer = deps.runs
+          ? deps.runs.writerState({ runId })
+          : /** @type {WriterStateSyncResult} */ (await call('silka_run_writer_state', { runId }));
+        const toNodeId = args.nodeId ?? writer?.nodeId;
+        if (!toNodeId || (!deps.runs && !Number.isSafeInteger(writer?.writeEpoch))) {
+          throw input('Sync pull --failover requires the local node id (--node or a node-configured store).');
         }
-      } else {
-        if (deps.connect) {
-          connection = await deps.connect({ profile: profilePath, config });
-        } else {
-          if (!profilePath) throw input(RUN_SYNC_USAGE);
-          connection = await defaultSyncConnect(profilePath);
-        }
-        const call = connection.call;
-        imported = /** @type {ImportRunResult} */ (await call('silka_run_sync_import', {
-          packet,
-          ...(args.nodeId !== undefined ? { nodeId: args.nodeId } : {}),
-          ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
-          ...(deliveryDirectory !== undefined ? { deliveryDirectory } : {}),
-        }));
-        if (args.failover) {
-          const writer = /** @type {WriterStateSyncResult} */ (await call('silka_run_writer_state', { runId: args.runId }));
-          const toNodeId = args.nodeId ?? writer?.nodeId;
-          if (!toNodeId || !Number.isSafeInteger(writer?.writeEpoch)) {
-            throw input('Sync pull --failover requires the local node id (--node or a node-configured store).');
-          }
-          failoverResult = /** @type {import('./persistent-runs.mjs').FailoverSyncResult} */ (await call('silka_run_sync_failover', {
-            runId: args.runId, toNodeId, expectedEpoch: writer.writeEpoch,
-            ...(writer.writerNodeId ? { expectedWriterNodeId: writer.writerNodeId } : {}),
-            ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
-          }));
-        }
+        const transfer = {
+          toNodeId, expectedEpoch: writer.writeEpoch,
+          ...(writer.writerNodeId ? { expectedWriterNodeId: writer.writerNodeId } : {}),
+          ...participant,
+        };
+        failoverResult = deps.runs
+          ? failoverRun(deps.runs, runId, { ...transfer, ...localOptions })
+          : await call('silka_run_sync_failover', { runId, ...transfer });
       }
       const summary = {
         verb: 'pull', runId: args.runId, imported,
@@ -503,10 +445,6 @@ export async function runSyncCommand(argv, deps = {}) {
     const { validateSyncBaseUrl } = await import('./run-sync-server.mjs');
     validateSyncBaseUrl(/** @type {string} */ (args.url), { tls: clientTls });
     const { createRunSyncLoop, AUTOSYNC_FALLBACK_POLL_MS } = await import('./run-sync-loop.mjs');
-    const configNodeId = config?.nodeId;
-    const serverNodeId = args.nodeId ?? deps.nodeId
-      ?? (typeof configNodeId === 'string' && NODE_ID_PATTERN.test(configNodeId) ? configNodeId : undefined);
-    const deliveryDirectory = args.deliveryDirectory ?? deps.deliveryDirectory;
     const explicitRunIds = args.runIds ?? [];
     const discoveredProjectIds = /** @type {string[]} */ ([...new Set([
       config?.projectSessionId,
@@ -518,11 +456,10 @@ export async function runSyncCommand(argv, deps = {}) {
     }
     const loopBase = {
       ...(serverNodeId !== undefined ? { nodeId: serverNodeId } : {}),
-      ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
-      ...(deliveryDirectory !== undefined ? { deliveryDirectory } : {}),
+      ...participant,
+      ...delivery,
       ...(explicitRunIds.length ? { runIds: explicitRunIds } : { projectSessionIds: discoveredProjectIds }),
-      ...(deps.now !== undefined ? { now: deps.now } : {}),
-      ...(deps.telemetry !== undefined ? { telemetry: deps.telemetry } : {}),
+      ...localOptions,
       ...(deps.wake !== undefined ? { wake: deps.wake } : {}),
       ...(deps.timers !== undefined ? { timers: deps.timers } : {}),
       remote: {
@@ -549,12 +486,7 @@ export async function runSyncCommand(argv, deps = {}) {
             ? { storeDirectory: deps.runsDirectory ?? deps.storeDirectory } : {}),
         });
       } else {
-        if (deps.connect) {
-          connection = await deps.connect({ profile: profilePath, config });
-        } else {
-          if (!profilePath) throw input(RUN_SYNC_USAGE);
-          connection = await defaultSyncConnect(profilePath);
-        }
+        connection = await connect();
         // Bridge-owned store in another process on this host: fs.watch on
         // the default runs directory is the wake source (mirror of
         // watchMission), overridable via deps.runsDirectory in tests.
@@ -584,17 +516,12 @@ export async function runSyncCommand(argv, deps = {}) {
   /** @type {SyncConnection | null} */
   let connection = null;
   try {
-    if (deps.connect) {
-      connection = await deps.connect({ profile: profilePath, config });
-    } else {
-      if (!profilePath) throw input(RUN_SYNC_USAGE);
-      connection = await defaultSyncConnect(profilePath);
-    }
+    connection = await connect();
     const call = connection.call;
     if (args.verb === 'export') {
       const packet = /** @type {SyncPacket} */ (await call('silka_run_sync_export', {
         runId: args.runId,
-        ...(args.nodeId !== undefined ? { nodeId: args.nodeId } : {}),
+        ...node,
         ...(args.cursor !== undefined ? { cursor: args.cursor } : {}),
         ...(args.deliveryDirectory !== undefined ? { deliveryDirectory: args.deliveryDirectory } : {}),
       }));
@@ -617,8 +544,8 @@ export async function runSyncCommand(argv, deps = {}) {
       catch { throw input('Sync packet file is not valid JSON.'); }
       const result = /** @type {SyncCommandSummary} */ (await call('silka_run_sync_import', {
         packet,
-        ...(args.nodeId !== undefined ? { nodeId: args.nodeId } : {}),
-        ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
+        ...node,
+        ...participant,
         ...(args.deliveryDirectory !== undefined ? { deliveryDirectory: args.deliveryDirectory } : {}),
       }));
       print(JSON.stringify(result));
@@ -627,7 +554,7 @@ export async function runSyncCommand(argv, deps = {}) {
     const result = /** @type {SyncCommandSummary} */ (await call('silka_run_sync_failover', {
       runId: args.runId, toNodeId: args.nodeId, expectedEpoch: args.expectedEpoch,
       ...(args.expectedWriterNodeId !== undefined ? { expectedWriterNodeId: args.expectedWriterNodeId } : {}),
-      ...(args.participantId !== undefined ? { participantId: args.participantId } : {}),
+      ...participant,
     }));
     print(JSON.stringify(result));
     return result;

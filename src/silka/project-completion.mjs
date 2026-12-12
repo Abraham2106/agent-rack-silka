@@ -31,10 +31,7 @@ import { bindTelemetryEmitter, resolveTelemetryEmitter } from './telemetry.mjs';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 /** @type {Set<string>} */
 const terminal = new Set(['completed', 'failed', 'cancelled']);
-/**
- * @param {unknown} n
- * @returns {n is number}
- */
+/** @param {unknown} n @returns {n is number} */
 function positive(n) { return typeof n === 'number' && Number.isSafeInteger(n) && n > 0; }
 /** @type {(message: string) => Error} */
 const fail = (message) => new Error(message);
@@ -47,10 +44,7 @@ export const CLAIM_STALE_MS = 2000;
 // A delivery receipt id: GitHub comment ids are positive integers; generic
 // connectors (webhook receivers) may return bounded string ids. Anything else
 // (0, '', null, oversized) is not a receipt. Exported for connectors.mjs.
-/**
- * @param {unknown} value
- * @returns {value is ReceiptId}
- */
+/** @param {unknown} value @returns {value is ReceiptId} */
 export function validReceiptId(value) {
   return positive(value) || (typeof value === 'string' && value.length >= 1 && value.length <= 256);
 }
@@ -66,17 +60,11 @@ export { parseCompletionArgs } from './completion-args.mjs';
 // (validReceiptId: positive int or bounded string) preserves every existing
 // GitHub record check — github ids are positive ints and are unaffected.
 /**
- * @param {string} file
- * @param {string} binding
- * @param {Set<string>} [statuses]
- * @param {string} [expectedEventId]
- * @param {{ isValidId?: (value: unknown) => boolean }} [opts]
- * @returns {DeliveryState}
+ * @param {string} file @param {string} binding @param {Set<string>} [statuses] @param {string} [expectedEventId]
+ * @param {{ isValidId?: (value: unknown) => boolean }} [opts] @returns {DeliveryState}
  */
 export function makeState(file, binding, statuses = terminal, expectedEventId, { isValidId = validReceiptId } = {}) {
-  /**
-   * @returns {StateRecord | undefined}
-   */
+  /** @returns {StateRecord | undefined} */
   function read() {
     /** @type {StateRecord | undefined} */
     let current;
@@ -111,20 +99,13 @@ export function makeState(file, binding, statuses = terminal, expectedEventId, {
   };
 }
 
-/**
- * @param {GithubTarget} target
- * @param {GithubPublisherOpts} [opts]
- * @returns {GithubPublisher}
- */
+/** @param {GithubTarget} target @param {GithubPublisherOpts} [opts] @returns {GithubPublisher} */
 export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execFile), env = process.env,
   deliveryDirectory = path.join(silkaConfigDir(), 'persistent-runs', 'github-delivery'), telemetry, now } = {}) {
   const emit = /** @type {TelemetryEmitterFn} */ (resolveTelemetryEmitter(telemetry, { now }));
   const execFn = /** @type {GithubExecFn} */ (exec);
   const endpoint = `repos/${repo}/issues/${pr}/comments`;
-  /**
-   * @param {...string} args
-   * @returns {Promise<unknown>}
-   */
+  /** @param {...string} args @returns {Promise<unknown>} */
   async function api(...args) {
     try {
       const { stdout } = await execFn('gh', ['api', '--hostname', 'github.com', ...args], {
@@ -272,10 +253,7 @@ export function githubCompletionPublisher({ repo, pr }, { exec = promisify(execF
 // cycle). An explicit `capabilities` array wins; otherwise capabilities are
 // inferred from the publisher shape, which keeps every pre-connector fake
 // publisher ({publish,find} etc.) working unchanged.
-/**
- * @param {CompletionPublisher | null | undefined} publisher
- * @returns {string[]}
- */
+/** @param {CompletionPublisher | null | undefined} publisher @returns {string[]} */
 function publisherCapabilities(publisher) {
   if (Array.isArray(publisher?.capabilities)) return publisher.capabilities;
   /** @type {string[]} */
@@ -295,21 +273,13 @@ function publisherCapabilities(publisher) {
 // (run-followup.mjs) for registry/connector mode; the raw publisher slot
 // here also accepts find-only recovery publishers, whose safety is the
 // deliverSignal gate below (reconciliation requires 'find').
-/**
- * @param {unknown} connector
- * @param {LooseObject} opts
- * @returns {CompletionPublisher | undefined | null}
- */
+/** @param {unknown} connector @param {LooseObject} opts @returns {CompletionPublisher | undefined | null} */
 function bindConnector(connector, opts) {
   const connectorLike = /** @type {CompletionPublisher | null | undefined} */ (connector);
   return typeof connectorLike?.forTarget === 'function' ? connectorLike.forTarget(opts) : connectorLike;
 }
 
-/**
- * @param {WatchCompletionOpts} opts
- * @param {WatchCompletionDeps} [deps]
- * @returns {Promise<StateRecord>}
- */
+/** @param {WatchCompletionOpts} opts @param {WatchCompletionDeps} [deps] @returns {Promise<StateRecord>} */
 export async function watchCompletion(opts, { status, publisher, connector, now = Date.now, sleep = delay, telemetry } = {}) {
   const emit = /** @type {TelemetryEmitterFn} */ (resolveTelemetryEmitter(telemetry, { now }));
   const nowFn = /** @type {() => number} */ (now);
@@ -371,11 +341,8 @@ export async function watchCompletion(opts, { status, publisher, connector, now 
 }
 
 /**
- * @param {PublishRunMessageOpts} opts
- * @param {unknown} [publisher]
- * @param {unknown} [telemetry]
- * @param {unknown} [connector]
- * @returns {Promise<StateRecord>}
+ * @param {PublishRunMessageOpts} opts @param {unknown} [publisher] @param {unknown} [telemetry]
+ * @param {unknown} [connector] @returns {Promise<StateRecord>}
  */
 export async function publishRunMessage(opts, publisher, telemetry, connector) {
   const emit = /** @type {TelemetryEmitterFn} */ (resolveTelemetryEmitter(telemetry ?? opts.telemetry, { now: opts.now }));
@@ -402,14 +369,9 @@ export async function publishRunMessage(opts, publisher, telemetry, connector) {
 }
 
 /**
- * @param {DeliveryState} state
- * @param {StateRecord} current
- * @param {boolean} post
- * @param {CompletionPublisher} publisher
- * @param {string} prefix
- * @param {TelemetryEmitterFn} emit
- * @param {LooseObject} [context]
- * @returns {Promise<StateRecord>}
+ * @param {DeliveryState} state @param {StateRecord} current @param {boolean} post
+ * @param {CompletionPublisher} publisher @param {string} prefix @param {TelemetryEmitterFn} emit
+ * @param {LooseObject} [context] @returns {Promise<StateRecord>}
  */
 async function deliverSignal(state, current, post, publisher, prefix, emit, context = {}) {
   const startedAt = emit?.enabled ? performance.now() : 0;

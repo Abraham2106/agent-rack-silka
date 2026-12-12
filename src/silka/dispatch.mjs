@@ -9,19 +9,14 @@ import { describeNetError, isNotSentError } from './hub-link.mjs';
  * @typedef {{ port?: number, readRuntime?: () => import('./hub.mjs').HubRuntime | null, connect?: (runtime: { token?: string }) => Promise<DispatchClient>, intervalMs?: number }} QueueDispatcherOpts
  */
 
-/**
- * @param {string} sessionId
- * @param {string} text
- * @returns {void}
- */
+/** @param {string} sessionId @param {string} text @returns {void} */
 function warn(sessionId, text) {
   try { appendNote(/** @type {{ sessionId: string, text: string, kind: string, workspace: string }} */ ({ sessionId, text, kind: 'entrega-fallida' })); } catch { /* la nota es opcional */ }
 }
 
 /**
  * It migrates the global note file once and applies the volatile (FR-SN-01, FR-SN-03). Without a valid list of the hub it does not erase anything.
- * @param {unknown} list
- * @returns {void}
+ * @param {unknown} list @returns {void}
  */
 function maintainNotes(list) {
   if (!Array.isArray(list)) return;
@@ -30,10 +25,7 @@ function maintainNotes(list) {
   try { pruneNotes(/** @type {Parameters<typeof pruneNotes>[0] & { sessions: unknown }} */ ({ sessions: list })); } catch { /* the volatile are best effort */ }
 }
 
-/**
- * @param {unknown} message
- * @returns {boolean}
- */
+/** @param {unknown} message @returns {boolean} */
 function stillRunning(message) {
   return /is still (running|cancelling)|still running/i.test(/** @type {string} */ (message));
 }
@@ -42,8 +34,7 @@ function stillRunning(message) {
  * When a session is not on one turn, it sends its full queue in one
  * sendInput. Each message has id: if this process falls half, the
  * next start takes the batch back or drops it if the turn has already advanced.
- * @param {DispatchClient} client
- * @returns {Promise<number>}
+ * @param {DispatchClient} client @returns {Promise<number>}
  */
 export async function dispatchOnce(client) {
   const list = await client.listSessions();
@@ -96,8 +87,7 @@ export async function dispatchOnce(client) {
 
 /**
  * He runs next to the hub. `readRuntime` and `connect` puts them silka hub.
- * @param {QueueDispatcherOpts} [opts]
- * @returns {() => Promise<void>}
+ * @param {QueueDispatcherOpts} [opts] @returns {() => Promise<void>}
  */
 export function startQueueDispatcher({ port: _port, readRuntime, connect, intervalMs = 300 } = {}) {
   /** @type {DispatchClient | null} */

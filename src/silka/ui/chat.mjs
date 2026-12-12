@@ -2,25 +2,15 @@ import { clip, formatDuration, isBusy } from '../format.mjs';
 import { activityLine, renderSplash, segLine } from './paint.mjs';
 import { logoRows, palette } from './theme.mjs';
 
-/**
- * @typedef {{ id: string, kind?: string, text?: string, author?: string, now?: boolean, tool?: { name?: string, target?: string, detail?: string, status?: string } }} ChatEvent
- */
-/**
- * @typedef {{ key: string, kind: string, text?: string, detail?: string, toolId?: string, author?: string, role?: string, body?: string, now?: boolean, line?: string, first?: boolean, user?: boolean, segs?: import('./paint.mjs').Seg[] }} ChatRow
- */
+/** @typedef {{ id: string, kind?: string, text?: string, author?: string, now?: boolean, tool?: { name?: string, target?: string, detail?: string, status?: string } }} ChatEvent */
+/** @typedef {{ key: string, kind: string, text?: string, detail?: string, toolId?: string, author?: string, role?: string, body?: string, now?: boolean, line?: string, first?: boolean, user?: boolean, segs?: import('./paint.mjs').Seg[] }} ChatRow */
 
-/**
- * @param {ChatEvent | undefined} event
- * @returns {boolean}
- */
+/** @param {ChatEvent | undefined} event @returns {boolean} */
 function sentNow(event) {
   return Boolean(event?.now) || String(event?.text || '').includes('tiene prioridad sobre instrucciones anteriores');
 }
 
-/**
- * @param {ChatEvent} event
- * @returns {string}
- */
+/** @param {ChatEvent} event @returns {string} */
 function toolText(event) {
   const tool = event.tool || {};
   const target = tool.target || event.text || tool.name || 'tool';
@@ -32,10 +22,8 @@ function toolText(event) {
 
 /**
  * The search leaves out what doesn't match. A tool is a row.
- * @param {ChatEvent[] | null | undefined} events
- * @param {import('./list.mjs').QueueItem[]} queued
- * @param {string} query
- * @returns {ChatRow[]}
+ * @param {ChatEvent[] | null | undefined} events @param {import('./list.mjs').QueueItem[]} queued
+ * @param {string} query @returns {ChatRow[]}
  */
 export function buildChatRows(events, queued, query) {
   const needle = String(query || '').trim().toLowerCase();
@@ -102,9 +90,7 @@ export function buildChatRows(events, queued, query) {
 
 /**
  * Part a text in lines of `width` columns respecting words.
- * @param {string | undefined} text
- * @param {number} width
- * @returns {string[]}
+ * @param {string | undefined} text @param {number} width @returns {string[]}
  */
 function wrapText(text, width) {
   const w = Math.max(8, width);
@@ -128,9 +114,7 @@ function wrapText(text, width) {
  * detail of expanded tools. Same result in the TUI and when browsing with the cursor.
  */
 /**
- * @param {ChatRow[]} rows
- * @param {Set<string> | null | undefined} expanded
- * @param {number} [width]
+ * @param {ChatRow[]} rows @param {Set<string> | null | undefined} expanded @param {number} [width]
  * @returns {ChatRow[]}
  */
 export function flattenChatRows(rows, expanded, width = 100) {
@@ -159,8 +143,7 @@ export function flattenChatRows(rows, expanded, width = 100) {
 
 /**
  * Only the visible section. `focus` is the active row; if it is nailed at the end, you can see the last message.
- * @param {ChatRow[]} rows
- * @param {{ height: number, focus: number, pinned: boolean }} opts
+ * @param {ChatRow[]} rows @param {{ height: number, focus: number, pinned: boolean }} opts
  * @returns {{ start: number, cursor: number, rows: ChatRow[] }}
  */
 function visibleChatRows(rows, { height, focus, pinned }) {
@@ -174,8 +157,7 @@ function visibleChatRows(rows, { height, focus, pinned }) {
 
 /**
  * Sets of a row, with the language of Antigravity.
- * @param {ChatRow} row
- * @param {{ active: boolean, selectedQueue: boolean, width: number }} opts
+ * @param {ChatRow} row @param {{ active: boolean, selectedQueue: boolean, width: number }} opts
  * @returns {import('./paint.mjs').Seg[]}
  */
 function rowSegments(row, { active, selectedQueue, width }) {
@@ -227,9 +209,7 @@ function rowSegments(row, { active, selectedQueue, width }) {
 
 /**
  * Head of the conversation (scroll with it): logo + "Silka 0.1.0" + agent · model + folder.
- * @param {import('./workspace-worker.mjs').UiSession} session
- * @param {string} model
- * @param {number} width
+ * @param {import('./workspace-worker.mjs').UiSession} session @param {string} model @param {number} width
  * @returns {ChatRow[]}
  */
 function bannerRows(session, model, width) {
@@ -252,10 +232,7 @@ function bannerRows(session, model, width) {
   return rows;
 }
 
-/**
- * @param {string | undefined} dir
- * @returns {string}
- */
+/** @param {string | undefined} dir @returns {string} */
 function shortWorkspace(dir) {
   const home = process.env.USERPROFILE || process.env.HOME || '';
   const text = String(dir || '');
@@ -263,8 +240,7 @@ function shortWorkspace(dir) {
 }
 
 /**
- * @param {import('./paint.mjs').InkH} h
- * @param {import('./paint.mjs').InkComponent} Box
+ * @param {import('./paint.mjs').InkH} h @param {import('./paint.mjs').InkComponent} Box
  * @param {import('./paint.mjs').InkComponent} Text
  * @param {{ session: import('./workspace-worker.mjs').UiSession | null, meta: Record<string, import('./list.mjs').SessionMeta>, origins?: Record<string, import('./list.mjs').SessionOrigin>, models: Record<string, string>, events: ChatEvent[], queued: import('./list.mjs').QueueItem[], width: number, height: number, query: string, expanded: Set<string>, focus: number, pinned: boolean, selectedQueueId?: string | null, frame?: number }} opts
  * @returns {unknown}
@@ -273,9 +249,7 @@ export function renderChat(h, Box, Text, {
   session, meta, origins: _origins, models, events, queued, width, height, query, expanded, focus, pinned, selectedQueueId, frame = 0,
 }) {
   const inner = Math.max(8, width - 3);
-  if (!session) {
-    return renderSplash(h, Box, Text, { width, height, hint: 'n  pon a alguien a trabajar' });
-  }
+  if (!session) return renderSplash(h, Box, Text, { width, height, hint: 'n  pon a alguien a trabajar' });
   const info = meta[session.sessionId] || {};
   const model = info.model || models[session.agentId] || '';
   const busy = isBusy(session.status);

@@ -2,15 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { mergeJournalPath } from './paths.mjs';
 
-/**
- * @typedef {{ phase?: string, step?: string, taskId?: string, fencingToken?: number, worktreePath?: string, targetRef?: string, expectedOld?: string, expectedNew?: string, targetOld?: string, ok?: boolean, paths?: string[], retry?: boolean, at?: string, [key: string]: unknown }} MergeJournalRow
- */
+/** @typedef {{ phase?: string, step?: string, taskId?: string, fencingToken?: number, worktreePath?: string, targetRef?: string, expectedOld?: string, expectedNew?: string, targetOld?: string, ok?: boolean, paths?: string[], retry?: boolean, at?: string, [key: string]: unknown }} MergeJournalRow */
 
-/**
- * @param {string} repoRoot
- * @param {MergeJournalRow} row
- * @returns {MergeJournalRow}
- */
+/** @param {string} repoRoot @param {MergeJournalRow} row @returns {MergeJournalRow} */
 export function appendJournal(repoRoot, row) {
   const line = `${JSON.stringify({ at: new Date().toISOString(), ...row })}\n`;
   const file = mergeJournalPath(repoRoot);
@@ -19,10 +13,7 @@ export function appendJournal(repoRoot, row) {
   return row;
 }
 
-/**
- * @param {string} repoRoot
- * @returns {MergeJournalRow[]}
- */
+/** @param {string} repoRoot @returns {MergeJournalRow[]} */
 function readJournal(repoRoot) {
   const file = mergeJournalPath(repoRoot);
   if (!fs.existsSync(file)) return [];
@@ -36,8 +27,7 @@ function readJournal(repoRoot) {
 
 /**
  * Last open step (before without after) per task.
- * @param {string} repoRoot
- * @returns {MergeJournalRow[]}
+ * @param {string} repoRoot @returns {MergeJournalRow[]}
  */
 export function openJournalSteps(repoRoot) {
   const entries = readJournal(repoRoot);

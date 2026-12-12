@@ -24,18 +24,12 @@ import { enrichWaitCard } from './wait-result.mjs';
 /** @typedef {{isolate?: string, workspace?: string, maxConcurrentTasks?: number, agent?: string, model?: string, mode?: string, timeoutSeconds?: number, replaceDiscarded?: boolean, [key: string]: unknown}} LaunchOpts */
 /** @typedef {{prompt?: unknown, title?: unknown, agent?: string, workspace?: string, model?: string, [key: string]: unknown}} TaskLike */
 
-/**
- * @param {number} ms
- * @returns {Promise<void>}
- */
+/** @param {number} ms @returns {Promise<void>} */
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/**
- * @param {unknown} result
- * @returns {string}
- */
+/** @param {unknown} result @returns {string} */
 function hubText(result) {
   const hubResult = /** @type {import('./bridge-context.mjs').HubToolResult | null | undefined} */ (result);
   const text = hubResult?.content?.find((item) => item.type === 'text')?.text ?? '';
@@ -43,10 +37,7 @@ function hubText(result) {
   return text;
 }
 
-/**
- * @param {string} text
- * @returns {unknown}
- */
+/** @param {string} text @returns {unknown} */
 function parseJson(text) {
   try {
     return JSON.parse(text);
@@ -56,8 +47,7 @@ function parseJson(text) {
 }
 
 /**
- * @param {import('./bridge-context.mjs').HubCaller} callHub
- * @param {string} sessionId
+ * @param {import('./bridge-context.mjs').HubCaller} callHub @param {string} sessionId
  * @returns {Promise<import('./wait-result.mjs').AgentEvent[]>}
  */
 async function sessionLogEvents(callHub, sessionId) {
@@ -70,9 +60,7 @@ async function sessionLogEvents(callHub, sessionId) {
 }
 
 /**
- * @param {ApiDispatcherContext} ctx
- * @param {string} sessionId
- * @param {SessionCardLike} card
+ * @param {ApiDispatcherContext} ctx @param {string} sessionId @param {SessionCardLike} card
  * @returns {Promise<Record<string, unknown> & {turn: number, lastMessage: string, noText: boolean}>}
  */
 async function finishWaitCard(ctx, sessionId, card) {
@@ -80,32 +68,19 @@ async function finishWaitCard(ctx, sessionId, card) {
   return enrichWaitCard(card, events);
 }
 
-/**
- * @param {unknown} planOrTask
- * @returns {unknown[]}
- */
+/** @param {unknown} planOrTask @returns {unknown[]} */
 function normalizeTasks(planOrTask) {
   return Array.isArray(planOrTask) ? planOrTask : [planOrTask];
 }
 
-/**
- * @param {{prompt?: unknown, title?: unknown}} task
- * @returns {string}
- */
+/** @param {{prompt?: unknown, title?: unknown}} task @returns {string} */
 function taskPrompt(task) {
   return String(task.prompt || task.title || '').trim();
 }
 
-/**
- * @param {ApiDispatcherContext} ctx
- * @returns {DispatchFn}
- */
+/** @param {ApiDispatcherContext} ctx @returns {DispatchFn} */
 export function createApiDispatcher(ctx) {
-  /**
-   * @param {string[]} path
-   * @param {unknown[]} args
-   * @returns {Promise<unknown>}
-   */
+  /** @param {string[]} path @param {unknown[]} args @returns {Promise<unknown>} */
   async function dispatchApi(path, args) {
     const method = path.join('.');
     const validated = validateApiArgs(path, args);
@@ -118,12 +93,8 @@ export function createApiDispatcher(ctx) {
 
     if (method === 'get') {
       const ref = validated[0];
-      if (String(ref).startsWith('log:')) {
-        return readTaskLogRef(String(ref), ctx.workspace);
-      }
-      if (String(ref).startsWith('ctx:')) {
-        return getContextRef(String(ref), ctx.workspace);
-      }
+      if (String(ref).startsWith('log:')) return readTaskLogRef(String(ref), ctx.workspace);
+      if (String(ref).startsWith('ctx:')) return getContextRef(String(ref), ctx.workspace);
       return getStoredRef(ref);
     }
 
@@ -272,12 +243,8 @@ export function createApiDispatcher(ctx) {
     if (method === 'memory.add') {
       return addMemory(ctx.workspace, { author: 'manager', ...(/** @type {Record<string, unknown>} */ (validated[0])) });
     }
-    if (method === 'memory.confirm') {
-      return confirmMemory(ctx.workspace, validated[0], { by: 'manager' });
-    }
-    if (method === 'memory.expire') {
-      return expireMemory(ctx.workspace, validated[0], { by: 'manager' });
-    }
+    if (method === 'memory.confirm') return confirmMemory(ctx.workspace, validated[0], { by: 'manager' });
+    if (method === 'memory.expire') return expireMemory(ctx.workspace, validated[0], { by: 'manager' });
     if (method === 'memory.replace') {
       return replaceMemory(ctx.workspace, validated[0], String(validated[1]), { by: 'manager' });
     }

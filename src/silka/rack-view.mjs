@@ -35,73 +35,10 @@ import { createRackDashboardServer, rackDashboardHtml } from './rack-dashboard.m
  * @typedef {{ runs?: unknown, call?: RpcCall, connect?: (opts: { profile: string | null, config: LooseObject | null }) => Promise<LooseObject>, print?: (line: string) => void, log?: (line: string) => void, profile?: string | null, config?: LooseObject | null, projectSessionId?: string | null, checkpointCounts?: Record<string, number>, telemetryFile?: string, telemetry?: unknown, now?: unknown, telemetryEvents?: unknown[], presenceTtlMs?: number, authorize?: AuthorizeFn, verify?: unknown, abortSignal?: AbortSignal, signal?: AbortSignal, runsDirectory?: string, wake?: unknown, fallbackMs?: number, sleep?: unknown, timers?: unknown, maxRenders?: number }} RackDeps
  */
 
-// Live rack view (§7.12 smallest honest slice): ONE terminal-first snapshot
-// over every mission in a project — status, load (participants, follow-ups),
-// cost (reported tokens or an honest unmeasurable), and trace links — built
-// from the SAME durable sources the rest of Silka already reads. There is no
-// second aggregation path and no new store:
-//
-//   status    run-snapshots deriveRunState over the run journal (runSnapshot
-//             records when available, else inbox + evidence like the
-//             supervisor snapshot), with checkpoint counts supplied by the
-//             caller/profile when known. The supervisor is the authority for
-//             live pass action; this journal-only mirror is the same
-//             simplification replay already documents (delivery/publication
-//             state is not in the journal). Overlay precedence, mirroring
-//             supervisor peek: halted > paused-budget > terminal journal
-//             state > held (live holder claim) > waiting-* / ready.
-//             'ready' means the next pass would delegate (no launched
-//             follow-up row for the open checkpoint); 'waiting-worker'
-//             needs launched-row evidence. Without checkpoint counts a
-//             fully-decided journal reads 'ready' for the next checkpoint
-//             and total is null (unknown-ok), never invented.
-//   ranking   effectivePriority desc, lastActivityAt asc (never = oldest),
-//             runId — the scheduler's byRank rule. computeEffectivePriority
-//             is reused verbatim from mission-scheduler-config.mjs (the
-//             helper mission-scheduler.mjs re-exports); waitMs counts from
-//             the durable scheduler readySince exactly as scheduler ticks.
-//   budget    persistent-runs budgetState when the source provides it;
-//             otherwise budget.mjs deriveSpend + evaluateBudget over the
-//             same journal records (the store's own derivation). Tokens are
-//             reported-only: null stays null, state 'unmeasurable'.
-//   presence  persistent-runs listPresence (TTL-pruned there; re-filtered
-//             here against the injected now + presenceTtlMs), roles merged
-//             from listGrants. Holder liveness mirrors holderLive.
-//   followups silka_run_followups rows: pendingFollowups counts Dot-bound
-//             rows (eventId present) — the scheduler's dotPending notion.
-//             When the listing is unavailable it degrades to unanswered
-//             participant-to-dot journal events, stated here deliberately.
-//   traces    telemetry.mjs events -> trace.mjs assembleTraces ->
-//             summarizeTrace, verbatim, only for included missions.
-//
-// Authorization: an optional authorize(projectId) dep (sync or async; false
-// or E_NOT_FOUND/E_SCOPE excludes the project/run silently — the same
-// unavailable convention as persistent-runs reads, never error-spam). Store
-// and bridge sources authorize server-side as well; per-run unavailable
-// errors exclude that run, missing optional routes degrade per-read.
-//
-// Halt semantics (`silka rack kill`): a durable `halted` flag on the run
-// record (persistent-runs setHalted/haltState, coordinator+ under grants).
-// The supervisor pass/peek check it before any advancing action and report
-// 'halted'. Kill here halts mission ADVANCEMENT only — the journal is
-// preserved and clearing the flag resumes; hub worker sessions are the
-// hub's domain and are never process-killed by this slice.
-//
-// Verb honesty: spawn already exists (silka_delegate via watch-mission /
-// watch-missions), inspect is this view plus the run inbox tools, and talk
-// already exists as the MCP silka_run_send / silka_run_reply_worker tools —
-// so `rack talk` prints that guidance and sends nothing. Voice is a future
-// connector over this same snapshot. The web dashboard (rack-dashboard.mjs)
-// renders this snapshot verbatim — `rack --html <file>` writes a static
-// point-in-time page and `rack serve` regenerates it per request on
-// loopback only (plain JSON-serializable output, no I/O, no texts — journals
-// contribute ids, codes, timestamps and counts only).
-//
-// TUI integration is deferred deliberately: ui.mjs aggregates HUB sessions
-// (client.listSessions + the workspace scanner worker) and has no
-// persistent-runs/bridge client, so consuming rackSnapshot there needs a
-// new data path, not a <=60-line change. The snapshot function is the
-// reusable boundary a future TUI mode and the web view both consume.
+// Build terminal and dashboard views from the same authorized run snapshot.
+// Derive status from the journal and distinguish unavailable evidence from
+// an empty result. A durable halt prevents future scheduling and persists
+// across restarts. It cannot cancel a worker that is already running.
 
 /** @type {(code: string, message: string) => RackError} */
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -115,20 +52,14 @@ const KNOWN_STATES = new Set([
   'complete', 'needs-correction', 'unknown', 'halted', 'advanced',
 ]);
 
-/**
- * @param {unknown} now
- * @returns {number}
- */
+/** @param {unknown} now @returns {number} */
 function nowMsOf(now) {
   const value = typeof now === 'function' ? /** @type {() => unknown} */ (now)() : now;
   const parsed = value instanceof Date ? value.getTime()
     : typeof value === 'number' ? value : value ? Date.parse(/** @type {string} */ (value)) : NaN;
   return Number.isFinite(parsed) ? parsed : Date.now();
 }
-/**
- * @param {unknown} value
- * @returns {number | null}
- */
+/** @param {unknown} value @returns {number | null} */
 function parseMs(value) {
   if (value instanceof Date) return value.getTime();
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -140,15 +71,9 @@ function parseMs(value) {
 }
 /** @type {(ms: number) => string} */
 const isoOf = (ms) => new Date(ms).toISOString();
-/**
- * @param {unknown} err
- * @returns {boolean}
- */
+/** @param {unknown} err @returns {boolean} */
 const isUnavailable = (err) => ['E_NOT_FOUND', 'E_SCOPE'].includes(/** @type {string} */ (/** @type {{ code?: unknown } | null | undefined} */ (err)?.code));
-/**
- * @param {unknown} err
- * @returns {boolean}
- */
+/** @param {unknown} err @returns {boolean} */
 const isMissingRoute = (err) => {
   const e = /** @type {{ code?: unknown, message?: unknown } | null | undefined} */ (err);
   return e?.code === 'E_INPUT' || e?.code === 'E_POLICY'
@@ -156,11 +81,7 @@ const isMissingRoute = (err) => {
       .test(String(e?.message ?? ''));
 };
 
-/**
- * @param {string} projectId
- * @param {AuthorizeFn} authorize
- * @returns {Promise<boolean>}
- */
+/** @param {string} projectId @param {AuthorizeFn} authorize @returns {Promise<boolean>} */
 async function authorized(projectId, authorize) {
   try {
     return (await authorize(projectId)) !== false;
@@ -170,11 +91,7 @@ async function authorized(projectId, authorize) {
   }
 }
 
-/**
- * @param {unknown} source
- * @param {unknown} callOpt
- * @returns {RpcCall}
- */
+/** @param {unknown} source @param {unknown} callOpt @returns {RpcCall} */
 function rpcForSource(source, callOpt) {
   if (typeof callOpt === 'function') return /** @type {RpcCall} */ (callOpt);
   const src = /** @type {{ call?: unknown, [key: string]: unknown } | null} */ (source);
@@ -187,12 +104,7 @@ function rpcForSource(source, callOpt) {
   throw input('rackSnapshot needs run descriptors, a persistent-runs store, or a call adapter.');
 }
 
-/**
- * @param {RpcCall} rpc
- * @param {string} name
- * @param {LooseObject} args
- * @returns {Promise<unknown>}
- */
+/** @param {RpcCall} rpc @param {string} name @param {LooseObject} args @returns {Promise<unknown>} */
 async function optionalRpc(rpc, name, args) {
   try {
     return await rpc(name, args);
@@ -202,10 +114,7 @@ async function optionalRpc(rpc, name, args) {
   }
 }
 
-/**
- * @param {unknown} raw
- * @returns {JournalRecord[]}
- */
+/** @param {unknown} raw @returns {JournalRecord[]} */
 function normalizeRecords(raw) {
   /** @type {JournalRecord[]} */
   const records = [];
@@ -224,10 +133,7 @@ function normalizeRecords(raw) {
   return records;
 }
 
-/**
- * @param {LooseObject} r
- * @returns {LooseObject}
- */
+/** @param {LooseObject} r @returns {LooseObject} */
 function explicitReceiptFull(r) {
   const binding = /** @type {LooseObject | null | undefined} */ (r.binding);
   return {
@@ -244,10 +150,7 @@ function explicitReceiptFull(r) {
   };
 }
 
-/**
- * @param {RunDescriptor} descriptor
- * @returns {JournalRecord[]}
- */
+/** @param {RunDescriptor} descriptor @returns {JournalRecord[]} */
 function synthesizeRecords(descriptor) {
   const raw = descriptor.events ?? descriptor.journal;
   if (Array.isArray(raw)) return normalizeRecords(raw);
@@ -284,19 +187,12 @@ function synthesizeRecords(descriptor) {
   return records;
 }
 
-/**
- * @param {RunDescriptor} descriptor
- * @param {string} runId
- * @param {unknown} counts
- * @returns {number | null}
- */
+/** @param {RunDescriptor} descriptor @param {string} runId @param {unknown} counts @returns {number | null} */
 function checkpointCountOf(descriptor, runId, counts) {
   if (Number.isSafeInteger(descriptor.checkpointCount)) return /** @type {number} */ (descriptor.checkpointCount);
   if (Array.isArray(descriptor.checkpoints)) return descriptor.checkpoints.length;
   const cpObj = /** @type {LooseObject | null | undefined} */ (descriptor.checkpoints);
-  if (cpObj && Number.isSafeInteger(cpObj.total)) {
-    return /** @type {number} */ (cpObj.total);
-  }
+  if (cpObj && Number.isSafeInteger(cpObj.total)) return /** @type {number} */ (cpObj.total);
   const countsObj = /** @type {Record<string, unknown> | Map<string, unknown> | null | undefined} */ (counts);
   const fromMap = countsObj instanceof Map ? countsObj.get(runId) : countsObj?.[runId];
   if (Number.isSafeInteger(fromMap)) return /** @type {number} */ (fromMap);
@@ -307,10 +203,7 @@ function checkpointCountOf(descriptor, runId, counts) {
   return null;
 }
 
-/**
- * @param {RunDescriptor} descriptor
- * @returns {LooseObject[] | null}
- */
+/** @param {RunDescriptor} descriptor @returns {LooseObject[] | null} */
 function followupRowsOf(descriptor) {
   const raw = descriptor.followups;
   if (Array.isArray(raw)) return /** @type {LooseObject[]} */ (raw);
@@ -319,10 +212,7 @@ function followupRowsOf(descriptor) {
   return null;
 }
 
-/**
- * @param {RunDescriptor} descriptor
- * @returns {LooseObject[]}
- */
+/** @param {RunDescriptor} descriptor @returns {LooseObject[]} */
 function grantRowsOf(descriptor) {
   if (Array.isArray(descriptor.grants)) return /** @type {LooseObject[]} */ (descriptor.grants);
   const grantsObj = /** @type {{ grants?: unknown } | null | undefined} */ (descriptor.grants);
@@ -331,9 +221,7 @@ function grantRowsOf(descriptor) {
 }
 
 /**
- * @param {RunDescriptor} descriptor
- * @param {number} nowMs
- * @param {number} ttlMs
+ * @param {RunDescriptor} descriptor @param {number} nowMs @param {number} ttlMs
  * @returns {{ participants: RackParticipant[], freshIds: Set<string> }}
  */
 function buildParticipants(descriptor, nowMs, ttlMs) {
@@ -374,10 +262,7 @@ function buildParticipants(descriptor, nowMs, ttlMs) {
   return { participants: list, freshIds: new Set(list.map((p) => p.participantId)) };
 }
 
-/**
- * @param {JournalRecord[]} records
- * @returns {RackReceipt[]}
- */
+/** @param {JournalRecord[]} records @returns {RackReceipt[]} */
 function buildReceipts(records) {
   /** @type {RackReceipt[]} */
   const receipts = [];
@@ -403,9 +288,7 @@ function buildReceipts(records) {
 }
 
 /**
- * @param {RunDescriptor} descriptor
- * @param {JournalRecord[]} records
- * @param {number} nowMs
+ * @param {RunDescriptor} descriptor @param {JournalRecord[]} records @param {number} nowMs
  * @returns {{ spend: LooseObject, budget: LooseObject }}
  */
 function buildBudget(descriptor, records, nowMs) {
@@ -469,11 +352,7 @@ function mapDerivedState(derived, followupRows) {
   return next.state && KNOWN_STATES.has(next.state) ? next.state : 'unknown';
 }
 
-/**
- * @param {RunDescriptor} descriptor
- * @param {MissionCtx} ctx
- * @returns {BuiltMission | null}
- */
+/** @param {RunDescriptor} descriptor @param {MissionCtx} ctx @returns {BuiltMission | null} */
 function buildMission(descriptor, ctx) {
   const runId = descriptor.runId ?? descriptor.id;
   if (typeof runId !== 'string' || !runId) return null;
@@ -574,11 +453,8 @@ function buildMission(descriptor, ctx) {
 }
 
 /**
- * @param {RpcCall} rpc
- * @param {RunDescriptor} row
- * @param {string | null} projectId
- * @param {LooseObject[] | null} followRows
- * @returns {Promise<RunDescriptor | null>}
+ * @param {RpcCall} rpc @param {RunDescriptor} row @param {string | null} projectId
+ * @param {LooseObject[] | null} followRows @returns {Promise<RunDescriptor | null>}
  */
 async function loadRunData(rpc, row, projectId, followRows) {
   const runId = row.runId;
@@ -665,8 +541,7 @@ async function loadRunData(rpc, row, projectId, followRows) {
 }
 
 /**
- * @param {unknown} runs
- * @param {unknown} callOpt
+ * @param {unknown} runs @param {unknown} callOpt
  * @param {{ projectSessionId?: string | null, projectIds?: string[], runIds?: string[], authorize?: AuthorizeFn }} opts
  * @returns {Promise<RunDescriptor[]>}
  */
@@ -797,10 +672,7 @@ export async function rackSnapshot(options = {}) {
   return { generatedAt: isoOf(nowMs), missions, totals, traces };
 }
 
-/**
- * @param {unknown} ms
- * @returns {string}
- */
+/** @param {unknown} ms @returns {string} */
 function fmtDurationMs(ms) {
   const n = /** @type {number | null | undefined} */ (ms);
   if (n == null || !Number.isFinite(n)) return 'unmeasurable';
@@ -816,8 +688,7 @@ const padStart = (value, width) => String(value).padStart(width);
 
 /**
  * Render a snapshot as a plain terminal table (no ANSI, no Ink).
- * @param {RackSnapshot | null | undefined} snapshot
- * @returns {string}
+ * @param {RackSnapshot | null | undefined} snapshot @returns {string}
  */
 export function formatRackSnapshot(snapshot) {
   const totals = snapshot?.totals ?? { missions: 0, activeWorkers: 0, errors: 0, halted: 0 };
@@ -852,10 +723,7 @@ export const RACK_USAGE = 'Usage: silka rack [--config <file>] [--json] [--watch
   + ' | silka rack resume <runId> --config <file>'
   + ' | silka rack talk <runId>';
 
-/**
- * @param {string[]} [argv]
- * @returns {RackArgs}
- */
+/** @param {string[]} [argv] @returns {RackArgs} */
 export function parseRackArgs(argv = []) {
   if (!Array.isArray(argv)) throw input(RACK_USAGE);
   let verb = 'view';
@@ -962,10 +830,7 @@ export async function watchRack({
   return { snapshot, renders, wakeKind };
 }
 
-/**
- * @param {string} profile
- * @returns {Promise<LooseObject>}
- */
+/** @param {string} profile @returns {Promise<LooseObject>} */
 async function defaultRackConnect(profile) {
   const env = Object.fromEntries(Object.entries(process.env)
     .filter(([key]) => !/^(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN$/i.test(key)));
@@ -973,30 +838,18 @@ async function defaultRackConnect(profile) {
   return connectProjectClient(profile, { env });
 }
 
-/**
- * @param {unknown} source
- * @param {string} name
- * @param {LooseObject} args
- * @returns {Promise<unknown>}
- */
+/** @param {unknown} source @param {string} name @param {LooseObject} args @returns {Promise<unknown>} */
 function callSource(source, name, args) {
   const src = /** @type {{ call?: unknown } | null} */ (source);
   if (src && typeof src.call === 'function') return /** @type {(n: string, a: LooseObject) => Promise<unknown>} */ (src.call)(name, args);
   return /** @type {(n: string, a: LooseObject) => Promise<unknown>} */ (callFromRuns(/** @type {Parameters<typeof callFromRuns>[0]} */ (source)))(name, args);
 }
 
-/**
- * @param {LooseObject | null | undefined} config
- * @returns {Record<string, number>}
- */
+/** @param {LooseObject | null | undefined} config @returns {Record<string, number>} */
 function checkpointCountsFromConfig(config) {
   /** @type {Record<string, number>} */
   const counts = {};
-  /**
-   * @param {unknown} runId
-   * @param {unknown} checkpoints
-   * @returns {void}
-   */
+  /** @param {unknown} runId @param {unknown} checkpoints @returns {void} */
   const put = (runId, checkpoints) => {
     if (typeof runId === 'string' && Array.isArray(checkpoints)) counts[runId] = checkpoints.length;
   };
@@ -1033,10 +886,7 @@ function emitSnapshotTaken(emitIn, snapshot) {
 
 // Serve-mode stop wait, mirroring run-sync.mjs waitForStopSignal: SIGINT /
 // SIGTERM (plus SIGBREAK on Windows) or an injected AbortSignal resolves.
-/**
- * @param {AbortSignal | null | undefined} signal
- * @returns {Promise<void>}
- */
+/** @param {AbortSignal | null | undefined} signal @returns {Promise<void>} */
 function waitForRackStopSignal(signal) {
   if (signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
@@ -1058,9 +908,7 @@ function waitForRackStopSignal(signal) {
  * injection it follows the watch-mission topology: requireRunsProfile gate,
  * bridge child via connectProjectClient with GH tokens stripped, fs.watch
  * wake on the local runs store for --watch.
- * @param {string[]} argv
- * @param {RackDeps} [deps]
- * @returns {Promise<LooseObject>}
+ * @param {string[]} argv @param {RackDeps} [deps] @returns {Promise<LooseObject>}
  */
 export async function runRackCommand(argv, deps = {}) {
   const args = parseRackArgs(argv);

@@ -82,8 +82,7 @@ const clone = (value) => JSON.parse(JSON.stringify(value));
 
 /**
  * Parse a semver-ish version `X.Y.Z[-prerelease]`; return null when malformed.
- * @param {unknown} version
- * @returns {ParsedVersion | null}
+ * @param {unknown} version @returns {ParsedVersion | null}
  */
 export function parseVersion(version) {
   if (typeof version !== 'string') return null;
@@ -100,11 +99,7 @@ export function parseVersion(version) {
  * prerelease segments compare numerically when both are numeric (numeric
  * sorts below alphanumeric), then lexically; a shorter prefix sorts first.
  */
-/**
- * @param {unknown} a
- * @param {unknown} b
- * @returns {number}
- */
+/** @param {unknown} a @param {unknown} b @returns {number} */
 export function compareVersions(a, b) {
   const pa = parseVersion(a);
   const pb = parseVersion(b);
@@ -132,11 +127,7 @@ export function compareVersions(a, b) {
   return 0;
 }
 
-/**
- * @param {unknown} name
- * @param {string} [field]
- * @returns {void}
- */
+/** @param {unknown} name @param {string} [field] @returns {void} */
 function assertName(name, field = 'name') {
   if (typeof name !== 'string' || !NAME_RE.test(name)) {
     throw input(`Template ${field} must match ${NAME_RE} (got ${JSON.stringify(name)}).`);
@@ -145,8 +136,7 @@ function assertName(name, field = 'name') {
 
 /**
  * Validate a target-relative skill path; return its role dir and file name.
- * @param {unknown} refPath
- * @returns {{ role: string, fileName: string }}
+ * @param {unknown} refPath @returns {{ role: string, fileName: string }}
  */
 export function parseSkillPath(refPath) {
   /** @type {() => never} */
@@ -164,10 +154,7 @@ export function parseSkillPath(refPath) {
   return { role, fileName };
 }
 
-/**
- * @param {unknown} ref
- * @returns {SkillRef}
- */
+/** @param {unknown} ref @returns {SkillRef} */
 function validateSkillRef(ref) {
   if (!ref || typeof ref !== 'object' || Array.isArray(ref)) throw input('Template skills entries must be objects.');
   const skillRef = /** @type {SkillRef} */ (ref);
@@ -181,10 +168,7 @@ function validateSkillRef(ref) {
   return /** @type {SkillRef} */ (clone(skillRef));
 }
 
-/**
- * @param {unknown} requires
- * @returns {TemplateRequires}
- */
+/** @param {unknown} requires @returns {TemplateRequires} */
 function validateRequires(requires) {
   if (!requires || typeof requires !== 'object' || Array.isArray(requires)) throw input('Template requires must be an object.');
   const req = /** @type {{ engines?: unknown, agents?: unknown, [key: string]: unknown }} */ (requires);
@@ -218,8 +202,7 @@ function validateRequires(requires) {
  * from tasks/recipe.mjs and routing validation from routing.mjs (not forked);
  * their errors surface here as E_INPUT. A skill ref's sha256 is optional in a
  * source template (publish stamps it) but must be valid hex when present.
- * @param {unknown} raw
- * @returns {Template}
+ * @param {unknown} raw @returns {Template}
  */
 export function validateTemplate(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw input('silka-template.json must contain a JSON object.');
@@ -288,10 +271,7 @@ export function validateTemplate(raw) {
   return out;
 }
 
-/**
- * @param {unknown} now
- * @returns {string}
- */
+/** @param {unknown} now @returns {string} */
 function nowIso(now) {
   const value = typeof now === 'function' ? /** @type {() => unknown} */ (now)() : now;
   const parsed = value instanceof Date ? value.getTime()
@@ -300,11 +280,7 @@ function nowIso(now) {
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : new Date().toISOString();
 }
 
-/**
- * @param {string} file
- * @param {ReadJsonOpts} [opts]
- * @returns {unknown}
- */
+/** @param {string} file @param {ReadJsonOpts} [opts] @returns {unknown} */
 function readJsonFile(file, { cap = MAX_TEMPLATE_BYTES, code = 'E_INPUT' } = {}) {
   let bytes;
   try {
@@ -326,9 +302,7 @@ const hashMismatch = (message) => fail('E_HASH_MISMATCH', message);
 
 /**
  * Resolve `rel` (posix segments) under `root`, refusing escapes.
- * @param {string} root
- * @param {string} relPosix
- * @returns {string}
+ * @param {string} root @param {string} relPosix @returns {string}
  */
 function insideRoot(root, relPosix) {
   const resolved = path.resolve(root, ...relPosix.split('/'));
@@ -337,11 +311,7 @@ function insideRoot(root, relPosix) {
   return resolved;
 }
 
-/**
- * @param {string} refPath
- * @param {Buffer} bytes
- * @returns {void}
- */
+/** @param {string} refPath @param {Buffer} bytes @returns {void} */
 function checkSkillContent(refPath, bytes) {
   const { role, fileName } = parseSkillPath(refPath);
   try {
@@ -363,10 +333,7 @@ function checkSkillContent(refPath, bytes) {
  * for deterministic tests. `options.signingKey` ({privateKeyPem, fingerprint?})
  * attaches an Ed25519 signature block to the manifest; an invalid or
  * mismatched key refuses before anything is written.
- * @param {string} dir
- * @param {string} registryDir
- * @param {PublishOpts} [opts]
- * @returns {PublishResult}
+ * @param {string} dir @param {string} registryDir @param {PublishOpts} [opts] @returns {PublishResult}
  */
 export function publishTemplate(dir, registryDir, { actor = null, now, signingKey = null } = {}) {
   if (typeof dir !== 'string' || !dir || typeof registryDir !== 'string' || !registryDir) {
@@ -389,9 +356,7 @@ export function publishTemplate(dir, registryDir, { actor = null, now, signingKe
     const bytes = fs.readFileSync(file);
     if (bytes.length > MAX_SKILL_BYTES) throw input(`Template skill exceeds ${MAX_SKILL_BYTES} bytes: ${ref.path}`);
     const digest = sha256(bytes);
-    if (ref.sha256 && ref.sha256 !== digest) {
-      throw input(`Template skill ${ref.path} does not match its declared sha256.`);
-    }
+    if (ref.sha256 && ref.sha256 !== digest) throw input(`Template skill ${ref.path} does not match its declared sha256.`);
     checkSkillContent(ref.path, bytes);
     skills.push({ path: ref.path, digest, bytes });
     stampedSkills.push({ path: ref.path, sha256: digest });
@@ -464,9 +429,7 @@ export function publishTemplate(dir, registryDir, { actor = null, now, signingKe
  * entry's manifest.json, written atomically (lock.mjs writeAtomic). With
  * `keyringPath`, the signer's public key is enrolled into that keyring file
  * first. Returns the updated manifest object.
- * @param {string} entryDir
- * @param {string} privateKeyPem
- * @param {{ keyringPath?: string | null }} [opts]
+ * @param {string} entryDir @param {string} privateKeyPem @param {{ keyringPath?: string | null }} [opts]
  * @returns {PublishManifest}
  */
 export function signPublishedTemplate(entryDir, privateKeyPem, { keyringPath = null } = {}) {
@@ -474,7 +437,6 @@ export function signPublishedTemplate(entryDir, privateKeyPem, { keyringPath = n
   const dir = path.resolve(entryDir);
   const manifestFile = path.join(dir, 'manifest.json');
   if (!fs.existsSync(manifestFile)) throw fail('E_NOT_FOUND', `Published template entry not found: ${dir}`);
-  /** @type {PublishManifest} */
   const manifest = /** @type {PublishManifest} */ (readJsonFile(manifestFile));
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw input('Registry manifest must be a JSON object.');
   const signature = signManifest(manifest, privateKeyPem);
@@ -484,11 +446,7 @@ export function signPublishedTemplate(entryDir, privateKeyPem, { keyringPath = n
   return updated;
 }
 
-/**
- * @param {string} registryDir
- * @param {string} name
- * @returns {string[]}
- */
+/** @param {string} registryDir @param {string} name @returns {string[]} */
 function registryVersions(registryDir, name) {
   const nameDir = path.join(path.resolve(registryDir), name);
   if (!fs.existsSync(nameDir)) throw fail('E_NOT_FOUND', `Template not found in registry: ${name}`);
@@ -519,12 +477,8 @@ function registryVersions(registryDir, name) {
  * manifest carries a signature block; an unsigned manifest with none of
  * those keeps today's hash-only behavior byte-identically. Every signature
  * refusal is E_SIGNATURE before any write.
- * @param {string} registryDir
- * @param {string} name
- * @param {string | null | undefined} version
- * @param {string} targetDir
- * @param {InstallOpts} [opts]
- * @returns {Promise<InstallResult>}
+ * @param {string} registryDir @param {string} name @param {string | null | undefined} version
+ * @param {string} targetDir @param {InstallOpts} [opts] @returns {Promise<InstallResult>}
  */
 export async function installTemplate(registryDir, name, version, targetDir, {
   force = false, verifySignature = null, signature = null, requireSignature = false, keyring = null,
@@ -543,7 +497,6 @@ export async function installTemplate(registryDir, name, version, targetDir, {
   const entryDir = insideRoot(path.resolve(registryDir), `${name}/${chosen}`);
   const manifestFile = path.join(entryDir, 'manifest.json');
   if (!fs.existsSync(manifestFile)) throw fail('E_NOT_FOUND', `Template not found in registry: ${name}@${chosen}.`);
-  /** @type {PublishManifest} */
   const manifest = /** @type {PublishManifest} */ (readJsonFile(manifestFile, { code: 'E_HASH_MISMATCH' }));
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)
     || manifest.name !== name || manifest.version !== chosen
@@ -657,8 +610,7 @@ export async function installTemplate(registryDir, name, version, targetDir, {
 
 /**
  * List published templates (name/version sorted, versions numeric-ascending).
- * @param {string} registryDir
- * @returns {TemplateListEntry[]}
+ * @param {string} registryDir @returns {TemplateListEntry[]}
  */
 export function listTemplates(registryDir) {
   if (typeof registryDir !== 'string' || !registryDir) throw input('listTemplates requires a registry directory.');
@@ -690,10 +642,7 @@ export function listTemplates(registryDir) {
   return out.sort((a, b) => a.name.localeCompare(b.name) || compareVersions(a.version, b.version));
 }
 
-/**
- * @param {string[]} argv
- * @returns {{ positional: string[], flags: TemplateFlags }}
- */
+/** @param {string[]} argv @returns {{ positional: string[], flags: TemplateFlags }} */
 function parseTemplateArgs(argv) {
   /** @type {string[]} */
   const positional = [];
@@ -719,9 +668,7 @@ const TEMPLATE_USAGE = 'Usage: silka template publish <dir> --registry <dir> [--
 
 /**
  * `silka template publish|install|list|keygen|sign` — thin CLI over the library above. Key material enters only as file paths here; the library takes strings/objects.
- * @param {string[]} argv
- * @param {string} [cwd]
- * @returns {Promise<unknown>}
+ * @param {string[]} argv @param {string} [cwd] @returns {Promise<unknown>}
  */
 export async function templateCommand(argv, cwd = process.cwd()) {
   const [sub, ...rest] = argv;

@@ -22,17 +22,9 @@ export const DEFAULT_MAX_CONCURRENT = 5;
  * @typedef {{ priority: number, wake: WakeConfig, hasConfig: boolean }} NormalizedSchedulerConfig
  */
 
-/**
- * @param {string} code
- * @param {string} message
- * @returns {Error & { code: string }}
- */
+/** @param {string} code @param {string} message @returns {Error & { code: string }} */
 const fail = (code, message) => Object.assign(new Error(message), { code });
-/**
- * @param {string} field
- * @param {string} detail
- * @returns {Error & { code: string }}
- */
+/** @param {string} field @param {string} detail @returns {Error & { code: string }} */
 export const schedulerFieldError = (field, detail) =>
   fail('E_INPUT', `Invalid scheduler field "${field}": ${detail}.`);
 
@@ -43,9 +35,7 @@ export const schedulerFieldError = (field, detail) =>
  * the oldest-lastAdvancedAt tie-break (see mission-scheduler.mjs).
  */
 /**
- * @param {number} priority
- * @param {number} waitMs
- * @param {{ stepMs?: number, cap?: number }} [options]
+ * @param {number} priority @param {number} waitMs @param {{ stepMs?: number, cap?: number }} [options]
  * @returns {number}
  */
 export function computeEffectivePriority(priority, waitMs, { stepMs = AGING_STEP_MS, cap = AGING_CAP } = {}) {
@@ -53,11 +43,7 @@ export function computeEffectivePriority(priority, waitMs, { stepMs = AGING_STEP
   return priority + Math.min(cap, waited);
 }
 
-/**
- * @param {unknown} value
- * @param {string} [field]
- * @returns {number}
- */
+/** @param {unknown} value @param {string} [field] @returns {number} */
 function normalizePriority(value, field = 'priority') {
   if (!Number.isSafeInteger(value) || /** @type {number} */ (value) < -1000 || /** @type {number} */ (value) > 1000) {
     throw schedulerFieldError(field, 'priority must be an integer between -1000 and 1000');
@@ -65,11 +51,7 @@ function normalizePriority(value, field = 'priority') {
   return /** @type {number} */ (value);
 }
 
-/**
- * @param {unknown} value
- * @param {string} field
- * @returns {string}
- */
+/** @param {unknown} value @param {string} field @returns {string} */
 export function assertRelativeSchedulerPath(value, field) {
   if (typeof value !== 'string' || !value.trim() || value.length > 512
       || /[\u0000-\u001f\u007f]/.test(value)
@@ -97,12 +79,7 @@ const CRON_RANGES = [
 ];
 const SEARCH_BOUND_MINUTES = 4 * 366 * 24 * 60;
 
-/**
- * @param {string} spec
- * @param {CronRange} range
- * @param {string} field
- * @returns {Set<number>}
- */
+/** @param {string} spec @param {CronRange} range @param {string} field @returns {Set<number>} */
 function parseCronField(spec, range, field) {
   /** @type {Set<number>} */
   const values = new Set();
@@ -110,9 +87,7 @@ function parseCronField(spec, range, field) {
     const match = /^(\*|\d+-\d+|\d+)(?:\/(\d+))?$/.exec(token);
     if (!match) throw schedulerFieldError(field, `invalid cron ${range.name} field "${spec}"`);
     const step = match[2] === undefined ? 1 : Number(match[2]);
-    if (!Number.isSafeInteger(step) || step < 1) {
-      throw schedulerFieldError(field, `invalid cron step in "${spec}"`);
-    }
+    if (!Number.isSafeInteger(step) || step < 1) throw schedulerFieldError(field, `invalid cron step in "${spec}"`);
     const base = /** @type {string} */ (match[1]);
     /** @type {number} */
     let lo;
@@ -135,11 +110,7 @@ function parseCronField(spec, range, field) {
   return values;
 }
 
-/**
- * @param {unknown} expression
- * @param {string} [field]
- * @returns {ParsedCron}
- */
+/** @param {unknown} expression @param {string} [field] @returns {ParsedCron} */
 export function parseCron(expression, field = 'cron') {
   if (typeof expression !== 'string' || !expression.trim()) {
     throw schedulerFieldError(field, 'cron must be a 5-field UTC cron string');
@@ -156,11 +127,7 @@ export function parseCron(expression, field = 'cron') {
   };
 }
 
-/**
- * @param {ParsedCron} parsed
- * @param {number} atMs
- * @returns {boolean}
- */
+/** @param {ParsedCron} parsed @param {number} atMs @returns {boolean} */
 export function cronMatchesMinute(parsed, atMs) {
   const date = new Date(atMs);
   if (!parsed.minute.has(date.getUTCMinutes()) || !parsed.hour.has(date.getUTCHours())
@@ -175,9 +142,7 @@ export function cronMatchesMinute(parsed, atMs) {
 
 /**
  * Next minute-aligned fire time strictly after fromMs, or null within the bound. Pure.
- * @param {string | ParsedCron} expression
- * @param {number} fromMs
- * @returns {number | null}
+ * @param {string | ParsedCron} expression @param {number} fromMs @returns {number | null}
  */
 export function nextCronFire(expression, fromMs) {
   const parsed = typeof expression === 'string' ? parseCron(expression) : expression;
@@ -190,10 +155,7 @@ export function nextCronFire(expression, fromMs) {
   return null;
 }
 
-/**
- * @param {number} atMs
- * @returns {number}
- */
+/** @param {number} atMs @returns {number} */
 export const minuteStartMs = (atMs) => Math.floor(atMs / 60000) * 60000;
 
 /**
@@ -202,16 +164,10 @@ export const minuteStartMs = (atMs) => Math.floor(atMs / 60000) * 60000;
  * including messages to Dot, wakes the watcher). onFileChange paths are
  * relative to the project root; duplicates are dropped preserving order.
  */
-/**
- * @param {unknown} wake
- * @param {string} [field]
- * @returns {WakeConfig}
- */
+/** @param {unknown} wake @param {string} [field] @returns {WakeConfig} */
 export function normalizeWakeConfig(wake, field = 'wake') {
   if (wake === undefined) return { onMessageToDot: true };
-  if (!wake || typeof wake !== 'object' || Array.isArray(wake)) {
-    throw schedulerFieldError(field, 'wake must be an object');
-  }
+  if (!wake || typeof wake !== 'object' || Array.isArray(wake)) throw schedulerFieldError(field, 'wake must be an object');
   const obj = /** @type {Record<string, unknown>} */ (wake);
   for (const key of Object.keys(obj)) {
     if (!['cron', 'onMessageToDot', 'onFileChange'].includes(key)) {
@@ -251,8 +207,7 @@ export function normalizeWakeConfig(wake, field = 'wake') {
  * read back as priority 0 / default wake).
  */
 /**
- * @param {unknown} [input]
- * @param {{ priorityField?: string, wakeField?: string }} [options]
+ * @param {unknown} [input] @param {{ priorityField?: string, wakeField?: string }} [options]
  * @returns {NormalizedSchedulerConfig}
  */
 export function normalizeSchedulerConfig(input = {},

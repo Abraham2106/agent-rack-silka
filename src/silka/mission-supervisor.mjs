@@ -1,3 +1,4 @@
+import { runMethods } from './run-methods.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -14,75 +15,17 @@ import { variantIdempotencyKey } from './persistent-runs.mjs';
 import { runFeatureEnabled } from './feature-flags.mjs';
 import { diffRunStates, replayRun, replaySummary } from './run-snapshots.mjs';
 
-// Mission supervisor: ONE loop per run advancing a checkpoint sequence from
-// durable state alone. No in-memory mission state is carried between passes:
-// a fresh instance (or process) re-derives everything from the run inbox,
-// follow-up reservations, accepted decisions and delivery records.
-//
-// State derivation per checkpoint i (in inbox order, checkpoints are
-// sequential: cp i+1 launches only after cp i is published + decided):
-//   launched   follow-up row for hash([project, {idempotencyKey}]) exists,
-//              idempotencyKey = checkpoint key or mission:<runId>:cp:<i>
-//   receipt    runtime inbox event whose evidence binds the row's session
-//              (ordinal fallback while the session is still unresolved)
-//   published  delivery record <directory>/<followupId>.json is phase=sent
-//              for that exact receipt event (or the publish pass just ran)
-//   decision   inbox decision event with replyTo === receipt eventId
-//   verified   injected verify() (last checkpoint only); default requires a
-//              completed receipt plus a recorded sha256 artifact hash
-//   variants   checkpoint.variants {count 2..8, budget?}: N sibling rows keyed
-//              base+':v'+i through the same reserve/delegate path (siblings,
-//              SILKA_DEPTH unchanged); budget-exceeded variants are marked
-//              exhausted and excluded, then the first verify-passing variant
-//              in index order is claimed once as winner (see variantPass)
-//   memory     optional additive dep {summarizeRun?, memoryState?}: the
-//              complete pass stores the final run summary through it and
-//              every pass exposes derived state as result.memory; without
-//              the dep (or when it throws) the pass shape/state is exactly
-//              as before — a mission never dies because memory did
-//   budgets    optional per-run budget on the run record (persistent-runs
-//              budgetState, fetched per pass; unsupported adapters degrade
-//              to no-budget): before any NEW delegation (incl. variant and
-//              retry delegates) an exhausted budget marks the durable pause
-//              and returns state paused-budget with zero dispatch. Publish/
-//              decision/verify of already-launched work are never gated —
-//              pausing them would strand receipts. Checkpoint retries
-//              (opt-in, last checkpoint): a verification failure delegates
-//              base+':retry'+attempt with routing attempt escalated
-//              cheap-first, bounded by retries and budget; without retries
-//              the historical terminal needs-correction is unchanged.
-//   halt       durable operator halt on the run record (persistent-runs
-//              haltState/setHalted, fetched per pass through the same call
-//              adapter; a missing route degrades to not-halted exactly like
-//              budgets): while halted, pass and peek stop BEFORE any
-//              delegate/publish/select-variant/variant-spawn and report
-//              state 'halted' (noop). Journal and receipts are preserved;
-//              clearing the halt resumes from derived state alone. This is
-//              mission-advancement halting, never worker process killing.
-//   cache      optional per-checkpoint semanticCache (opt-in): before
-//              delegating, an exact normalized-text cache hit returns the
-//              prior receipt reference (state cache-hit) instead of
-//              launching; a successful settle stores the receipt. Cache
-//              hits never fabricate a receipt/decision for this run.
-//
-// Pass -> resulting state (one action per pass; noop is first-class):
-//   cp0 not launched / decision accepted -> delegate -> waiting-worker|advanced
-//   launched, not published, worker runs -> noop     -> waiting-worker
-//   launched, not published, worker done -> publish  -> published
-//   published, non-last, no decision    -> noop     -> waiting-decision
-//   published, last, verify passes      -> noop     -> complete
-//   published, last, verify fails       -> noop     -> needs-correction
-// Atomicity comes from the existing claims only: the delegation ledger
-// (deterministic idempotency key), the delivery claim in watchCompletion,
-// and the one-time decision operation. The supervisor never fabricates a
-// decision and never polls Dot; decisions arrive externally via
-// silka_run_accept_decision.
+// Reconstruct checkpoint progress from the durable inbox, follow-ups and
+// receipts. A pass takes at most one action. Derive stable delegation keys
+// from the run and checkpoint so a restart cannot duplicate a launch.
+// Checkpoints advance in order. A completed worker still needs verification
+// and any required coordinator decision before the next checkpoint can run.
 
 /**
  * @typedef {Error & { code: string }} SupervisorError
  * @typedef {{ [key: string]: unknown }} LooseObject
  * @typedef {(args: LooseObject) => Promise<unknown>} RunsMethod
- * @typedef {{ followups: RunsMethod, observe: RunsMethod, inbox: RunsMethod, evidence: RunsMethod, spawnVariants: RunsMethod, listVariants: RunsMethod, selectVariant: RunsMethod, markVariantExhausted: RunsMethod, memoryState: RunsMethod, summarizeRun: RunsMethod, listSchedulerRuns: RunsMethod, updateSchedulerState: RunsMethod, setSchedulerConfig: RunsMethod, budgetState: RunsMethod, setBudget: RunsMethod, markBudgetPaused: RunsMethod, haltState: RunsMethod, setHalted: RunsMethod, lookupSemanticCache: RunsMethod, storeSemanticCache: RunsMethod, heartbeatPresence: RunsMethod, listPresence: RunsMethod, grantRun: RunsMethod, revokeGrant: RunsMethod, listGrants: RunsMethod, takeoverRun: RunsMethod, writerState: RunsMethod, runSnapshot: RunsMethod, forkRun: RunsMethod, subscribe?: (listener: () => void) => (() => void), [key: string]: unknown }} RunsStore
+ * @typedef {Record<typeof runMethods[number][1] | 'followups' | 'writerState', RunsMethod> & { subscribe?: (listener: () => void) => (() => void), [key: string]: unknown }} RunsStore
  * @typedef {(name: string, args: LooseObject) => Promise<unknown>} CallFn
  * @typedef {{ maxTurns?: number, maxWallMs?: number }} VariantBudget
  * @typedef {{ workspace?: string, role?: string, access?: string, task?: string, acceptance?: string, idempotencyKey?: string, variants?: { count?: number, budget?: unknown }, retries?: number, semanticCache?: boolean, [key: string]: unknown }} CheckpointInput
@@ -114,11 +57,11 @@ import { diffRunStates, replayRun, replaySummary } from './run-snapshots.mjs';
  * @typedef {PassResult & { ready: boolean, active: boolean, terminal: boolean }} PeekResult
  * @typedef {{ settled?: false, result: PassResult } | { settled: true, winnerIndex: number }} VariantOutcome
  * @typedef {{ hit?: unknown, eventId: string, runId?: string, key?: string, [key: string]: unknown }} CacheHit
- * @typedef {{ wait: (opts: { timeoutMs: number, sleep?: unknown, timers?: unknown, signal?: AbortSignal }) => Promise<string>, clearPending?: () => void, notify?: () => void }} WakeGateLike
- * @typedef {{ once?: boolean, sleep?: unknown, intervalMs?: number, fallbackMs?: number, wake?: WakeGateLike, timers?: unknown, signal?: AbortSignal, onPass?: (result: PassResult) => (Promise<unknown> | unknown), onFallbackPickup?: (result: PassResult) => void, maxPasses?: number }} SupervisorWatchOpts
+ * @typedef {{ wait: (opts: { timeoutMs: number, sleep?: (ms: number) => unknown, timers?: unknown, signal?: AbortSignal }) => Promise<string>, clearPending?: () => void, notify?: () => void }} WakeGateLike
+ * @typedef {{ once?: boolean, sleep?: (ms: number) => unknown, intervalMs?: number, fallbackMs?: number, wake?: WakeGateLike, timers?: unknown, signal?: AbortSignal, onPass?: (result: PassResult) => (Promise<unknown> | unknown), onFallbackPickup?: (result: PassResult) => void, maxPasses?: number }} SupervisorWatchOpts
  * @typedef {{ pass: () => Promise<PassResult>, peek: () => Promise<PeekResult>, watch: (opts?: SupervisorWatchOpts) => Promise<PassResult | undefined> }} Supervisor
  * @typedef {{ call: CallFn, close: () => Promise<unknown>, [key: string]: unknown }} SupervisorConnection
- * @typedef {{ telemetryFile?: string, telemetry?: unknown, now?: unknown, directory?: string, connectorRegistry?: unknown, connector?: unknown, connectors?: unknown, webhook?: unknown, github?: unknown, chat?: unknown, voice?: unknown, fallbackMs?: number, intervalMs?: number, reconnectDelayMs?: number, connect?: () => Promise<SupervisorConnection>, publisher?: unknown, verify?: VerifyFn, onPass?: (result: PassResult) => (Promise<unknown> | unknown), readStatusEvidence?: (ctx: LooseObject) => Promise<unknown>, once?: boolean, wake?: WakeGateLike, runsDirectory?: string, quiet?: boolean, sleep?: unknown, timers?: unknown, signal?: AbortSignal, onFallbackPickup?: (result: PassResult) => void, [key: string]: unknown }} WatchMissionOpts
+ * @typedef {{ telemetryFile?: string, telemetry?: unknown, now?: unknown, directory?: string, connectorRegistry?: unknown, connector?: unknown, connectors?: unknown, webhook?: unknown, github?: unknown, chat?: unknown, voice?: unknown, fallbackMs?: number, intervalMs?: number, reconnectDelayMs?: number, connect?: () => Promise<SupervisorConnection>, publisher?: unknown, verify?: VerifyFn, onPass?: (result: PassResult) => (Promise<unknown> | unknown), readStatusEvidence?: (ctx: LooseObject) => Promise<unknown>, once?: boolean, wake?: WakeGateLike, runsDirectory?: string, quiet?: boolean, sleep?: (ms: number) => unknown, timers?: unknown, signal?: AbortSignal, onFallbackPickup?: (result: PassResult) => void, [key: string]: unknown }} WatchMissionOpts
  */
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -144,10 +87,7 @@ export const missionRetryKey = (baseKey, attempt) => `${baseKey}:retry${attempt}
 export const expectedFollowupId = (projectSessionId, idempotencyKey) =>
   hashOf([projectSessionId, { idempotencyKey }]);
 
-/**
- * @param {unknown} budget
- * @returns {VariantBudget}
- */
+/** @param {unknown} budget @returns {VariantBudget} */
 function normalizeVariantBudget(budget) {
   if (budget === undefined) return {};
   if (!budget || typeof budget !== 'object' || Array.isArray(budget)
@@ -164,11 +104,7 @@ function normalizeVariantBudget(budget) {
   return normalized;
 }
 
-/**
- * @param {string} runId
- * @param {unknown} checkpoints
- * @returns {NormalizedCheckpoint[]}
- */
+/** @param {string} runId @param {unknown} checkpoints @returns {NormalizedCheckpoint[]} */
 function normalizeCheckpoints(runId, checkpoints) {
   if (!Array.isArray(checkpoints) || checkpoints.length < 1 || checkpoints.length > 32) throw input();
   const cps = /** @type {CheckpointInput[]} */ (checkpoints);
@@ -219,16 +155,11 @@ function normalizeCheckpoints(runId, checkpoints) {
   });
 }
 
-/**
- * @param {{ evidence?: EvidenceLike | null, statusEvidence?: unknown }} ctx
- * @returns {VerifyResult}
- */
+/** @param {{ evidence?: EvidenceLike | null, statusEvidence?: unknown }} ctx @returns {VerifyResult} */
 export function defaultMissionVerify({ evidence, statusEvidence }) {
   const seObj = /** @type {LooseObject | null | undefined} */ (statusEvidence);
   const execution = evidence?.execution;
-  if (!execution || execution.status !== 'completed') {
-    return { passed: false, reason: 'final receipt is not completed' };
-  }
+  if (!execution || execution.status !== 'completed') return { passed: false, reason: 'final receipt is not completed' };
   if (execution.exitCode !== null && execution.exitCode !== undefined && execution.exitCode !== 0) {
     return { passed: false, reason: 'final receipt exit code is not zero' };
   }
@@ -239,56 +170,12 @@ export function defaultMissionVerify({ evidence, statusEvidence }) {
   return { passed: true };
 }
 
-/**
- * @param {RunsStore} runs
- * @returns {CallFn}
- */
+/** @param {RunsStore} runs @returns {CallFn} */
 export function callFromRuns(runs) {
   /** @type {Record<string, (args: LooseObject) => unknown>} */
   const routes = {
     silka_run_followups: (args) => runs.followups(args),
-    silka_run_observe: (args) => runs.observe(args),
-    silka_run_inbox: (args) => runs.inbox(args),
-    silka_run_evidence: (args) => runs.evidence(args),
-    silka_run_spawn_variants: (args) => runs.spawnVariants(args),
-    silka_run_variants: (args) => runs.listVariants(args),
-    silka_run_select_variant: (args) => runs.selectVariant(args),
-    silka_run_mark_variant_exhausted: (args) => runs.markVariantExhausted(args),
-    silka_run_memory_state: (args) => runs.memoryState(args),
-    silka_run_summarize_run: (args) => runs.summarizeRun(args),
-    // Multi-mission scheduler state (mission-scheduler.mjs) rides the same
-    // adapter: discovery/config/state over the one persistent-runs store.
-    silka_run_list_scheduler_runs: (args) => runs.listSchedulerRuns(args),
-    silka_run_update_scheduler_state: (args) => runs.updateSchedulerState(args),
-    silka_run_set_scheduler_config: (args) => runs.setSchedulerConfig(args),
-    // Per-run budgets + exact-hash cache (COST-BUDGETS): store methods over
-    // the same adapter; older bridges without them degrade to no-budget.
-    silka_run_budget_state: (args) => runs.budgetState(args),
-    silka_run_set_budget: (args) => runs.setBudget(args),
-    silka_run_mark_budget_paused: (args) => runs.markBudgetPaused(args),
-    // Durable operator halt (rack-view): same adapter; an older store
-    // without haltState degrades fetchHalt to not-halted (see below).
-    silka_run_halt_state: (args) => runs.haltState(args),
-    silka_run_set_halted: (args) => runs.setHalted(args),
-    silka_run_semantic_cache_lookup: (args) => runs.lookupSemanticCache(args),
-    silka_run_semantic_cache_store: (args) => runs.storeSemanticCache(args),
-    // Multiplayer (persistent-runs): presence/grants/takeover ride the same
-    // adapter; a held run surfaces E_HELD from the coordinator claims below.
-    silka_run_heartbeat_presence: (args) => runs.heartbeatPresence(args),
-    silka_run_list_presence: (args) => runs.listPresence(args),
-    silka_run_grant: (args) => runs.grantRun(args),
-    silka_run_revoke_grant: (args) => runs.revokeGrant(args),
-    silka_run_list_grants: (args) => runs.listGrants(args),
-    silka_run_takeover: (args) => runs.takeoverRun(args),
-    // Time travel (§7.4): snapshot/fork are store methods; replay/diff are
-    // pure derivations over snapshots taken server-side here, so the bridge
-    // never ships event texts back for recomputation. Replay/diff results
-    // carry ids/hashes only (replaySummary strips the event records).
-    // Cross-node writer state (run-sync): read-only; the supervisor only
-    // fetches it when deps.nodeId is configured (see fetchWriter).
     silka_run_writer_state: (args) => runs.writerState(args),
-    silka_run_snapshot: (args) => runs.runSnapshot(args),
-    silka_run_fork: (args) => runs.forkRun(args),
     silka_run_replay: async (args) => replaySummary(await replayRun(
       { runs, runId: args.runId },
       { uptoEventId: args.atEventId, checkpointCount: args.checkpointCount })),
@@ -296,17 +183,15 @@ export function callFromRuns(runs) {
       runs.runSnapshot({ runId: args.runIdA, ...(args.atEventIdA ? { eventId: args.atEventIdA } : {}) }),
       runs.runSnapshot({ runId: args.runIdB, ...(args.atEventIdB ? { eventId: args.atEventIdB } : {}) })),
   };
+  for (const [name, method] of runMethods) routes[name] = (args) => runs[method](args);
   return async (name, args) => {
-    const route = routes[name];
+    const route = Object.hasOwn(routes, name) && routes[name];
     if (!route) throw fail('E_INPUT', 'Unsupported run call: ' + name);
     return route(args);
   };
 }
 
-/**
- * @param {Partial<SupervisorDeps>} [depsIn]
- * @returns {Supervisor}
- */
+/** @param {Partial<SupervisorDeps>} [depsIn] @returns {Supervisor} */
 export function createMissionSupervisor(depsIn = {}) {
   const deps = /** @type {SupervisorDeps} */ (depsIn);
   const { projectSessionId, runId, checkpoints, target, directory, delegate, reserveDelegation,
@@ -332,10 +217,7 @@ export function createMissionSupervisor(depsIn = {}) {
   if (deps.nodeId !== undefined && (typeof deps.nodeId !== 'string'
       || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(deps.nodeId))) throw input();
 
-  /**
-   * @param {Set<string>} [sentIds]
-   * @returns {Promise<SnapshotData>}
-   */
+  /** @param {Set<string>} [sentIds] @returns {Promise<SnapshotData>} */
   async function snapshot(sentIds = new Set()) {
     /** @type {InboxItem[]} */
     const items = [];
@@ -367,11 +249,7 @@ export function createMissionSupervisor(depsIn = {}) {
     return { items, byId, receipts, decisions, sentIds };
   }
 
-  /**
-   * @param {SnapshotData} snap
-   * @param {number} index
-   * @returns {DerivedCp}
-   */
+  /** @param {SnapshotData} snap @param {number} index @returns {DerivedCp} */
   function derive(snap, index) {
     const cp = /** @type {NormalizedCheckpoint} */ (plan[index]);
     // Ordinal fallback (session still unresolved): variant receipts belong
@@ -433,9 +311,7 @@ export function createMissionSupervisor(depsIn = {}) {
       decision: receipt ? snap.decisions.get(receipt.eventId) ?? null : null };
   }
 
-  /**
-   * @returns {Promise<PublishRow[]>}
-   */
+  /** @returns {Promise<PublishRow[]>} */
   async function publish() {
     if (publishPass) {
       return publishPass({ target: destination, directory, call, publisher, projectSessionId, runId,
@@ -449,10 +325,7 @@ export function createMissionSupervisor(depsIn = {}) {
       telemetry: deps.telemetry, now: deps.now });
   }
 
-  /**
-   * @param {VerifyCtx} ctx
-   * @returns {Promise<VerifyResult>}
-   */
+  /** @param {VerifyCtx} ctx @returns {Promise<VerifyResult>} */
   async function runVerify(ctx) {
     if (readStatusEvidence) {
       try { ctx.statusEvidence = await readStatusEvidence(ctx); } catch { ctx.statusEvidence = undefined; }
@@ -463,10 +336,7 @@ export function createMissionSupervisor(depsIn = {}) {
     return { passed: raw?.passed === true, reason: raw?.passed === true ? undefined : raw?.reason };
   }
 
-  /**
-   * @param {DerivedCp} d
-   * @returns {Promise<VerifyResult>}
-   */
+  /** @param {DerivedCp} d @returns {Promise<VerifyResult>} */
   async function verifyLast(d) {
     const receipt = /** @type {ReceiptInfo} */ (d.receipt);
     return runVerify({
@@ -476,12 +346,7 @@ export function createMissionSupervisor(depsIn = {}) {
     });
   }
 
-  /**
-   * @param {string} followupId
-   * @param {string} receiptEventId
-   * @param {Set<string>} sentIds
-   * @returns {boolean}
-   */
+  /** @param {string} followupId @param {string} receiptEventId @param {Set<string>} sentIds @returns {boolean} */
   function isPublished(followupId, receiptEventId, sentIds) {
     if (sentIds.has(followupId)) return true;
     if (directory) {
@@ -493,9 +358,7 @@ export function createMissionSupervisor(depsIn = {}) {
     return false;
   }
 
-  /**
-   * @returns {number}
-   */
+  /** @returns {number} */
   function currentMs() {
     const value = deps.now ? /** @type {() => unknown} */ (deps.now)() : new Date().toISOString();
     const parsed = typeof value === 'number' ? value : Date.parse(/** @type {string} */ (value));
@@ -508,9 +371,7 @@ export function createMissionSupervisor(depsIn = {}) {
   // exactly like the memory dep — a no-budget run is byte-identical to
   // before. deps.budget===false disables the fetch explicitly.
   let budgetUnsupported = false;
-  /**
-   * @returns {Promise<BudgetState | null>}
-   */
+  /** @returns {Promise<BudgetState | null>} */
   async function fetchBudget() {
     if (deps.budget === false || budgetUnsupported) return null;
     try {
@@ -543,9 +404,7 @@ export function createMissionSupervisor(depsIn = {}) {
   // checked before every advancing action in passInner/peekInner (including
   // variant spawning), so a halted pass performs reads only.
   let haltUnsupported = false;
-  /**
-   * @returns {Promise<HaltState | null>}
-   */
+  /** @returns {Promise<HaltState | null>} */
   async function fetchHalt() {
     if (deps.halt === false || haltUnsupported) return null;
     try {
@@ -573,9 +432,7 @@ export function createMissionSupervisor(depsIn = {}) {
   // instead of throwing mid-delegate on a stale node. A race between peek
   // and pass still fails closed at the claim with typed E_HELD.
   let writerUnsupported = false;
-  /**
-   * @returns {Promise<WriterState | null>}
-   */
+  /** @returns {Promise<WriterState | null>} */
   async function fetchWriter() {
     if (!deps.nodeId || writerUnsupported) return null;
     try {
@@ -598,10 +455,7 @@ export function createMissionSupervisor(depsIn = {}) {
     state: 'held', action: 'noop', runId, projectSessionId, reason: 'held-by-node',
     writerNodeId: writer.writerNodeId ?? null, writeEpoch: writer.writeEpoch ?? 0, ...extra,
   });
-  /**
-   * @param {BudgetState | null} budget
-   * @returns {Promise<BudgetState | null>}
-   */
+  /** @param {BudgetState | null} budget @returns {Promise<BudgetState | null>} */
   async function markPaused(budget) {
     try {
       await call('silka_run_mark_budget_paused', { runId, projectSessionId });
@@ -610,10 +464,7 @@ export function createMissionSupervisor(depsIn = {}) {
   }
   // Cache lookup/store are only ever called for checkpoints that opted in
   // (cp.semanticCache), so pre-cache harnesses never see the routes.
-  /**
-   * @param {NormalizedCheckpoint} cp
-   * @returns {Promise<CacheHit | null>}
-   */
+  /** @param {NormalizedCheckpoint} cp @returns {Promise<CacheHit | null>} */
   async function cacheLookup(cp) {
     try {
       const hit = /** @type {CacheHit | null} */ (await call('silka_run_semantic_cache_lookup', {
@@ -623,9 +474,7 @@ export function createMissionSupervisor(depsIn = {}) {
     } catch { return null; }
   }
   /**
-   * @param {NormalizedCheckpoint} cp
-   * @param {string} receiptEventId
-   * @param {unknown} evidence
+   * @param {NormalizedCheckpoint} cp @param {string} receiptEventId @param {unknown} evidence
    * @returns {Promise<void>}
    */
   async function cacheStore(cp, receiptEventId, evidence) {
@@ -649,11 +498,7 @@ export function createMissionSupervisor(depsIn = {}) {
   // variant is terminal — verify in index order and claim the FIRST passing
   // variant exactly once. After selection the winner receipt plays the
   // checkpoint receipt role (decision for non-last, complete for last).
-  /**
-   * @param {number} index
-   * @param {BudgetState | null} budget
-   * @returns {Promise<VariantOutcome>}
-   */
+  /** @param {number} index @param {BudgetState | null} budget @returns {Promise<VariantOutcome>} */
   async function variantPass(index, budget) {
     const cp = /** @type {NormalizedCheckpoint} */ (plan[index]);
     const variantPlan = /** @type {{ count: number, budget: VariantBudget }} */ (cp.variants);
@@ -661,7 +506,6 @@ export function createMissionSupervisor(depsIn = {}) {
     const vbase = (state, action, extra = {}) => ({
       state, action, runId, projectSessionId, checkpointIndex: index, ...extra,
     });
-    /** @type {{ variants?: unknown, selection?: unknown } | null} */
     let listing = /** @type {{ variants?: unknown, selection?: unknown } | null} */ (await call('silka_run_variants', { runId, checkpointIndex: index }));
     if (!Array.isArray(listing?.variants) || listing.variants.length < variantPlan.count) {
       await call('silka_run_spawn_variants', { runId, projectSessionId, checkpointIndex: index,
@@ -669,7 +513,6 @@ export function createMissionSupervisor(depsIn = {}) {
       listing = /** @type {{ variants?: unknown, selection?: unknown } | null} */ (await call('silka_run_variants', { runId, checkpointIndex: index }));
     }
     const variants = /** @type {VariantRow[]} */ ([.../** @type {VariantRow[]} */ (listing?.variants ?? [])]).sort((a, b) => a.index - b.index);
-    /** @type {VariantSelection | null} */
     let selection = /** @type {VariantSelection | null} */ (listing?.selection ?? null);
     /** @type {(extra?: LooseObject) => LooseObject} */
     const summary = (extra = {}) => ({
@@ -820,9 +663,7 @@ export function createMissionSupervisor(depsIn = {}) {
     ...extra,
   });
 
-  /**
-   * @returns {Promise<PassResult>}
-   */
+  /** @returns {Promise<PassResult>} */
   async function passInner() {
     const snap = await snapshot();
     const budget = await fetchBudget();
@@ -870,9 +711,7 @@ export function createMissionSupervisor(depsIn = {}) {
         const sentIds = new Set((Array.isArray(rows) ? rows : [])
           .filter((row) => row.state === 'sent').map((row) => row.id));
         const next = derive(await snapshot(sentIds), index);
-        if (!next.receipt) {
-          return base(next, 'waiting-worker', 'noop', { reason: 'worker-running' });
-        }
+        if (!next.receipt) return base(next, 'waiting-worker', 'noop', { reason: 'worker-running' });
         if (next.published) {
           const row = (Array.isArray(rows) ? rows : []).find((r) => r.id === next.followupId);
           return base(next, 'published', 'publish', {
@@ -954,9 +793,7 @@ export function createMissionSupervisor(depsIn = {}) {
   // (not ready): discovering that completion still takes a real pass, which
   // is exactly the observe-on-pass behavior the scheduler's discovery tick
   // (and the labeled 30s fallback) provides.
-  /**
-   * @returns {Promise<PeekResult>}
-   */
+  /** @returns {Promise<PeekResult>} */
   async function peekInner() {
     const snap = await snapshot();
     const budget = await fetchBudget();
@@ -1002,9 +839,7 @@ export function createMissionSupervisor(depsIn = {}) {
               ...(miss ? { variantIndex: miss.index } : {}) });
           }
         }
-        if (variants.length < variantPlan.count) {
-          return out(index, 'waiting-worker', 'delegate', { active: started });
-        }
+        if (variants.length < variantPlan.count) return out(index, 'waiting-worker', 'delegate', { active: started });
         const missing = variants.find((v) => !v.sessionId && !v.exhausted);
         if (missing) return out(index, 'waiting-worker', 'delegate', { variantIndex: missing.index });
         const selection = /** @type {VariantSelection | null} */ (listing?.selection ?? null);
@@ -1041,9 +876,7 @@ export function createMissionSupervisor(depsIn = {}) {
             receiptEventId: receipt.eventId, evidence: receipt.evidence,
             sessionId: v.sessionId ?? receipt.sessionId, followupId: v.followupId,
           });
-          if (verdict.passed) {
-            return out(index, 'selected', 'select-variant', { winnerIndex: v.index, active: true });
-          }
+          if (verdict.passed) return out(index, 'selected', 'select-variant', { winnerIndex: v.index, active: true });
         }
         return out(index, 'needs-correction', 'noop', { reason: 'no-variant-passed' });
       }
@@ -1097,9 +930,7 @@ export function createMissionSupervisor(depsIn = {}) {
   // One supervisor.pass event per pass: action + derived state + duration
   // from the already-computed pass result; a throwing pass emits errorCode
   // and rethrows unchanged. Disabled sink: one enabled check, no fields built.
-  /**
-   * @returns {Promise<PassResult>}
-   */
+  /** @returns {Promise<PassResult>} */
   async function pass() {
     const startedAt = emit.enabled ? performance.now() : 0;
     try {
@@ -1161,10 +992,7 @@ export function createMissionSupervisor(depsIn = {}) {
   // watch.fallback_pickup so event-coverage gaps stay visible. `signal`
   // (AbortSignal) stops the loop between passes. Legacy sleep injection
   // still works: a sleep that resolves immediately reads as the fallback.
-  /**
-   * @param {SupervisorWatchOpts} [opts]
-   * @returns {Promise<PassResult | undefined>}
-   */
+  /** @param {SupervisorWatchOpts} [opts] @returns {Promise<PassResult | undefined>} */
   async function watch({ once = false, sleep, intervalMs, fallbackMs, wake, timers, signal, onPass, onFallbackPickup, maxPasses = Infinity } = {}) {
     const timeoutMs = fallbackMs ?? intervalMs ?? FALLBACK_POLL_MS;
     if (typeof timeoutMs !== 'number' || Number.isNaN(timeoutMs) || timeoutMs < 0) throw input();
@@ -1211,18 +1039,12 @@ export function createMissionSupervisor(depsIn = {}) {
   return { pass, watch, peek };
 }
 
-/**
- * @param {SupervisorDeps} deps
- * @returns {Promise<PassResult>}
- */
+/** @param {SupervisorDeps} deps @returns {Promise<PassResult>} */
 export async function superviseMissionPass(deps) {
   return createMissionSupervisor(deps).pass();
 }
 
-/**
- * @param {unknown} config
- * @returns {{ runId: string, checkpoints: unknown }}
- */
+/** @param {unknown} config @returns {{ runId: string, checkpoints: unknown }} */
 export function missionFromProfile(config) {
   const mission = /** @type {LooseObject | null | undefined} */ (config)?.mission;
   const missionObj = /** @type {LooseObject} */ (mission);
@@ -1242,11 +1064,7 @@ export function missionFromProfile(config) {
 // opts.sleep/intervalMs keep legacy meaning as the fallback timer seam;
 // opts.signal stops the loop. Reconnect-on-error and its cadence, terminal
 // stops, dedupe logging and --once are unchanged.
-/**
- * @param {string} profile
- * @param {WatchMissionOpts} [opts]
- * @returns {Promise<PassResult | undefined>}
- */
+/** @param {string} profile @param {WatchMissionOpts} [opts] @returns {Promise<PassResult | undefined>} */
 export async function watchMission(profile, opts = {}) {
   const config = /** @type {LooseObject} */ (JSON.parse(fs.readFileSync(profile, 'utf8')));
   const target = completionTarget(config.runCompletion);
@@ -1272,20 +1090,6 @@ export async function watchMission(profile, opts = {}) {
         || ['webhook', 'chat', 'voice'].includes(target.connector ?? 'github'))
       ? connectorRegistryForTarget(target, /** @type {Parameters<typeof connectorRegistryForTarget>[1]} */ ({ telemetry, now: opts.now, webhook: opts.webhook, github: opts.github, chat: opts.chat, voice: opts.voice }))
       : undefined);
-  const fallbackMs = opts.fallbackMs ?? opts.intervalMs ?? FALLBACK_POLL_MS;
-  const reconnectDelayMs = opts.reconnectDelayMs ?? opts.intervalMs ?? RECONNECT_DELAY_MS;
-  for (const value of [fallbackMs, reconnectDelayMs]) {
-    if (typeof value !== 'number' || Number.isNaN(value) || value < 0) throw input();
-  }
-  /** @type {() => Promise<SupervisorConnection>} */
-  const connect = /** @type {() => Promise<SupervisorConnection>} */ (opts.connect ?? (async () => {
-    const env = Object.fromEntries(Object.entries(process.env)
-      .filter(([key]) => !/^(?:(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN|SILKA_CHAT_TOKEN|SILKA_VOICE_TOKEN)$/i.test(key)));
-    const { connectProjectClient } = await import('./project-reconnect.mjs');
-    return connectProjectClient(profile, { env });
-  }));
-  /** @type {SupervisorConnection | undefined} */
-  let connection;
   /** @type {Map<unknown, string>} */
   const shown = new Map();
   /** @type {(result: PassResult) => Promise<boolean>} */
@@ -1298,13 +1102,11 @@ export async function watchMission(profile, opts = {}) {
     }
     return false;
   };
-  /** @type {() => Promise<PassResult>} */
-  const runPass = async () => {
-    connection ??= await connect();
-    const conn = /** @type {SupervisorConnection} */ (connection);
+  /** @param {SupervisorConnection} conn */
+  const runPass = async (conn) => {
     const supervisor = createMissionSupervisor({
       projectSessionId: target.projectSessionId, runId, checkpoints, target, directory,
-      call: connection.call, publisher: opts.publisher, verify: opts.verify,
+      call: conn.call, publisher: opts.publisher, verify: opts.verify,
       // Cross-node writer identity (run-sync): additive profile field; unset
       // keeps the historical local-first watcher exactly.
       ...(typeof config.nodeId === 'string' ? { nodeId: config.nodeId } : {}),
@@ -1330,10 +1132,44 @@ export async function watchMission(profile, opts = {}) {
     });
     return supervisor.pass();
   };
+  return watchMissionPasses(profile, opts, {
+    command: 'watch-mission', input, emit, projectSessionId: target.projectSessionId,
+    run: runPass, report: onPass, terminal: (r) => r.state === 'complete' || r.state === 'needs-correction',
+    runId,
+  });
+}
+
+/**
+ * Both watchers keep one connection until a pass fails. A one-shot call
+ * propagates the failure instead of retrying.
+ * @template {{ state: string, runId?: string }} T
+ * @param {string} profile
+ * @param {Pick<WatchMissionOpts, 'fallbackMs' | 'intervalMs' | 'reconnectDelayMs' | 'once' | 'wake' | 'runsDirectory' | 'quiet' | 'signal' | 'sleep' | 'timers' | 'connect'> & { onFallbackPickup?: (result: T) => void }} opts
+ * @param {{ command: string, input: () => Error, emit: ((name: string, payload: LooseObject) => void) & { enabled?: boolean },
+ *   projectSessionId: string, runId?: string, run: (conn: SupervisorConnection) => Promise<T>,
+ *   report: (result: T) => Promise<boolean>, terminal: (result: T) => boolean }} handlers
+ */
+export async function watchMissionPasses(profile, opts, handlers) {
+  const { command, input, emit, projectSessionId, run, report, terminal } = handlers;
+  const fallbackMs = opts.fallbackMs ?? opts.intervalMs ?? FALLBACK_POLL_MS;
+  const reconnectDelayMs = opts.reconnectDelayMs ?? opts.intervalMs ?? RECONNECT_DELAY_MS;
+  for (const value of [fallbackMs, reconnectDelayMs]) {
+    if (typeof value !== 'number' || Number.isNaN(value) || value < 0) throw input();
+  }
+  /** @type {() => Promise<SupervisorConnection>} */
+  const connect = opts.connect ?? (async () => {
+    const env = Object.fromEntries(Object.entries(process.env)
+      .filter(([key]) => !/^(?:(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN|SILKA_CHAT_TOKEN|SILKA_VOICE_TOKEN)$/i.test(key)));
+    const { connectProjectClient } = await import('./project-reconnect.mjs');
+    return connectProjectClient(profile, { env });
+  });
+  /** @type {SupervisorConnection | undefined} */
+  let connection;
+  const runPass = async () => run(connection ??= await connect());
   if (opts.once) {
     try {
       const result = await runPass();
-      await onPass(result);
+      await report(result);
       return result;
     } finally { await connection?.close().catch(() => {}); }
   }
@@ -1346,18 +1182,18 @@ export async function watchMission(profile, opts = {}) {
       directory: opts.runsDirectory ?? path.join(silkaConfigDir(), 'persistent-runs'),
       onError: (err) => {
         const e = /** @type {{ message?: unknown } | null | undefined} */ (err);
-        if (!opts.quiet) console.error(`[silka watch-mission] store watch unavailable (${e?.message ?? err}); safety-net poll every ${fallbackMs}ms`);
+        if (!opts.quiet) console.error(`[silka ${command}] store watch unavailable (${e?.message ?? err}); safety-net poll every ${fallbackMs}ms`);
       },
     });
     wakeGate = storeWatch.wake;
     if (!opts.quiet && !storeWatch.error) {
-      console.error(`[silka watch-mission] event-driven wake via fs.watch on the run store (runs.json/runs.log/runs.snapshot.json); safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
+      console.error(`[silka ${command}] event-driven wake via fs.watch on the run store (runs.json/runs.log/runs.snapshot.json); safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
     }
   } else if (!opts.quiet) {
-    console.error(`[silka watch-mission] event-driven wake via injected gate; safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
+    console.error(`[silka ${command}] event-driven wake via injected gate; safety-net poll every ${fallbackMs}ms (fallback only); reconnect retry every ${reconnectDelayMs}ms on error`);
   }
   let wakeKind = 'initial';
-  /** @type {PassResult | undefined} */
+  /** @type {T | undefined} */
   let result;
   try {
     do {
@@ -1366,16 +1202,17 @@ export async function watchMission(profile, opts = {}) {
       let failed = false;
       try {
         result = await runPass();
-        const changed = await onPass(result);
-        if (wakeKind === 'fallback' && changed) {
+        const changed = await report(result);
+        const runId = handlers.runId ?? result.runId;
+        if (wakeKind === 'fallback' && changed && runId) {
           if (emit.enabled) {
-            emit('watch.fallback_pickup', { runId, projectSessionId: target.projectSessionId,
+            emit('watch.fallback_pickup', { runId, projectSessionId,
               outcome: 'fallback', attributes: { via: 'fallback-poll', state: result.state } });
           }
           if (opts.onFallbackPickup) opts.onFallbackPickup(result);
-          else if (!opts.quiet) console.error('[silka watch-mission] fallback poll picked up work the event wake missed');
+          else if (!opts.quiet) console.error(`[silka ${command}] fallback poll picked up work the event wake missed`);
         }
-        if (result.state === 'complete' || result.state === 'needs-correction') return result;
+        if (terminal(result)) return result;
       } catch {
         failed = true;
         await connection?.close().catch(() => {});

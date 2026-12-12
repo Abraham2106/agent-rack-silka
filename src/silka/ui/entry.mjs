@@ -2,39 +2,24 @@ import { clip, shortId } from '../format.mjs';
 import { segLine } from './paint.mjs';
 import { agentColor, palette } from './theme.mjs';
 
-/**
- * @typedef {{ id: string, name?: string, isDefault?: boolean, isRecent?: boolean, free?: boolean, available?: boolean }} PickerItem
- */
-/**
- * @typedef {{ items: PickerItem[], total?: number, loading?: boolean, error?: string }} PickerData
- */
-/**
- * @typedef {{ step?: string, index: number, agent: string, mIndex?: number, model?: string, prompt?: string, chosen?: string, confirmTyped?: boolean }} WizardState
- */
+/** @typedef {{ id: string, name?: string, isDefault?: boolean, isRecent?: boolean, free?: boolean, available?: boolean }} PickerItem */
+/** @typedef {{ items: PickerItem[], total?: number, loading?: boolean, error?: string }} PickerData */
+/** @typedef {{ step?: string, index: number, agent: string, mIndex?: number, model?: string, prompt?: string, chosen?: string, confirmTyped?: boolean }} WizardState */
 
 /** Number of visible model rows, excluding two header rows. */
 export const PICKER_ROWS = 7;
 
 /**
- * @param {import('./paint.mjs').InkH} h
- * @param {import('./paint.mjs').InkComponent} Text
- * @param {string} text
- * @param {number} width
- * @param {string} [key]
- * @returns {unknown}
+ * @param {import('./paint.mjs').InkH} h @param {import('./paint.mjs').InkComponent} Text @param {string} text
+ * @param {number} width @param {string} [key] @returns {unknown}
  */
 function hintLine(h, Text, text, width, key = 'hint') {
   return segLine(h, Text, [{ text: clip(text, width), color: palette.muted }], key);
 }
 
 /**
- * @param {import('./paint.mjs').InkH} h
- * @param {import('./paint.mjs').InkComponent} Text
- * @param {string} text
- * @param {number} width
- * @param {string} [color]
- * @param {string} [key]
- * @returns {unknown}
+ * @param {import('./paint.mjs').InkH} h @param {import('./paint.mjs').InkComponent} Text @param {string} text
+ * @param {number} width @param {string} [color] @param {string} [key] @returns {unknown}
  */
 function promptLine(h, Text, text, width, color = palette.edge, key = 'in') {
   return segLine(h, Text, [{ text: '› ', color, bold: true }, { text: clip(`${text}`, width - 3), color: palette.ink }, { text: '█', color: palette.edge }], key);
@@ -55,8 +40,7 @@ function pickerWindow(items, index, rows = PICKER_ROWS) {
 }
 
 /**
- * @param {import('./paint.mjs').InkH} h
- * @param {import('./paint.mjs').InkComponent} Box
+ * @param {import('./paint.mjs').InkH} h @param {import('./paint.mjs').InkComponent} Box
  * @param {import('./paint.mjs').InkComponent} Text
  * @param {{ mode: string, draft: string, field: string, wizard?: WizardState | null, agents: string[], columns: number, selected?: import('./workspace-worker.mjs').UiSession | null, query: string, picker?: PickerData | null }} opts
  * @returns {unknown}

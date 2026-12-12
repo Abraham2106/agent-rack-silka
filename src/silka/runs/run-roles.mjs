@@ -22,11 +22,7 @@ import { fail, input, token } from './run-primitives.mjs';
 
 export const runRoleRank = { viewer: 0, editor: 1, coordinator: 2, owner: 3 };
 
-/**
- * @param {string|undefined} claimed
- * @param {string|null|undefined} actor
- * @returns {Caller}
- */
+/** @param {string|undefined} claimed @param {string|null|undefined} actor @returns {Caller} */
 export function callerOf(claimed, actor) {
   if (claimed !== undefined && (typeof claimed !== 'string' || !token.test(claimed))) throw input();
   const sessionActor = actor ?? null;
@@ -42,18 +38,12 @@ export function callerOf(claimed, actor) {
 }
 /** @param {Caller} caller @returns {string|null} */
 export const effectiveOf = (caller) => caller.id ?? caller.claimed;
-/**
- * @param {RunRolesDb} db
- * @param {string} runId
- * @returns {RunGrant[]}
- */
+/** @param {RunRolesDb} db @param {string} runId @returns {RunGrant[]} */
 export function grantsOf(db, runId) {
   return Object.values(db.grants).filter((row) => row.runId === runId);
 }
 /**
- * @param {RunRolesDb} db
- * @param {RunRef} run
- * @param {Caller} caller
+ * @param {RunRolesDb} db @param {RunRef} run @param {Caller} caller
  * @returns {{ mode: 'legacy', role: RunRole, grants: RunGrant[] } | { mode: 'enforced', role: RunRole, grant: RunGrant|undefined, grants: RunGrant[] }}
  */
 function roleOf(db, run, caller) {
@@ -62,13 +52,7 @@ function roleOf(db, run, caller) {
   const grant = caller.id ? grants.find((row) => row.participantId === caller.id) : undefined;
   return { mode: 'enforced', role: grant?.role ?? 'viewer', grant, grants };
 }
-/**
- * @param {RunRolesDb} db
- * @param {RunRef} run
- * @param {Caller} caller
- * @param {RunRole} minRole
- * @returns {RunRole}
- */
+/** @param {RunRolesDb} db @param {RunRef} run @param {Caller} caller @param {RunRole} minRole @returns {RunRole} */
 export function assertRole(db, run, caller, minRole) {
   const { mode, role } = roleOf(db, run, caller);
   if (mode === 'legacy') return role;

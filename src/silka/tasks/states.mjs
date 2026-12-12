@@ -1,3 +1,5 @@
+import { silkaError } from '../codemode/errors.mjs';
+
 // Code identifiers are English; these values remain the persisted task-state contract.
 export const STATES = {
   PLANNED: 'planificada',
@@ -35,22 +37,27 @@ export const TRANSITIONS = {
   [STATES.BLOCKED]: new Set([STATES.DISCARDED]),
 };
 
-/**
- * @param {string} from
- * @param {string} to
- * @returns {boolean}
- */
+/** @param {string} from @param {string} to @returns {boolean} */
 export function canTransition(from, to) {
   return Boolean(TRANSITIONS[from]?.has(to));
 }
 
-/**
- * @returns {Set<string>}
- */
+/** @returns {Set<string>} */
 export function activeWorkStates() {
   return new Set([
     STATES.WORKING,
     STATES.VERIFYING,
     STATES.REPAIRING,
   ]);
+}
+
+/** @param {import('./store.mjs').TaskRecord} task @param {string} to @param {string} [cause] */
+export function recordTransition(task, to, cause = '') {
+  const from = /** @type {string} */ (task.state);
+  if (!canTransition(from, to)) throw silkaError('E_POLICY', `Invalid transition: ${from} → ${to}`);
+  task.state = to;
+  task.version = (Number(task.version) || 0) + 1;
+  task.transitions ||= [];
+  task.transitions.push({ at: new Date().toISOString(), from, to, cause: cause || '' });
+  return task;
 }

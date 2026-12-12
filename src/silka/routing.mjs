@@ -26,16 +26,12 @@ export const SIZES = ['chica', 'media', 'grande'];
 export const DEFAULT_ROLE = 'implementar';
 export const DEFAULT_SIZE = 'media';
 
-/**
- * @param {string} repoRoot
- * @returns {string}
- */
+/** @param {string} repoRoot @returns {string} */
 export const routingFile = (repoRoot) => path.join(repoRoot, '.silka', 'routing.json');
 
 /**
  * Valid and normalize the content of routing.json. Throw E_TASK_INVALID if something does not fit.
- * @param {unknown} raw
- * @returns {RoutingTable}
+ * @param {unknown} raw @returns {RoutingTable}
  */
 export function parseRouting(raw) {
   if (raw == null) return { version: 1, rules: {} };
@@ -84,8 +80,7 @@ export function parseRouting(raw) {
 
 /**
  * Load the repo table. Without file returns the empty table (current behavior).
- * @param {string} repoRoot
- * @returns {RoutingTable}
+ * @param {string} repoRoot @returns {RoutingTable}
  */
 export function loadRouting(repoRoot) {
   const file = routingFile(repoRoot);
@@ -104,9 +99,7 @@ export function loadRouting(repoRoot) {
  * Resolves agent and model of a task. Order of precedence: explicit task, table rule
  * for its role and size, and finally the default. A model of the table marked not available
  * (models.mjs) falls to the next of your list and is recorded in `fallback`.
- * @param {RoutingTask} task
- * @param {ResolveRoutingOpts} [opts]
- * @returns {RoutingResult}
+ * @param {RoutingTask} task @param {ResolveRoutingOpts} [opts] @returns {RoutingResult}
  */
 export function resolveRouting(task, { routing, defaultAgent = 'codex', defaultModel = '', attempt = 0 } = {}) {
   // Escalation hint (cheap-first routing): attempt 0 is the historical pick
@@ -179,9 +172,7 @@ export function resolveRouting(task, { routing, defaultAgent = 'codex', defaultM
 
 /**
  * Text for `silka routing show`: the effective table, with defaults if there is no file.
- * @param {string} repoRoot
- * @param {{ defaultAgent?: string, defaultModel?: string }} [opts]
- * @returns {string}
+ * @param {string} repoRoot @param {{ defaultAgent?: string, defaultModel?: string }} [opts] @returns {string}
  */
 export function formatRoutingTable(repoRoot, { defaultAgent = 'codex', defaultModel = '' } = {}) {
   const routing = loadRouting(repoRoot);

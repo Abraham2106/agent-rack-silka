@@ -17,10 +17,7 @@ const LEGACY_SKILL_ROLES = new Map([
  * @typedef {{ path: string, reason: string }} InvalidSkill
  */
 
-/**
- * @param {string} role
- * @returns {string}
- */
+/** @param {string} role @returns {string} */
 function normalizeSkillRole(role) {
   return LEGACY_SKILL_ROLES.get(role) ?? role;
 }
@@ -32,26 +29,19 @@ const TASK_ROLE_TO_SKILL = new Map([
   ['implementar', 'implementer'], ['revisar', 'reviewer'],
 ]);
 
-/**
- * @param {unknown} taskRole
- * @returns {string}
- */
+/** @param {unknown} taskRole @returns {string} */
 export function skillRoleForTask(taskRole) {
   return TASK_ROLE_TO_SKILL.get(String(taskRole || '')) || '';
 }
 
-/**
- * @param {unknown} workspace
- * @returns {string}
- */
+/** @param {unknown} workspace @returns {string} */
 function skillsDir(workspace) {
   return path.join(path.resolve(String(workspace)), '.silka', 'skills');
 }
 
 /**
  * `---` header with `clave: valor` pairs; the body is the rest of the file.
- * @param {string} text
- * @returns {{ header: SkillHeader, body: string }}
+ * @param {string} text @returns {{ header: SkillHeader, body: string }}
  */
 export function parseSkillText(text) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
@@ -65,26 +55,19 @@ export function parseSkillText(text) {
   return { header, body: text.slice(/** @type {string} */ (match[0]).length) };
 }
 
-/**
- * @param {string} name
- * @returns {boolean}
- */
+/** @param {string} name @returns {boolean} */
 function safeName(name) {
   return /^[\w][\w.-]*$/.test(name) && !name.includes('..');
 }
 
-/**
- * @param {unknown} raw
- * @returns {string[]}
- */
+/** @param {unknown} raw @returns {string[]} */
 function splitScope(raw) {
   return String(raw ?? '').split(/[,;]/).map((s) => s.trim()).filter(Boolean);
 }
 
 /**
  * Valid a file already read. Return the skill or release with the cause (shown in `skills ls`).
- * @param {{ dirRole: string, fileName: string, text: string }} options
- * @returns {Skill}
+ * @param {{ dirRole: string, fileName: string, text: string }} options @returns {Skill}
  */
 export function validateSkill({ dirRole, fileName, text }) {
   const name = fileName.replace(/\.md$/i, '');
@@ -105,8 +88,7 @@ export function validateSkill({ dirRole, fileName, text }) {
 
 /**
  * Read all the skills of the workspace. He never launches: what fails goes to `invalid` with his cause.
- * @param {unknown} workspace
- * @returns {{ valid: LoadedSkill[], invalid: InvalidSkill[] }}
+ * @param {unknown} workspace @returns {{ valid: LoadedSkill[], invalid: InvalidSkill[] }}
  */
 export function readSkills(workspace) {
   /** @type {LoadedSkill[]} */
@@ -149,10 +131,7 @@ export function readSkills(workspace) {
   return { valid, invalid };
 }
 
-/**
- * @param {LoadedSkill} skill
- * @returns {string}
- */
+/** @param {LoadedSkill} skill @returns {string} */
 function skillBlock(skill) {
   return `### ${skill.name} (${skill.path})\n${skill.body}\n\n`;
 }
@@ -162,21 +141,14 @@ function skillBlock(skill) {
  * range matches, within SKILLS_BUDGET_BYTES. What is not to be cited by reference.
  * Empty if there is nothing applicable or if something fails (never prevents the launch).
  */
-/**
- * @param {unknown} workspace
- * @param {{ taskRole?: unknown, scope?: string | string[] }} [options]
- * @returns {string}
- */
+/** @param {unknown} workspace @param {{ taskRole?: unknown, scope?: string | string[] }} [options] @returns {string} */
 export function skillsPrefix(workspace, { taskRole, scope = [] } = {}) {
   return skillsPrefixForRole(workspace, skillRoleForTask(taskRole), scope);
 }
 
 /**
  * Same block for a direct role such as reviewer or verifier.
- * @param {unknown} workspace
- * @param {string} role
- * @param {string | string[]} [scope]
- * @returns {string}
+ * @param {unknown} workspace @param {string} role @param {string | string[]} [scope] @returns {string}
  */
 export function skillsPrefixForRole(workspace, role, scope = []) {
   try {
@@ -203,8 +175,7 @@ export function skillsPrefixForRole(workspace, role, scope = []) {
 
 /**
  * silka skills ls [--json] [--workspace dir]: role, scope and size; the invalid with their cause.
- * @param {string[]} argv
- * @param {string} [cwd]
+ * @param {string[]} argv @param {string} [cwd]
  * @returns {{ valid: Array<{ name: string, role: string, scope: string[], path: string, bytes: number }>, invalid: InvalidSkill[] } | { valid: LoadedSkill[], invalid: InvalidSkill[] }}
  */
 export function skillsCommand(argv, cwd = process.cwd()) {

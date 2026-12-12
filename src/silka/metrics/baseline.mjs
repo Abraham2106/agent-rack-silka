@@ -10,9 +10,7 @@ import { measureNfrTok01 } from '../codemode/token-metrics.mjs';
 /**
  * Comparable table for N pull requests (FR-ME-04 / T-ME-02).
  * Each case has measured token usage or null when unavailable.
- * @param {BaselineCase[]} cases
- * @param {{ withContext?: boolean }} [opts]
- * @returns {BaselineTable}
+ * @param {BaselineCase[]} cases @param {{ withContext?: boolean }} [opts] @returns {BaselineTable}
  */
 export function baselineComparisonTable(cases, { withContext = true } = {}) {
   const tok = measureNfrTok01();

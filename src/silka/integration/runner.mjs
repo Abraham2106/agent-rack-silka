@@ -23,10 +23,7 @@ import { runIntegrationChecks } from './verify.mjs';
  * @typedef {import('../tasks/store.mjs').TaskRecord & { mergeCommit?: string | null }} TaskWithMergeCommit
  */
 
-/**
- * @param {string} point
- * @returns {void}
- */
+/** @param {string} point @returns {void} */
 function injectCrash(point) {
   if (process.env.SILKA_INTEGRATION_INJECT === point) {
     /** @type {Error & { code?: string }} */
@@ -36,12 +33,7 @@ function injectCrash(point) {
   }
 }
 
-/**
- * @param {string} repoRoot
- * @param {PlanRecord} plan
- * @param {number} waveIndex
- * @returns {boolean}
- */
+/** @param {string} repoRoot @param {PlanRecord} plan @param {number} waveIndex @returns {boolean} */
 function waveTasksMerged(repoRoot, plan, waveIndex) {
   const ids = /** @type {string[][]} */ (plan.waves)[waveIndex] || [];
   return ids.every((id) => {
@@ -50,11 +42,7 @@ function waveTasksMerged(repoRoot, plan, waveIndex) {
   });
 }
 
-/**
- * @param {PlanRecord} plan
- * @param {number} waveIndex
- * @returns {string | null | undefined}
- */
+/** @param {PlanRecord} plan @param {number} waveIndex @returns {string | null | undefined} */
 function baselineForWave(plan, waveIndex) {
   if (waveIndex === 0) return plan.destBaseline;
   const prev = plan.wavesState?.[waveIndex - 1];
@@ -62,9 +50,7 @@ function baselineForWave(plan, waveIndex) {
 }
 
 /**
- * @param {string} repoRoot
- * @param {PlanRecord} plan
- * @param {string} commitSha
+ * @param {string} repoRoot @param {PlanRecord} plan @param {string} commitSha
  * @param {{ timeoutMs?: number, taskId?: string }} [opts]
  * @returns {{ ok: boolean, evidence: IntegrationEvidenceItem[] }}
  */
@@ -74,13 +60,7 @@ function runAtCommit(repoRoot, plan, commitSha, opts = {}) {
   }, { tag: plan.id });
 }
 
-/**
- * @param {string} repoRoot
- * @param {PlanRecord} plan
- * @param {number} fromWave
- * @param {string} reason
- * @returns {void}
- */
+/** @param {string} repoRoot @param {PlanRecord} plan @param {number} fromWave @param {string} reason @returns {void} */
 function blockTasksInLaterWaves(repoRoot, plan, fromWave, reason) {
   mutateTaskStore(repoRoot, (store) => {
     for (const t of store.tasks) {
@@ -88,7 +68,6 @@ function blockTasksInLaterWaves(repoRoot, plan, fromWave, reason) {
       if (Number(t.wave) <= fromWave) continue;
       if (t.state === STATES.MERGED || t.state === STATES.DISCARDED) continue;
       if (t.state === STATES.BLOCKED && t.blockedReason === reason) continue;
-      /** @type {string | null} */
       const from = /** @type {string | null} */ (t.state);
       t.blockedReason = reason;
       if (t.state !== STATES.BLOCKED) {
@@ -107,12 +86,7 @@ function blockTasksInLaterWaves(repoRoot, plan, fromWave, reason) {
   });
 }
 
-/**
- * @param {string} repoRoot
- * @param {PlanRecord} plan
- * @param {number} waveIndex
- * @returns {void}
- */
+/** @param {string} repoRoot @param {PlanRecord} plan @param {number} waveIndex @returns {void} */
 function unblockWaveAfterPass(repoRoot, plan, waveIndex) {
   mutateTaskStore(repoRoot, (store) => {
     for (const t of store.tasks) {
@@ -137,12 +111,7 @@ function unblockWaveAfterPass(repoRoot, plan, waveIndex) {
   mgr.schedule({ manual: true });
 }
 
-/**
- * @param {string} repoRoot
- * @param {PlanRecord} plan
- * @param {number} waveIndex
- * @returns {CulpritResult}
- */
+/** @param {string} repoRoot @param {PlanRecord} plan @param {number} waveIndex @returns {CulpritResult} */
 function findCulprit(repoRoot, plan, waveIndex) {
   const ws = waveState(plan, waveIndex);
   const merges = ws.mergeCommits || [];
@@ -183,10 +152,8 @@ function findCulprit(repoRoot, plan, waveIndex) {
 }
 
 /**
- * @param {PlanRecord} plan
- * @param {number} waveIndex
- * @param {IntegrationEvidenceItem[] | null | undefined} evidence
- * @returns {import('./store.mjs').WaveCard}
+ * @param {PlanRecord} plan @param {number} waveIndex
+ * @param {IntegrationEvidenceItem[] | null | undefined} evidence @returns {import('./store.mjs').WaveCard}
  */
 function buildWaveCard(plan, waveIndex, evidence) {
   return {
@@ -206,11 +173,8 @@ function buildWaveCard(plan, waveIndex, evidence) {
 }
 
 /**
- * @param {string} repoRoot
- * @param {PlanRecord} plan
- * @param {string} culpritTaskId
- * @param {{ evidence?: IntegrationEvidenceItem[] | null }} options
- * @returns {string | null}
+ * @param {string} repoRoot @param {PlanRecord} plan @param {string} culpritTaskId
+ * @param {{ evidence?: IntegrationEvidenceItem[] | null }} options @returns {string | null}
  */
 function createIntegrationRepair(repoRoot, plan, culpritTaskId, { evidence }) {
   const culprit = getTask(repoRoot, culpritTaskId);
@@ -247,11 +211,8 @@ function createIntegrationRepair(repoRoot, plan, culpritTaskId, { evidence }) {
 }
 
 /**
- * @param {string} repoRoot
- * @param {string} planId
- * @param {number} waveIndex
- * @param {RunWaveIntegrationOptions} [options]
- * @returns {WaveIntegrationResult}
+ * @param {string} repoRoot @param {string} planId @param {number} waveIndex
+ * @param {RunWaveIntegrationOptions} [options] @returns {WaveIntegrationResult}
  */
 export function runWaveIntegration(repoRoot, planId, waveIndex, { callHub: _callHub, timeoutMs } = {}) {
   const plan = getPlan(repoRoot, planId);
@@ -332,11 +293,7 @@ export function runWaveIntegration(repoRoot, planId, waveIndex, { callHub: _call
   return { ok: false, waveCard: true };
 }
 
-/**
- * @param {string} repoRoot
- * @param {string} taskId
- * @returns {void}
- */
+/** @param {string} repoRoot @param {string} taskId @returns {void} */
 export function recordWaveMergeCommit(repoRoot, taskId) {
   const task = getTask(repoRoot, taskId);
   if (!task?.planId) return;
@@ -360,9 +317,7 @@ export function recordWaveMergeCommit(repoRoot, taskId) {
 }
 
 /**
- * @param {string} repoRoot
- * @param {string} taskId
- * @param {AfterTaskMergedOptions} [opts]
+ * @param {string} repoRoot @param {string} taskId @param {AfterTaskMergedOptions} [opts]
  * @returns {Promise<WaveIntegrationResult>}
  */
 export async function afterTaskMerged(repoRoot, taskId, opts = {}) {
@@ -388,26 +343,17 @@ export async function afterTaskMerged(repoRoot, taskId, opts = {}) {
   }
 
   const fresh = /** @type {PlanRecord} */ (getPlan(repoRoot, plan.id));
-  if (!waveTasksMerged(repoRoot, fresh, wave)) {
-    return { waiting: true, wave };
-  }
+  if (!waveTasksMerged(repoRoot, fresh, wave)) return { waiting: true, wave };
   return runWaveIntegration(repoRoot, plan.id, wave, opts);
 }
 
-/**
- * @param {string} repoRoot
- * @param {string} planId
- * @param {number} waveIndex
- * @returns {WaveIntegrationResult}
- */
+/** @param {string} repoRoot @param {string} planId @param {number} waveIndex @returns {WaveIntegrationResult} */
 export function recoverIntegrationRun(repoRoot, planId, waveIndex) {
   const plan = getPlan(repoRoot, planId);
   if (!plan) return { skipped: true };
   const prior = lastOpenIntegrationRun(repoRoot, planId, waveIndex);
   if (!prior.runId) return { skipped: true };
-  if (prior.phase === 'running') {
-    return runWaveIntegration(repoRoot, planId, waveIndex, {});
-  }
+  if (prior.phase === 'running') return runWaveIntegration(repoRoot, planId, waveIndex, {});
   if (prior.phase === 'culprit') {
     const ws = waveState(plan, waveIndex);
     ws.status = 'running';
@@ -418,9 +364,7 @@ export function recoverIntegrationRun(repoRoot, planId, waveIndex) {
 }
 
 /**
- * @param {string} repoRoot
- * @param {PlanRecord} plan
- * @param {string | null | undefined} destBaseline
+ * @param {string} repoRoot @param {PlanRecord} plan @param {string | null | undefined} destBaseline
  * @returns {PlanRecord}
  */
 export function registerPlanInStore(repoRoot, plan, destBaseline) {

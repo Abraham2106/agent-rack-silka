@@ -34,8 +34,7 @@ const BRIDGE_FILE = 'bridge-mcp.json';
 
 /**
  * Content that setup would leave under the Silka config folder, according to the user config.
- * @param {DesiredFilesInput} input
- * @returns {DesiredFile[]}
+ * @param {DesiredFilesInput} input @returns {DesiredFile[]}
  */
 export function desiredFiles({ config, port, bridge, configDir }) {
   const effective = `${JSON.stringify(effectiveAgentRackConfig(config), null, 2)}\n`;
@@ -50,9 +49,7 @@ export function desiredFiles({ config, port, bridge, configDir }) {
 
 /**
  * Compare what you want with what you have.
- * @param {DesiredFile[]} files
- * @param {string} configDir
- * @returns {PlannedChange[]}
+ * @param {DesiredFile[]} files @param {string} configDir @returns {PlannedChange[]}
  */
 export function planChanges(files, configDir) {
   return files.map(({ file, body }) => {
@@ -75,9 +72,7 @@ export function planChanges(files, configDir) {
 
 /**
  * Write only the pending changes. Returns how many files were written.
- * @param {PlannedChange[]} changes
- * @param {string} configDir
- * @returns {number}
+ * @param {PlannedChange[]} changes @param {string} configDir @returns {number}
  */
 export function applyChanges(changes, configDir) {
   let written = 0;
@@ -94,9 +89,7 @@ export function applyChanges(changes, configDir) {
 /**
  * Run setup. `deps` allows to replace parts in the tests (config, PATH, HOME, bridge).
  * Returns {exitCode, text, json} without printing anything; the text or the JSON is printed by the caller.
- * @param {string[]} [args]
- * @param {SetupDeps} [deps]
- * @returns {SetupResult}
+ * @param {string[]} [args] @param {SetupDeps} [deps] @returns {SetupResult}
  */
 export function runSetup(args = [], deps = {}) {
   const apply = args.includes('--apply');
@@ -163,8 +156,7 @@ export function runSetup(args = [], deps = {}) {
 
 /**
  * Subcomando `silka setup [--apply|--dry-run] [--json]`.
- * @param {string[]} [args]
- * @returns {number}
+ * @param {string[]} [args] @returns {number}
  */
 export function setupCommand(args = []) {
   const result = runSetup(args);

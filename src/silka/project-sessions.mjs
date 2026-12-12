@@ -23,22 +23,12 @@ const sourcePattern = /^[a-z0-9_.:-]{1,100}$/i;
  * @typedef {{ taskId: string, worktreePath: string, branch: string }} RequiredProjectTask
  */
 
-/**
- * @param {string} code
- * @param {string} message
- * @returns {ProjectError}
- */
+/** @param {string} code @param {string} message @returns {ProjectError} */
 const fail = (code, message) => Object.assign(new Error(message), { code });
-/**
- * @param {string} value
- * @returns {string}
- */
+/** @param {string} value @returns {string} */
 const normalize = (value) => value.normalize('NFKC').toLowerCase();
 
-/**
- * @param {CreateProjectSessionsOpts} opts
- * @returns {ProjectSessionsApi}
- */
+/** @param {CreateProjectSessionsOpts} opts @returns {ProjectSessionsApi} */
 export function createProjectSessions({ directory, roots, resolveWorkspace, ensureReady }) {
   const file = path.join(directory, 'projects.json');
   /**
@@ -63,25 +53,15 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
       return value;
     });
   };
-  /**
-   * @param {string} root
-   * @returns {string[]}
-   */
+  /** @param {string} root @returns {string[]} */
   const aliases = (root) => roots().filter((item) => pathsEqual(item.root, root)).map((item) => item.alias);
-  /**
-   * @param {ProjectRecord} project
-   * @param {(string | undefined)[]} [allowed]
-   * @returns {ProjectView}
-   */
+  /** @param {ProjectRecord} project @param {(string | undefined)[]} [allowed] @returns {ProjectView} */
   const view = (project, allowed = aliases(project.root)) => ({
     projectSessionId: project.id, name: project.name, workspace: allowed[0],
     origin: project.origin, baseCommit: project.baseCommit, openedAt: project.openedAt,
   });
 
-  /**
-   * @param {string} id
-   * @returns {ProjectRecord}
-   */
+  /** @param {string} id @returns {ProjectRecord} */
   function requireProject(id) {
     if (typeof id !== 'string' || !projectIdPattern.test(id)) throw fail('E_INPUT', 'Full projectSessionId required.');
     const project = store((rows) => ({ value: rows.find((item) => item.id === id) }));
@@ -92,8 +72,7 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
   return {
     requireProject,
     /**
-     * @param {Record<string, unknown> | null | undefined} raw
-     * @param {string} [clientName]
+     * @param {Record<string, unknown> | null | undefined} raw @param {string} [clientName]
      * @returns {Promise<ProjectView>}
      */
     async open(raw, clientName) {
@@ -149,17 +128,13 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
         return { value: { matches: matches.slice(0, 30), total: matches.length, ambiguous: matches.length > 1 } };
       });
     },
-    /**
-     * @param {string} id
-     * @returns {ProjectView}
-     */
+    /** @param {string} id @returns {ProjectView} */
     describe(id) { return view(requireProject(id)); },
   };
 }
 
 /**
- * @param {ProjectRecord} project
- * @param {string} key
+ * @param {ProjectRecord} project @param {string} key
  * @returns {{ taskId: string, worktreePath: string, branch: string, baseCommit?: string, hiddenSecrets?: string[] }}
  */
 export function prepareProjectWorktree(project, key) {
@@ -186,11 +161,7 @@ export function prepareProjectWorktree(project, key) {
   return { taskId, ...createTaskWorktree(project.root, taskId, project.baseCommit, { excludeState: false }) };
 }
 
-/**
- * @param {ProjectRecord} project
- * @param {ProjectTaskInput} task
- * @returns {boolean}
- */
+/** @param {ProjectRecord} project @param {ProjectTaskInput} task @returns {boolean} */
 export function projectWorktreeExists(project, task) {
   const t = /** @type {RequiredProjectTask} */ (task);
   try {
@@ -210,8 +181,7 @@ export function projectWorktreeExists(project, task) {
 }
 
 /**
- * @param {ProjectRecord} project
- * @param {ProjectTaskInput} task
+ * @param {ProjectRecord} project @param {ProjectTaskInput} task
  * @returns {{ available: false } | { available: true, branch: string, baseCommit: string, files: string[], fileCount: number, added: number, removed: number }}
  */
 export function projectChanges(project, task) {
@@ -226,11 +196,7 @@ export function projectChanges(project, task) {
   };
 }
 
-/**
- * @param {ProjectRecord} project
- * @param {ProjectTaskInput} task
- * @returns {string | null}
- */
+/** @param {ProjectRecord} project @param {ProjectTaskInput} task @returns {string | null} */
 export function projectArtifactIdentity(project, task) {
   return projectWorktreeExists(project, task) ? worktreeArtifactIdentity(task.worktreePath, project.baseCommit) : null;
 }

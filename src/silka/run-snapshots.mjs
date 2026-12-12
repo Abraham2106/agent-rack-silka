@@ -34,38 +34,10 @@ import { tokensReportedOf } from './budget.mjs';
  * @typedef {{ runs?: SnapshotStore, runId?: unknown, events?: unknown, projectSessionId?: unknown, atEventId?: unknown, includedEventIds?: unknown, runSnapshot?: (args: { runId: string, eventId?: string }) => SnapshotObject, [key: string]: unknown }} ReplaySourceObject
  */
 
-// Time travel over the existing run journal (§7.4 smallest honest slice):
-// snapshot + rewind + fork + deterministic replay. There is NO new store
-// and NO new persistence format — a snapshot is a pure prefix read of the
-// persistent-runs journal (store method `runSnapshot`), a fork is a new run
-// row whose journal is a remapped copy of a prefix (store method `forkRun`,
-// which must copy under the store lock), and everything in this module is a
-// pure function over event records. That split is by code fit: the store
-// owns transactions/authorization/copies; this module owns the canonical
-// projection, the replay derivation and the diff, mirroring telemetry/trace
-// as pure assemblies over records other code produced.
-//
-// Boundary, stated plainly: the journal is APPEND-ONLY. There is no
-// replaceEventText and no editing of state or prompts in place. "Edit and
-// re-run" means: fork at a cursor, append a corrective participant event on
-// the fork through the existing send/decision paths, and continue there.
-// History before the fork point is never rewritten, on either run.
-//
-// Canonical projection (what stateHash hashes): one entry per journal event
-// in order — [source, kind, to, replyToIndex, hash(text), receiptCanon,
-// decisionCanon]. Raw event ids are deliberately excluded (replyTo becomes
-// its journal position): a fork remaps event ids, and the fork-at-cursor
-// state must hash identically to the source snapshot at the same cursor.
-// Run id is likewise excluded (project id is included); snapshot.runId is
-// what distinguishes copies. Timestamps, actors, receiptIds and attempt ids
-// are excluded so a JSON-roundtripped snapshot replays bit-identically.
-// This is a journal-only mirror of the supervisor's derivation, simplified
-// where the journal alone cannot know more: receipts are assigned to
-// checkpoints ordinally (the live supervisor binds by follow-up session
-// when a row exists), delivery/publication state is not in a snapshot, and
-// checkpoint settlement is decision-based except the last planned
-// checkpoint, which settles by verify (default: completed receipt, exit
-// 0/unknown, recorded sha256 artifact — the supervisor default, mirrored).
+// Snapshots and replay are projections of an append-only journal. A fork
+// creates a new history and leaves the source intact. Keep the canonical
+// projection stable because sync compares its state hash across nodes.
+// Summaries and diffs expose identifiers and hashes without event bodies.
 
 /** @type {(code: string, message: string) => SnapshotError} */
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -75,10 +47,7 @@ const input = () => fail('E_INPUT', 'Invalid run snapshot arguments.');
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const sha256Hex = /^[0-9a-f]{64}$/;
 
-/**
- * @param {unknown} record
- * @returns {SnapshotView}
- */
+/** @param {unknown} record @returns {SnapshotView} */
 function viewOf(record) {
   if (!record || typeof record !== 'object' || Array.isArray(record)) throw input();
   const rec = /** @type {{ view?: SnapshotView | null, [key: string]: unknown }} */ (record);
@@ -88,20 +57,13 @@ function viewOf(record) {
       || typeof view.source !== 'string') throw input();
   return view;
 }
-/**
- * @param {unknown} record
- * @returns {SnapshotReceipt | null}
- */
+/** @param {unknown} record @returns {SnapshotReceipt | null} */
 function fullReceiptOf(record) {
   if (!record || typeof record !== 'object') return null;
   const rec = /** @type {{ view?: unknown, receipt?: SnapshotReceipt | null }} */ (record);
   return rec.view ? (rec.receipt ?? null) : null;
 }
-/**
- * @param {SnapshotView} view
- * @param {SnapshotReceipt | null} full
- * @returns {unknown[] | null}
- */
+/** @param {SnapshotView} view @param {SnapshotReceipt | null} full @returns {unknown[] | null} */
 function receiptCanonOf(view, full) {
   if (view.source !== 'runtime') return null;
   return [
@@ -115,21 +77,14 @@ function receiptCanonOf(view, full) {
     full?.binding?.turn ?? full?.binding?.messageId ?? null,
   ];
 }
-/**
- * @param {SnapshotView} view
- * @returns {unknown[] | null}
- */
+/** @param {SnapshotView} view @returns {unknown[] | null} */
 function decisionCanonOf(view) {
   if (!view.decision || typeof view.decision !== 'object') return null;
   const d = view.decision;
   return [d.commentId ?? null, d.draftSha256 ?? null, hash(d.criterion ?? null),
     hash(d.rationale ?? null), hash(d.reference ?? null), hash(d.verification ?? null)];
 }
-/**
- * @param {SnapshotRecordInput} record
- * @param {Map<string, number> | null} [positions]
- * @returns {CanonicalEntry}
- */
+/** @param {SnapshotRecordInput} record @param {Map<string, number> | null} [positions] @returns {CanonicalEntry} */
 export function canonicalEntry(record, positions) {
   const view = viewOf(record);
   const replyIndex = view.replyTo === undefined || view.replyTo === null
@@ -137,10 +92,7 @@ export function canonicalEntry(record, positions) {
   return [view.source, view.kind ?? null, view.to ?? null, replyIndex,
     hash(view.text ?? null), receiptCanonOf(view, fullReceiptOf(record)), decisionCanonOf(view)];
 }
-/**
- * @param {SnapshotRecordInput[]} events
- * @returns {CanonicalEntry[]}
- */
+/** @param {SnapshotRecordInput[]} events @returns {CanonicalEntry[]} */
 export function canonicalProjection(events) {
   if (!Array.isArray(events)) throw input();
   /** @type {Map<string, number>} */
@@ -151,11 +103,7 @@ export function canonicalProjection(events) {
   });
   return events.map((record) => canonicalEntry(record, positions));
 }
-/**
- * @param {SnapshotRecordInput[]} events
- * @param {string | null} [projectSessionId]
- * @returns {string}
- */
+/** @param {SnapshotRecordInput[]} events @param {string | null} [projectSessionId] @returns {string} */
 export function stateHashForEvents(events, projectSessionId = null) {
   return hash({ v: 1, projectSessionId: projectSessionId ?? null, events: canonicalProjection(events) });
 }
@@ -199,11 +147,7 @@ function verifyReceipt({ verify, index, view, full }) {
 // the last checkpoint settles by verify instead of by decision, exactly as
 // the supervisor pass treats it; without it, every decided receipt counts
 // as settled and a following delegate is predicted hypothetically.
-/**
- * @param {SnapshotRecordInput[]} events
- * @param {DeriveRunStateOpts} [opts]
- * @returns {DerivedRunState}
- */
+/** @param {SnapshotRecordInput[]} events @param {DeriveRunStateOpts} [opts] @returns {DerivedRunState} */
 export function deriveRunState(events, { runId = null, projectSessionId = null, checkpointCount, verify } = {}) {
   if (!Array.isArray(events)) throw input();
   if (checkpointCount !== undefined && (!Number.isSafeInteger(checkpointCount) || /** @type {number} */ (checkpointCount) < 1)) throw input();
@@ -318,12 +262,7 @@ export function deriveRunState(events, { runId = null, projectSessionId = null, 
 // the store methods own the transaction, project authorization and the
 // coordinator role gate for forks — see persistent-runs.mjs forkRun).
 
-/**
- * @param {SnapshotStore} runs
- * @param {string} runId
- * @param {string} [eventId]
- * @returns {SnapshotObject}
- */
+/** @param {SnapshotStore} runs @param {string} runId @param {string} [eventId] @returns {SnapshotObject} */
 export function snapshotRun(runs, runId, eventId) {
   if (!runs || typeof runs.runSnapshot !== 'function') throw input();
   if (typeof runId !== 'string' || !runId) throw input();
@@ -331,11 +270,8 @@ export function snapshotRun(runs, runId, eventId) {
 }
 
 /**
- * @param {SnapshotStore} runs
- * @param {string} sourceRunId
- * @param {string} atEventId
- * @param {ForkOpenArgs} [newRunOpenArgs]
- * @returns {{ runId: string, [key: string]: unknown }}
+ * @param {SnapshotStore} runs @param {string} sourceRunId @param {string} atEventId
+ * @param {ForkOpenArgs} [newRunOpenArgs] @returns {{ runId: string, [key: string]: unknown }}
  */
 export function forkRun(runs, sourceRunId, atEventId, newRunOpenArgs = {}) {
   if (!runs || typeof runs.forkRun !== 'function') throw input();
@@ -353,12 +289,7 @@ export function forkRun(runs, sourceRunId, atEventId, newRunOpenArgs = {}) {
 //   replayRun(runs, runIdString, opts)           — same, positional
 // opts: { uptoEventId?, checkpointCount?, verify?, onStep?/step? }
 
-/**
- * @param {unknown} source
- * @param {unknown} second
- * @param {unknown} third
- * @returns {Promise<LoadedReplaySource>}
- */
+/** @param {unknown} source @param {unknown} second @param {unknown} third @returns {Promise<LoadedReplaySource>} */
 async function loadReplaySource(source, second, third) {
   const src = /** @type {ReplaySourceObject} */ (source);
   /** @type {ReplayOpts} */
@@ -408,12 +339,8 @@ async function loadReplaySource(source, second, third) {
 }
 
 /**
- * @param {SnapshotRecordInput[]} events
- * @param {number} prefixLength
- * @param {ReplayOpts} opts
- * @param {string | null} runId
- * @param {string | null} projectSessionId
- * @returns {ReplayStep}
+ * @param {SnapshotRecordInput[]} events @param {number} prefixLength @param {ReplayOpts} opts
+ * @param {string | null} runId @param {string | null} projectSessionId @returns {ReplayStep}
  */
 function stepSummary(events, prefixLength, opts, runId, projectSessionId) {
   const derived = deriveRunState(events.slice(0, prefixLength),
@@ -428,9 +355,7 @@ function stepSummary(events, prefixLength, opts, runId, projectSessionId) {
 }
 
 /**
- * @param {unknown} source
- * @param {unknown} [second]
- * @param {unknown} [third]
+ * @param {unknown} source @param {unknown} [second] @param {unknown} [third]
  * @returns {AsyncGenerator<ReplayStep, void, unknown>}
  */
 export async function* replaySteps(source, second, third) {
@@ -444,12 +369,7 @@ export async function* replaySteps(source, second, third) {
   }
 }
 
-/**
- * @param {unknown} source
- * @param {unknown} [second]
- * @param {unknown} [third]
- * @returns {Promise<ReplayResult>}
- */
+/** @param {unknown} source @param {unknown} [second] @param {unknown} [third] @returns {Promise<ReplayResult>} */
 export async function replayRun(source, second, third) {
   const { events, runId, projectSessionId, opts } = await loadReplaySource(source, second, third);
   /** @type {ReplayStep[]} */
@@ -465,10 +385,7 @@ export async function replayRun(source, second, third) {
 
 // MCP-shaped replay result: everything replayRun returns except the event
 // records themselves (no texts travel back over the bridge).
-/**
- * @param {ReplayResult} replay
- * @returns {ReplaySummary}
- */
+/** @param {ReplayResult} replay @returns {ReplaySummary} */
 export function replaySummary(replay) {
   const { events: _events, ...summary } = replay;
   return summary;
@@ -476,10 +393,7 @@ export function replaySummary(replay) {
 
 // --- Diff (ids/hashes only, no text bodies).
 
-/**
- * @param {unknown} value
- * @returns {NormalizedDiff}
- */
+/** @param {unknown} value @returns {NormalizedDiff} */
 function normalizeForDiff(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw input();
   const obj = /** @type {{ events?: unknown, stateHash?: unknown, projectSessionId?: unknown, final?: unknown, checkpoints?: unknown, receipts?: unknown, decisions?: unknown, [key: string]: unknown }} */ (value);
@@ -521,11 +435,7 @@ function normalizeForDiff(value) {
   throw input();
 }
 
-/**
- * @param {unknown} a
- * @param {unknown} b
- * @returns {DiffResult}
- */
+/** @param {unknown} a @param {unknown} b @returns {DiffResult} */
 export function diffRunStates(a, b) {
   const left = normalizeForDiff(a);
   const right = normalizeForDiff(b);

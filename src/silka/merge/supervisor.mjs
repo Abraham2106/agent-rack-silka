@@ -19,9 +19,7 @@ import { recoverIntegrationRun } from '../integration/runner.mjs';
  * @typedef {{ repoRoots?: string[], jobs?: import('../tasks/jobs.mjs').JobRunner }} SuperviseMergeOnceOptions
  */
 
-/**
- * @returns {string[]}
- */
+/** @returns {string[]} */
 function repoRootsWithMergeQueue() {
   const { root } = loadSilkaConfig();
   /** @type {Set<string>} */
@@ -45,9 +43,7 @@ function repoRootsWithMergeQueue() {
  * per repo, and the cycle does not wait. They used to run here with spawnSync (setup + verify on main):
  * with real agent-rack, merging a task with a 25 s verify froze the hub for 27 s and
  * its connection (as in BUG-11 in tasks) dropped.
- * @param {string} repoRoot
- * @param {import('../tasks/jobs.mjs').JobRunner} jobs
- * @param {string} key
+ * @param {string} repoRoot @param {import('../tasks/jobs.mjs').JobRunner} jobs @param {string} key
  * @returns {boolean}
  */
 function mergeJobAlive(repoRoot, jobs, key) {
@@ -60,10 +56,8 @@ function mergeJobAlive(repoRoot, jobs, key) {
 }
 
 /**
- * @param {string} repoRoot
- * @param {import('./owner.mjs').ClaimMergeLeaseResult} lease
- * @param {import('../tasks/jobs.mjs').JobRunner} jobs
- * @returns {number}
+ * @param {string} repoRoot @param {import('./owner.mjs').ClaimMergeLeaseResult} lease
+ * @param {import('../tasks/jobs.mjs').JobRunner} jobs @returns {number}
  */
 function startMergeJobs(repoRoot, lease, jobs) {
   const key = `merge|${path.resolve(repoRoot).toLowerCase()}`;
@@ -82,8 +76,7 @@ function startMergeJobs(repoRoot, lease, jobs) {
 }
 
 /**
- * @param {import('../tasks/hub-call.mjs').HubClient} client
- * @param {SuperviseMergeOnceOptions} [options]
+ * @param {import('../tasks/hub-call.mjs').HubClient} client @param {SuperviseMergeOnceOptions} [options]
  * @returns {Promise<number>}
  */
 export async function superviseMergeOnce(client, { repoRoots, jobs } = {}) {

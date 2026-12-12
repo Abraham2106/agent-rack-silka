@@ -1,17 +1,13 @@
 import { execFile } from 'node:child_process';
 
-/**
- * @typedef {{ seen: Set<number>, stop: () => void }} DescendantTracker
- */
+/** @typedef {{ seen: Set<number>, stop: () => void }} DescendantTracker */
 
 /**
  * Windows: `start /b` and similar processes that stop hanging from the tree in
  * as long as his father dies, and `taskkill /T` no longer reaches them, while the agent runs,
  * we write down each descendant that appears (I survey each `intervalMs`); at the end of the
  * They also kill those who were orphaned. In macOS/Linux the group of processes is enough.
- * @param {number | undefined} rootPid
- * @param {{ intervalMs?: number }} [opts]
- * @returns {DescendantTracker}
+ * @param {number | undefined} rootPid @param {{ intervalMs?: number }} [opts] @returns {DescendantTracker}
  */
 export function trackDescendants(rootPid, { intervalMs = 2500 } = {}) {
   /** @type {Set<number>} */
@@ -48,8 +44,7 @@ export function trackDescendants(rootPid, { intervalMs = 2500 } = {}) {
 
 /**
  * Force-kills tracked PIDs that are still alive.
- * @param {DescendantTracker} tracker
- * @returns {void}
+ * @param {DescendantTracker} tracker @returns {void}
  */
 export function killTracked(tracker) {
   tracker.stop();
@@ -61,9 +56,7 @@ export function killTracked(tracker) {
 
 /**
  * Kill the process and its children. In Windows, taskkill / T; with force, also / F.
- * @param {number | undefined} pid
- * @param {{ force?: boolean }} [opts]
- * @returns {void}
+ * @param {number | undefined} pid @param {{ force?: boolean }} [opts] @returns {void}
  */
 export function signalProcessTree(pid, { force = false } = {}) {
   const id = Number(pid);

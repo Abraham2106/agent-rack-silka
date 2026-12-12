@@ -133,12 +133,8 @@ export async function superviseTasksOnce(client, { repoRoots, defaultAgent = 'co
 /** A cycle that does not end at this time is given by hanging (e.g. a response of the hub that does not arrive). */
 const TICK_HANG_MS = 120_000;
 
-/**
- * @typedef {{ token?: string }} SupervisorRuntime
- */
-/**
- * @typedef {{ readRuntime?: () => SupervisorRuntime | null | undefined, connect?: (runtime: SupervisorRuntime) => Promise<import('./hub-call.mjs').HubClient | null>, intervalMs?: number, defaultAgent?: string, defaultModel?: string, repoRoots?: string[], log?: (msg: string) => void, jobs?: import('./jobs.mjs').JobRunner }} TaskSupervisorOptions
- */
+/** @typedef {{ token?: string }} SupervisorRuntime */
+/** @typedef {{ readRuntime?: () => SupervisorRuntime | null | undefined, connect?: (runtime: SupervisorRuntime) => Promise<import('./hub-call.mjs').HubClient | null>, intervalMs?: number, defaultAgent?: string, defaultModel?: string, repoRoots?: string[], log?: (msg: string) => void, jobs?: import('./jobs.mjs').JobRunner }} TaskSupervisorOptions */
 
 /**
  * @param {TaskSupervisorOptions} [options]

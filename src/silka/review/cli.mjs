@@ -6,10 +6,7 @@ import { createReviewService } from './service.mjs';
  * @typedef {{ version?: number, callHub?: CallHubFn }} ReviewCliOptions
  */
 
-/**
- * @param {string} [workspace]
- * @returns {import('./inbox.mjs').InboxItem[]}
- */
+/** @param {string} [workspace] @returns {import('./inbox.mjs').InboxItem[]} */
 export function reviewList(workspace = process.cwd()) {
   const svc = createReviewService(path.resolve(workspace), { actor: 'human' });
   const items = svc.inbox();
@@ -24,9 +21,7 @@ export function reviewList(workspace = process.cwd()) {
 }
 
 /**
- * @param {string} taskId
- * @param {string} [workspace]
- * @param {ReviewCliOptions} [opts]
+ * @param {string} taskId @param {string} [workspace] @param {ReviewCliOptions} [opts]
  * @returns {import('./service.mjs').ApproveResult}
  */
 export function reviewApprove(taskId, workspace = process.cwd(), opts = {}) {
@@ -38,10 +33,7 @@ export function reviewApprove(taskId, workspace = process.cwd(), opts = {}) {
 }
 
 /**
- * @param {string} taskId
- * @param {string} note
- * @param {string} [workspace]
- * @param {ReviewCliOptions} [opts]
+ * @param {string} taskId @param {string} note @param {string} [workspace] @param {ReviewCliOptions} [opts]
  * @returns {Promise<import('./service.mjs').RejectResult>}
  */
 export async function reviewReject(taskId, note, workspace = process.cwd(), opts = {}) {
@@ -53,9 +45,7 @@ export async function reviewReject(taskId, note, workspace = process.cwd(), opts
 }
 
 /**
- * @param {string} taskId
- * @param {string} [workspace]
- * @param {ReviewCliOptions} [opts]
+ * @param {string} taskId @param {string} [workspace] @param {ReviewCliOptions} [opts]
  * @returns {import('./service.mjs').DiscardResult}
  */
 export function reviewDiscard(taskId, workspace = process.cwd(), opts = {}) {

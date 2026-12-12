@@ -8,10 +8,7 @@ const HOLD_RE = /^\u001b(?:$|\[[\d;<]*$|\[<[\d;]*$)/;
  * @typedef {NodeJS.ReadStream & { __silkaInput?: boolean }} InputFixStream
  */
 
-/**
- * @param {unknown} sequence
- * @returns {KeyChord | null}
- */
+/** @param {unknown} sequence @returns {KeyChord | null} */
 export function parseChord(sequence) {
   const s = String(sequence ?? '');
   let match = /^\u001b\[(\d+)(?::\d+)?(?:;(\d+))?u$/.exec(s);
@@ -43,8 +40,7 @@ export function parseChord(sequence) {
 
 /**
  * `now` sends now. `queue` is Enter to dry.
- * @param {unknown} sequence
- * @returns {'now' | 'queue' | null}
+ * @param {unknown} sequence @returns {'now' | 'queue' | null}
  */
 export function chordAction(sequence) {
   const key = parseChord(sequence);
@@ -53,11 +49,7 @@ export function chordAction(sequence) {
   return 'queue';
 }
 
-/**
- * @param {unknown} _input
- * @param {KeyChord | null | undefined} key
- * @returns {boolean}
- */
+/** @param {unknown} _input @param {KeyChord | null | undefined} key @returns {boolean} */
 export function isSendNowKey(_input, key) {
   return Boolean(key?.return && (key.ctrl || key.meta));
 }
@@ -66,11 +58,7 @@ export function isSendNowKey(_input, key) {
  * Translate modifyOtherKeys and wheel (SGR) to sequences that Ink already understands
  * (CSI u and PgUp/PgDn). The rest of the CSI passes the same, including the kitty response.
  */
-/**
- * @param {string} text
- * @param {string} [held]
- * @returns {TranslatedInput}
- */
+/** @param {string} text @param {string} [held] @returns {TranslatedInput} */
 export function translateInputChunk(text, held = '') {
   let raw = `${held}${text}`;
   let out = '';
@@ -120,8 +108,7 @@ export const MOUSE_OFF = '\u001b[?1006l\u001b[?1000l';
 
 /**
  * The wheel and Ctrl + Enter arrive as PgUp/PgDn and CSI or before Ink reads them.
- * @param {InputFixStream | null | undefined} stdin
- * @returns {() => void}
+ * @param {InputFixStream | null | undefined} stdin @returns {() => void}
  */
 export function installInputFix(stdin) {
   if (!stdin || typeof stdin.read !== 'function' || stdin.__silkaInput) return () => {};

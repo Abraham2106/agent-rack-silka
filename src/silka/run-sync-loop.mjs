@@ -3,13 +3,12 @@ import {
   fetchSyncPacket as defaultFetchSyncPacket,
   pushSyncPacket as defaultPushSyncPacket,
   validateSyncBaseUrl,
-  SYNC_TOKEN_ENV,
+  resolveTokenParam, redactForLog, errorExtras,
 } from './run-sync-server.mjs';
 import {
   FALLBACK_POLL_MS, RECONNECT_DELAY_MS, createCoalescingWake, createStoreWatchWake, subscribeRunsToWake,
 } from './watch-wake.mjs';
 import { resolveTelemetryEmitter } from './telemetry.mjs';
-import { redactSecrets } from './redact.mjs';
 import { assertRunFeatureEnabled } from './feature-flags.mjs';
 
 /**
@@ -40,104 +39,12 @@ import { assertRunFeatureEnabled } from './feature-flags.mjs';
 // wave's four files): bind it once to the concrete store-watch signature.
 const createStoreWatchWakeTyped = /** @type {(opts: { directory: string, timers?: unknown, onError?: (err: unknown) => void }) => StoreWatchHandle} */ (createStoreWatchWake);
 
-// Authenticated AUTO-SYNC loop over the existing sync transport (§7.13
-// residual): when a peer run changes locally, the loop pushes/pulls packets
-// until both stores converge (same stateHash, same writer epoch lineage),
-// with divergence failing closed. This module adds NO new merge semantics:
-// every claim still runs through exportRun/importRun and the persistent-runs
-// single-writer epoch CAS unchanged (multi-writer CRDT remains out of
-// scope). The loop NEVER transfers the writer itself — failover stays an
-// explicit operator action (failoverRun / remoteFailover / CLI verbs).
-//
-// Wake sources (mirroring mission-supervisor watch() wiring, no forked gate):
-// the loop reuses the watch-wake coalescing gate. In co-located use the
-// local store's process-local subscribe() feeds the gate; where a store
-// directory is known (`storeDirectory`/`runsDirectory`) and no gate was
-// injected, createStoreWatchWake on that directory (fs.watch on the run store files)
-// is the gate itself — the cross-process source, since a bridge-owned store
-// cannot reach a watcher process by callback. An injected `wake` gate
-// replaces the fs.watch source (its owner wires sources, as in watchMission)
-// while the store subscribe still feeds it. Coverage gaps (e.g. a remote-only
-// mutation no local source can see) are picked up by the labeled safety-net
-// fallback: gate.wait races events against FALLBACK_POLL_MS (30s), the same
-// measured fallback the other watcher loops print at startup. Attempts only
-// ever happen after a gate wait resolves (event or fallback) or an explicit
-// syncOnce() — a failed pass writes nothing locally that could re-wake
-// itself, so there is no tight retry loop and no polling faster than one
-// coalesced pass per wake burst.
-//
-// Converge order per pass: PUSH-then-FETCH, in deterministic (sorted)
-// runId order regardless of discovery/input order. Phase 1 pushes every
-// tracked run's local packet (remote import is append-only on a clean
-// canonical prefix, idempotent no-op when the local packet is a prefix,
-// and refuses E_CONFLICT on divergence/stale epoch — it can never
-// truncate, downgrade the epoch, or lose events); phase 2 then fetches
-// and imports every run whose push did not refuse. Fetch-last also
-// captures remote advances made during the push window, which
-// fetch-first would miss until the fallback tick; if a writer-epoch bump
-// lands mid-pass, the exported snapshot is immutable (at worst a prefix
-// no-op on the peer) and the mutation that bumped it fires the local
-// wake during the pass, coalescing into exactly one follow-up pass that
-// pushes the newest state.
-//
-// Per-run isolation (ordering guarantee): a failure for one run —
-// divergent push, divergent import, auth/network error — is recorded as
-// that run's outcome and NEVER aborts the pass for the remaining runs:
-// every tracked run gets its push attempt (phase 1, sorted) and, unless
-// its own push refused, its fetch/import attempt (phase 2, sorted) in
-// the same pass. A refused push skips only that run's fetch (fetching
-// would import the very journal the peer just refused to converge
-// with). The store tx is atomic per hop, so a refused hop leaves that
-// run's journals byte-identical on both sides while other runs converge
-// normally. The pass outcome aggregates per-run outcomes with priority
-// conflict > held > error > synced > nochange; the primary failure
-// (first, in sorted runId order, at the winning priority) supplies
-// lastErrorCode/conflict/lastMessage and the autosync_failed telemetry.
-// A run known only remotely (local export E_NOT_FOUND) bootstraps
-// fetch-then-import in the same pass; a run known nowhere surfaces the
-// typed fetch error as its per-run outcome.
-//
-// Backoff: a failed pass (any per-run failure, or a pass-level
-// token/discovery failure) increments a consecutive-failure counter and
-// the next gate wait uses a capped exponential delay instead of the
-// fallback interval: AUTOSYNC_BACKOFF_BASE_MS (the watcher reconnect
-// delay, 1500ms) doubling per consecutive failure, capped at
-// AUTOSYNC_BACKOFF_CAP_MS (the 30s fallback; never longer than a
-// configured smaller fallback). Event wakes still interrupt the wait
-// immediately; a fully successful pass resets the counter to 0. So
-// there is no tight retry loop and no polling faster than one coalesced
-// pass per wake burst or backoff/fallback expiry, whichever fires.
-//
-// Auth/TLS: the bearer token resolves per pass by the exact rule of
-// run-sync-server's client helpers — explicit `remote.token`, else the
-// SILKA_SYNC_TOKEN environment variable, else the pass fails E_POLICY
-// without any network traffic (per-pass resolution means env rotation
-// recovers on the next wake without restarting the loop). TLS options
-// (`remote.tls`: ca/cert/key PEM strings/Buffers in library use; the CLI
-// reads files) pass through to the client helpers unchanged, so the loop
-// works over loopback HTTPS and the shipped non-loopback TLS path alike.
-// Insecure TLS (remote.tls.rejectUnauthorized === false) is refused by
-// the client helpers unless SILKA_SYNC_TLS_INSECURE=1 and the remote is
-// loopback; `remote.onWarning` receives the per-connection warning then
-// (the CLI wires it to stderr).
-// `remote.fetchImpl` (alias `remote.fetch`) is the injectable low-level
-// fetch forwarded to the client helpers for tests (ignored when `tls`
-// selects the node:https transport, exactly as in run-sync-server).
-// `remote.remoteFailover` is accepted (and shape-validated) for symmetry
-// with the client helpers but is never invoked automatically (see above).
-//
-// Topology limits: one explicit remote base URL per loop (as everywhere in
-// this slice); the remote side is discovered only through fetch, so a
-// remote-only change is seen at the next local wake or fallback tick —
-// there is no remote wake channel. Tracked runs come from the explicit
-// `runIds` list, or discovery scoped to the configured project(s) via
-// listSchedulerRuns (never a whole-store scan that loads foreign projects).
-//
-// MCP: deliberately NO silka_run_sync_once extra. The loop is a long-lived
-// operator process (like watch-runs/watch-mission) holding the token env
-// and lifecycle; a request-scoped bridge tool cannot own that lifecycle,
-// and agents keep using the existing run/sync tools. syncOnce() above is
-// the library surface the CLI `runs sync watch` verb drives.
+// One operator-owned loop per remote. Track explicit run IDs or discover
+// within configured projects only. Push then fetch in stable run order,
+// isolating failures per run. Never initiate failover automatically.
+// Local events interrupt capped retry backoff. Remote changes become visible
+// only on a local wake or a fallback tick. Resolve credentials on every pass
+// so rotation works without restarting. The transport enforces TLS policy.
 
 export const AUTOSYNC_FALLBACK_POLL_MS = FALLBACK_POLL_MS;
 // Capped exponential backoff between automatically repeated failed
@@ -150,11 +57,7 @@ export const AUTOSYNC_BACKOFF_CAP_MS = FALLBACK_POLL_MS;
 // Delay before the next automatic (non-event) pass after
 // `consecutiveFailures` failed passes: base * 2^(n-1), capped at capMs
 // and never longer than a configured positive fallback interval.
-/**
- * @param {number} consecutiveFailures
- * @param {BackoffOpts} [opts]
- * @returns {number}
- */
+/** @param {number} consecutiveFailures @param {BackoffOpts} [opts] @returns {number} */
 export function autosyncBackoffDelayMs(consecutiveFailures, {
   baseMs = AUTOSYNC_BACKOFF_BASE_MS,
   capMs = AUTOSYNC_BACKOFF_CAP_MS,
@@ -165,72 +68,12 @@ export function autosyncBackoffDelayMs(consecutiveFailures, {
   return fallbackMs === 0 ? capped : Math.min(capped, fallbackMs);
 }
 
-/**
- * @type {(code: string, message: string, extra?: Record<string, unknown>) => SyncCodedError}
- */
+/** @type {(code: string, message: string, extra?: Record<string, unknown>) => SyncCodedError} */
 const fail = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra);
-/**
- * @type {(message?: string) => SyncCodedError}
- */
+/** @type {(message?: string) => SyncCodedError} */
 const input = (message = 'Invalid run sync loop arguments.') => fail('E_INPUT', message);
-/**
- * @type {(message: string) => SyncCodedError}
- */
-const policy = (message) => fail('E_POLICY', message);
 
-// Mirror of run-sync-server.mjs resolveTokenParam (not exported there):
-// explicit non-empty string token wins, else the SILKA_SYNC_TOKEN env.
-/**
- * @param {string | undefined} token
- * @param {Record<string, string | undefined>} [env]
- * @returns {string}
- */
-function resolveLoopToken(token, env = process.env) {
-  const value = (typeof token === 'string' && token) ? token : env?.[SYNC_TOKEN_ENV];
-  if (typeof value !== 'string' || !value) {
-    throw policy(`Sync authentication requires the ${SYNC_TOKEN_ENV} environment variable (or an explicit token); refusing without it.`);
-  }
-  return value;
-}
-
-/**
- * @param {unknown} text
- * @param {string | null | undefined} token
- * @returns {string}
- */
-function redactForLog(text, token) {
-  let out = redactSecrets(String(text ?? ''));
-  if (typeof token === 'string' && token) out = out.split(token).join('[redacted]');
-  return out;
-}
-
-// Safe scalar extras carried from a typed domain/network error (ids/epochs
-// only — same allowlist spirit as run-sync-server errorExtras).
-/**
- * @type {Array<'divergenceIndex' | 'actualEpoch' | 'writerNodeId' | 'actualWriterNodeId' | 'writeEpoch' | 'holderId'>}
- */
-const ERROR_EXTRA_FIELDS = ['divergenceIndex', 'actualEpoch', 'writerNodeId', 'actualWriterNodeId', 'writeEpoch', 'holderId'];
-/**
- * @param {unknown} err
- * @returns {Record<string, string | number>}
- */
-function errorExtras(err) {
-  const errRecord = /** @type {SyncCodedError} */ (err);
-  /** @type {Record<string, string | number>} */
-  const extras = {};
-  for (const field of ERROR_EXTRA_FIELDS) {
-    const value = errRecord?.[field];
-    if (Number.isSafeInteger(value) || (typeof value === 'string' && value && value.length <= 128)) {
-      extras[field] = /** @type {string | number} */ (value);
-    }
-  }
-  return extras;
-}
-
-/**
- * @param {unknown} err
- * @returns {string}
- */
+/** @param {unknown} err @returns {string} */
 function codeOf(err) {
   const errRecord = /** @type {SyncCodedError} */ (err);
   if (typeof errRecord?.code === 'string' && /^E_[A-Z_]+$/.test(errRecord.code)) return errRecord.code;
@@ -238,10 +81,7 @@ function codeOf(err) {
   return 'E_RUNTIME';
 }
 
-/**
- * @param {unknown} err
- * @returns {boolean}
- */
+/** @param {unknown} err @returns {boolean} */
 function isNotFound(err) {
   const errRecord = /** @type {SyncCodedError} */ (err);
   if (errRecord?.code === 'E_NOT_FOUND') return true;
@@ -250,9 +90,7 @@ function isNotFound(err) {
   return /\bnot found\b/i.test(String(errRecord?.message ?? '')) || /^unavailable$/i.test(String(errRecord?.message ?? '').trim());
 }
 
-/**
- * @returns {SyncCodedError}
- */
+/** @returns {SyncCodedError} */
 function abortedError() {
   const err = /** @type {SyncCodedError} */ (new Error('Run sync loop pass was aborted.'));
   err.name = 'AbortError';
@@ -260,10 +98,7 @@ function abortedError() {
   return err;
 }
 
-/**
- * @param {SyncLoopOpts} opts
- * @returns {string[]}
- */
+/** @param {SyncLoopOpts} opts @returns {string[]} */
 function normalizeRunIds(opts) {
   const raw = [];
   if (opts.runIds !== undefined) {
@@ -280,10 +115,7 @@ function normalizeRunIds(opts) {
   return ids;
 }
 
-/**
- * @param {SyncLoopOpts} opts
- * @returns {string[]}
- */
+/** @param {SyncLoopOpts} opts @returns {string[]} */
 function normalizeProjectIds(opts) {
   const raw = [];
   if (typeof opts.projectSessionId === 'string' && opts.projectSessionId) raw.push(opts.projectSessionId);
@@ -298,12 +130,7 @@ function normalizeProjectIds(opts) {
 // (b) a bridge `call(name, args)` adapter (silka_run_sync_* tools), or
 // (c) an explicit {exportPacket, importPacket, listRunIds?, subscribe?}
 // adapter object (test fakes / embedded stores).
-/**
- * @param {SyncLoopOpts} opts
- * @param {string[]} _explicitRunIds
- * @param {string[]} projectIds
- * @returns {LoopAdapter}
- */
+/** @param {SyncLoopOpts} opts @param {string[]} _explicitRunIds @param {string[]} projectIds @returns {LoopAdapter} */
 function buildAdapter(opts, _explicitRunIds, projectIds) {
   const hasRuns = Boolean(opts.runs);
   /** @type {import('./run-sync.mjs').SyncCallFn | null} */
@@ -405,10 +232,7 @@ function buildAdapter(opts, _explicitRunIds, projectIds) {
   };
 }
 
-/**
- * @param {SyncLoopOpts} [opts]
- * @returns {SyncLoopHandle}
- */
+/** @param {SyncLoopOpts} [opts] @returns {SyncLoopHandle} */
 export function createRunSyncLoop(opts = {}) {
   // Autosync is default-off: constructing the loop (and therefore ever
   // allocating its fs.watch/fallback timers) requires SILKA_RUN_AUTOSYNC=1.
@@ -436,7 +260,6 @@ export function createRunSyncLoop(opts = {}) {
   validateSyncBaseUrl(baseUrl, { tls });
   const remoteToken = remote.token ?? opts.token;
   const fetchFn = remote.fetchSyncPacket ?? opts.fetchSyncPacket ?? defaultFetchSyncPacket;
-  /** @type {(opts: import('./run-sync-server.mjs').PushSyncPacketOpts) => Promise<LoopPushResult>} */
   const pushFn = /** @type {(opts: import('./run-sync-server.mjs').PushSyncPacketOpts) => Promise<LoopPushResult>} */ (remote.pushSyncPacket ?? opts.pushSyncPacket ?? defaultPushSyncPacket);
   if (typeof fetchFn !== 'function' || typeof pushFn !== 'function') {
     throw input('Run sync loop remote requires fetchSyncPacket and pushSyncPacket functions.');
@@ -503,15 +326,10 @@ export function createRunSyncLoop(opts = {}) {
     ? autosyncBackoffDelayMs(consecutiveFailures, { baseMs: backoffBaseMs, capMs: backoffCapMs, fallbackMs })
     : fallbackMs);
 
-  /**
-   * @type {(value: unknown) => number}
-   */
+  /** @type {(value: unknown) => number} */
   const safeCount = (value) => (Number.isSafeInteger(value) && /** @type {number} */ (value) >= 0 ? /** @type {number} */ (value) : 0);
 
-  /**
-   * @param {AbortSignal | undefined} external
-   * @returns {LinkedSignal}
-   */
+  /** @param {AbortSignal | undefined} external @returns {LinkedSignal} */
   function linkedSignal(external) {
     const linked = new AbortController();
     const loopController = controller;
@@ -530,9 +348,7 @@ export function createRunSyncLoop(opts = {}) {
     };
   }
 
-  /**
-   * @returns {Promise<string[]>}
-   */
+  /** @returns {Promise<string[]>} */
   async function resolveTrackedRunIds() {
     // Deterministic order: every pass processes runs in sorted runId
     // order (code-unit), whatever the input/discovery order was.
@@ -545,9 +361,7 @@ export function createRunSyncLoop(opts = {}) {
   // Phase 1 for one run: export locally and push (skipped when the run is
   // known only remotely). Returns the carried push facts for phase 2.
   /**
-   * @param {string} runId
-   * @param {string} token
-   * @param {AbortSignal | undefined} signal
+   * @param {string} runId @param {string} token @param {AbortSignal | undefined} signal
    * @returns {Promise<{ pushedAppended: number, pushResult: LoopPushResult | null }>}
    */
   async function pushRun(runId, token, signal) {
@@ -585,11 +399,8 @@ export function createRunSyncLoop(opts = {}) {
 
   // Phase 2 for one run: fetch the remote packet and import it locally.
   /**
-   * @param {string} runId
-   * @param {string} token
-   * @param {AbortSignal | undefined} signal
-   * @param {{ pushedAppended: number, pushResult: LoopPushResult | null }} pushed
-   * @returns {Promise<LoopRunEntry>}
+   * @param {string} runId @param {string} token @param {AbortSignal | undefined} signal
+   * @param {{ pushedAppended: number, pushResult: LoopPushResult | null }} pushed @returns {Promise<LoopRunEntry>}
    */
   async function fetchRun(runId, token, signal, pushed) {
     if (signal?.aborted) throw Object.assign(abortedError(), { runId });
@@ -620,20 +431,14 @@ export function createRunSyncLoop(opts = {}) {
     };
   }
 
-  /**
-   * @param {string} code
-   * @returns {string}
-   */
+  /** @param {string} code @returns {string} */
   function outcomeFor(code) {
     if (code === 'E_CONFLICT') return 'conflict';
     if (code === 'E_HELD') return 'held';
     return 'error';
   }
 
-  /**
-   * @param {AbortSignal | undefined} externalSignal
-   * @returns {Promise<LoopPassResult>}
-   */
+  /** @param {AbortSignal | undefined} externalSignal @returns {Promise<LoopPassResult>} */
   async function doSyncOnce(externalSignal) {
     const startedAt = performance.now();
     const { signal, cleanup } = linkedSignal(externalSignal);
@@ -648,21 +453,13 @@ export function createRunSyncLoop(opts = {}) {
     /** @type {string | null} */
     let tokenForRedact = null;
     const durationNow = () => Math.max(0, Math.round((performance.now() - startedAt) * 100) / 100);
-    /**
-     * @type {(runIds: string[]) => LoopRunEntry[]}
-     */
+    /** @type {(runIds: string[]) => LoopRunEntry[]} */
     const orderedResults = (runIds) => /** @type {LoopRunEntry[]} */ (runIds
       .map((runId) => entryByRun.get(runId))
       .filter(Boolean));
-    /**
-     * @type {(err: unknown) => boolean}
-     */
+    /** @type {(err: unknown) => boolean} */
     const isAbort = (err) => signal.aborted || codeOf(err) === 'E_ABORTED';
-    /**
-     * @param {string} runId
-     * @param {unknown} err
-     * @returns {void}
-     */
+    /** @param {string} runId @param {unknown} err @returns {void} */
     function recordFailure(runId, err) {
       const code = codeOf(err);
       const outcome = outcomeFor(code);
@@ -672,10 +469,7 @@ export function createRunSyncLoop(opts = {}) {
     }
     // Outcome counts for telemetry/state: ids/codes/counts only, never
     // bodies, URLs, or tokens. Runs counts classify every entry.
-    /**
-     * @param {Iterable<LoopRunEntry>} entries
-     * @returns {LoopCounts}
-     */
+    /** @param {Iterable<LoopRunEntry>} entries @returns {LoopCounts} */
     function summarize(entries) {
       /** @type {LoopCounts} */
       const counts = {
@@ -693,9 +487,7 @@ export function createRunSyncLoop(opts = {}) {
       }
       return counts;
     }
-    /**
-     * @type {(counts: LoopCounts, extra?: Record<string, unknown>) => Record<string, unknown>}
-     */
+    /** @type {(counts: LoopCounts, extra?: Record<string, unknown>) => Record<string, unknown>} */
     const passAttributes = (counts, extra = {}) => ({
       runs: trackedCount,
       syncedRuns: counts.syncedRuns,
@@ -710,7 +502,7 @@ export function createRunSyncLoop(opts = {}) {
       ...extra,
     });
     try {
-      const token = resolveLoopToken(remoteToken);
+      const token = resolveTokenParam(remoteToken);
       tokenForRedact = token;
       const runIds = await resolveTrackedRunIds();
       trackedCount = runIds.length;
@@ -836,10 +628,7 @@ export function createRunSyncLoop(opts = {}) {
     }
   }
 
-  /**
-   * @param {AbortSignal | undefined} [signal]
-   * @returns {Promise<LoopPassResult>}
-   */
+  /** @param {AbortSignal | undefined} [signal] @returns {Promise<LoopPassResult>} */
   function syncOnce(signal) {
     if (inFlight) return inFlight;
     const promise = doSyncOnce(signal);
@@ -851,11 +640,7 @@ export function createRunSyncLoop(opts = {}) {
     return promise;
   }
 
-  /**
-   * @param {WakeGateLike} loopGate
-   * @param {AbortController} ctrl
-   * @returns {Promise<void>}
-   */
+  /** @param {WakeGateLike} loopGate @param {AbortController} ctrl @returns {Promise<void>} */
   async function runLoop(loopGate, ctrl) {
     let first = true;
     try {
@@ -882,9 +667,7 @@ export function createRunSyncLoop(opts = {}) {
     }
   }
 
-  /**
-   * @returns {WakeGateLike}
-   */
+  /** @returns {WakeGateLike} */
   function wireSources() {
     unsubscribers = [];
     fsWatchHandle = null;
@@ -901,9 +684,7 @@ export function createRunSyncLoop(opts = {}) {
       gate = /** @type {WakeGateLike} */ (createCoalescingWake());
     }
     if (adapter.subscribe) {
-      /**
-       * @type {(listener: () => void) => unknown}
-       */
+      /** @type {(listener: () => void) => unknown} */
       const source = (listener) => (/** @type {(listener: () => void) => unknown} */ (adapter.subscribe))(listener);
       const unsubscribe = subscribeRunsToWake(source, gate);
       if (typeof unsubscribe === 'function') unsubscribers.push(unsubscribe);
@@ -911,9 +692,7 @@ export function createRunSyncLoop(opts = {}) {
     return /** @type {WakeGateLike} */ (gate);
   }
 
-  /**
-   * @returns {void}
-   */
+  /** @returns {void} */
   function unwireSources() {
     for (const unsubscribe of unsubscribers.splice(0)) {
       try { unsubscribe(); } catch { /* already removed */ }
@@ -923,9 +702,7 @@ export function createRunSyncLoop(opts = {}) {
     gate = null;
   }
 
-  /**
-   * @returns {Promise<void>}
-   */
+  /** @returns {Promise<void>} */
   function start() {
     if (stopPromise) return stopPromise.then(() => start());
     if (running) return /** @type {Promise<void>} */ (startPromise);
@@ -949,9 +726,7 @@ export function createRunSyncLoop(opts = {}) {
     return startPromise;
   }
 
-  /**
-   * @returns {Promise<void>}
-   */
+  /** @returns {Promise<void>} */
   function stop() {
     if (stopPromise) return stopPromise;
     if (!running && !runnerPromise) return Promise.resolve();
@@ -975,9 +750,7 @@ export function createRunSyncLoop(opts = {}) {
     return stopPromise;
   }
 
-  /**
-   * @returns {SyncLoopState}
-   */
+  /** @returns {SyncLoopState} */
   function state() {
     const status = lastOutcome === 'conflict' ? 'conflict'
       : lastOutcome === 'held' ? 'held'

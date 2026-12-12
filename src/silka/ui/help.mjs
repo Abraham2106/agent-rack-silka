@@ -1,6 +1,4 @@
-/**
- * @returns {string[]}
- */
+/** @returns {string[]} */
 function helpLines() {
   return [
     '↑↓        select a session; with empty input, ↑ selects a queued message',
@@ -30,11 +28,9 @@ function helpLines() {
 }
 
 /**
- * @param {import('./paint.mjs').InkH} h
- * @param {import('./paint.mjs').InkComponent} Box
+ * @param {import('./paint.mjs').InkH} h @param {import('./paint.mjs').InkComponent} Box
  * @param {import('./paint.mjs').InkComponent} Text
- * @param {{ height: number, columns: number, lines?: string[] }} opts
- * @returns {unknown}
+ * @param {{ height: number, columns: number, lines?: string[] }} opts @returns {unknown}
  */
 export function renderHelp(h, Box, Text, { height, columns, lines }) {
   const shown = (lines || helpLines()).slice(0, Math.max(1, height - 3));

@@ -13,33 +13,18 @@ import { expandCommand, shellInvocation } from './recipe.mjs';
 // (verify funnel, archive path in workspace.mjs, direct callers) gets the
 // typed E_TASK_INVALID instead of a raw ERR_INVALID_ARG_VALUE from
 // spawnSync or a silently mangled non-string.
-/**
- * @param {unknown} cmd
- * @returns {void}
- */
+/** @param {unknown} cmd @returns {void} */
 function assertShellCommandString(cmd) {
-  if (typeof cmd !== 'string') {
-    throw silkaError('E_TASK_INVALID', 'Command must be a string.');
-  }
-  if (cmd.includes('\0')) {
-    throw silkaError('E_TASK_INVALID', 'Command must not contain null bytes.');
-  }
+  if (typeof cmd !== 'string') throw silkaError('E_TASK_INVALID', 'Command must be a string.');
+  if (cmd.includes('\0')) throw silkaError('E_TASK_INVALID', 'Command must not contain null bytes.');
 }
 
-/**
- * @typedef {{ timeoutMs?: number, env?: Record<string, string>, shell?: string | null }} ShellCommandOptions
- */
-/**
- * @typedef {{ kind: string, cmd: string, exitCode: number | null, durationMs: number, ok: boolean, ref: string }} VerifyEvidenceItem
- */
-/**
- * @typedef {{ ok: boolean, log: string, items?: VerifyEvidenceItem[], verifyRef?: string, setupRef?: string }} VerifyResult
- */
+/** @typedef {{ timeoutMs?: number, env?: Record<string, string>, shell?: string | null }} ShellCommandOptions */
+/** @typedef {{ kind: string, cmd: string, exitCode: number | null, durationMs: number, ok: boolean, ref: string }} VerifyEvidenceItem */
+/** @typedef {{ ok: boolean, log: string, items?: VerifyEvidenceItem[], verifyRef?: string, setupRef?: string }} VerifyResult */
 
 /**
- * @param {string} cwd
- * @param {string} cmd
- * @param {ShellCommandOptions} [options]
+ * @param {string} cwd @param {string} cmd @param {ShellCommandOptions} [options]
  * @returns {import('node:child_process').SpawnSyncReturns<string>}
  */
 export function spawnShellCommand(cwd, cmd, { timeoutMs = 120_000, env = {}, shell = null } = {}) {
@@ -83,10 +68,8 @@ export function spawnShellCommand(cwd, cmd, { timeoutMs = 120_000, env = {}, she
 
 // SEC-07: execute declared commands, never suggestions from an agent.
 /**
- * @param {string} cwd
- * @param {readonly unknown[] | null | undefined} commands
- * @param {ShellCommandOptions} [options]
- * @param {{ repoRoot: string, taskId: string, kind: string }} [record]
+ * @param {string} cwd @param {readonly unknown[] | null | undefined} commands
+ * @param {ShellCommandOptions} [options] @param {{ repoRoot: string, taskId: string, kind: string }} [record]
  * @returns {VerifyResult}
  */
 function runCommands(cwd, commands, options, record) {
@@ -95,12 +78,8 @@ function runCommands(cwd, commands, options, record) {
   for (const cmd of commands || []) {
     // A command is a shell string: reject non-strings and NUL bytes typed
     // here instead of letting spawnSync throw a raw ERR_INVALID_ARG_VALUE.
-    if (typeof cmd !== 'string') {
-      throw silkaError('E_TASK_INVALID', 'Verify command must be a string.');
-    }
-    if (cmd.includes('\0')) {
-      throw silkaError('E_TASK_INVALID', 'Verify command must not contain null bytes.');
-    }
+    if (typeof cmd !== 'string') throw silkaError('E_TASK_INVALID', 'Verify command must be a string.');
+    if (cmd.includes('\0')) throw silkaError('E_TASK_INVALID', 'Verify command must not contain null bytes.');
     const started = record ? Date.now() : 0;
     const r = spawnShellCommand(cwd, cmd, options);
     const durationMs = record ? Date.now() - started : 0;
@@ -121,9 +100,7 @@ function runCommands(cwd, commands, options, record) {
 }
 
 /**
- * @param {string} cwd
- * @param {readonly string[]} commands
- * @param {ShellCommandOptions} [options]
+ * @param {string} cwd @param {readonly string[]} commands @param {ShellCommandOptions} [options]
  * @returns {VerifyResult}
  */
 export function runVerifyCommands(cwd, commands, options) {
@@ -131,38 +108,24 @@ export function runVerifyCommands(cwd, commands, options) {
 }
 
 /**
- * @param {string} repoRoot
- * @param {string} taskId
- * @param {string} cwd
- * @param {readonly string[]} commands
- * @param {ShellCommandOptions} [options]
- * @returns {VerifyResult}
+ * @param {string} repoRoot @param {string} taskId @param {string} cwd @param {readonly string[]} commands
+ * @param {ShellCommandOptions} [options] @returns {VerifyResult}
  */
 export function runVerifyWithEvidence(repoRoot, taskId, cwd, commands, options) {
   return runCommands(cwd, commands, options, { repoRoot, taskId, kind: 'verify' });
 }
 
 /**
- * @param {string} repoRoot
- * @param {string} taskId
- * @param {string} cwd
- * @param {readonly string[]} commands
- * @param {ShellCommandOptions} [options]
- * @returns {VerifyResult}
+ * @param {string} repoRoot @param {string} taskId @param {string} cwd @param {readonly string[]} commands
+ * @param {ShellCommandOptions} [options] @returns {VerifyResult}
  */
 export function runSetupCommands(repoRoot, taskId, cwd, commands, options) {
   return runCommands(cwd, commands, options, { repoRoot, taskId, kind: 'setup' });
 }
 
-/**
- * @param {string[] | null | undefined} commands
- * @param {{ allowNoVerify?: boolean }} [options]
- * @returns {string[]}
- */
+/** @param {string[] | null | undefined} commands @param {{ allowNoVerify?: boolean }} [options] @returns {string[]} */
 export function assertVerifyDeclared(commands, { allowNoVerify } = {}) {
   if (allowNoVerify) return commands || [];
-  if (!Array.isArray(commands) || !commands.length) {
-    throw silkaError('E_TASK_INVALID', 'Verify has no commands.');
-  }
+  if (!Array.isArray(commands) || !commands.length) throw silkaError('E_TASK_INVALID', 'Verify has no commands.');
   return commands;
 }

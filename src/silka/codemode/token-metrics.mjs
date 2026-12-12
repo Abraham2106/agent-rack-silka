@@ -1,17 +1,11 @@
 /** @typedef {{name: string, description?: string, inputSchema?: unknown}} ToolDef */
 
-/**
- * @param {unknown} text
- * @returns {number}
- */
+/** @param {unknown} text @returns {number} */
 export function charTokens(text) {
   return Math.ceil(Buffer.byteLength(String(text ?? ''), 'utf8') / 4);
 }
 
-/**
- * @param {ToolDef | undefined} tool
- * @returns {string}
- */
+/** @param {ToolDef | undefined} tool @returns {string} */
 function serializeTool(tool) {
   return JSON.stringify({
     name: tool?.name,
@@ -21,10 +15,7 @@ function serializeTool(tool) {
 }
 
 /** Simulated scenario: launch 5 tasks, wait, status × 5 (MCP classic). */
-/**
- * @param {ToolDef[]} toolDefs
- * @returns {string}
- */
+/** @param {ToolDef[]} toolDefs @returns {string} */
 function simulatedMcpBatchPayload(toolDefs) {
   const byName = new Map(toolDefs.map((t) => [t.name, t]));
   const create = byName.get('agent_session_create') || { name: 'agent_session_create', description: '', inputSchema: {} };

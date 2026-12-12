@@ -1,8 +1,5 @@
 /** Same writing that the log: tokens, keys and JWT are not left in the history. */
-/**
- * @param {unknown} text
- * @returns {string}
- */
+/** @param {unknown} text @returns {string} */
 export function redactSecrets(text) {
   return String(text ?? '')
     .replace(/nonce=[a-f0-9]{16,}/g, 'nonce=[redactado]')

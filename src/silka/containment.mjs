@@ -20,10 +20,7 @@ export function auditFile() {
  * @typedef {{ taskId?: string, action?: unknown, rule?: unknown, message?: unknown, now?: Date }} AuditBlockedInput
  */
 
-/**
- * @param {unknown} cwd
- * @returns {string}
- */
+/** @param {unknown} cwd @returns {string} */
 export function taskIdFromWorktree(cwd) {
   if (!cwd) return '';
   const id = path.basename(path.resolve(String(cwd)));
@@ -33,10 +30,7 @@ export function taskIdFromWorktree(cwd) {
   return TASK_ID_RE.test(id) ? id : '';
 }
 
-/**
- * @param {Record<string, string | undefined>} [env]
- * @returns {string}
- */
+/** @param {Record<string, string | undefined>} [env] @returns {string} */
 export function callerTaskId(env = process.env) {
   const id = String(env.SILKA_TASK_ID ?? '').trim();
   return TASK_ID_RE.test(id) ? id : '';
@@ -44,8 +38,7 @@ export function callerTaskId(env = process.env) {
 
 /**
  * Record a blocked attempt and notify the manager with a note linked to the task.
- * @param {AuditBlockedInput} input
- * @returns {ContainmentAuditRow}
+ * @param {AuditBlockedInput} input @returns {ContainmentAuditRow}
  */
 export function auditBlocked({ taskId = '', action, rule, message, now = new Date() }) {
   /** @type {ContainmentAuditRow} */
@@ -74,19 +67,11 @@ export function auditBlocked({ taskId = '', action, rule, message, now = new Dat
  * Save for Code Mode code within a task: a task only touches its own id.
  * Returns null if the call is valid; if not, the reason (the caller throws it as E_POLICY).
  */
-/**
- * @param {string} method
- * @param {unknown} args
- * @param {string | undefined} ownTaskId
- * @returns {string | null}
- */
+/** @param {string} method @param {unknown} args @param {string | undefined} ownTaskId @returns {string | null} */
 export function taskScopeViolation(method, args, ownTaskId) {
   if (!ownTaskId) return null;
   const argList = /** @type {unknown[] | undefined} */ (args);
-  /**
-   * @param {unknown} value
-   * @returns {string}
-   */
+  /** @param {unknown} value @returns {string} */
   const pick = (value) => String(value ?? '');
   if (method === 'card' || method.startsWith('review.') || method.startsWith('workspace.')) {
     const target = pick(argList?.[0]);

@@ -195,8 +195,7 @@ export const APPROVAL_KINDS = Object.freeze([
 
 
 /**
- * @param {BuildIdentity|null|undefined} build
- * @param {string|null} nodeId
+ * @param {BuildIdentity|null|undefined} build @param {string|null} nodeId
  * @returns {{ version: string|null, revision: string|null, nodeId?: string }}
  */
 function hubIdentityOf(build, nodeId) {
@@ -205,11 +204,7 @@ function hubIdentityOf(build, nodeId) {
   return { version: str(build?.version), revision: str(build?.revision), ...(nodeId ? { nodeId } : {}) };
 }
 
-/**
- * @param {unknown[]} events
- * @param {string} projectSessionId
- * @returns {string}
- */
+/** @param {unknown[]} events @param {string} projectSessionId @returns {string} */
 function stateHashOf(events, projectSessionId) {
   // stateHashForEvents infers its projectSessionId parameter as null-only
   // from its null default; the stored value is threaded through here.
@@ -251,20 +246,13 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   function txPersistent(fn) {
     return storeCore.tx((db) => fn(/** @type {PersistentDb} */ (db)));
   }
-  /**
-   * @param {PersistentDb} db
-   * @param {string} id
-   * @returns {PersistentRun}
-   */
+  /** @param {PersistentDb} db @param {string} id @returns {PersistentRun} */
   function runOfPersistent(db, id) {
     return storeCore.runOf(db, id);
   }
   /**
-   * @param {PersistentDb} db
-   * @param {PersistentRun} run
-   * @param {PersistentAppendView} view
-   * @param {{ binding: { adapter: string } }} [receipt]
-   * @returns {string}
+   * @param {PersistentDb} db @param {PersistentRun} run @param {PersistentAppendView} view
+   * @param {{ binding: { adapter: string } }} [receipt] @returns {string}
    */
   function appendPersistent(db, run, view, receipt) {
     return storeCore.append(db, run, view, receipt);
@@ -285,8 +273,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   /**
    * @param {import('./runs/spend-marking.mjs').SpendDb} db
    * @param {import('./runs/spend-marking.mjs').SpendRun} run
-   * @param {{ source: string, to: string, text: string }} view
-   * @returns {string}
+   * @param {{ source: string, to: string, text: string }} view @returns {string}
    */
   function appendForSpend(db, run, view) {
     return appendPersistent(/** @type {PersistentDb} */ (db), run, view);
@@ -326,9 +313,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   function resolveMemoryWorkspace(projectSessionId) {
     if (!memoryWorkspaceFor) throw fail('E_POLICY', 'Run memory is not configured for this store.');
     const workspace = memoryWorkspaceFor(projectSessionId);
-    if (typeof workspace !== 'string' || !workspace) {
-      throw fail('E_POLICY', 'Run memory is not configured for this project.');
-    }
+    if (typeof workspace !== 'string' || !workspace) throw fail('E_POLICY', 'Run memory is not configured for this project.');
     return workspace;
   }
   /** @param {string} runId @returns {string} */
@@ -368,11 +353,24 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   const inflightEvals = new Map();
   /** @type {Map<string, Promise<unknown>>} */
   const inflightReevals = new Map();
-  /**
-   * @param {string} projectSessionId
-   * @param {SelfEditDef} def
-   * @returns {string|null}
-   */
+  /** @param {PersistentDb} db @param {string} proposalId */
+  function requireProposal(db, proposalId) {
+    const row = recordOf(db.selfEdits, proposalId);
+    if (!row) throw unavailable();
+    return row;
+  }
+
+  /** @param {string} proposalId */
+  function proposalTarget(proposalId) {
+    const meta = core.tx((db) => {
+      const { projectSessionId, runId, kind, target } = requireProposal(db, proposalId);
+      return { value: { projectSessionId, runId, kind, target } };
+    });
+    const def = parseSelfEditTarget(meta.kind, meta.target);
+    return { meta, def, workspace: resolveSelfEditWorkspace(meta.projectSessionId, def) };
+  }
+
+  /** @param {string} projectSessionId @param {SelfEditDef} def @returns {string|null} */
   function resolveSelfEditWorkspace(projectSessionId, def) {
     if (def.surface === 'prompt') return null;
     const resolver = selfEditWorkspaceFor ?? memoryWorkspaceFor;
@@ -384,11 +382,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     return workspace;
   }
   /**
-   * @param {PersistentDb} db
-   * @param {SelfEditDef} def
-   * @param {string} projectSessionId
-   * @param {string|null} workspace
-   * @returns {{ value: unknown, absent: boolean }}
+   * @param {PersistentDb} db @param {SelfEditDef} def @param {string} projectSessionId
+   * @param {string|null} workspace @returns {{ value: unknown, absent: boolean }}
    */
   function effectiveAt(db, def, projectSessionId, workspace) {
     if (def.surface === 'prompt') {
@@ -401,15 +396,9 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     return readAutomaticMemory(workspace);
   }
   /**
-   * @param {PersistentDb} db
-   * @param {SelfEditDef} def
-   * @param {string} projectSessionId
-   * @param {string|null} workspace
-   * @param {unknown} value
-   * @param {boolean} absent
-   * @param {string|null} proposalId
-   * @param {string} at
-   * @returns {void}
+   * @param {PersistentDb} db @param {SelfEditDef} def @param {string} projectSessionId
+   * @param {string|null} workspace @param {unknown} value @param {boolean} absent @param {string|null} proposalId
+   * @param {string} at @returns {void}
    */
   function writeSurfaceValue(db, def, projectSessionId, workspace, value, absent, proposalId, at) {
     if (def.surface === 'prompt') {
@@ -427,11 +416,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     }
     writeAutomaticMemory(workspace, value, absent);
   }
-  /**
-   * @param {PersistentDb} db
-   * @param {PersistentSelfEditRow} row
-   * @returns {string|null}
-   */
+  /** @param {PersistentDb} db @param {PersistentSelfEditRow} row @returns {string|null} */
   function previousAppliedProposalId(db, row) {
     const candidates = Object.values(db.selfEdits)
       .filter((other) => other.id !== row.id && other.projectSessionId === row.projectSessionId
@@ -439,11 +424,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       .sort((a, b) => String(b.appliedAt).localeCompare(String(a.appliedAt)));
     return candidates[0]?.id ?? null;
   }
-  /**
-   * @param {PersistentDb} db
-   * @param {PersistentSelfEditRow} row
-   * @returns {SelfEditCandidate}
-   */
+  /** @param {PersistentDb} db @param {PersistentSelfEditRow} row @returns {SelfEditCandidate} */
   function candidateFor(db, row) {
     const def = parseSelfEditTarget(row.kind, row.target);
     /** @type {Record<string, unknown>} */
@@ -463,10 +444,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       baseValue: cloneSelfEditValue(row.baseValue), config };
   }
   /**
-   * @param {PersistentDb} db
-   * @param {PersistentRun} run
-   * @param {{ system?: boolean, participantId?: string }} evalArgs
-   * @returns {string|null}
+   * @param {PersistentDb} db @param {PersistentRun} run
+   * @param {{ system?: boolean, participantId?: string }} evalArgs @returns {string|null}
    */
   function assertCanEvaluate(db, run, evalArgs) {
     if (evalArgs.system === true && evalArgs.participantId === undefined && actor == null) return 'system';
@@ -475,11 +454,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     return effectiveOf(caller);
   }
   /**
-   * @param {PersistentDb} db
-   * @param {PersistentSelfEditRow} row
-   * @param {string|null} workspace
-   * @param {{ by: string|null, reason: string, at: string }} opts
-   * @returns {void}
+   * @param {PersistentDb} db @param {PersistentSelfEditRow} row @param {string|null} workspace
+   * @param {{ by: string|null, reason: string, at: string }} opts @returns {void}
    */
   function restorePreviousInTx(db, row, workspace, { by, reason, at }) {
     const def = parseSelfEditTarget(row.kind, row.target);
@@ -512,19 +488,14 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     return harnessPromise;
   }
   /**
-   * @param {RawEvalOutcome} raw
-   * @param {{ suite: string, minScore: number }} opts
+   * @param {RawEvalOutcome} raw @param {{ suite: string, minScore: number }} opts
    * @returns {Promise<SelfEditEvalResult>}
    */
   async function normalizeEvalOutcome(raw, { suite, minScore }) {
     const { runner, exact } = await loadEvalsHarness();
     /**
-     * @param {number} score
-     * @param {number} casesPass
-     * @param {number} casesTotal
-     * @param {number} exactFailures
-     * @param {boolean} gatePass
-     * @returns {SelfEditEvalResult}
+     * @param {number} score @param {number} casesPass @param {number} casesTotal @param {number} exactFailures
+     * @param {boolean} gatePass @returns {SelfEditEvalResult}
      */
     const finish = (score, casesPass, casesTotal, exactFailures, gatePass) => ({
       suite, score, casesPass, casesTotal, exactFailures,
@@ -588,11 +559,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   // like `npm run evals`. Importable without side effects (lazy above). The
   // fake model does not consume candidate config — production callers that
   // need candidate-aware scoring inject runSelfEvals / per-call runEvals.
-  /**
-   * @param {SelfEditCandidate} _candidate
-   * @param {{ minScore: number }} opts
-   * @returns {Promise<RawEvalOutcome>}
-   */
+  /** @param {SelfEditCandidate} _candidate @param {{ minScore: number }} opts @returns {Promise<RawEvalOutcome>} */
   async function defaultSelfEvalRunner(_candidate, { minScore }) {
     const { runner, models } = await loadEvalsHarness();
     const casesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'evals', 'cases');
@@ -620,10 +587,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     }
   }
   /**
-   * @param {string} runId
-   * @param {FollowupTarget} target
-   * @param {FollowupEvent} [event]
-   * @param {RunRole} [minRole]
+   * @param {string} runId @param {FollowupTarget} target @param {FollowupEvent} [event] @param {RunRole} [minRole]
    * @returns {{ followupId: string }}
    */
   function registerFollowup(runId, target, event, minRole) {
@@ -661,9 +625,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   // delegation/followup machinery (expectedFollowupId, ledger adoption)
   // treats variants exactly like first delegations.
   /**
-   * @param {PersistentDb} db
-   * @param {string} runId
-   * @param {number} checkpointIndex
+   * @param {PersistentDb} db @param {string} runId @param {number} checkpointIndex
    * @returns {PersistentVariantRow[]}
    */
   function variantRowsOf(db, runId, checkpointIndex) {
@@ -672,9 +634,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       .sort((a, b) => a.index - b.index);
   }
   /**
-   * @param {PersistentDb} db
-   * @param {string} runId
-   * @param {number} checkpointIndex
+   * @param {PersistentDb} db @param {string} runId @param {number} checkpointIndex
    * @returns {PersistentOperationValue|null}
    */
   function variantSelectionOf(db, runId, checkpointIndex) {
@@ -732,9 +692,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       return core.tx((db) => ({ value: setupOf(db, projectSessionId) ?? null }));
     },
     /**
-     * @param {string} runId
-     * @param {string} projectSessionId
-     * @param {string} idempotencyKey
+     * @param {string} runId @param {string} projectSessionId @param {string} idempotencyKey
      * @returns {{ followupId: string }}
      */
     reserveDelegation(runId, projectSessionId, idempotencyKey) {
@@ -748,10 +706,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     // OpenCode ({sessionId, messageId}) rows; reserving the same
     // (run, session, turn) again returns the same row via registerFollowup.
     /**
-     * @param {string} runId
-     * @param {string} projectSessionId
-     * @param {string} sessionId
-     * @param {number} turn
+     * @param {string} runId @param {string} projectSessionId @param {string} sessionId @param {number} turn
      * @returns {{ followupId: string }}
      */
     reserveSendTurn(runId, projectSessionId, sessionId, turn) {
@@ -962,9 +917,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         if (!rows.length) throw unavailable();
         const winner = rows.find((r) => r.index === winnerIndex);
         if (!winner) throw input();
-        if (winner.exhaustedAt) {
-          throw fail('E_BUDGET_EXHAUSTED', 'An exhausted variant cannot be selected.');
-        }
+        if (winner.exhaustedAt) throw fail('E_BUDGET_EXHAUSTED', 'An exhausted variant cannot be selected.');
         const key = hash(['variant-select', runId, checkpointIndex]);
         const fingerprint = hash([winnerIndex, winner.id]);
         const old = recordOf(db.operations, key);
@@ -1022,10 +975,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const { connectorOptions: _stripped, ...listingTarget } = completionTarget;
       return { target: { ...listingTarget, connector }, targets };
     },
-    /**
-     * @param {OpenArgs} args
-     * @param {string|undefined} operation
-     */
+    /** @param {OpenArgs} args @param {string|undefined} operation */
     open(args, operation) {
       fields(args, ['projectSessionId', 'priority', 'wake', 'budget'], ['projectSessionId']);
       const { projectSessionId } = args;
@@ -1119,9 +1069,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const run = core.runOf(db, args.runId);
         if (args.projectSessionId !== undefined && run.projectId !== args.projectSessionId) throw unavailable();
         const view = budgetStateOf(db, run, now);
-        if (!view.exhausted) {
-          return { value: { ...view, paused: view.paused, alreadyPaused: view.paused } };
-        }
+        if (!view.exhausted) return { value: { ...view, paused: view.paused, alreadyPaused: view.paused } };
         marking = markBudgetPausedInTx(db, run, view, now, appendForSpend);
         const after = budgetStateOf(db, run, now);
         return { value: { ...after, alreadyPaused: !marking }, changed: Boolean(marking) };
@@ -1167,9 +1115,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()), localNodeId);
         assertWriter(run, localNodeId);
-        if (Boolean(run.halted) === args.halted) {
-          return { value: { ...haltViewOf(run), changed: false } };
-        }
+        if (Boolean(run.halted) === args.halted) return { value: { ...haltViewOf(run), changed: false } };
         if (args.halted) {
           run.halted = { at: now(), by: effectiveOf(caller), ...(reason ? { reason } : {}) };
           core.append(db, run, { source: 'participant', to: 'coordinator',
@@ -1449,10 +1395,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     // Afterwards only owners grant/revoke. Re-granting the same role changes
     // nothing (created:false, no write). The granted participantId is the
     // EFFECTIVE id (session actor when bound), never a display claim.
-    /**
-     * @param {GrantRunArgs} args
-     * @param {string|undefined} operation
-     */
+    /** @param {GrantRunArgs} args @param {string|undefined} operation */
     grantRun(args, operation) {
       fields(args, ['runId', 'participantId', 'role', 'byParticipantId'], ['runId', 'participantId', 'role']);
       const { runId, participantId, role } = args;
@@ -1476,17 +1419,11 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
             seededOwner = true;
           } else {
             const mine = caller.id ? grants.find((row) => row.participantId === caller.id) : undefined;
-            if (!mine || mine.role !== 'owner') {
-              throw fail('E_FORBIDDEN', 'Only a run owner can grant roles.');
-            }
+            if (!mine || mine.role !== 'owner') throw fail('E_FORBIDDEN', 'Only a run owner can grant roles.');
           }
           let created = false;
           let changed = false;
-          /**
-           * @param {string} pid
-           * @param {RunRole} grantRole
-           * @returns {void}
-           */
+          /** @param {string} pid @param {RunRole} grantRole @returns {void} */
           const put = (pid, grantRole) => {
             const key = hash(['grant', runId, pid]);
             const old = recordOf(db.grants, key);
@@ -1509,10 +1446,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       }
       return value;
     },
-    /**
-     * @param {RevokeGrantArgs} args
-     * @param {string|undefined} operation
-     */
+    /** @param {RevokeGrantArgs} args @param {string|undefined} operation */
     revokeGrant(args, operation) {
       fields(args, ['runId', 'participantId', 'byParticipantId'], ['runId', 'participantId']);
       const { runId, participantId } = args;
@@ -1575,10 +1509,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     // writes (only a denied telemetry event). A transfer appends exactly one
     // participant takeover event (ids in text, to the coordinator) — the
     // inbox view fields stay within the existing event shape.
-    /**
-     * @param {TakeoverRunArgs} args
-     * @param {string|undefined} operation
-     */
+    /** @param {TakeoverRunArgs} args @param {string|undefined} operation */
     takeoverRun(args, operation) {
       fields(args, ['runId', 'participantId', 'expectedHolderId'], ['runId']);
       const { runId } = args;
@@ -1716,10 +1647,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     // holder gate, because the source is not modified; the project is the
     // source project (a mismatched projectSessionId arg is unavailable).
     // Foreign/unknown source fails unavailable before any write.
-    /**
-     * @param {ForkRunArgs} args
-     * @param {string|undefined} operation
-     */
+    /** @param {ForkRunArgs} args @param {string|undefined} operation */
     forkRun(args, operation) {
       fields(args, ['sourceRunId', 'atEventId', 'projectSessionId', 'participantId', 'priority', 'wake'],
         ['sourceRunId', 'atEventId']);
@@ -1957,9 +1885,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         let common = 0;
         const limit = Math.min(targetCanon.length, packetCanon.length);
         while (common < limit && JSON.stringify(targetCanon[common]) === JSON.stringify(packetCanon[common])) common += 1;
-        if (common < limit) {
-          throw syncConflict('Sync packet diverges from the local journal.', { divergenceIndex: common });
-        }
+        if (common < limit) throw syncConflict('Sync packet diverges from the local journal.', { divergenceIndex: common });
         const appending = packet.events.length > common;
         if (!fresh && appending) {
           const targetWriter = writerOf(/** @type {PersistentRun} */ (run));
@@ -2004,11 +1930,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         /** @type {Map<string, string>} */
         const idMap = new Map();
         for (let i = 0; i < common; i += 1) idMap.set((/** @type {SyncEventRecord} */ (packet.events[i])).view.eventId, (/** @type {PersistentEventRecord} */ (targetRecords[i])).view.eventId);
-        /**
-         * @param {string|null|undefined} replyTo
-         * @param {number} index
-         * @returns {string|undefined}
-         */
+        /** @param {string|null|undefined} replyTo @param {number} index @returns {string|undefined} */
         const mapReply = (replyTo, index) => {
           if (replyTo === undefined || replyTo === null) return undefined;
           const mapped = idMap.get(replyTo);
@@ -2298,10 +2220,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           eventId, alreadyWriter: false }, changed: true };
       }));
     },
-    /**
-     * @param {SendArgs} args
-     * @param {string|undefined} operation
-     */
+    /** @param {SendArgs} args @param {string|undefined} operation */
     send(args, operation) {
       fields(args, ['runId', 'text', 'to', 'replyTo', 'participantId'], ['runId', 'text']);
       const { runId, text, to, replyTo } = args;
@@ -2340,10 +2259,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     // with or without a client operation id: an identical replay returns the
     // stored acceptance, a different payload is E_CONFLICT. Acceptance is
     // coordinator-side, so nothing is queued for Dot (queued stays false).
-    /**
-     * @param {AcceptDecisionArgs} args
-     * @param {string|undefined} operation
-     */
+    /** @param {AcceptDecisionArgs} args @param {string|undefined} operation */
     acceptDecision(args, operation) {
       fields(args, ['runId', 'eventId', 'commentId', 'draftSha256', 'criterion', 'rationale', 'reference', 'verification', 'participantId'],
         ['runId', 'eventId', 'commentId', 'draftSha256', 'criterion']);
@@ -2411,11 +2327,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const startedAt = emit.enabled ? performance.now() : 0;
       /** @type {{ runId: string, projectSessionId: string, sessionId: string, turn: number|undefined }|undefined} */
       let replyInfo;
-      /**
-       * @param {ReplyWorkerResult} value
-       * @param {string} outcome
-       * @returns {ReplyWorkerResult}
-       */
+      /** @param {ReplyWorkerResult} value @param {string} outcome @returns {ReplyWorkerResult} */
       const finish = (value, outcome) => {
         if (emit.enabled && replyInfo) {
           emit('run.reply_dispatched', { runId: replyInfo.runId, projectSessionId: replyInfo.projectSessionId,
@@ -2459,9 +2371,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       // Never resend an ambiguous request: the hub may already have accepted it.
       try {
         const result = await (/** @type {(projectId: string, sessionId: string, turn: number|undefined, text: string, runId: string) => Promise<{ accepted?: boolean, sessionId?: string }|null|undefined>} */ (resumeWorker))(claim.projectId, claim.sessionId, claim.turn, text, claim.runId);
-        if (result?.accepted !== true || result.sessionId !== claim.sessionId) {
-          return finish(claim.result, claim.result.state);
-        }
+        if (result?.accepted !== true || result.sessionId !== claim.sessionId) return finish(claim.result, claim.result.state);
       } catch (err) {
         // This specific error is raised before dispatch by the existing send path.
         const coded = /** @type {CodedError} */ (err);
@@ -2482,10 +2392,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     // inside the runs tx (see lock/crash-window note above). With an
     // operation id, an identical replay returns the same fact (once())
     // without a second memory append.
-    /**
-     * @param {WriteMemoryArgs} args
-     * @param {string|undefined} operation
-     */
+    /** @param {WriteMemoryArgs} args @param {string|undefined} operation */
     writeMemory(args, operation) {
       fields(args, ['runId', 'eventId', 'text', 'type', 'tags', 'actor', 'scope'], ['runId', 'text']);
       const { runId, eventId } = args;
@@ -2680,13 +2587,9 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (runId !== undefined && (typeof runId !== 'string' || !uuid.test(runId))) throw input();
       const row = core.tx((db) => ({ value: recordOf(db.memory, factId) }));
       if (!row) return { state: 'unavailable', factId };
-      if (projectSessionId !== undefined && projectSessionId !== row.projectSessionId) {
-        return { state: 'unavailable', factId };
-      }
+      if (projectSessionId !== undefined && projectSessionId !== row.projectSessionId) return { state: 'unavailable', factId };
       if (runId !== undefined && runId !== row.runId) return { state: 'unavailable', factId };
-      if (!authorizeProjectOrNull(row.projectSessionId) || !memoryWorkspaceFor) {
-        return { state: 'unavailable', factId };
-      }
+      if (!authorizeProjectOrNull(row.projectSessionId) || !memoryWorkspaceFor) return { state: 'unavailable', factId };
       /** @type {string} */
       let workspace;
       try { workspace = resolveMemoryWorkspace(row.projectSessionId); }
@@ -2766,9 +2669,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       assertUuid(runId);
       if (args.projectSessionId !== undefined) assertUuid(args.projectSessionId);
       const projectSessionId = projectOfRun(runId);
-      if (args.projectSessionId !== undefined && args.projectSessionId !== projectSessionId) {
-        throw unavailable();
-      }
+      if (args.projectSessionId !== undefined && args.projectSessionId !== projectSessionId) throw unavailable();
       const workspace = resolveMemoryWorkspace(projectSessionId);
       const startedAt = emit.enabled ? performance.now() : 0;
       /** @type {{ created: boolean, eventId: string|null }|undefined} */
@@ -2848,9 +2749,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       assertUuid(runId);
       if (args.projectSessionId !== undefined) assertUuid(args.projectSessionId);
       const projectSessionId = projectOfRun(runId);
-      if (args.projectSessionId !== undefined && args.projectSessionId !== projectSessionId) {
-        throw unavailable();
-      }
+      if (args.projectSessionId !== undefined && args.projectSessionId !== projectSessionId) throw unavailable();
       const workspace = resolveMemoryWorkspace(projectSessionId);
       const rows = core.tx((db) => ({ value: Object.values(db.memory)
         .filter((row) => row.runId === runId).map((row) => ({ ...row })) }));
@@ -2882,10 +2781,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     // holder gate (mirror acceptDecision). MCP exposes propose/list/apply/
     // rollback only: evaluate needs an in-process runner, which the bridge
     // does not configure with a candidate-aware scorer this slice.
-    /**
-     * @param {ProposeSelfEditArgs} args
-     * @param {string|undefined} operation
-     */
+    /** @param {ProposeSelfEditArgs} args @param {string|undefined} operation */
     proposeSelfEdit(args, operation) {
       fields(args, ['runId', 'projectSessionId', 'kind', 'target', 'value', 'rationale', 'participantId', 'supersedes'],
         ['runId', 'kind', 'target', 'value', 'rationale']);
@@ -2970,10 +2866,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         return { value: { projectSessionId: resolvedProject, runId: args.runId ?? null, proposals } };
       });
     },
-    /**
-     * @param {string} projectSessionId
-     * @param {string} target
-     */
+    /** @param {string} projectSessionId @param {string} target */
     effectiveSelfEditValue(projectSessionId, target) {
       assertUuid(projectSessionId);
       authorize(projectSessionId);
@@ -3004,11 +2897,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       if (args.suite !== undefined && (typeof args.suite !== 'string' || !args.suite.trim() || args.suite.length > 64)) throw input();
       const minScore = args.minScore ?? SELF_EDIT_DEFAULT_MIN_SCORE;
       if (typeof minScore !== 'number' || !Number.isFinite(minScore) || minScore < 0 || minScore > 1) throw input();
-      /**
-       * @param {PersistentSelfEditRow} row
-       * @param {Record<string, unknown>} [extra]
-       * @returns {SelfEditView}
-       */
+      /** @param {PersistentSelfEditRow} row @param {Record<string, unknown>} [extra] @returns {SelfEditView} */
       const viewOf = (row, extra = {}) => ({
         proposalId: row.id, runId: row.runId, projectSessionId: row.projectSessionId,
         kind: row.kind, target: row.target, state: row.state,
@@ -3020,8 +2909,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         // Shared with the in-flight caller only after this caller's own
         // role check (a claim without running the runner again).
         core.tx((db) => {
-          const row = recordOf(db.selfEdits, proposalId);
-          if (!row) throw unavailable();
+          const row = requireProposal(db, proposalId);
           assertCanEvaluate(db, core.runOf(db, row.runId), args);
           return { value: true };
         });
@@ -3030,16 +2918,13 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const promise = (async () => {
         const claimToken = randomUUID();
         const claim = core.tx(/** @type {(db: PersistentDb) => { value: EvaluateClaim, changed?: boolean }} */ ((db) => {
-          const row = recordOf(db.selfEdits, proposalId);
-          if (!row) throw unavailable();
+          const row = requireProposal(db, proposalId);
           const run = core.runOf(db, row.runId);
           const evaluator = assertCanEvaluate(db, run, args);
           if (row.state === 'accepted' || row.state === 'rejected') {
             return { value: { kind: 'done', view: viewOf(row, { alreadyEvaluated: true }) } };
           }
-          if (row.state === 'rolled-back') {
-            throw fail('E_CONFLICT', 'A rolled-back proposal cannot be evaluated.');
-          }
+          if (row.state === 'rolled-back') throw fail('E_CONFLICT', 'A rolled-back proposal cannot be evaluated.');
           if (row.state === 'evaluating') {
             return { value: { kind: 'evaluating', view: viewOf(row, { alreadyEvaluating: true }) } };
           }
@@ -3058,8 +2943,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           const deadline = Date.now() + 10_000;
           for (;;) {
             const current = core.tx((db) => {
-              const row = recordOf(db.selfEdits, proposalId);
-              if (!row) throw unavailable();
+              const row = requireProposal(db, proposalId);
               return { value: viewOf(row, {
                 alreadyEvaluated: row.state === 'accepted' || row.state === 'rejected',
                 alreadyEvaluating: row.state === 'evaluating',
@@ -3076,8 +2960,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         /** @type {{ score: number, gate: string, projectSessionId: string, kind: string, target: string, runId: string }|undefined} */
         let finalized;
         const valueOut = core.tx((db) => {
-          const row = recordOf(db.selfEdits, proposalId);
-          if (!row) throw unavailable();
+          const row = requireProposal(db, proposalId);
           if (row.evalClaimId !== claimToken || row.state !== 'evaluating') {
             return { value: viewOf(row, { alreadyEvaluated: row.state === 'accepted' || row.state === 'rejected' }) };
           }
@@ -3109,19 +2992,12 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const { proposalId } = args;
       assertUuid(proposalId);
       const caller = callerOf(args.participantId, actor);
-      const meta = core.tx((db) => {
-        const row = recordOf(db.selfEdits, proposalId);
-        if (!row) throw unavailable();
-        return { value: { projectSessionId: row.projectSessionId, runId: row.runId, kind: row.kind, target: row.target } };
-      });
-      const def = parseSelfEditTarget(meta.kind, meta.target);
-      const workspace = resolveSelfEditWorkspace(meta.projectSessionId, def);
+      const { def, workspace } = proposalTarget(proposalId);
       const startedAt = emit.enabled ? performance.now() : 0;
       /** @type {{ projectSessionId: string, runId: string, kind: string, target: string }|undefined} */
       let appliedInfo;
       const valueOut = core.tx((db) => {
-        const row = recordOf(db.selfEdits, proposalId);
-        if (!row) throw unavailable();
+        const row = requireProposal(db, proposalId);
         const run = core.runOf(db, row.runId);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()), localNodeId);
@@ -3130,9 +3006,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
             kind: row.kind, target: row.target, state: row.state, applied: true, alreadyApplied: true,
             appliedAt: row.appliedAt, previousHash: row.previousHash } };
         }
-        if (row.state !== 'accepted') {
-          throw fail('E_CONFLICT', 'Only an accepted proposal can be applied.');
-        }
+        if (row.state !== 'accepted') throw fail('E_CONFLICT', 'Only an accepted proposal can be applied.');
         const current = effectiveAt(db, def, row.projectSessionId, workspace);
         if (hash(current.value) !== row.baseHash) {
           throw fail('E_CONFLICT', 'The live value drifted since the proposal was made; refusing to blind-apply.');
@@ -3168,19 +3042,12 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       assertUuid(proposalId);
       if (args.reason !== undefined && (typeof args.reason !== 'string' || args.reason.length > 256)) throw input();
       const caller = callerOf(args.participantId, actor);
-      const meta = core.tx((db) => {
-        const row = recordOf(db.selfEdits, proposalId);
-        if (!row) throw unavailable();
-        return { value: { projectSessionId: row.projectSessionId, runId: row.runId, kind: row.kind, target: row.target } };
-      });
-      const def = parseSelfEditTarget(meta.kind, meta.target);
-      const workspace = resolveSelfEditWorkspace(meta.projectSessionId, def);
+      const { meta, def, workspace } = proposalTarget(proposalId);
       const startedAt = emit.enabled ? performance.now() : 0;
       /** @type {{ projectSessionId: string }|undefined} */
       let rolledInfo;
       const valueOut = core.tx((db) => {
-        const row = recordOf(db.selfEdits, proposalId);
-        if (!row) throw unavailable();
+        const row = requireProposal(db, proposalId);
         const run = core.runOf(db, row.runId);
         assertRole(db, run, caller, 'coordinator');
         assertHolder(db, run, caller, Date.parse(now()), localNodeId);
@@ -3234,8 +3101,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         const def = parseSelfEditTarget(meta.kind, meta.target);
         const workspace = resolveSelfEditWorkspace(meta.projectSessionId, def);
         const claim = core.tx(/** @type {(db: PersistentDb) => { value: ReevaluateClaim, changed?: boolean }} */ ((db) => {
-          const row = recordOf(db.selfEdits, proposalId);
-          if (!row) throw unavailable();
+          const row = requireProposal(db, proposalId);
           const run = core.runOf(db, row.runId);
           const evaluator = assertCanEvaluate(db, run, args);
           if (row.state === 'rolled-back') {
@@ -3278,8 +3144,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         let rolledInfo;
         const claimedAcceptanceScore = claim.acceptanceScore;
         const valueOut = core.tx((db) => {
-          const row = recordOf(db.selfEdits, proposalId);
-          if (!row) throw unavailable();
+          const row = requireProposal(db, proposalId);
           const acceptanceScore = row.evalResult?.score ?? claimedAcceptanceScore;
           if (row.state === 'rolled-back' || row.reevalClaimId !== claimToken) {
             return { value: { proposalId: row.id, runId: row.runId, projectSessionId: row.projectSessionId,
@@ -3393,9 +3258,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           throw fail('E_POLICY', 'Deciding a project approval requires an identified coordinator.');
         }
         const at = now();
-        if (expireApprovalRow(row, Date.parse(at))) {
-          return { value: { ...approvalBlocked('expired') }, changed: true };
-        }
+        if (expireApprovalRow(row, Date.parse(at))) return { value: { ...approvalBlocked('expired') }, changed: true };
         if (row.state === 'expired') return { value: { ...approvalBlocked('expired') } };
         if (row.state === 'pending') {
           row.state = args.decision;
@@ -3404,9 +3267,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
           decidedNow = { ...approvalView(row) };
           return { value: { ...approvalView(row), alreadyDecided: false }, changed: true };
         }
-        if (row.state !== args.decision) {
-          throw fail('E_CONFLICT', 'This approval was already decided differently.');
-        }
+        if (row.state !== args.decision) throw fail('E_CONFLICT', 'This approval was already decided differently.');
         return { value: { ...approvalView(row), alreadyDecided: true } };
       }));
       if ('blocked' in value && value.blocked) throwApprovalBlocked(value.blocked);
@@ -3505,9 +3366,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
         }
         if (row.state === 'denied') return { value: { ...approvalBlocked('denied') }, changed };
         if (row.state === 'expired') return { value: { ...approvalBlocked('expired') }, changed };
-        if (row.state !== 'approved' || row.consumedAt) {
-          return { value: { ...approvalBlocked('required') }, changed };
-        }
+        if (row.state !== 'approved' || row.consumedAt) return { value: { ...approvalBlocked('required') }, changed };
         row.consumedAt = at;
         consumedNow = { ...approvalView(row) };
         return { value: { ...approvalView(row) }, changed: true };

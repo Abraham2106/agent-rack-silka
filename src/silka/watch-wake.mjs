@@ -2,36 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { LOG_FILE_NAME, SNAPSHOT_FILE_NAME } from './runs/run-store.mjs';
 
-// Event-driven wake for the watcher loops (watchRunFollowups, watchMission,
-// mission supervisor watch). Topology this covers, honestly:
-//
-// - The production watcher (`silka project watch-runs` / `watch-mission`) is
-//   its own process. It holds no runs-store instance: it spawns the bridge
-//   (`delegation-mcp`) as a child and talks to it over MCP, and that bridge
-//   process owns the persistent-runs store. An in-process callback in the
-//   writer therefore CANNOT reach a production watcher. But both processes
-//   resolve the same local store directory (silkaConfigDir()/persistent-runs)
-//   on the same host/filesystem, and every bridge mutation lands there as an
-//   atomic rename of runs.json (writeDurableJson) — or, under the log
-//   backend, an append to runs.log / rename of runs.snapshot.json at
-//   compaction. So the production wake source is fs.watch on that
-//   directory, filtered to those store filenames (STORE_WATCH_FILE_NAMES).
-// - Co-located/library use (watcher and writer in one process, e.g. tests or
-//   an embedded supervisor with deps.runs) uses the process-local registry in
-//   persistent-runs.mjs: tx() notifies subscribers for its directory after a
-//   committed write. subscribeRunsToWake() wires that into a gate.
-// - What neither source sees: a hub worker finishing. No store write happens
-//   until somebody calls observe, so completion discovered only by observe
-//   polling the hub arrives on the safety-net fallback tick (or on the next
-//   store mutation). That residual is deliberate and visible: a fallback pass
-//   that finds new work emits watch.fallback_pickup (see telemetry.mjs).
-//
-// Safety net: FALLBACK_POLL_MS is a measured, labeled fallback only — the
-// watcher startup line prints it, and README documents it. It is not the
-// cadence of the loop anymore: idle produces zero passes until an event or
-// the fallback fires. RECONNECT_DELAY_MS preserves the old error-path retry
-// cadence (close + reconnect), raced against the same wake gate so a store
-// mutation still retries promptly after a failure.
+// Coalesce notifications and remember wakes that arrive during a pass.
+// In-process writes notify subscribers directly. Separate watcher processes
+// also need filesystem notifications. The fallback poll covers missed events.
 export const FALLBACK_POLL_MS = 30000;
 export const RECONNECT_DELAY_MS = 1500;
 
@@ -135,8 +108,7 @@ export function createCoalescingWake() {
  * leaves a gate that simply never fires from this source — callers keep the
  * labeled fallback poll, so coverage gaps stay visible instead of silent.
  * Returns { wake, error, close() }.
- * @param {StoreWatchOpts} [opts]
- * @returns {StoreWatchHandle}
+ * @param {StoreWatchOpts} [opts] @returns {StoreWatchHandle}
  */
 export function createStoreWatchWake({ directory, fileName, fileNames, watch = fs.watch, debounceMs = 25, timers, onError } = {}) {
   const watchNames = new Set(fileNames ?? (fileName !== undefined ? [fileName] : STORE_WATCH_FILE_NAMES));
@@ -155,10 +127,7 @@ export function createStoreWatchWake({ directory, fileName, fileNames, watch = f
   const clearDebounce = () => {
     if (debounceId !== null) { clearTimer(debounceId); debounceId = null; }
   };
-  /**
-   * @param {unknown} err
-   * @returns {void}
-   */
+  /** @param {unknown} err @returns {void} */
   const fail = (err) => {
     currentError = err;
     clearDebounce();
@@ -202,15 +171,12 @@ export function createStoreWatchWake({ directory, fileName, fileNames, watch = f
  * instance (its subscribe(listener) -> unsubscribe) or a bare subscribe
  * function(listener) -> unsubscribe. Returns the unsubscribe function.
  * Process-local only: the source must live in this process (see header).
- * @param {unknown} source
- * @param {unknown} wake
- * @returns {() => void}
+ * @param {unknown} source @param {unknown} wake @returns {() => void}
  */
 export function subscribeRunsToWake(source, wake) {
   const wakeLike = /** @type {{ notify?: unknown } | null | undefined} */ (wake);
   const subscribe = typeof source === 'function' ? source : /** @type {{ subscribe?: unknown } | null | undefined} */ (source)?.subscribe;
   if (typeof subscribe !== 'function' || typeof wakeLike?.notify !== 'function') throw wakeInput();
-  /** @type {(listener: () => void) => unknown} */
   const subscribeFn = /** @type {(listener: () => void) => unknown} */ (subscribe);
   const unsubscribe = subscribeFn.call(source, () => {
     /** @type {{ notify: () => void }} */ (wakeLike).notify();

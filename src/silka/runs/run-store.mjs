@@ -1,30 +1,9 @@
 // @ts-check
-// Run-store persistence interface (TRIAGE-A4A-RUN-STORE).
-//
-// Two backends behind one minimal interface, consumed by the factory in
-// persistent-runs.mjs:
-//   file  today's whole-file atomic rewrite of runs.json (DEFAULT).
-//   log   append-only framed log beside runs.json, replayed on load.
-//
-// Interface contract (createRunStore -> { backend, transact, load }):
-// - transact(fn): mkdir store dir (0o700), take the SAME cross-process lock
-//   both backends used before this module (runs.json.lock via withFileLock),
-//   load and normalize current state, call fn(db) where fn mutates db and
-//   returns { value, changed }. If fn throws, nothing is committed. If
-//   changed is false, nothing is written and no listener fires. If changed,
-//   the new state is committed durably (file: writeDurableJson tmp+fsync+
-//   rename; log: one writeSync append + fsync, see below) BEFORE transact
-//   returns, then onCommit (if any) fires exactly once AFTER the lock is
-//   released; onCommit errors are swallowed (a listener never breaks a
-//   committed transaction). transact returns fn's value unchanged.
-// - load(): read-only recovery load under the same lock; returns
-//   { state, seq } (seq is null for the file backend, the durable log
-//   sequence for the log backend). Loading may truncate a torn log tail
-//   (recovery, log backend only).
-// Backend selection: explicit factory option `runStore` wins; otherwise
-// env SILKA_RUN_STORE ('log' -> log, unset/'file' -> file). runStore may be
-// 'file'|'log' or { backend, compactionThresholdBytes, onCompactionStep,
-// cache } (`cache:false` forces full log replay on every load).
+// Both backends share runs.json.lock. Commit changed transactions durably
+// before releasing the lock, then notify exactly once. A callback failure
+// cannot undo a commit. Throws and unchanged transactions write nothing.
+// File mode replaces runs.json atomically. Log mode imports it once and
+// can repair a torn tail during load. Explicit options override SILKA_RUN_STORE.
 //
 // Log layout (same directory as runs.json):
 //   runs.json           genesis evidence / file-backend primary. The log
@@ -137,10 +116,7 @@ const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArr
 
 // runs.json shape validation + lazy additive tables. Moved verbatim (codes
 // and messages) from the file backend's transaction in persistent-runs.mjs.
-/**
- * @param {NormalizeRunsStateInput} db
- * @returns {RunStoreState}
- */
+/** @param {NormalizeRunsStateInput} db @returns {RunStoreState} */
 function normalizeRunsState(db) {
   if (db?.version !== 1 || ['runs', 'events', 'attempts', 'operations'].some((key) =>
     !db[key] || typeof db[key] !== 'object' || Array.isArray(db[key]))) {
@@ -169,21 +145,14 @@ function normalizeRunsState(db) {
 const emptyState = () => normalizeRunsState(
   { version: 1, runs: {}, events: {}, attempts: {}, operations: {} });
 
-/**
- * @param {number} offset
- * @param {string} what
- * @returns {Error & { code: string, offset: number }}
- */
+/** @param {number} offset @param {string} what @returns {Error & { code: string, offset: number }} */
 function corrupt(offset, what) {
   const err = /** @type {Error & { code: string, offset: number }} */ (fail('E_STATE', `The run log is corrupt at offset ${offset} (${what}).`));
   err.offset = offset;
   return err;
 }
 
-/**
- * @param {string} directory
- * @returns {void}
- */
+/** @param {string} directory @returns {void} */
 function fsyncDir(directory) {
   try {
     const fd = fs.openSync(directory, 'r');
@@ -191,12 +160,7 @@ function fsyncDir(directory) {
   } catch { /* best-effort: EPERM on Windows; rename is atomic there */ }
 }
 
-/**
- * @param {string} file
- * @param {string} body
- * @param {string} tmpSuffix
- * @returns {string}
- */
+/** @param {string} file @param {string} body @param {string} tmpSuffix @returns {string} */
 function writeAllFsync(file, body, tmpSuffix) {
   const tmp = file + '.' + randomUUID() + tmpSuffix;
   const fd = fs.openSync(tmp, 'wx', 0o600);
@@ -217,19 +181,10 @@ function writeAllFsync(file, body, tmpSuffix) {
 // reproduces exactly what a file-backend reload would serve.
 /** @param {unknown} v @returns {boolean} */
 const isJsonDropped = (v) => v === undefined || typeof v === 'function' || typeof v === 'symbol';
-/**
- * @param {unknown} v
- * @returns {unknown}
- */
+/** @param {unknown} v @returns {unknown} */
 const jsonLeafValue = (v) => (isJsonDropped(v) ? null : cloneJson(v));
 
-/**
- * @param {unknown} a
- * @param {unknown} b
- * @param {Array<string|number>} at
- * @param {LogOp[]} ops
- * @returns {void}
- */
+/** @param {unknown} a @param {unknown} b @param {Array<string|number>} at @param {LogOp[]} ops @returns {void} */
 function diffInto(a, b, at, ops) {
   if (a === b) return;
   if (isPlainObject(a) && isPlainObject(b)) {
@@ -265,11 +220,7 @@ function diffInto(a, b, at, ops) {
   ops.push({ op: 'set', path: [...at], value: jsonLeafValue(b) });
 }
 
-/**
- * @param {unknown} pre
- * @param {unknown} post
- * @returns {LogOp[]}
- */
+/** @param {unknown} pre @param {unknown} post @returns {LogOp[]} */
 function diffState(pre, post) {
   /** @type {LogOp[]} */
   const ops = [];
@@ -277,15 +228,10 @@ function diffState(pre, post) {
   return ops;
 }
 
-/**
- * @param {unknown} state
- * @param {unknown} op
- * @returns {void}
- */
+/** @param {unknown} state @param {unknown} op @returns {void} */
 function applyOp(state, op) {
   if (!isPlainObject(op) || !Array.isArray(op.path) || op.path.length === 0
       || (op.op !== 'set' && op.op !== 'delete')) throw new Error('invalid op');
-  /** @type {Record<string, unknown>|Array<unknown>} */
   let parent = /** @type {Record<string, unknown>|Array<unknown>} */ (state);
   for (let i = 0; i < op.path.length - 1; i += 1) {
     const seg = op.path[i];
@@ -308,11 +254,7 @@ function applyOp(state, op) {
   else delete parent[last];
 }
 
-/**
- * @param {unknown} state
- * @param {unknown} ops
- * @returns {unknown}
- */
+/** @param {unknown} state @param {unknown} ops @returns {unknown} */
 function applyOps(state, ops) {
   if (!Array.isArray(ops)) throw new Error('invalid ops');
   for (const op of ops) applyOp(state, op);
@@ -320,16 +262,10 @@ function applyOps(state, ops) {
 }
 
 // Order-insensitive deep equality over JSON values (delta self-verification).
-/**
- * @param {unknown} a
- * @param {unknown} b
- * @returns {boolean}
- */
+/** @param {unknown} a @param {unknown} b @returns {boolean} */
 function jsonEqual(a, b) {
   if (a === b) return true;
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((v, i) => jsonEqual(v, b[i]));
-  }
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => jsonEqual(v, b[i]));
   if (isPlainObject(a) && isPlainObject(b)) {
     const keys = Object.keys(a);
     if (keys.length !== Object.keys(b).length) return false;
@@ -339,10 +275,7 @@ function jsonEqual(a, b) {
 }
 
 // --- framing ----------------------------------------------------------------
-/**
- * @param {unknown} payload
- * @returns {Buffer}
- */
+/** @param {unknown} payload @returns {Buffer} */
 function encodeFrame(payload) {
   const body = Buffer.from(JSON.stringify(payload), 'utf8');
   const header = Buffer.alloc(FRAME_HEADER_BYTES);
@@ -354,11 +287,7 @@ function encodeFrame(payload) {
 // Parse one frame at offset. Returns {ok, payload, total} or
 // {ok:false, torn:true} when the frame is incomplete / fails its checksum
 // (caller decides torn-tail vs corruption from whether more bytes follow).
-/**
- * @param {Buffer} buf
- * @param {number} offset
- * @returns {FrameParseResult}
- */
+/** @param {Buffer} buf @param {number} offset @returns {FrameParseResult} */
 function parseFrameAt(buf, offset) {
   const remaining = buf.length - offset;
   if (remaining < FRAME_HEADER_BYTES) return { ok: false };
@@ -375,11 +304,7 @@ function parseFrameAt(buf, offset) {
   }
 }
 
-/**
- * @param {RunStoreOptionInput} runStore
- * @param {NodeJS.ProcessEnv} [env]
- * @returns {ResolvedRunStoreSpec}
- */
+/** @param {RunStoreOptionInput} runStore @param {NodeJS.ProcessEnv} [env] @returns {ResolvedRunStoreSpec} */
 function resolveRunStoreSpec(runStore, env = process.env) {
   /** @type {RunStoreSpecObject} */
   let spec = {};
@@ -397,15 +322,11 @@ function resolveRunStoreSpec(runStore, env = process.env) {
   }
   if (backend !== 'file' && backend !== 'log') throw fail('E_INPUT', 'Invalid run store backend.');
   const threshold = spec.compactionThresholdBytes ?? DEFAULT_COMPACTION_THRESHOLD_BYTES;
-  if (!Number.isSafeInteger(threshold) || threshold < 1) {
-    throw fail('E_INPUT', 'Invalid run store compaction threshold.');
-  }
+  if (!Number.isSafeInteger(threshold) || threshold < 1) throw fail('E_INPUT', 'Invalid run store compaction threshold.');
   if (spec.onCompactionStep !== undefined && typeof spec.onCompactionStep !== 'function') {
     throw fail('E_INPUT', 'Invalid run store compaction hook.');
   }
-  if (spec.cache !== undefined && typeof spec.cache !== 'boolean') {
-    throw fail('E_INPUT', 'Invalid run store cache option.');
-  }
+  if (spec.cache !== undefined && typeof spec.cache !== 'boolean') throw fail('E_INPUT', 'Invalid run store cache option.');
   return {
     backend,
     compactionThresholdBytes: threshold,
@@ -457,10 +378,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     return { seq: env2.seq, state: normalizeRunsState(cloneJson(env2.state)) };
   }
 
-  /**
-   * @param {number} size
-   * @returns {void}
-   */
+  /** @param {number} size @returns {void} */
   function truncateLogTo(size) {
     const fd = fs.openSync(logFile, 'r+');
     try { fs.ftruncateSync(fd, size); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
@@ -489,10 +407,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
   let logCache = null;
   const TAIL_HASH_MAX_BYTES = 64 * 1024;
 
-  /**
-   * @param {string} target
-   * @returns {StatIdentity|null}
-   */
+  /** @param {string} target @returns {StatIdentity|null} */
   function statIdentity(target) {
     try {
       const s = fs.statSync(target);
@@ -507,12 +422,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
   /** @param {StatIdentity|null} identity @returns {string|null} */
   const statKeyOf = (identity) => (identity ? identity.key : null);
 
-  /**
-   * @param {string} target
-   * @param {number} start
-   * @param {number} length
-   * @returns {Buffer}
-   */
+  /** @param {string} target @param {number} start @param {number} length @returns {Buffer} */
   function readRangeAt(target, start, length) {
     const fd = fs.openSync(target, 'r');
     try {
@@ -527,10 +437,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
     } finally { fs.closeSync(fd); }
   }
 
-  /**
-   * @param {LogCacheEntry} ent
-   * @returns {boolean}
-   */
+  /** @param {LogCacheEntry} ent @returns {boolean} */
   function tailHashMatches(ent) {
     if (!ent.tailHash || ent.lastFrameOffset === null || ent.lastFrameOffset === undefined) return true;
     const len = ent.logBytes - ent.lastFrameOffset;
@@ -585,9 +492,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
           ? (snapshotSeq !== null ? snapshotSeq + 1 : 0)
           : prevSeq + 1;
         if (p.seq !== expected) throw corrupt(offset, 'sequence gap');
-        if (prevSeq === null && snapshotSeq === null && p.kind !== 'genesis') {
-          throw corrupt(offset, 'missing genesis record');
-        }
+        if (prevSeq === null && snapshotSeq === null && p.kind !== 'genesis') throw corrupt(offset, 'missing genesis record');
         try {
           if (p.kind === 'genesis') {
             if (state !== null) throw new Error('genesis after state');
@@ -630,11 +535,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
   // discards ent (logCache = null) and falls back to a full replay, which
   // re-derives the same corrupt/torn verdict from disk. A torn last frame
   // truncates exactly as a full load would.
-  /**
-   * @param {LogCacheEntry} ent
-   * @param {number} logSize
-   * @returns {LoadedState|null}
-   */
+  /** @param {LogCacheEntry} ent @param {number} logSize @returns {LoadedState|null} */
   function loadLogIncremental(ent, logSize) {
     const start = ent.logBytes;
     const buf = readRangeAt(logFile, start, logSize - start);
@@ -755,18 +656,10 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
 
   const loadLocked = () => (spec.backend === 'log' ? loadLogLocked() : loadFileLocked());
 
-  /**
-   * @param {string} name
-   * @param {{ seq: number, snapshotFile: string, logFile: string }} info
-   * @returns {void}
-   */
+  /** @param {string} name @param {{ seq: number, snapshotFile: string, logFile: string }} info @returns {void} */
   function step(name, info) { spec.onCompactionStep?.(name, info); }
 
-  /**
-   * @param {RunStoreState} state
-   * @param {number} seq
-   * @returns {number}
-   */
+  /** @param {RunStoreState} state @param {number} seq @returns {number} */
   function compactLogLocked(state, seq) {
     const envelope = { version: 1, seq,
       sha256: sha256(Buffer.from(JSON.stringify(state), 'utf8')), state };
@@ -796,9 +689,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
   // append or a compaction failpoint can never leave a mutated cache
   // serving state the disk does not have.
   /**
-   * @param {LogLoadedState} loaded
-   * @param {RunStoreState} preBase
-   * @param {RunStoreState} postDb
+   * @param {LogLoadedState} loaded @param {RunStoreState} preBase @param {RunStoreState} postDb
    * @returns {{ seq: number, logBytes: number }}
    */
   function commitLogLocked(loaded, preBase, postDb) {
@@ -945,10 +836,7 @@ export function createRunStore({ directory, runStore, env, onCommit } = {}) {
 // Convenience recovery read (tests/diagnostics): replay a log store from
 // disk under its lock, truncating a torn tail exactly as a transaction
 // load would. Returns { state, seq }.
-/**
- * @param {string} directory
- * @returns {RunStoreLoadResult}
- */
+/** @param {string} directory @returns {RunStoreLoadResult} */
 export function recoverLogState(directory) {
   return createRunStore({ directory, runStore: 'log' }).load();
 }

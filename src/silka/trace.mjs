@@ -1,44 +1,8 @@
 import { redactSecrets } from './redact.mjs';
 
-// Per-run trace assembly + static HTML viewer over telemetry events
-// (MISSION §7.2, second slice). Pure functions over plain event objects
-// ({ name, ts, runId?, projectSessionId?, sessionId?, turn?, eventId?,
-// followupId?, durationMs?, outcome?, errorCode?, attributes? } — the
-// telemetry.mjs JSONL shape). No I/O, no server, no network, no deps.
-//
-// Grouping (assembleTraces):
-//   - events with a non-empty string runId group by runId;
-//   - events without runId but with a non-empty string sessionId group in
-//     their own bucket keyed `session:<sessionId>` (trace.runId is null);
-//   - all remaining events group in the single `unscoped` bucket.
-//   Non-object entries and entries without a string name are skipped
-//   (same tolerance as summarizeTelemetryEvents).
-//
-// Ordering (deterministic for a given input order): steps sort by
-// (ts instant, original input index). Events with a missing/unparseable
-// ts sort after all dated events, by input index. Traces sort by
-// (startedAt instant with nulls last, bucketKey by code-unit compare).
-//
-// Parentage — derived ONLY from fields present, never invented:
-//   - Only supervisor.pass steps can be parents. The emitter stamps a
-//     pass at pass end (ts = end, durationMs = measured length), so a
-//     pass with a finite durationMs >= 0 and a parseable ts spans the
-//     derivable interval [ts - durationMs, ts].
-//   - A non-pass step is parented to a derivable pass when exactly one
-//     such pass interval (bounds inclusive) contains the step interval
-//     [ts - durationMs, ts] (or the instant [ts, ts] without durationMs).
-//   - parent is 'unknown' (ambiguous) when more than one derivable pass
-//     contains the step, or when no derivable pass contains it but a
-//     pass without a derivable interval ends at/after the step end (its
-//     start is unknowable, so containment cannot be ruled out).
-//   - Otherwise parent is null (root). Pass steps are always roots.
-//   Steps keep causal (ts) order in steps[]; the HTML view walks the
-//   parent tree so a pass frame renders above its children.
-//
-// Costs: costMsByCategory sums finite durationMs >= 0 per category
-// (run/publish/supervisor/watch from the event-name prefix, anything
-// else 'other'). errorCount counts steps with a non-empty string
-// errorCode. totalMs is the trace span (endedAt - startedAt), not a sum.
+// Group events by run and order steps by timestamp with input order as
+// the tie breaker. Derive parentage only from recorded links. Summed step
+// durations can overlap and differ from the elapsed span of a trace.
 
 export const MAX_VISIBLE_STEPS = 200;
 
@@ -54,28 +18,21 @@ export const TRACE_CATEGORIES = Object.freeze(['run', 'publish', 'supervisor', '
  * @typedef {{ runId: string | null, span: { startedAt: string | null, endedAt: string | null, totalMs: number }, steps: number, errors: number, costMsByCategory: CostByCategory, firstError: { index: number | null, name: string | null, ts: string | null, errorCode: string } | null }} TraceSummary
  */
 
-/**
- * @param {number} value
- * @returns {number}
- */
+/** @param {number} value @returns {number} */
 function roundMs(value) {
   return Math.round(value * 100) / 100;
 }
 
 /**
  * Category of an event name: prefix before '.', allowlisted, else 'other'.
- * @param {unknown} name
- * @returns {TraceCategory}
+ * @param {unknown} name @returns {TraceCategory}
  */
 function categoryOf(name) {
   const prefix = typeof name === 'string' ? /** @type {string} */ (name.split('.')[0]) : '';
   return TRACE_CATEGORIES.includes(/** @type {TraceCategory} */ (prefix)) ? /** @type {TraceCategory} */ (prefix) : 'other';
 }
 
-/**
- * @param {unknown} ts
- * @returns {number | null}
- */
+/** @param {unknown} ts @returns {number | null} */
 function parseTsMs(ts) {
   if (typeof ts === 'string' && ts) {
     const ms = Date.parse(ts);
@@ -85,43 +42,27 @@ function parseTsMs(ts) {
   return null;
 }
 
-/**
- * @param {unknown} value
- * @returns {number | null}
- */
+/** @param {unknown} value @returns {number | null} */
 function validDurationMs(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-/**
- * @param {unknown} value
- * @returns {string | null}
- */
+/** @param {unknown} value @returns {string | null} */
 function stringOrNull(value) {
   return typeof value === 'string' && value ? value : null;
 }
 
-/**
- * @param {string} a
- * @param {string} b
- * @returns {number}
- */
+/** @param {string} a @param {string} b @returns {number} */
 function compareStrings(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/**
- * @returns {CostByCategory}
- */
+/** @returns {CostByCategory} */
 function zeroCostByCategory() {
   return { run: 0, publish: 0, supervisor: 0, watch: 0, other: 0 };
 }
 
-/**
- * @param {TraceEvent} event
- * @param {number} inputIndex
- * @returns {TraceStep}
- */
+/** @param {TraceEvent} event @param {number} inputIndex @returns {TraceStep} */
 function toStep(event, inputIndex) {
   const tsMs = parseTsMs(event.ts);
   const durationMs = validDurationMs(event.durationMs);
@@ -153,21 +94,15 @@ function toStep(event, inputIndex) {
 }
 
 /**
- * @param {number | null} outerStart
- * @param {number | null} outerEnd
- * @param {number | null} innerStart
- * @param {number | null} innerEnd
- * @returns {boolean}
+ * @param {number | null} outerStart @param {number | null} outerEnd @param {number | null} innerStart
+ * @param {number | null} innerEnd @returns {boolean}
  */
 function contains(outerStart, outerEnd, innerStart, innerEnd) {
   return outerStart !== null && outerEnd !== null && innerStart !== null && innerEnd !== null
     && innerStart >= outerStart && innerEnd <= outerEnd;
 }
 
-/**
- * @param {TraceStep[]} steps
- * @returns {void}
- */
+/** @param {TraceStep[]} steps @returns {void} */
 function assignParentage(steps) {
   const passes = steps.filter((s) => s.name === 'supervisor.pass');
   const derivable = passes.filter((s) => s.durationMs !== null && s.tsMs !== null);
@@ -195,10 +130,7 @@ function assignParentage(steps) {
  * Group telemetry events into per-run traces (see header for grouping,
  * ordering and parentage rules). Pure: input events are not mutated.
  */
-/**
- * @param {unknown} events
- * @returns {Trace[]}
- */
+/** @param {unknown} events @returns {Trace[]} */
 export function assembleTraces(events) {
   /** @type {Map<string, TraceBucket>} */
   const buckets = new Map();
@@ -279,8 +211,7 @@ export function assembleTraces(events) {
 
 /**
  * One-screen digest of a trace from assembleTraces. Tolerant of null.
- * @param {Trace | null | undefined} trace
- * @returns {TraceSummary}
+ * @param {Trace | null | undefined} trace @returns {TraceSummary}
  */
 export function summarizeTrace(trace) {
   if (!trace || typeof trace !== 'object') {
@@ -314,10 +245,7 @@ export function summarizeTrace(trace) {
 // HTML escaping: the repo has no escapeHtml helper (only redactSecrets),
 // so this is the standard five-character escaper; event-derived text is
 // additionally passed through redactSecrets before escaping.
-/**
- * @param {unknown} value
- * @returns {string}
- */
+/** @param {unknown} value @returns {string} */
 export function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -327,37 +255,24 @@ export function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
-/**
- * @param {unknown} value
- * @returns {string}
- */
+/** @param {unknown} value @returns {string} */
 function escText(value) {
   return escapeHtml(redactSecrets(String(value ?? '')));
 }
 
-/**
- * @param {unknown} value
- * @returns {string}
- */
+/** @param {unknown} value @returns {string} */
 function fmtMs(value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 'N/D';
   return `${roundMs(value)} ms`;
 }
 
-/**
- * @param {number} value
- * @returns {string}
- */
+/** @param {number} value @returns {string} */
 function fmtPct(value) {
   const clamped = Math.min(100, Math.max(0, Number.isFinite(value) ? value : 0));
   return clamped.toFixed(2);
 }
 
-/**
- * @param {TraceStep} step
- * @param {Trace} trace
- * @returns {{ left: string, width: string }}
- */
+/** @param {TraceStep} step @param {Trace} trace @returns {{ left: string, width: string }} */
 function barGeometry(step, trace) {
   const span = typeof trace.totalMs === 'number' && trace.totalMs > 0 ? trace.totalMs : 0;
   const origin = typeof trace.startedMs === 'number' ? trace.startedMs : null;
@@ -373,11 +288,7 @@ function barGeometry(step, trace) {
   return { left: fmtPct(left), width: fmtPct(width) };
 }
 
-/**
- * @param {TraceStep} step
- * @param {Trace} trace
- * @returns {string}
- */
+/** @param {TraceStep} step @param {Trace} trace @returns {string} */
 function stepRowHtml(step, trace) {
   const { left, width } = barGeometry(step, trace);
   const classes = ['row', `cat-${step.category}`];
@@ -403,10 +314,7 @@ function stepRowHtml(step, trace) {
     + `${unknownMark}</div>`;
 }
 
-/**
- * @param {Trace} trace
- * @returns {string[]}
- */
+/** @param {Trace} trace @returns {string[]} */
 function traceRowsHtml(trace) {
   const steps = Array.isArray(trace.steps) ? trace.steps : [];
   /** @type {Map<number, TraceStep[]>} */
@@ -426,10 +334,7 @@ function traceRowsHtml(trace) {
   const lines = [];
   // DFS over the parent tree: roots and children render in steps order
   // (startMs, then input index), so a pass frame precedes its children.
-  /**
-   * @param {TraceStep} step
-   * @returns {void}
-   */
+  /** @param {TraceStep} step @returns {void} */
   const visit = (step) => {
     lines.push(stepRowHtml(step, trace));
     for (const child of childrenByParent.get(step.index) ?? []) visit(child);
@@ -461,11 +366,7 @@ const TRACE_VIEW_CSS = [
  * byte-identical HTML. Traces with more than MAX_VISIBLE_STEPS steps
  * collapse their rows into a <details> section behind a summary row.
  */
-/**
- * @param {unknown} traces
- * @param {{ title?: string }} [options]
- * @returns {string}
- */
+/** @param {unknown} traces @param {{ title?: string }} [options] @returns {string} */
 export function traceToHtml(traces, { title = 'Silka telemetry traces' } = {}) {
   const list = /** @type {Trace[]} */ (Array.isArray(traces) ? traces : []);
   const totalSteps = list.reduce((acc, t) => acc + (typeof t?.stepCount === 'number' ? t.stepCount : (t?.steps?.length ?? 0)), 0);

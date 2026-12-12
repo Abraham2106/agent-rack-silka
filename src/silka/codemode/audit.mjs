@@ -3,19 +3,12 @@ import path from 'node:path';
 
 /** @typedef {{apiCalls?: number, code?: string, codeContainsSecrets?: boolean, [key: string]: unknown}} AuditRecord */
 
-/**
- * @param {string} workspace
- * @returns {string}
- */
+/** @param {string} workspace @returns {string} */
 function auditPath(workspace) {
   return path.join(workspace, '.silka', 'codemode-audit.jsonl');
 }
 
-/**
- * @param {string} workspace
- * @param {AuditRecord} record
- * @returns {void}
- */
+/** @param {string} workspace @param {AuditRecord} record @returns {void} */
 export function appendCodeModeAudit(workspace, record) {
   const dir = path.join(workspace, '.silka');
   fs.mkdirSync(dir, { recursive: true });
@@ -30,10 +23,7 @@ export function appendCodeModeAudit(workspace, record) {
   fs.appendFileSync(auditPath(workspace), `${JSON.stringify(row)}\n`, 'utf8');
 }
 
-/**
- * @param {string | null | undefined} code
- * @returns {boolean}
- */
+/** @param {string | null | undefined} code @returns {boolean} */
 export function codeLooksSecret(code) {
   const text = String(code ?? '');
   return /\bsk-[A-Za-z0-9_\-]{8,}/.test(text)

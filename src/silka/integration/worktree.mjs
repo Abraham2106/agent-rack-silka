@@ -5,11 +5,7 @@ import { gitRun } from '../tasks/git.mjs';
 import { prepareWorktreeRemoval } from '../tasks/worktree-cleanup.mjs';
 
 // Outside the repo, just like the worktrees task (BUG-06).
-/**
- * @param {string} repoRoot
- * @param {string} tag
- * @returns {string}
- */
+/** @param {string} repoRoot @param {string} tag @returns {string} */
 function intWorktreePath(repoRoot, tag) {
   return path.join(worktreesBase(repoRoot), `_int-${tag}`);
 }

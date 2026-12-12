@@ -5,10 +5,7 @@
 /** @typedef {{ at?: string | null, by?: string | null, reason?: string | null }} HaltRecord */
 /** @typedef {{ id: string, projectId: string, halted?: HaltRecord | null }} HaltableRun */
 /** @typedef {{ runId: string, projectSessionId: string, halted: boolean, halt: { at: string | null, by: string | null, reason: string | null } | null }} HaltView */
-/**
- * @param {HaltableRun} run
- * @returns {HaltView}
- */
+/** @param {HaltableRun} run @returns {HaltView} */
 export function haltViewOf(run) {
   return {
     runId: run.id, projectSessionId: run.projectId, halted: Boolean(run.halted),

@@ -24,10 +24,7 @@ const RUN_HOST = fileURLToPath(new URL('./run-host.mjs', import.meta.url));
 // Copia (FR-TK-13)
 // ---------------------------------------------------------------------------------------------
 
-/**
- * @param {string} repoRoot
- * @returns {string[]}
- */
+/** @param {string} repoRoot @returns {string[]} */
 function readWorktreeInclude(repoRoot) {
   const file = path.join(path.resolve(repoRoot), '.worktreeinclude');
   if (!fs.existsSync(file)) return [];
@@ -82,9 +79,7 @@ function denylistForExplicit(denylist) {
 }
 
 /**
- * @param {string} repoRoot
- * @param {string} wt
- * @param {{ copy?: readonly string[] } | null | undefined} recipe
+ * @param {string} repoRoot @param {string} wt @param {{ copy?: readonly string[] } | null | undefined} recipe
  * @param {{ denylist?: readonly string[], homeDir?: string }} [options]
  * @returns {{ copied: string[], skipped: Array<{ file: string, reason: string }> }}
  */
@@ -153,20 +148,12 @@ export function copyWorkspaceFiles(repoRoot, wt, recipe, { denylist = silkaSecre
  * @typedef {{ name: string, pid: number, command: string, shell: string | null, startedAt: string, log: string }} RunState
  */
 
-/**
- * @param {string} wt
- * @param {string} name
- * @returns {string}
- */
+/** @param {string} wt @param {string} name @returns {string} */
 function runFile(wt, name) {
   return path.join(path.resolve(wt), RUNS_DIR, `${name}.json`);
 }
 
-/**
- * @param {string} wt
- * @param {string} name
- * @returns {RunState | null}
- */
+/** @param {string} wt @param {string} name @returns {RunState | null} */
 function readRunState(wt, name) {
   try {
     return JSON.parse(fs.readFileSync(runFile(wt, name), 'utf8'));
@@ -175,10 +162,7 @@ function readRunState(wt, name) {
   }
 }
 
-/**
- * @param {number} pid
- * @returns {boolean}
- */
+/** @param {number} pid @returns {boolean} */
 export function isPidAlive(pid) {
   if (!Number(pid)) return false;
   try {
@@ -189,10 +173,7 @@ export function isPidAlive(pid) {
   }
 }
 
-/**
- * @param {number} ms
- * @returns {void}
- */
+/** @param {number} ms @returns {void} */
 function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
@@ -264,9 +245,7 @@ export function startWorkspaceRun({ repoRoot, wt, name, command, shell = null, e
       }
     }
     const current = readRunState(wt, name);
-    if (current && isPidAlive(current.pid)) {
-      throw new Error(`"${name}" already runs in this task (pid ${current.pid})`);
-    }
+    if (current && isPidAlive(current.pid)) throw new Error(`"${name}" already runs in this task (pid ${current.pid})`);
     const cmd = expandCommand(command, env);
     const inv = shellInvocation(shell, cmd);
     const dir = path.join(path.resolve(wt), RUNS_DIR);
@@ -297,16 +276,9 @@ export function startWorkspaceRun({ repoRoot, wt, name, command, shell = null, e
  * Stop a `run` and its process tree. Check that the pid no longer lives and, if the run declares
  * ports, which have been released (so there is no orphan server taking the port).
  */
-/**
- * @typedef {{ name: string, stopped: boolean, reason?: string, pid?: number, portsFree?: boolean }} StopRunResult
- */
+/** @typedef {{ name: string, stopped: boolean, reason?: string, pid?: number, portsFree?: boolean }} StopRunResult */
 
-/**
- * @param {string} wt
- * @param {string} name
- * @param {{ ports?: readonly number[] }} [options]
- * @returns {StopRunResult}
- */
+/** @param {string} wt @param {string} name @param {{ ports?: readonly number[] }} [options] @returns {StopRunResult} */
 export function stopWorkspaceRun(wt, name, { ports = [] } = {}) {
   const state = readRunState(wt, name);
   if (!state) return { name, stopped: false, reason: 'no_corre' };
@@ -332,8 +304,7 @@ export function stopAllWorkspaceRuns(wt, opts = {}) {
  * task. It runs before removing the worktree; a failure is returned, does not stop the closure.
  */
 /**
- * @param {string} wt
- * @param {readonly string[]} commands
+ * @param {string} wt @param {readonly string[]} commands
  * @param {{ shell?: string | null, env?: Record<string, string>, timeoutMs?: number }} [options]
  * @returns {Array<{ cmd: string, ok: boolean, exitCode: number | null }>}
  */

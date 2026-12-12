@@ -1,3 +1,4 @@
+import { parseCommands } from './commands.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -5,22 +6,8 @@ import { inferSetupCommands } from './infer-setup.mjs';
 import { nodeLockfilesMatch } from './worktree-cleanup.mjs';
 import { runSetupCommands } from './verify.mjs';
 
-/**
- * @typedef {{ mode: 'link' | 'install', commands: string[], source: 'declarado' | 'inferido' | 'ninguno' }} SetupSpec
- */
-/**
- * @typedef {string | string[] | { mode?: string, commands?: unknown, setup?: unknown } | null | undefined} DeclaredSetup
- */
-
-/**
- * @param {unknown} raw
- * @returns {string[]}
- */
-function parseSetupCommands(raw) {
-  if (raw == null || raw === '') return [];
-  if (Array.isArray(raw)) return raw.map(String).filter(Boolean);
-  return String(raw).split(/\n|&&/).map((s) => s.trim()).filter(Boolean);
-}
+/** @typedef {{ mode: 'link' | 'install', commands: string[], source: 'declarado' | 'inferido' | 'ninguno' }} SetupSpec */
+/** @typedef {string | string[] | { mode?: string, commands?: unknown, setup?: unknown } | null | undefined} DeclaredSetup */
 
 /**
  * @param {unknown} declared
@@ -36,13 +23,13 @@ export function resolveSetupSpec(declared, { repoRoot: _repoRoot, worktreePath, 
   let source = 'ninguno';
 
   if (typeof declared === 'string' || Array.isArray(declared)) {
-    commands = parseSetupCommands(declared);
+    commands = parseCommands(declared);
     source = commands.length ? 'declarado' : 'ninguno';
   } else if (declared && typeof declared === 'object') {
     const spec = /** @type {{ mode?: unknown, commands?: unknown, setup?: unknown }} */ (declared);
     if (spec.mode === 'link' || spec.mode === 'install') mode = spec.mode;
     const raw = spec.commands ?? spec.setup;
-    commands = parseSetupCommands(raw);
+    commands = parseCommands(raw);
     if (commands.length) source = 'declarado';
   }
 
@@ -59,8 +46,7 @@ export function resolveSetupSpec(declared, { repoRoot: _repoRoot, worktreePath, 
 }
 
 /**
- * @param {string} repoRoot
- * @param {string} worktreePath
+ * @param {string} repoRoot @param {string} worktreePath
  * @returns {{ ok: boolean, reason?: string, linked?: boolean, already?: boolean, detail?: string }}
  */
 export function tryLinkNodeModules(repoRoot, worktreePath) {
@@ -70,9 +56,7 @@ export function tryLinkNodeModules(repoRoot, worktreePath) {
   const dst = path.resolve(wt, 'node_modules');
   if (!fs.existsSync(src)) return { ok: false, reason: 'sin_node_modules_principal' };
   if (!nodeLockfilesMatch(main, wt)) return { ok: false, reason: 'lockfile_distinto' };
-  if (fs.existsSync(dst)) {
-    return { ok: true, linked: false, already: true };
-  }
+  if (fs.existsSync(dst)) return { ok: true, linked: false, already: true };
   try {
     fs.symlinkSync(src, dst, process.platform === 'win32' ? 'junction' : 'dir');
     return { ok: true, linked: true };
@@ -82,10 +66,7 @@ export function tryLinkNodeModules(repoRoot, worktreePath) {
 }
 
 /**
- * @param {string} repoRoot
- * @param {string} logId
- * @param {string} cwd
- * @param {SetupSpec | DeclaredSetup} setupSpec
+ * @param {string} repoRoot @param {string} logId @param {string} cwd @param {SetupSpec | DeclaredSetup} setupSpec
  * @param {{ timeoutMs?: number, env?: Record<string, string>, repoRootForLink?: string, shell?: string | null }} [options]
  * @returns {{ ok: boolean, items?: Array<Record<string, unknown>>, setupRef?: string | null, skipped?: boolean, source: string, log?: string }}
  */
@@ -120,9 +101,7 @@ export function runSetupWithEvidence(repoRoot, logId, cwd, setupSpec, {
     }
   }
 
-  if (!resolved.commands.length) {
-    return { ok: true, items, skipped: true, source: resolved.source };
-  }
+  if (!resolved.commands.length) return { ok: true, items, skipped: true, source: resolved.source };
 
   return { ...runSetupCommands(repoRoot, logId, cwd, resolved.commands, { timeoutMs, env, shell }), source: resolved.source };
 }
@@ -132,11 +111,7 @@ export function runSetupWithEvidence(repoRoot, logId, cwd, setupSpec, {
  * task setup. By default `link`: if the log matches the main repo is
  * link your node_modules (instant); if not, it is installed with the inverted commands.
  */
-/**
- * @param {import('./store.mjs').TaskRecord} task
- * @param {string} repoRoot
- * @returns {SetupSpec}
- */
+/** @param {import('./store.mjs').TaskRecord} task @param {string} repoRoot @returns {SetupSpec} */
 export function setupForTask(task, repoRoot) {
   return resolveSetupSpec(task.setup, {
     repoRoot,
@@ -152,17 +127,10 @@ const LOCKFILES = ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml',
  * worktree log (root and a subfolder level, e.g. sdk /).
  * Without lockfiles, return the "nothing" print, stable.
  */
-/**
- * @param {string} dir
- * @returns {string}
- */
+/** @param {string} dir @returns {string} */
 export function lockfileHash(dir) {
   const h = crypto.createHash('sha1');
-  /**
-   * @param {string} base
-   * @param {string} rel
-   * @returns {void}
-   */
+  /** @param {string} base @param {string} rel @returns {void} */
   const visit = (base, rel) => {
     for (const name of LOCKFILES) {
       const file = path.join(base, name);
@@ -182,10 +150,8 @@ export function lockfileHash(dir) {
 }
 
 /**
- * @param {{ setup?: unknown } | null | undefined} integration
- * @param {string} repoRoot
- * @param {string} worktreePath
- * @returns {SetupSpec}
+ * @param {{ setup?: unknown } | null | undefined} integration @param {string} repoRoot
+ * @param {string} worktreePath @returns {SetupSpec}
  */
 export function setupForIntegration(integration, repoRoot, worktreePath) {
   const declared = integration?.setup ?? { mode: 'link' };

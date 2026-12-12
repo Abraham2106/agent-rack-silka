@@ -1,29 +1,16 @@
 // Run the workspace scan out of the TUI thread and save the last result.
 import { Worker } from 'node:worker_threads';
 
-/**
- * @typedef {{ id?: number, hot?: string[], board?: import('./workspace-worker.mjs').WorkspaceBoard | null, clear?: boolean, error?: string }} ScanResult
- */
-/**
- * @typedef {{ hot: Set<string>, board: import('./workspace-worker.mjs').WorkspaceBoard | null, clear: boolean }} ScannerState
- */
-/**
- * @typedef {{ onUpdate?: () => void, everyMs?: number, inline?: ((job: import('./workspace-worker.mjs').ScanWorkspacesArgs) => ScanResult) | null }} ScannerOptions
- */
-/**
- * @typedef {{ request: (job: import('./workspace-worker.mjs').ScanWorkspacesArgs, sig: string) => void, latest: () => ScannerState, close: () => Promise<void> }} WorkspaceScanner
- */
-/**
- * @typedef {{ postMessage: (message: unknown) => void, terminate: () => Promise<unknown>, unref: () => void, on: (event: string, listener: (result: ScanResult) => void) => unknown }} WorkerLike
- */
+/** @typedef {{ id?: number, hot?: string[], board?: import('./workspace-worker.mjs').WorkspaceBoard | null, clear?: boolean, error?: string }} ScanResult */
+/** @typedef {{ hot: Set<string>, board: import('./workspace-worker.mjs').WorkspaceBoard | null, clear: boolean }} ScannerState */
+/** @typedef {{ onUpdate?: () => void, everyMs?: number, inline?: ((job: import('./workspace-worker.mjs').ScanWorkspacesArgs) => ScanResult) | null }} ScannerOptions */
+/** @typedef {{ request: (job: import('./workspace-worker.mjs').ScanWorkspacesArgs, sig: string) => void, latest: () => ScannerState, close: () => Promise<void> }} WorkspaceScanner */
+/** @typedef {{ postMessage: (message: unknown) => void, terminate: () => Promise<unknown>, unref: () => void, on: (event: string, listener: (result: ScanResult) => void) => unknown }} WorkerLike */
 
 /** @type {ScannerState} */
 const EMPTY = { hot: new Set(), board: null, clear: true };
 
-/**
- * @param {ScannerOptions} [opts]
- * @returns {WorkspaceScanner}
- */
+/** @param {ScannerOptions} [opts] @returns {WorkspaceScanner} */
 export function createWorkspaceScanner({ onUpdate, everyMs = 3000, inline = null } = {}) {
   /** @type {ScannerState} */
   let latest = EMPTY;
@@ -57,11 +44,7 @@ export function createWorkspaceScanner({ onUpdate, everyMs = 3000, inline = null
     worker = null;
   }
 
-  /**
-   * @param {import('./workspace-worker.mjs').ScanWorkspacesArgs} job
-   * @param {string} sig
-   * @returns {Promise<void>}
-   */
+  /** @param {import('./workspace-worker.mjs').ScanWorkspacesArgs} job @param {string} sig @returns {Promise<void>} */
   async function run(job, sig) {
     busy = true;
     lastAt = Date.now();

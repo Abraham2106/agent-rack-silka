@@ -1,25 +1,12 @@
 import { clip } from '../format.mjs';
 
-/**
- * @typedef {{ branch: string, head: string }} StatusRepo
- */
-/**
- * @typedef {{ at: string, file: string }} StatusConflict
- */
-/**
- * @typedef {{ startedAt?: string, files?: string[], ambiguous?: string[], status?: string, agent: string, from?: string, summary?: string }} StatusTask
- */
-/**
- * @typedef {{ author: string, text: string }} StatusDecision
- */
-/**
- * @typedef {{ repo: StatusRepo | null, graph?: string, conflicts?: StatusConflict[], tasks?: StatusTask[], decisions?: StatusDecision[] }} StatusBoard
- */
+/** @typedef {{ branch: string, head: string }} StatusRepo */
+/** @typedef {{ at: string, file: string }} StatusConflict */
+/** @typedef {{ startedAt?: string, files?: string[], ambiguous?: string[], status?: string, agent: string, from?: string, summary?: string }} StatusTask */
+/** @typedef {{ author: string, text: string }} StatusDecision */
+/** @typedef {{ repo: StatusRepo | null, graph?: string, conflicts?: StatusConflict[], tasks?: StatusTask[], decisions?: StatusDecision[] }} StatusBoard */
 
-/**
- * @param {StatusBoard | null} board
- * @returns {string[]}
- */
+/** @param {StatusBoard | null} board @returns {string[]} */
 function statusLines(board) {
   /** @type {string[]} */
   const lines = [];
@@ -52,11 +39,9 @@ function statusLines(board) {
 }
 
 /**
- * @param {import('./paint.mjs').InkH} h
- * @param {import('./paint.mjs').InkComponent} Box
+ * @param {import('./paint.mjs').InkH} h @param {import('./paint.mjs').InkComponent} Box
  * @param {import('./paint.mjs').InkComponent} Text
- * @param {{ height: number, columns: number, board: StatusBoard | null }} opts
- * @returns {unknown}
+ * @param {{ height: number, columns: number, board: StatusBoard | null }} opts @returns {unknown}
  */
 export function renderStatus(h, Box, Text, { height, columns, board }) {
   const lines = statusLines(board).slice(0, Math.max(1, height - 3));

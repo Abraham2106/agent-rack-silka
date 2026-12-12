@@ -28,10 +28,7 @@ export function hubLogPath() {
   return path.join(silkaConfigDir(), 'hub.log');
 }
 
-/**
- * @param {string} message
- * @returns {void}
- */
+/** @param {string} message @returns {void} */
 function hubLog(message) {
   const line = `${new Date().toISOString()} ${message}`;
   console.error(line);
@@ -51,19 +48,14 @@ export { repoRoot, loadSilkaConfig, pidAlive, harnessFreeEnv };
 export const HUB_HINT = 'Run: silka hub';
 
 export class HubError extends Error {
-  /**
-   * @param {string} [detail]
-   */
+  /** @param {string} [detail] */
   constructor(detail) {
     super(detail ? `No hub is running. ${HUB_HINT} (${detail})` : `No hub is running. ${HUB_HINT}`);
     this.name = 'HubError';
   }
 }
 
-/**
- * @param {number} port
- * @returns {HubRuntime | null}
- */
+/** @param {number} port @returns {HubRuntime | null} */
 export function readRuntime(port) {
   try {
     const parsed = JSON.parse(fs.readFileSync(tokenFilePath(port), 'utf8'));
@@ -75,18 +67,12 @@ export function readRuntime(port) {
   }
 }
 
-/**
- * @param {number} port
- * @returns {string}
- */
+/** @param {number} port @returns {string} */
 function promptsFile(port) {
   return path.join(path.dirname(tokenFilePath(port)), 'silka-prompts.json');
 }
 
-/**
- * @param {number} port
- * @returns {Record<string, unknown>}
- */
+/** @param {number} port @returns {Record<string, unknown>} */
 function readPromptFile(port) {
   try {
     const parsed = JSON.parse(fs.readFileSync(promptsFile(port), 'utf8'));
@@ -96,10 +82,7 @@ function readPromptFile(port) {
   }
 }
 
-/**
- * @param {unknown} value
- * @returns {SessionMeta}
- */
+/** @param {unknown} value @returns {SessionMeta} */
 function normalizeMeta(value) {
   if (typeof value === 'string') return { prompt: value, model: '', steeredFrom: '' };
   if (value && typeof value === 'object') {
@@ -113,10 +96,7 @@ function normalizeMeta(value) {
   return { prompt: '', model: '', steeredFrom: '' };
 }
 
-/**
- * @param {number} port
- * @returns {SessionMetaMap}
- */
+/** @param {number} port @returns {SessionMetaMap} */
 export function readMeta(port) {
   const raw = readPromptFile(port);
   /** @type {SessionMetaMap} */
@@ -125,21 +105,13 @@ export function readMeta(port) {
   return meta;
 }
 
-/**
- * @param {number} port
- * @returns {Record<string, string>}
- */
+/** @param {number} port @returns {Record<string, string>} */
 export function readPrompts(port) {
   const meta = readMeta(port);
   return Object.fromEntries(Object.entries(meta).map(([id, item]) => [id, item.prompt]));
 }
 
-/**
- * @param {number} port
- * @param {string} sessionId
- * @param {Partial<SessionMeta>} fields
- * @returns {void}
- */
+/** @param {number} port @param {string} sessionId @param {Partial<SessionMeta>} fields @returns {void} */
 export function rememberSession(port, sessionId, fields) {
   if (!sessionId) return;
   const file = promptsFile(port);
@@ -155,12 +127,7 @@ export function rememberSession(port, sessionId, fields) {
   });
 }
 
-/**
- * @param {number} port
- * @param {string} sessionId
- * @param {string} prompt
- * @returns {void}
- */
+/** @param {number} port @param {string} sessionId @param {string} prompt @returns {void} */
 export function rememberPrompt(port, sessionId, prompt) {
   rememberSession(port, sessionId, { prompt });
 }
@@ -176,8 +143,7 @@ const runtimeChecks = new Map();
  */
 /**
  * @param {HubRuntime | null | undefined} runtime
- * @param {{ startOf?: (pid: number) => number | null | undefined }} [opts]
- * @returns {boolean}
+ * @param {{ startOf?: (pid: number) => number | null | undefined }} [opts] @returns {boolean}
  */
 export function runtimeAlive(runtime, { startOf = readProcessStartMs } = {}) {
   if (!runtime || !pidAlive(runtime.pid)) return false;
@@ -191,9 +157,7 @@ export function runtimeAlive(runtime, { startOf = readProcessStartMs } = {}) {
   return runtimeChecks.get(key) ?? false;
 }
 
-/**
- * @returns {HubStatus}
- */
+/** @returns {HubStatus} */
 export function hubStatus() {
   const cfg = loadSilkaConfig();
   const runtime = readRuntime(cfg.port);
@@ -206,18 +170,13 @@ export function hubStatus() {
   };
 }
 
-/**
- * @param {number} ms
- * @returns {Promise<void>}
- */
+/** @param {number} ms @returns {Promise<void>} */
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** Start `silka hub` (agent-rack + dispatcher) if there is no live one, and wait for the token. */
-/**
- * @returns {Promise<HubStatus>}
- */
+/** @returns {Promise<HubStatus>} */
 export async function ensureHub() {
   const current = hubStatus();
   if (current.alive && current.runtime?.token) return current;
@@ -244,10 +203,7 @@ export async function ensureHub() {
   throw new HubError('the hub did not respond in time');
 }
 
-/**
- * @param {string} p
- * @returns {string}
- */
+/** @param {string} p @returns {string} */
 const normPath = (p) => path.resolve(String(p)).replaceAll('\\', '/').replace(/\/$/, '').toLowerCase();
 
 /** Folder where Silka creates the worktrees tasks (outside any repo, BUG-06). */
@@ -260,8 +216,7 @@ export function silkaWorktreesRoot() {
  * Silka in allowedWorkspaces. Without this agent-rack refuses to create the agent session in the
  * worktree ("is not within allowedWorkspaces") and no isolated task can start.
  * Only that folder is added; nothing else is opened. If it was already allowed, nothing changes.
- * @param {AgentRackConfig} config
- * @returns {AgentRackConfig}
+ * @param {AgentRackConfig} config @returns {AgentRackConfig}
  */
 export function effectiveAgentRackConfig(config) {
   const allowed = Array.isArray(config?.allowedWorkspaces) ? config.allowedWorkspaces : [];
@@ -272,9 +227,7 @@ export function effectiveAgentRackConfig(config) {
 
 /**
  * Write the effective config (the user file is not touched) and return its path.
- * @param {AgentRackConfig} config
- * @param {number} port
- * @returns {string}
+ * @param {AgentRackConfig} config @param {number} port @returns {string}
  */
 export function writeEffectiveAgentRackConfig(config, port) {
   fs.mkdirSync(silkaWorktreesRoot(), { recursive: true });
@@ -288,8 +241,7 @@ export function writeEffectiveAgentRackConfig(config, port) {
  * `pid`'s parent process command line if it is still alive (and was born before the child, against
  * reuse of pid); "if the father died. It serves to know if a living agent-rack is from a hub (from
  * previous code, without owner registration) or became orphan.
- * @param {unknown} pid
- * @returns {string}
+ * @param {unknown} pid @returns {string}
  */
 export function liveParentCommandLine(pid) {
   const id = Number(pid);
@@ -304,15 +256,10 @@ export function liveParentCommandLine(pid) {
   return String(spawnSync('ps', ['-o', 'args=', '-p', String(ppid)], { encoding: 'utf8' }).stdout || '').trim();
 }
 
-/**
- * @param {unknown} cmd
- * @returns {boolean}
- */
+/** @param {unknown} cmd @returns {boolean} */
 const isHubCommandLine = (cmd) => /cli.mjs"?s+hub/i.test(String(cmd || ''));
 
-/**
- * @returns {Promise<void>}
- */
+/** @returns {Promise<void>} */
 export async function startHub() {
   const status = hubStatus();
   // BUG-04: one hub per port. Claim the port before starting supervisors: a hub
@@ -338,10 +285,7 @@ export async function startHub() {
     // saying "already running" and exiting: nobody was running the supervisors. Now the hub adopts it.
     adopt = true;
   }
-  /**
-   * @param {{ token?: string }} runtime
-   * @returns {Promise<import('./tasks/hub-call.mjs').HubClient>}
-   */
+  /** @param {{ token?: string }} runtime @returns {Promise<import('./tasks/hub-call.mjs').HubClient>} */
   const connectHub = async (runtime) => {
     const client = new DashboardRemoteClient(status.url, runtime.token);
     await client.connect();
@@ -367,10 +311,7 @@ export async function startHub() {
     connect: connectHub,
     log: hubLog,
   });
-  /**
-   * @param {() => void} stop
-   * @returns {void}
-   */
+  /** @param {() => void} stop @returns {void} */
   const onSignal = (stop) => {
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);

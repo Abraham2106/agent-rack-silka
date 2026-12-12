@@ -40,55 +40,35 @@ const KNOWN_LEARNINGS = [
   },
 ];
 
-/**
- * @param {string} workspace
- * @returns {string}
- */
+/** @param {string} workspace @returns {string} */
 function memoryDir(workspace) {
   return path.join(path.resolve(String(workspace)), '.silka');
 }
 
-/**
- * @param {string} workspace
- * @returns {string}
- */
+/** @param {string} workspace @returns {string} */
 function memoryFile(workspace) {
   return path.join(memoryDir(workspace), 'decisions.jsonl');
 }
 
-/**
- * @param {unknown} value
- * @param {number} [max]
- * @returns {string}
- */
+/** @param {unknown} value @param {number} [max] @returns {string} */
 function oneLine(value, max = 88) {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim();
   if (text.length <= max) return text;
   return `${text.slice(0, Math.max(0, max - 1))}…`;
 }
 
-/**
- * @param {unknown} tag
- * @returns {string}
- */
+/** @param {unknown} tag @returns {string} */
 function normTag(tag) {
   return String(tag ?? '').trim().replaceAll('\\', '/').replace(/^\.\//, '');
 }
 
-/**
- * @param {unknown} tags
- * @returns {string[]}
- */
+/** @param {unknown} tags @returns {string[]} */
 function normalizeTags(tags) {
   const list = /** @type {unknown[]} */ (Array.isArray(tags) ? tags : String(tags ?? '').split(/[,;\n]/));
   return [...new Set(list.map(normTag).filter(Boolean))];
 }
 
-/**
- * @param {string} workspace
- * @param {StoredMemoryRow} row
- * @returns {void}
- */
+/** @param {string} workspace @param {StoredMemoryRow} row @returns {void} */
 function appendRow(workspace, row) {
   const dir = memoryDir(workspace);
   fs.mkdirSync(dir, { recursive: true });
@@ -100,8 +80,7 @@ function appendRow(workspace, row) {
 
 /**
  * Raw rows of the file, with its stable id (old ones don't have it: their line is used).
- * @param {string} workspace
- * @returns {Array<{ row: RawMemoryRow, id: string }>}
+ * @param {string} workspace @returns {Array<{ row: RawMemoryRow, id: string }>}
  */
 function readRaw(workspace) {
   let text;
@@ -124,8 +103,7 @@ function readRaw(workspace) {
 
 /**
  * All memory entries with their current status (the marks are applied by id).
- * @param {string} workspace
- * @returns {MemoryEntry[]}
+ * @param {string} workspace @returns {MemoryEntry[]}
  */
 export function readMemory(workspace) {
   /** @type {MemoryEntry[]} */
@@ -165,24 +143,17 @@ export function readMemory(workspace) {
 
 /**
  * Only current decisions: form that already uses the project status (state.mjs).
- * @param {string} workspace
- * @returns {MemoryEntry[]}
+ * @param {string} workspace @returns {MemoryEntry[]}
  */
 export function readVigentDecisions(workspace) {
   return readMemory(workspace).filter((entry) => entry.status === 'vigente');
 }
 
-/**
- * @param {string} workspace
- * @param {AddMemoryOptions} [options]
- * @returns {MemoryEntry}
- */
+/** @param {string} workspace @param {AddMemoryOptions} [options] @returns {MemoryEntry} */
 export function addMemory(workspace, {
   type = 'decisión', text, tags = [], author = 'tú', sessionId = '', source = '', status = 'vigente', replaces = '', causeKey = '',
 } = {}) {
-  if (!MEMORY_TYPES.includes(type)) {
-    throw new Error(`Invalid memory type: ${type}. Use ${MEMORY_TYPES.join(', ')}.`);
-  }
+  if (!MEMORY_TYPES.includes(type)) throw new Error(`Invalid memory type: ${type}. Use ${MEMORY_TYPES.join(', ')}.`);
   const clean = String(text ?? '').trim();
   if (!clean) throw new Error('The memory input is empty.');
   /** @type {StoredMemoryRow} */
@@ -206,11 +177,8 @@ export function addMemory(workspace, {
 
 /**
  * Mark an entry (defeated or replaced); the original row is not touched.
- * @param {string} workspace
- * @param {unknown} id
- * @param {string} status
- * @param {{ by?: string, replacedBy?: string }} [options]
- * @returns {MemoryEntry}
+ * @param {string} workspace @param {unknown} id @param {string} status
+ * @param {{ by?: string, replacedBy?: string }} [options] @returns {MemoryEntry}
  */
 export function setMemoryStatus(workspace, id, status, { by = 'tú', replacedBy = '' } = {}) {
   if (!MEMORY_STATUS.includes(status)) throw new Error(`Invalid memory status: ${status}.`);
@@ -226,10 +194,7 @@ export function setMemoryStatus(workspace, id, status, { by = 'tú', replacedBy 
 
 /**
  * A pending proposal is in effect: only the human or the manager confirms it.
- * @param {string} workspace
- * @param {unknown} id
- * @param {{ by?: string }} [options]
- * @returns {MemoryEntry}
+ * @param {string} workspace @param {unknown} id @param {{ by?: string }} [options] @returns {MemoryEntry}
  */
 export function confirmMemory(workspace, id, { by = 'tú' } = {}) {
   const entry = readMemory(workspace).find((item) => item.id === String(id));
@@ -238,22 +203,14 @@ export function confirmMemory(workspace, id, { by = 'tú' } = {}) {
   return setMemoryStatus(workspace, id, 'vigente', { by });
 }
 
-/**
- * @param {string} workspace
- * @param {unknown} id
- * @param {{ by?: string }} [options]
- * @returns {MemoryEntry}
- */
+/** @param {string} workspace @param {unknown} id @param {{ by?: string }} [options] @returns {MemoryEntry} */
 export function expireMemory(workspace, id, { by = 'tú' } = {}) {
   return setMemoryStatus(workspace, id, 'vencida', { by });
 }
 
 /**
  * It replaces one entry: the new one is in effect and the old one is marked as replaced.
- * @param {string} workspace
- * @param {unknown} id
- * @param {string} text
- * @param {{ by?: string }} [options]
+ * @param {string} workspace @param {unknown} id @param {string} text @param {{ by?: string }} [options]
  * @returns {MemoryEntry}
  */
 export function replaceMemory(workspace, id, text, { by = 'tú' } = {}) {
@@ -268,9 +225,7 @@ export function replaceMemory(workspace, id, text, { by = 'tú' } = {}) {
 
 /**
  * Weight of a label against the scope of the task; 0 if not applied.
- * @param {string} tag
- * @param {string} scope
- * @returns {number}
+ * @param {string} tag @param {string} scope @returns {number}
  */
 function tagScore(tag, scope) {
   if (tag === '*') return 0.5;
@@ -281,11 +236,7 @@ function tagScore(tag, scope) {
   return 0;
 }
 
-/**
- * @param {string[] | null | undefined} tags
- * @param {string[] | null | undefined} scopes
- * @returns {number}
- */
+/** @param {string[] | null | undefined} tags @param {string[] | null | undefined} scopes @returns {number} */
 export function relevanceScore(tags, scopes) {
   let best = 0;
   for (const tag of tags || []) {
@@ -297,9 +248,7 @@ export function relevanceScore(tags, scopes) {
 /**
  * Entry into force for a range, by relevance and then by date.
  * (default 2 KB) is left in `rest` and is quoted by reference, not as text.
- * @param {string} workspace
- * @param {string | string[]} [scope]
- * @param {{ budget?: number }} [options]
+ * @param {string} workspace @param {string | string[]} [scope] @param {{ budget?: number }} [options]
  * @returns {{ picked: MemoryEntry[], rest: MemoryEntry[] }}
  */
 export function selectMemory(workspace, scope = [], { budget = MEMORY_BUDGET_BYTES } = {}) {
@@ -345,9 +294,7 @@ export function selectByScope(entries, scope = [], { budget = MEMORY_BUDGET_BYTE
 
 /**
  * Block that previews the task of a task. Empty if there is nothing relevant.
- * @param {string} workspace
- * @param {string | string[]} [scope]
- * @returns {string}
+ * @param {string} workspace @param {string | string[]} [scope] @returns {string}
  */
 export function memoryPrefix(workspace, scope = []) {
   let selected;
@@ -367,10 +314,7 @@ export function memoryPrefix(workspace, scope = []) {
   return `${lines.join('\n')}\n\n`;
 }
 
-/**
- * @param {unknown} reason
- * @returns {string}
- */
+/** @param {unknown} reason @returns {string} */
 function causeKeyOf(reason) {
   return String(reason ?? '').toLowerCase()
     .replace(/[a-z]:[\\/][^\s'"]*/g, '<ruta>')
@@ -384,8 +328,7 @@ function causeKeyOf(reason) {
 /**
  * It records the failure of a card. If another task has already failed for the same cause, it proposes a learning
  * PURSUANT: do not inject until the human or manager confirms it.
- * @param {string} workspace
- * @param {{ taskId: unknown, scope?: unknown, reason?: unknown }} options
+ * @param {string} workspace @param {{ taskId: unknown, scope?: unknown, reason?: unknown }} options
  * @returns {MemoryEntry | null}
  */
 export function recordFailure(workspace, { taskId, scope = [], reason = '' }) {
@@ -411,9 +354,7 @@ export function recordFailure(workspace, { taskId, scope = [], reason = '' }) {
 
 /**
  * Just like recordFailure, but never launches: a memory failure should not stop the manager.
- * @param {string} workspace
- * @param {{ id: unknown, scope?: unknown }} task
- * @param {unknown} [reason]
+ * @param {string} workspace @param {{ id: unknown, scope?: unknown }} task @param {unknown} [reason]
  * @returns {MemoryEntry | null}
  */
 export function noteTaskFailure(workspace, task, reason) {
@@ -426,8 +367,7 @@ export function noteTaskFailure(workspace, task, reason) {
 
 /**
  * Load the learned ones known only once by workspace (idempotent).
- * @param {string} workspace
- * @returns {MemoryEntry[]}
+ * @param {string} workspace @returns {MemoryEntry[]}
  */
 export function seedMemory(workspace) {
   const have = new Set(readRaw(workspace).map(({ row }) => row.source).filter(Boolean));
@@ -441,10 +381,7 @@ export function seedMemory(workspace) {
   return added;
 }
 
-/**
- * @param {string[]} args
- * @returns {{ flags: MemoryFlags, positional: string[] }}
- */
+/** @param {string[]} args @returns {{ flags: MemoryFlags, positional: string[] }} */
 function parseFlags(args) {
   /** @type {MemoryFlags} */
   const flags = { tag: [] };
@@ -469,19 +406,14 @@ function parseFlags(args) {
   return { flags, positional };
 }
 
-/**
- * @param {MemoryEntry} entry
- * @returns {string}
- */
+/** @param {MemoryEntry} entry @returns {string} */
 function formatRow(entry) {
   return [entry.id, entry.status, entry.type, entry.tags.join(',') || '-', oneLine(entry.text, 120)].join('\t');
 }
 
 /**
  * Listing entries: by default in force and pending; with `all`, also defeated and replaced.
- * @param {string} workspace
- * @param {{ all?: boolean, scope?: string }} [options]
- * @returns {MemoryEntry[]}
+ * @param {string} workspace @param {{ all?: boolean, scope?: string }} [options] @returns {MemoryEntry[]}
  */
 export function listMemory(workspace, { all = false, scope = '' } = {}) {
   let entries = readMemory(workspace).filter((entry) => all || entry.status === 'vigente' || entry.status === 'pendiente');
@@ -491,9 +423,7 @@ export function listMemory(workspace, { all = false, scope = '' } = {}) {
 
 /**
  * silka memory add|ls|confirm|expire|replace (ver openspec/changes/agent-memory).
- * @param {string[]} argv
- * @param {string} [cwd]
- * @returns {MemoryEntry | MemoryEntry[]}
+ * @param {string[]} argv @param {string} [cwd] @returns {MemoryEntry | MemoryEntry[]}
  */
 export function memoryCommand(argv, cwd = process.cwd()) {
   const [sub, ...rest] = argv;

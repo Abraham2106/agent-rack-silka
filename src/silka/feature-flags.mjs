@@ -20,15 +20,9 @@ export const RUN_FEATURE_FLAGS = Object.freeze({
   budgets: 'SILKA_RUN_BUDGETS',
 });
 
-/**
- * @typedef {'sync' | 'autosync' | 'a2a' | 'memory' | 'selfEdit' | 'snapshots' | 'scheduler' | 'variants' | 'budgets'} RunFeatureKey
- */
+/** @typedef {'sync' | 'autosync' | 'a2a' | 'memory' | 'selfEdit' | 'snapshots' | 'scheduler' | 'variants' | 'budgets'} RunFeatureKey */
 
-/**
- * @param {RunFeatureKey} key
- * @param {Record<string, string | undefined>} [env]
- * @returns {boolean}
- */
+/** @param {RunFeatureKey} key @param {Record<string, string | undefined>} [env] @returns {boolean} */
 export function runFeatureEnabled(key, env = process.env) {
   const name = RUN_FEATURE_FLAGS[key];
   if (!name) throw Object.assign(new Error('Unknown run feature flag: ' + String(key)), { code: 'E_INPUT' });
@@ -38,10 +32,7 @@ export function runFeatureEnabled(key, env = process.env) {
 
 // All nine flags as a plain snapshot object (read once per construction
 // or command invocation, never cached across processes).
-/**
- * @param {Record<string, string | undefined>} [env]
- * @returns {Record<RunFeatureKey, boolean>}
- */
+/** @param {Record<string, string | undefined>} [env] @returns {Record<RunFeatureKey, boolean>} */
 export function runFeatureStates(env = process.env) {
   return {
     sync: runFeatureEnabled('sync', env),
@@ -56,11 +47,7 @@ export function runFeatureStates(env = process.env) {
   };
 }
 
-/**
- * @param {RunFeatureKey} key
- * @param {Record<string, string | undefined>} [env]
- * @returns {void}
- */
+/** @param {RunFeatureKey} key @param {Record<string, string | undefined>} [env] @returns {void} */
 export function assertRunFeatureEnabled(key, env = process.env) {
   if (!runFeatureEnabled(key, env)) {
     const name = RUN_FEATURE_FLAGS[key];

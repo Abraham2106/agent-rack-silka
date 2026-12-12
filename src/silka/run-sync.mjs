@@ -33,64 +33,22 @@ import { resolveTelemetryEmitter } from './telemetry.mjs';
  * @typedef {{ mtimeMs: number | null, size: number | null, ring: import('./run-sync-server.mjs').TokenRingMap }} TokenRingCache
  */
 
-// Cross-node run sync (MISSION §7.13 smallest honest slice): the same rack
-// works across machines local-first by moving a run's journal as a
-// hash-validated packet. The file verbs came first; the network slice
-// (run-sync-server.mjs) now carries the SAME packets over authenticated
-// loopback HTTP between two processes, reusing every claim below
-// unchanged. There is still NO consensus/CRDT and NO multi-host routing
-// (one explicit base URL / bind host per invocation); the network slice
-// allows non-loopback hosts ONLY over TLS (see run-sync-server.mjs), with
-// plaintext HTTP loopback-only as before. The auto-sync loop itself lives
-// in run-sync-loop.mjs (`silka runs sync watch` below drives it): it reuses
-// exportRun / importRun / failoverRun here and the transport above
-// unchanged, and never transfers the writer on its own. Explicit verbs
-// remain — exportRun / importRun / failoverRun here, the `silka runs sync`
-// CLI verbs, and the matching MCP extras in run-connector.mjs.
-//
-// Split of duties mirrors run-snapshots.mjs: this module owns packet
-// assembly/validation, delivery-claim file transfer and sync telemetry;
-// persistent-runs.mjs owns the single import/failover transactions, role
-// gates and every one-time claim. Merge semantics (justified in the store
-// method): canonical-projection prefix agreement, suffix adoption through
-// the existing attempts/operations/followup claims, event ids preserved
-// (the run identity is preserved, unlike forkRun), writer adoption only
-// with a clean prefix at a higher epoch. Split-brain therefore fails
-// CLOSED: divergent journals refuse E_CONFLICT at the divergence index and
-// a stale writer's coordinator actions refuse E_HELD held-by-node once the
-// failover packet reaches its store.
-//
-// Delivery claims (the watchCompletion claim files in a delivery
-// directory) are NOT part of the journal snapshot. When the caller passes
-// deliveryDirectory, exportRun carries the sent claims for this run's
-// follow-ups and importRun materializes them on the target (only where
-// absent — the local claim always arbitrates). Without a delivery
-// directory the packet still imports and continues; the publish marker
-// reconcile on the publisher side is then the exactly-once backstop, and a
-// follow-up whose session the target cannot resolve stays unpublished
-// until its session resolves. Both behaviors are stated, not hidden.
+// Build and validate packets here. The persistent store serializes writer
+// claims and journal updates. Delivery claims live in a separate directory,
+// so an imported journal alone cannot prove that publication succeeded.
 
 export const NODE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
 export const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const sha256Hex = /^[0-9a-f]{64}$/;
-/**
- * @type {(code: string, message: string, extra?: Record<string, unknown>) => SyncCodedError}
- */
+/** @type {(code: string, message: string, extra?: Record<string, unknown>) => SyncCodedError} */
 export const fail = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra);
-/**
- * @type {(message?: string) => SyncCodedError}
- */
+/** @type {(message?: string) => SyncCodedError} */
 export const input = (message = 'Invalid run sync arguments.') => fail('E_INPUT', message);
-/**
- * @type {(value: unknown) => string}
- */
+/** @type {(value: unknown) => string} */
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-/**
- * @param {NowFn | undefined} now
- * @returns {string}
- */
+/** @param {NowFn | undefined} now @returns {string} */
 function nowIso(now) {
   const value = now ? now() : new Date().toISOString();
   const parsed = value instanceof Date ? value.getTime()
@@ -98,11 +56,7 @@ function nowIso(now) {
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : new Date().toISOString();
 }
 
-/**
- * @param {string | null | undefined} value
- * @param {string} field
- * @returns {void}
- */
+/** @param {string | null | undefined} value @param {string} field @returns {void} */
 export function assertNodeId(value, field) {
   if (value !== undefined && value !== null
       && (typeof value !== 'string' || !NODE_ID_PATTERN.test(value))) throw input(`Invalid ${field}.`);
@@ -116,10 +70,7 @@ const stateHashForEventsTyped = /** @type {(events: import('./persistent-runs.mj
 // re-validates every record class authoritatively inside its tx; this pass
 // exists so tampering refuses before any store call and so telemetry can
 // name the refusal.
-/**
- * @param {SyncPacket} packet
- * @returns {void}
- */
+/** @param {SyncPacket} packet @returns {void} */
 function validatePacketEnvelope(packet) {
   if (!packet || typeof packet !== 'object' || Array.isArray(packet)) throw input();
   const allow = ['schemaVersion', 'kind', 'runId', 'projectSessionId', 'stateHash', 'atEventId',
@@ -149,15 +100,11 @@ function validatePacketEnvelope(packet) {
   if (recomputed !== packet.stateHash || recomputed !== sync.stateHash) {
     throw fail('E_CONFLICT', 'Sync packet state hash mismatch.');
   }
-  if (hash(packet.events) !== sync.eventsHash) {
-    throw fail('E_CONFLICT', 'Sync packet events hash mismatch.');
-  }
+  if (hash(packet.events) !== sync.eventsHash) throw fail('E_CONFLICT', 'Sync packet events hash mismatch.');
 }
 
 /**
- * @param {string | undefined} directory
- * @param {string[]} followupIds
- * @param {Set<string>} includedIds
+ * @param {string | undefined} directory @param {string[]} followupIds @param {Set<string>} includedIds
  * @returns {DeliveryClaimEntry[]}
  */
 function readDeliveryClaims(directory, followupIds, includedIds) {
@@ -175,11 +122,7 @@ function readDeliveryClaims(directory, followupIds, includedIds) {
   return entries;
 }
 
-/**
- * @param {string | undefined} directory
- * @param {DeliveryClaimEntry[]} entries
- * @returns {number}
- */
+/** @param {string | undefined} directory @param {DeliveryClaimEntry[]} entries @returns {number} */
 function writeDeliveryClaims(directory, entries) {
   if (!directory || !entries.length) return 0;
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -196,9 +139,7 @@ function writeDeliveryClaims(directory, entries) {
 /**
  * @param {TelemetryEmit} emit
  * @param {{ runId?: unknown, projectSessionId?: unknown, sync?: { nodeId?: unknown } }} packet
- * @param {unknown} err
- * @param {Record<string, unknown>} [extra]
- * @returns {void}
+ * @param {unknown} err @param {Record<string, unknown>} [extra] @returns {void}
  */
 function emitConflict(emit, packet, err, extra = {}) {
   const errRecord = /** @type {SyncCodedError} */ (err);
@@ -219,12 +160,7 @@ function emitConflict(emit, packet, err, extra = {}) {
 // Pure read: snapshot at the cursor (whole journal when no cursor) plus the
 // sync metadata and the aux state (grants/follow-ups/variants/runMeta) the
 // store import needs to adopt the run through its claims. Zero writes.
-/**
- * @param {SyncRunsStore} runs
- * @param {string} runId
- * @param {ExportRunOpts} [opts]
- * @returns {SyncPacket}
- */
+/** @param {SyncRunsStore} runs @param {string} runId @param {ExportRunOpts} [opts] @returns {SyncPacket} */
 export function exportRun(runs, runId, opts = {}) {
   if (!runs || typeof runs.runSnapshot !== 'function' || typeof runs.syncPacketState !== 'function') throw input();
   if (typeof runId !== 'string' || !uuidPattern.test(runId)) throw input();
@@ -291,12 +227,7 @@ export function exportRun(runs, runId, opts = {}) {
 // Hash-validates the packet, then delegates to the store's single import
 // tx (canonical prefix rule + claim adoption + epoch rules). Delivery
 // claims materialize after the commit, only where absent.
-/**
- * @param {SyncRunsStore} runs
- * @param {SyncPacket} packet
- * @param {ImportRunOpts} [opts]
- * @returns {ImportRunResult}
- */
+/** @param {SyncRunsStore} runs @param {SyncPacket} packet @param {ImportRunOpts} [opts] @returns {ImportRunResult} */
 export function importRun(runs, packet, opts = {}) {
   if (!runs || typeof runs.importSyncPacket !== 'function') throw input();
   const { nodeId, participantId, now, telemetry, deliveryDirectory } = opts ?? {};
@@ -333,9 +264,7 @@ export function importRun(runs, packet, opts = {}) {
 
 // failoverRun(runs, runId, {toNodeId, expectedEpoch, expectedWriterNodeId?, participantId?, now?, telemetry?})
 /**
- * @param {SyncRunsStore} runs
- * @param {string} runId
- * @param {Partial<FailoverRunOpts>} [opts]
+ * @param {SyncRunsStore} runs @param {string} runId @param {Partial<FailoverRunOpts>} [opts]
  * @returns {import('./persistent-runs.mjs').FailoverSyncResult}
  */
 export function failoverRun(runs, runId, opts = {}) {

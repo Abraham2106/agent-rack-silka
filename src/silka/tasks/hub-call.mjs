@@ -4,12 +4,8 @@ import { withFinishInTurnInstruction } from '../mark.mjs';
  * The subset of an agent-rack session the supervisor/hub adapter read.
  * @typedef {{ sessionId: string, status: string, summary?: string }} HubSession
  */
-/**
- * @typedef {{ type?: string, content?: string, metadata?: Record<string, unknown> }} HubEvent
- */
-/**
- * @typedef {{ events: HubEvent[], nextCursor?: number, oldestCursor?: number, totalEvents?: number, droppedCount?: number }} HubLogPage
- */
+/** @typedef {{ type?: string, content?: string, metadata?: Record<string, unknown> }} HubEvent */
+/** @typedef {{ events: HubEvent[], nextCursor?: number, oldestCursor?: number, totalEvents?: number, droppedCount?: number }} HubLogPage */
 /**
  * Structural type of the hub client this adapter calls (the real
  * DashboardRemoteClient has these methods; `callTool` is private there, so
@@ -25,9 +21,7 @@ import { withFinishInTurnInstruction } from '../mark.mjs';
  *   close: () => Promise<void>,
  * }} HubClient
  */
-/**
- * @typedef {{ agent?: string, prompt?: string, workspace?: string, model?: string, mode?: string, sessionId?: string, message?: string, tail?: number, cursor?: number, limit?: number }} HubCallArgs
- */
+/** @typedef {{ agent?: string, prompt?: string, workspace?: string, model?: string, mode?: string, sessionId?: string, message?: string, tail?: number, cursor?: number, limit?: number }} HubCallArgs */
 
 /**
  * The finish-in-turn rule for string prompts; non-strings pass through untouched.

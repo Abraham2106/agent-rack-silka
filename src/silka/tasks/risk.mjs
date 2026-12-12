@@ -17,10 +17,7 @@ const SENSITIVE = [
   /credentials/i,
 ];
 
-/**
- * @param {string} file
- * @returns {boolean}
- */
+/** @param {string} file @returns {boolean} */
 function isSensitivePath(file) {
   const norm = String(file).replace(/\\/g, '/');
   return SENSITIVE.some((re) => re.test(norm));

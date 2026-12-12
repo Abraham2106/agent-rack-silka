@@ -7,18 +7,10 @@
 // alto/ancho, by default 2.0).
 import { MARK_32, MARK_64 } from './logo-data.mjs';
 
-/**
- * @typedef {'void' | 'steel' | 'violet' | 'violetMid' | 'violetLight'} SilkaPaletteName
- */
-/**
- * @typedef {SilkaPaletteName | null} LogoCell
- */
-/**
- * @typedef {{ text: string, color?: string, backgroundColor?: string }} LogoSeg
- */
-/**
- * @typedef {{ ratio?: number, colorOf?: (name: SilkaPaletteName) => string | undefined, color?: boolean }} RenderMarkOptions
- */
+/** @typedef {'void' | 'steel' | 'violet' | 'violetMid' | 'violetLight'} SilkaPaletteName */
+/** @typedef {SilkaPaletteName | null} LogoCell */
+/** @typedef {{ text: string, color?: string, backgroundColor?: string }} LogoSeg */
+/** @typedef {{ ratio?: number, colorOf?: (name: SilkaPaletteName) => string | undefined, color?: boolean }} RenderMarkOptions */
 
 export const SILKA_PALETTE = {
   void: '#0F0F14',
@@ -31,18 +23,14 @@ export const SILKA_PALETTE = {
 /** @type {Record<string, SilkaPaletteName>} */
 const CODE = { '#': 'steel', o: 'violet', O: 'violetMid', '@': 'violetLight' };
 
-/**
- * @param {string[]} rows
- * @returns {LogoCell[][]}
- */
+/** @param {string[]} rows @returns {LogoCell[][]} */
 function parse(rows) {
   return rows.map((line) => [...line].map((ch) => CODE[ch] || null));
 }
 
 /**
  * Logical grid (64 or 32) as a color name matrix.
- * @param {number} [size]
- * @returns {LogoCell[][]}
+ * @param {number} [size] @returns {LogoCell[][]}
  */
 export function markGrid(size = 64) {
   return parse(size >= 64 ? MARK_64 : MARK_32);
@@ -50,8 +38,7 @@ export function markGrid(size = 64) {
 
 /**
  * Remove empty rows and columns around (the mark is wider than high).
- * @param {LogoCell[][]} grid
- * @returns {LogoCell[][]}
+ * @param {LogoCell[][]} grid @returns {LogoCell[][]}
  */
 export function trimGrid(grid) {
   /** @param {LogoCell[] | undefined} row */
@@ -67,8 +54,7 @@ export function trimGrid(grid) {
 
 /**
  * alto/ancho ratio of the terminal cell.
- * @param {Record<string, string | undefined>} [env]
- * @returns {number}
+ * @param {Record<string, string | undefined>} [env] @returns {number}
  */
 export function cellRatio(env = process.env) {
   const v = Number(env.SILKA_CELL_RATIO);
@@ -78,9 +64,7 @@ export function cellRatio(env = process.env) {
 /**
  * Rows of {text,color,backgroundColor} segments ready for Ink.
  * `colorOf(name)` decides the final color of each pixel.
- * @param {LogoCell[][]} grid
- * @param {RenderMarkOptions} [options]
- * @returns {LogoSeg[][]}
+ * @param {LogoCell[][]} grid @param {RenderMarkOptions} [options] @returns {LogoSeg[][]}
  */
 export function renderMark(grid, { ratio = 2, colorOf = (n) => SILKA_PALETTE[n], color = true } = {}) {
   const H = grid.length; const W = grid[0]?.length || 0;

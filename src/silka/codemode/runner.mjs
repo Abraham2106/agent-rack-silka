@@ -29,9 +29,7 @@ export class SandboxRunner {
     this.cancelled = false;
   }
 
-  /**
-   * @returns {void}
-   */
+  /** @returns {void} */
   cancel() {
     this.cancelled = true;
     if (this.child && !this.child.killed) {
@@ -39,10 +37,7 @@ export class SandboxRunner {
     }
   }
 
-  /**
-   * @param {string} code
-   * @returns {Promise<unknown>}
-   */
+  /** @param {string} code @returns {Promise<unknown>} */
   async run(code) {
     const deadline = Date.now() + wallMs(this.timeoutSeconds);
     return new Promise((resolve, reject) => {
@@ -59,11 +54,7 @@ export class SandboxRunner {
       });
       this.child = child;
       let settled = false;
-      /**
-       * @param {(value: unknown) => void} fn
-       * @param {unknown} value
-       * @returns {void}
-       */
+      /** @param {(value: unknown) => void} fn @param {unknown} value @returns {void} */
       function finish(fn, value) {
         if (settled) return;
         settled = true;
@@ -78,9 +69,7 @@ export class SandboxRunner {
         }
       }, 250);
 
-      /**
-       * @type {(msg: ChildMessage) => Promise<void>}
-       */
+      /** @type {(msg: ChildMessage) => Promise<void>} */
       const onMessage = async (msg) => {
         if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'done') {
@@ -140,8 +129,7 @@ export class SandboxRunner {
 
 /** Run a safety test snippet on the sandbox (without API). */
 /**
- * @param {string} code
- * @param {{timeoutSeconds?: number, heapMb?: number, ipcCallLimit?: number}} [opts]
+ * @param {string} code @param {{timeoutSeconds?: number, heapMb?: number, ipcCallLimit?: number}} [opts]
  * @returns {Promise<unknown>}
  */
 export async function runSandboxSnippet(code, { timeoutSeconds = 15, heapMb = HEAP_MB, ipcCallLimit = 5 } = {}) {

@@ -45,10 +45,7 @@ const error = (code, message) => Object.assign(new Error(code + ': ' + message),
 // ids that are only registered programmatically still resolve (or fail
 // typed) at pass time in runFollowupPass when a target object is supplied
 // directly.
-/**
- * @param {unknown} value
- * @returns {CompletionTarget}
- */
+/** @param {unknown} value @returns {CompletionTarget} */
 export function completionTarget(value) {
   const { projectSessionId, repo, pr, wakeOnMessages = false, connector, connectorOptions } = /** @type {CompletionTargetInput} */ (value ?? {});
   const repoName = typeof repo === 'string' ? repo.split('/')[1] : undefined;
@@ -110,10 +107,7 @@ function resolvePassPublisher({ target, publisher, connector, connectors, connec
   }
 }
 
-/**
- * @param {RunFollowupPassOpts} opts
- * @returns {Promise<PublishResult[]>}
- */
+/** @param {RunFollowupPassOpts} opts @returns {Promise<PublishResult[]>} */
 export async function runFollowupPass({ target, directory, call, publisher, connector, connectors, connectorRegistry, telemetry, now }) {
   const emit = resolveTelemetryEmitter(telemetry, { now });
   const tgt = /** @type {CompletionTarget} */ (target);
@@ -220,11 +214,7 @@ export async function runFollowupPass({ target, directory, call, publisher, conn
 // for co-located/library use and tests; `runsDirectory` overrides the store
 // directory watched by default. --once mode is unchanged: one pass, errors
 // propagate, no watcher armed.
-/**
- * @param {string} profile
- * @param {WatchRunFollowupsOpts} [opts]
- * @returns {Promise<void>}
- */
+/** @param {string} profile @param {WatchRunFollowupsOpts} [opts] @returns {Promise<void>} */
 export async function watchRunFollowups(profile, {
   once = false, telemetry: telemetryOpt, telemetryFile, now,
   connect, directory: deliveryDirectory, runsDirectory, wake, publisher,
@@ -272,10 +262,7 @@ export async function watchRunFollowups(profile, {
   let connection;
   /** @type {Map<string, string>} */
   const shown = new Map();
-  /**
-   * @param {PublishResult[]} rows
-   * @returns {PublishResult[]}
-   */
+  /** @param {PublishResult[]} rows @returns {PublishResult[]} */
   const printRows = (rows) => {
     /** @type {PublishResult[]} */
     const changed = [];
@@ -300,7 +287,6 @@ export async function watchRunFollowups(profile, {
   }
   /** @type {{ wake: WakeGate, error: unknown, close: () => void } | null} */
   let storeWatch = null;
-  /** @type {WakeGate | undefined} */
   let wakeGate = /** @type {WakeGate | undefined} */ (wake);
   if (!wakeGate) {
     storeWatch = createStoreWatchWake({

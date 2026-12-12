@@ -2,11 +2,7 @@ import { aggregateAgentStats } from './stats.mjs';
 import { readMetrics } from './read.mjs';
 import { baselineComparisonTable } from './baseline.mjs';
 
-/**
- * @param {string[]} argv
- * @param {string} workspace
- * @returns {void}
- */
+/** @param {string[]} argv @param {string} workspace @returns {void} */
 export function metricsCommand(argv, workspace) {
   const sub = argv[0];
   const ws = workspace || process.cwd();

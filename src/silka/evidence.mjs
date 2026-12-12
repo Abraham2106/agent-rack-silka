@@ -17,19 +17,12 @@ const idPattern = /^[A-Za-z0-9_-]{8,128}$/;
 const sha256 = /^[a-f0-9]{64}$/;
 const safeRef = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
-/**
- * @param {string} value
- * @returns {string}
- */
+/** @param {string} value @returns {string} */
 export const criterionDigest = (value) => createHash('sha256').update(value, 'utf8').digest('hex');
 
 // Only an operator-controlled local verifier may supply this file. It is
 // deliberately not a tool on the delegation MCP or part of a worker result.
-/**
- * @param {string} directory
- * @param {string} sessionId
- * @returns {TrustedVerification | null}
- */
+/** @param {string} directory @param {string} sessionId @returns {TrustedVerification | null} */
 export function readTrustedVerification(directory, sessionId) {
   if (!idPattern.test(sessionId)) return null;
   /** @type {number | undefined} */
@@ -50,10 +43,7 @@ export function readTrustedVerification(directory, sessionId) {
   }
 }
 
-/**
- * @param {DelegationEvidenceInput} input
- * @returns {DelegationEvidenceResult}
- */
+/** @param {DelegationEvidenceInput} input @returns {DelegationEvidenceResult} */
 export function delegationEvidence({ info, entry, result, changes, readVerification, artifactIdentity }) {
   const exitCode = Number.isSafeInteger(info.exitCode) ? /** @type {number} */ (info.exitCode) : null;
   // Tokens-as-reported (budget.mjs): a complete upstream usage report only.

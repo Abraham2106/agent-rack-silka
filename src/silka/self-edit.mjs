@@ -34,11 +34,7 @@ import { readRecipe, RECIPE_FILE } from './tasks/recipe.mjs';
  * @typedef {{ value: unknown, absent: boolean }} RoutingLeaf
  */
 
-/**
- * @param {string} code
- * @param {string} message
- * @returns {Error & { code: string }}
- */
+/** @param {string} code @param {string} message @returns {Error & { code: string }} */
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const modelPattern = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const agentPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -53,10 +49,7 @@ const SELF_EDIT_RATIONALE_MAX_CHARS = 512;
 export const SELF_EDIT_DEFAULT_EPSILON = 0.05;
 export const SELF_EDIT_DEFAULT_MIN_SCORE = 0.9;
 
-/**
- * @param {unknown} target
- * @returns {boolean}
- */
+/** @param {unknown} target @returns {boolean} */
 function isForbiddenSelfEditTarget(target) {
   if (typeof target !== 'string') return false;
   const norm = target.toLowerCase().replaceAll('\\', '/');
@@ -72,8 +65,7 @@ function isForbiddenSelfEditTarget(target) {
 
 /**
  * Resolve a bare target to its surface definition (kind inferred). Throws E_POLICY/E_INPUT.
- * @param {unknown} target
- * @returns {SelfEditDef}
+ * @param {unknown} target @returns {SelfEditDef}
  */
 export function selfEditDefForTarget(target) {
   if (typeof target !== 'string' || !target.trim()) throw fail('E_INPUT', 'Invalid self-edit target.');
@@ -93,9 +85,7 @@ export function selfEditDefForTarget(target) {
 
 /**
  * Resolve (kind, target) to a surface definition. Throws E_POLICY/E_INPUT.
- * @param {unknown} kind
- * @param {unknown} target
- * @returns {SelfEditDef}
+ * @param {unknown} kind @param {unknown} target @returns {SelfEditDef}
  */
 export function parseSelfEditTarget(kind, target) {
   if (typeof kind !== 'string') throw fail('E_INPUT', 'Invalid self-edit kind.');
@@ -106,9 +96,7 @@ export function parseSelfEditTarget(kind, target) {
 
 /**
  * Validate + normalize a patch value for a surface. Throws E_INPUT.
- * @param {SelfEditDef} def
- * @param {unknown} value
- * @returns {unknown}
+ * @param {SelfEditDef} def @param {unknown} value @returns {unknown}
  */
 export function validateSelfEditValue(def, value) {
   if (def.surface === 'prompt') {
@@ -140,10 +128,7 @@ export function validateSelfEditValue(def, value) {
   throw fail('E_INPUT', 'Unknown self-edit surface.');
 }
 
-/**
- * @param {unknown} value
- * @returns {string}
- */
+/** @param {unknown} value @returns {string} */
 export function validateSelfEditRationale(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > SELF_EDIT_RATIONALE_MAX_CHARS) {
     throw fail('E_INPUT', 'The self-edit rationale is missing or oversized.');
@@ -161,9 +146,7 @@ export const cloneSelfEditValue = (value) => (value === null || value === undefi
 
 /**
  * Current routing leaf for a target: {value|null, absent}. Invalid file -> E_STATE.
- * @param {string | null} workspace
- * @param {SelfEditDef} def
- * @returns {RoutingLeaf}
+ * @param {string | null} workspace @param {SelfEditDef} def @returns {RoutingLeaf}
  */
 export function readRoutingLeaf(workspace, def) {
   /** @type {{ rules?: RoutingRules }} */
@@ -181,10 +164,7 @@ export function readRoutingLeaf(workspace, def) {
 
 /**
  * Set (or, with null, remove) a routing leaf in .silka/routing.json.
- * @param {string | null} workspace
- * @param {SelfEditDef} def
- * @param {unknown} value
- * @returns {void}
+ * @param {string | null} workspace @param {SelfEditDef} def @param {unknown} value @returns {void}
  */
 export function writeRoutingLeaf(workspace, def, value) {
   /** @type {{ rules?: RoutingRules }} */
@@ -222,8 +202,7 @@ export function writeRoutingLeaf(workspace, def, value) {
 
 /**
  * Effective automaticMemory + whether the raw key is absent. Invalid recipe -> E_STATE.
- * @param {string | null} workspace
- * @returns {{ value: boolean, absent: boolean }}
+ * @param {string | null} workspace @returns {{ value: boolean, absent: boolean }}
  */
 export function readAutomaticMemory(workspace) {
   const { present, recipe, errors, file } = readRecipe(/** @type {string} */ (workspace));
@@ -242,10 +221,7 @@ export function readAutomaticMemory(workspace) {
 
 /**
  * Set (or, with absent=true, remove) the automaticMemory silka.json key.
- * @param {string | null} workspace
- * @param {unknown} value
- * @param {boolean} absent
- * @returns {void}
+ * @param {string | null} workspace @param {unknown} value @param {boolean} absent @returns {void}
  */
 export function writeAutomaticMemory(workspace, value, absent) {
   const file = path.join(path.resolve(/** @type {string} */ (workspace)), RECIPE_FILE);

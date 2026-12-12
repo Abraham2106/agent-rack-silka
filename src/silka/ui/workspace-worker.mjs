@@ -7,25 +7,16 @@ import { matchTaskSession, refreshConflicts, samePath, withGitCache, workspaceRe
  * A hub session as the TUI reads it (agent-rack session fields).
  * @typedef {{ sessionId: string, agentId: string, status: string, workspace?: string, createdAt?: string, finishedAt?: string, summary?: string, turnCount?: number }} UiSession
  */
-/**
- * @typedef {ReturnType<typeof import('../state.mjs').workspaceReport>} WorkspaceBoard
- */
-/**
- * @typedef {{ dirs: string[], sessions: UiSession[], selectedWorkspace: string }} ScanWorkspacesArgs
- */
-/**
- * @typedef {{ hot: string[], board: WorkspaceBoard | null, clear: boolean }} ScanWorkspacesResult
- */
-/**
- * @typedef {{ id: number, dirs: string[], sessions: UiSession[], selectedWorkspace: string }} ScanJob
- */
+/** @typedef {ReturnType<typeof import('../state.mjs').workspaceReport>} WorkspaceBoard */
+/** @typedef {{ dirs: string[], sessions: UiSession[], selectedWorkspace: string }} ScanWorkspacesArgs */
+/** @typedef {{ hot: string[], board: WorkspaceBoard | null, clear: boolean }} ScanWorkspacesResult */
+/** @typedef {{ id: number, dirs: string[], sessions: UiSession[], selectedWorkspace: string }} ScanJob */
 
 const SIX_HOURS = 6 * 60 * 60 * 1000;
 
 /**
  * Same logic that used to live in the TUI cycle; it is also used without a worker.
- * @param {ScanWorkspacesArgs} opts
- * @returns {ScanWorkspacesResult}
+ * @param {ScanWorkspacesArgs} opts @returns {ScanWorkspacesResult}
  */
 export function scanWorkspaces({ dirs, sessions, selectedWorkspace }) {
   /** @type {Set<string>} */

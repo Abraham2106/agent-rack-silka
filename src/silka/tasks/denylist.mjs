@@ -24,8 +24,7 @@ export const DEFAULT_SECRET_DENYLIST = Object.freeze([
 
 /**
  * The active list: the config's list if it is an array of strings, otherwise the default.
- * @param {{ secretDenylist?: unknown } | null} config
- * @returns {string[]}
+ * @param {{ secretDenylist?: unknown } | null} config @returns {string[]}
  */
 export function secretDenylist(config) {
   const list = config?.secretDenylist;
@@ -51,10 +50,7 @@ export function silkaSecretDenylist() {
   }
 }
 
-/**
- * @param {string} glob
- * @returns {RegExp}
- */
+/** @param {string} glob @returns {RegExp} */
 function globToRegExp(glob) {
   let re = '';
   for (let i = 0; i < glob.length; i += 1) {
@@ -76,32 +72,20 @@ function globToRegExp(glob) {
   return new RegExp(`^${re}$`, 'i');
 }
 
-/**
- * @param {string} file
- * @returns {string}
- */
+/** @param {string} file @returns {string} */
 function normalize(file) {
   return String(file).replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
-/**
- * @typedef {{ homeDir?: string }} DenylistOptions
- */
+/** @typedef {{ homeDir?: string }} DenylistOptions */
 
-/**
- * @param {string} pattern
- * @param {string} file
- * @param {DenylistOptions} options
- * @returns {boolean}
- */
+/** @param {string} pattern @param {string} file @param {DenylistOptions} options @returns {boolean} */
 function matchesOne(pattern, file, { homeDir }) {
   if (pattern.startsWith('~/')) {
     const home = normalize(homeDir || os.homedir()).replace(/\/$/, '');
     return globToRegExp(`${home}/${pattern.slice(2)}`).test(normalize(file));
   }
-  if (pattern.includes('/')) {
-    return globToRegExp(pattern.replace(/^\//, '')).test(normalize(file).replace(/^\//, ''));
-  }
+  if (pattern.includes('/')) return globToRegExp(pattern.replace(/^\//, '')).test(normalize(file).replace(/^\//, ''));
   const base = normalize(file).split('/').pop() ?? '';
   return globToRegExp(pattern).test(base);
 }
@@ -111,12 +95,7 @@ function matchesOne(pattern, file, { homeDir }) {
  * Workspace recipes (`copy`, `.worktreeinclude`) to choose files; denial follows
  * siendo `isDeniedPath`.
  */
-/**
- * @param {string} pattern
- * @param {string} file
- * @param {DenylistOptions} [options]
- * @returns {boolean}
- */
+/** @param {string} pattern @param {string} file @param {DenylistOptions} [options] @returns {boolean} */
 export function matchesGlob(pattern, file, options = {}) {
   return matchesOne(pattern, file, options);
 }

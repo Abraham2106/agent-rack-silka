@@ -8,56 +8,11 @@ import {
 } from './project-completion.mjs';
 import { resolveTelemetryEmitter } from './telemetry.mjs';
 
-// Universal connector interface (MISSION §7.9, smallest honest slice):
-// delivery/wake destinations beyond GitHub plug into the SAME
-// followup+claim machinery (run-followup rows -> watchCompletion /
-// publishRunMessage -> deliverSignal claim arbitration) instead of forking
-// publish logic per channel. A connector is
-//   { id, capabilities: ['deliver','find','checkTarget'],
-//     deliver(signal, { mayPost }) -> receipt id | undefined,
-//     find(signal) -> receipt id | undefined,
-//     checkTarget?(), validateTarget?(target), publish?(signal) }
-// where `signal` is the opaque marker the existing machinery already builds
-// ('silka:completed <eventId>' / 'silka:message <eventId>') and a receipt id
-// is a positive integer (GitHub) or a bounded string (webhook receivers).
-//
-// Capability boundary (fail closed): delivering requires 'deliver',
-// reconciliation of an ambiguous prior claim requires 'find' — enforced at
-// resolve time in run-followup.mjs and again at the deliverSignal choke
-// point in project-completion.mjs, so a deliver-only connector can never
-// blind-post past an ambiguous claim.
-//
-// Claim reuse vs duplication: makeState, CLAIM_STALE_MS and validReceiptId
-// are exported from project-completion.mjs and reused here directly (no
-// import cycle: this module imports project-completion, never the reverse;
-// run-followup imports this module). The GitHub adapter wraps
-// githubCompletionPublisher UNCHANGED — its per-[repo,pr,signal] claim is
-// not forked. The webhook adapter reuses the same locked makeState
-// primitive and stale-claimant rule; only its arbitration loop is restated
-// (heartbeat, find-before-post, waiting-claimant, stale fallback) because
-// its transport (POST JSON, optional receiver lookup) differs from gh api.
-// Extracting one generic arbitration loop over both would mean rewriting
-// the green GitHub publisher; the shared primitive is the honest reuse line.
-// The chat and voice adapters (below) restate that same webhook-shaped
-// arbitration over makeState through ONE shared claimed-deliver helper
-// parameterized by transport + binding — real duplication removed between
-// the two NEW adapters, with the green GitHub/webhook paths untouched.
-//
-// Agent-tool boundary: connector operations are NEVER exposed as agent
-// tools. Agents keep using the silka_run_* surfaces; connectors are
-// operator-configured destinations (profile + composition-root code),
-// like the watch-runs configuration itself. No MCP surface is added here.
-//
-// Hot-load is explicitly NOT done: connectors are code-registered by the
-// composition root (registry below), never dynamically imported from a
-// profile. A connector carries transport code, claim logic and credential
-// handling; importing that from declarative config would execute arbitrary
-// code paths outside review and break the capability audit above. Future
-// email/calendar transports ship as new code-reviewed adapters behind this
-// same interface (registered ids added to BUILTIN_CONNECTOR_IDS), not as
-// config-loaded plugins. Chat and voice (§7.9 chat slice + §7.12 voice
-// interface) are the two newest code-reviewed adapters: provider-specific
-// HTTP/audio details live ONLY inside their injected transport functions.
+// Connectors deliver opaque signals. Require the requested capability before
+// calling a transport. Only the claim owner may publish, and ambiguous sends
+// require exact reconciliation. Reuse the project-completion claim format.
+// The application supplies trusted transports at startup. Agents cannot
+// register code or supply credentials through tool arguments.
 
 /**
  * @typedef {Error & { code: string }} ConnectorError
@@ -117,8 +72,7 @@ const inputError = (message) => fail('E_INPUT', message);
 
 /**
  * Capabilities of a connector-shaped object: explicit array wins, else inferred from shape.
- * @param {Connector | null | undefined} connector
- * @returns {string[]}
+ * @param {Connector | null | undefined} connector @returns {string[]}
  */
 function capabilitiesOf(connector) {
   if (Array.isArray(connector?.capabilities)) {
@@ -133,8 +87,7 @@ function capabilitiesOf(connector) {
 
 /**
  * Resolve-time capability check: an action that posts requires 'deliver' (or a legacy publish).
- * @param {Connector | null | undefined} connector
- * @returns {void}
+ * @param {Connector | null | undefined} connector @returns {void}
  */
 export function assertDeliverCapability(connector) {
   if (!capabilitiesOf(connector).includes('deliver') && typeof connector?.publish !== 'function') {
@@ -142,20 +95,14 @@ export function assertDeliverCapability(connector) {
   }
 }
 
-/**
- * @param {unknown} signal
- * @returns {ParsedSignal}
- */
+/** @param {unknown} signal @returns {ParsedSignal} */
 function parseSignal(signal) {
   const match = /^silka:(completed|message) ([^\s]+)$/.exec(typeof signal === 'string' ? signal : '');
   if (!match || !uuid.test(/** @type {string} */ (match[2]))) throw inputError('invalid delivery signal.');
   return { kind: /** @type {string} */ (match[1]), eventId: /** @type {string} */ (match[2]) };
 }
 
-/**
- * @param {unknown} result
- * @returns {ReceiptId | undefined}
- */
+/** @param {unknown} result @returns {ReceiptId | undefined} */
 function receiptIdOf(result) {
   const r = /** @type {LooseObject | null | undefined} */ (result);
   const id = r?.id ?? r?.commentId ?? result;
@@ -167,8 +114,7 @@ function receiptIdOf(result) {
  * http only to a loopback host (local receivers), and NO userinfo — profiles
  * never store credentials; auth is injected from the environment at publish
  * time (see createWebhookFetchSend). Returns the URL unchanged.
- * @param {unknown} url
- * @returns {string}
+ * @param {unknown} url @returns {string}
  */
 function validateWebhookUrl(url) {
   if (typeof url !== 'string' || !url || url.length > 2048 || /[\s\u0000-\u001f\u007f]/.test(url)) {
@@ -193,8 +139,7 @@ function validateWebhookUrl(url) {
  * token only, never a credential — auth is read from SILKA_CHAT_TOKEN in
  * the environment at publish time (see makeChatConnector), mirroring the
  * webhook token rule. Returns the id unchanged.
- * @param {unknown} value
- * @returns {string}
+ * @param {unknown} value @returns {string}
  */
 function validateChatChannelId(value) {
   if (typeof value !== 'string' || !chatChannelPattern.test(value)) {
@@ -211,14 +156,11 @@ function validateChatChannelId(value) {
  * voiceId is the bounded token a TTS sink selects a voice by; rate is the
  * bounded speaking-rate multiplier real TTS sinks accept (0, 4]. Both
  * optional — a sink with built-in defaults needs neither.
- * @param {unknown} options
- * @returns {VoiceOptions}
+ * @param {unknown} options @returns {VoiceOptions}
  */
 function normalizeVoiceOptions(options) {
   const opts = /** @type {LooseObject} */ (options ?? {});
-  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
-    throw inputError('connectorOptions must be an object.');
-  }
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) throw inputError('connectorOptions must be an object.');
   if (Object.keys(opts).some((key) => key !== 'voiceId' && key !== 'rate')) {
     throw inputError('voice connectorOptions supports only voiceId and rate.');
   }
@@ -246,18 +188,14 @@ function normalizeVoiceOptions(options) {
  * must fail at validation, never silently fall back to another destination.
  * Programmatic custom connectors (registry `connectors`) are not profile
  * built-ins; they resolve by id at pass time instead.
- * @param {string} connectorId
- * @param {unknown} options
- * @returns {LooseObject}
+ * @param {string} connectorId @param {unknown} options @returns {LooseObject}
  */
 export function normalizeConnectorOptions(connectorId, options) {
   if (!BUILTIN_CONNECTOR_IDS.includes(/** @type {'github' | 'webhook' | 'chat' | 'voice'} */ (connectorId))) {
     throw inputError('unknown connector id in runCompletion.');
   }
   const opts = /** @type {LooseObject} */ (options ?? {});
-  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
-    throw inputError('connectorOptions must be an object.');
-  }
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) throw inputError('connectorOptions must be an object.');
   if (connectorId === 'github') {
     if (Object.keys(opts).length) {
       throw inputError('github connectorOptions are not supported; credentials come from the environment, never the profile.');
@@ -277,9 +215,7 @@ export function normalizeConnectorOptions(connectorId, options) {
     return normalizeVoiceOptions(opts);
   }
   // webhook: exactly { url }, required.
-  if (Object.keys(opts).some((key) => key !== 'url')) {
-    throw inputError('webhook connectorOptions supports only url.');
-  }
+  if (Object.keys(opts).some((key) => key !== 'url')) throw inputError('webhook connectorOptions supports only url.');
   return { url: validateWebhookUrl(opts.url) };
 }
 
@@ -289,18 +225,12 @@ export function normalizeConnectorOptions(connectorId, options) {
 // inner publisher (and its shared per-[repo,pr,signal] claim) is created
 // per bound target exactly as watchCompletion creates it today.
 // ---------------------------------------------------------------------------
-/**
- * @param {GithubConnectorOpts} opts
- * @returns {Connector}
- */
+/** @param {GithubConnectorOpts} opts @returns {Connector} */
 function makeGithubConnector({ exec, env, deliveryDirectory, telemetry, now, boundTarget }) {
   const emit = resolveTelemetryEmitter(telemetry, { now });
   /** @type {Map<string, GithubPublisher>} */
   const cache = new Map();
-  /**
-   * @param {{ repo?: unknown, pr?: unknown } | undefined} target
-   * @returns {GithubPublisher}
-   */
+  /** @param {{ repo?: unknown, pr?: unknown } | undefined} target @returns {GithubPublisher} */
   function publisherFor(target) {
     const t = target ?? boundTarget;
     if (!t || typeof t.repo !== 'string' || !Number.isSafeInteger(t.pr) || /** @type {number} */ (t.pr) < 1) {
@@ -316,7 +246,6 @@ function makeGithubConnector({ exec, env, deliveryDirectory, telemetry, now, bou
     }
     return /** @type {GithubPublisher} */ (cache.get(key));
   }
-  /** @type {Connector} */
   const connector = /** @type {Connector} */ ({
     id: 'github',
     capabilities: CONNECTOR_CAPABILITIES,
@@ -381,12 +310,8 @@ function makeGithubConnector({ exec, env, deliveryDirectory, telemetry, now, bou
 // blind second POST — the pending claim refuses to re-send).
 // ---------------------------------------------------------------------------
 /**
- * @param {FetchFn} fetchFn
- * @param {Record<string, string | undefined> | undefined} env
- * @param {number} timeoutMs
- * @param {string} url
- * @param {WebhookPayload} payload
- * @returns {Promise<ReceiptId>}
+ * @param {FetchFn} fetchFn @param {Record<string, string | undefined> | undefined} env @param {number} timeoutMs
+ * @param {string} url @param {WebhookPayload} payload @returns {Promise<ReceiptId>}
  */
 async function sendViaFetch(fetchFn, env, timeoutMs, url, payload) {
   /** @type {Record<string, string>} */
@@ -417,77 +342,22 @@ async function sendViaFetch(fetchFn, env, timeoutMs, url, payload) {
     body = typeof response.json === 'function' ? await response.json() : JSON.parse(await /** @type {() => Promise<string>} */ (response.text)());
   } catch { body = undefined; }
   const id = receiptIdOf(body);
-  if (id === undefined) {
-    throw fail('E_DELIVERY_UNKNOWN', 'webhook delivery is pending without a receipt; no retry was sent.');
-  }
+  if (id === undefined) throw fail('E_DELIVERY_UNKNOWN', 'webhook delivery is pending without a receipt; no retry was sent.');
   return id;
 }
 
-/**
- * @param {WebhookConnectorOpts} opts
- * @returns {Connector}
- */
+/** @param {WebhookConnectorOpts} opts @returns {Connector} */
 function makeWebhookConnector({
   send, find: transportFind, fetch: fetchFn, env = process.env, url: defaultUrl,
   deliveryDirectory, telemetry, now, timeoutMs = 15_000, boundTarget,
 }) {
   const emit = resolveTelemetryEmitter(telemetry, { now });
-  const dir = deliveryDirectory ?? path.join(silkaConfigDir(), 'persistent-runs', 'webhook-delivery');
-
-  /**
-   * @param {ConnectorTarget | undefined} target
-   * @returns {string | undefined}
-   */
+  /** @param {ConnectorTarget | undefined} target @returns {string | undefined} */
   function urlFor(target) {
     const url = target?.connectorOptions?.url ?? boundTarget?.connectorOptions?.url ?? defaultUrl;
     return url === undefined ? undefined : validateWebhookUrl(url);
   }
-  /**
-   * @param {string} signal
-   * @param {ConnectorTarget | undefined} target
-   * @returns {{ parsed: ParsedSignal, state: DeliveryState, pending: StateRecord }}
-   */
-  function stateFor(signal, target) {
-    const parsed = parseSignal(signal);
-    const url = urlFor(target);
-    const key = createHash('sha256').update(JSON.stringify(['webhook', url ?? '', signal])).digest('hex');
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const file = path.join(dir, key + '.json');
-    const state = makeState(file, key, new Set(['message', 'completed', 'failed', 'cancelled']), parsed.eventId);
-    /** @type {StateRecord} */
-    const pending = { version: 1, binding: key, eventId: parsed.eventId, status: parsed.kind, phase: 'pending' };
-    return { parsed, state, pending };
-  }
-  /**
-   * @param {WebhookPayload} query
-   * @param {ConnectorTarget | undefined} target
-   * @returns {Promise<ReceiptId | undefined>}
-   */
-  async function transportFindId(query, target) {
-    // find() transport is optional; the local sent record is checked first
-    // by findInternal. The URL is validated even for a lookup so a bad
-    // profile target fails before any transport call.
-    urlFor(target);
-    if (typeof transportFind !== 'function') return undefined;
-    return receiptIdOf(await transportFind(query));
-  }
-  /**
-   * @param {string} signal
-   * @param {ConnectorTarget | undefined} target
-   * @param {DeliveryState} state
-   * @param {ParsedSignal} parsed
-   * @returns {Promise<ReceiptId | undefined>}
-   */
-  async function findInternal(signal, target, state, parsed) {
-    const sent = state.readSent();
-    if (sent) return sent.commentId;
-    return transportFindId({ signal, eventId: parsed.eventId, kind: parsed.kind }, target);
-  }
-  /**
-   * @param {WebhookPayload} payload
-   * @param {ConnectorTarget | undefined} target
-   * @returns {Promise<ReceiptId>}
-   */
+  /** @param {WebhookPayload} payload @param {ConnectorTarget | undefined} target @returns {Promise<ReceiptId>} */
   async function sendPayload(payload, target) {
     if (typeof send === 'function') {
       const id = receiptIdOf(await send(payload));
@@ -504,128 +374,31 @@ function makeWebhookConnector({
     throw fail('E_CONNECTOR_TRANSPORT', 'webhook connector has no transport configured (inject send or fetch).');
   }
 
-  /** @type {Connector} */
-  const connector = /** @type {Connector} */ ({
-    id: 'webhook',
+  return makeClaimedTransportConnector({
+    id: 'webhook', emit, deliveryDirectory, dirName: 'webhook-delivery',
     capabilities: CONNECTOR_CAPABILITIES,
-    async deliver(signal, { mayPost = false, target } = {}) {
-      const { parsed, state, pending } = stateFor(signal, target);
-      const startedAt = emit.enabled ? performance.now() : 0;
-      let finished = false;
-      /** @type {(id: ReceiptId | undefined, via: string) => ReceiptId | undefined} */
-      const finish = (id, via) => {
-        if (!finished && validReceiptId(id)) {
-          finished = true;
-          if (emit.enabled) {
-            const reconciled = via === 'reconciled';
-            emit(reconciled ? 'connector.reconciled' : 'connector.posted',
-              { eventId: parsed.eventId, outcome: reconciled ? 'reconciled' : 'posted',
-                attributes: { connector: 'webhook', commentId: id } }, startedAt);
-          }
-        }
-        return id;
-      };
-      if (emit.enabled) {
-        emit('connector.deliver_attempted', { eventId: parsed.eventId, outcome: 'attempted',
-          attributes: { connector: 'webhook' } }, startedAt);
-      }
-      /** @type {(id: ReceiptId) => ReceiptId} */
-      const markSent = (id) => /** @type {ReceiptId} */ (state.mutate((existing) => {
-        if (existing?.phase === 'sent' && existing.commentId !== id) {
-          throw fail('E_STATE', 'inconsistent webhook receipt.');
-        }
-        return { value: id, next: existing?.phase === 'sent' ? undefined : { ...pending, phase: 'sent', commentId: id } };
-      }));
-
-      const current = state.readSent();
-      if (current) return finish(current.commentId, 'reconciled');
-
-      if (mayPost) {
-        // Claim-before-post via the locked mutate (makeState): exactly one
-        // claimant per [url, signal] takes the pending record.
-        const decision = /** @type {{ post: boolean, existing?: StateRecord }} */ (state.mutate((existing) => {
-          if (existing) return { value: { post: false, existing } };
-          return { value: { post: true }, next: pending };
-        }));
-        if (decision.existing?.phase === 'sent') return finish(decision.existing.commentId, 'reconciled');
-        if (decision.post) {
-          // Heartbeat the pending record while find/send are in flight so a
-          // concurrent reconciler can tell a live claimant from a crashed one.
-          const beat = setInterval(() => {
-            try { fs.utimesSync(state.file, new Date(), new Date()); } catch { /* replaced by the sent record */ }
-          }, 200);
-          beat.unref?.();
-          try {
-            // Find-before-post: a lost response is reconciled, never blind-retried.
-            const found = await findInternal(signal, target, state, parsed);
-            if (validReceiptId(found)) return finish(markSent(/** @type {ReceiptId} */ (found)), 'reconciled');
-            const id = await sendPayload({ signal, eventId: parsed.eventId, kind: parsed.kind }, target);
-            return finish(markSent(id), 'posted');
-          } finally { clearInterval(beat); }
-        }
-        // Lost the claim to an existing pending record: fall through to the
-        // waiting/reconciler path below (never publish again).
-      }
-
-      // Reconciler / waiting-claimant path (mayPost false, or claim lost):
-      // the claimant's POST may have landed without a sent record yet.
-      const firstFound = await findInternal(signal, target, state, parsed);
-      if (validReceiptId(firstFound)) return finish(markSent(/** @type {ReceiptId} */ (firstFound)), 'reconciled');
-      let graceMs = 0;
-      for (;;) {
-        const sent = state.readSent();
-        if (sent) return finish(sent.commentId, 'reconciled');
-        let exists = true;
-        let stale = true;
-        try {
-          stale = Date.now() - fs.statSync(state.file).mtimeMs > CLAIM_STALE_MS;
-        } catch { exists = false; /* no live claimant heartbeat */ }
-        if (!exists) {
-          // No claim visible yet: a claimant may be between its caller-level
-          // claim and this adapter-level claim. Wait a bounded grace for it
-          // to appear, then reconcile once and return (never take the claim).
-          graceMs += 25;
-          if (graceMs > 500) {
-            const found = await findInternal(signal, target, state, parsed);
-            if (validReceiptId(found)) return finish(markSent(/** @type {ReceiptId} */ (found)), 'reconciled');
-            return state.readSent()?.commentId;
-          }
-          await delay(25);
-          continue;
-        }
-        if (!stale) { await delay(25); continue; }
-        // Stale claimant: exact reconciliation only, never a second POST.
-        const found = await findInternal(signal, target, state, parsed);
-        if (validReceiptId(found)) return finish(markSent(/** @type {ReceiptId} */ (found)), 'reconciled');
-        return state.readSent()?.commentId;
-      }
+    bindingParts: (target) => [urlFor(target) ?? ''],
+    sendViaTransport: (signal, { eventId, kind }, target) => sendPayload({ signal, eventId, kind }, target),
+    async findViaTransport(signal, { eventId, kind }, target) {
+      urlFor(target);
+      if (typeof transportFind === 'function') return receiptIdOf(await transportFind({ signal, eventId, kind }));
+      return undefined;
     },
-    async find(signal, { target } = {}) {
-      const { parsed, state } = stateFor(signal, target);
-      return findInternal(signal, target, state, parsed);
-    },
-    async checkTarget(target) {
+    checkTargetHere(target) {
       // Local validation only — checkTarget never networks.
       const url = urlFor(target);
       if (url === undefined && typeof fetchFn === 'function' && typeof send !== 'function') {
         throw fail('E_CONNECTOR_TARGET', 'webhook fetch transport requires a target URL.');
       }
     },
-    // Unclaimed direct-send shim for publisher-shape compatibility. The
-    // claimed path is deliver() above; deliverSignal prefers deliver() when
-    // present, so publish() is only for direct library callers.
-    async publish(signal, { target } = {}) {
-      const { parsed } = stateFor(signal, target);
-      return sendPayload({ signal, eventId: parsed.eventId, kind: parsed.kind }, target);
-    },
-    validateTarget(target) {
+    validateTargetHere(target) {
       if (target?.connector && target.connector !== 'webhook') {
         throw inputError('target connector does not match the webhook connector.');
       }
       validateWebhookUrl(target?.connectorOptions?.url);
       return true;
     },
-    forTarget(target) {
+    forTargetHere(target) {
       if (target?.connectorOptions?.url !== undefined) validateWebhookUrl(target.connectorOptions.url);
       return makeWebhookConnector({
         send, find: transportFind, fetch: fetchFn, env, url: defaultUrl,
@@ -633,29 +406,14 @@ function makeWebhookConnector({
       });
     },
   });
-  return connector;
 }
 
-// ---------------------------------------------------------------------------
-// Chat + voice adapters (§7.9 chat slice, §7.12 voice interface). Both
-// mirror the webhook adapter's structure exactly — claim-before-post via
-// the locked makeState, heartbeat while the transport is in flight,
-// find-before-post, waiting-claimant and stale-claimant reconciliation —
-// through the one shared helper below, parameterized by binding and
-// transport. The green GitHub/webhook arbitration loops are NOT rewritten.
-// Provider-specific HTTP (chat) and audio/speech (voice) details live only
-// inside the injected transport functions; Silka core stays agnostic.
-//
-// Shared payload contract (all connectors): transports receive ONLY the
-// opaque signal marker (chat: as `text`; voice: reduced to a short
-// utterance derived from kind + eventId bytes) — never message bodies.
-// ---------------------------------------------------------------------------
+// Transports receive only the signal marker. Voice reduces it to an
+// utterance derived from the kind and event ID. Never include message bodies.
 
 /**
  * Run an injected transport call; uncoded failures become typed transport errors.
- * @param {() => Promise<unknown>} invoke
- * @param {string} failureMessage
- * @returns {Promise<unknown>}
+ * @param {() => Promise<unknown>} invoke @param {string} failureMessage @returns {Promise<unknown>}
  */
 async function callTransport(invoke, failureMessage) {
   try {
@@ -673,9 +431,7 @@ async function callTransport(invoke, failureMessage) {
  * non-2xx shape ({ok:false} / status outside 200–299) is a typed transport
  * error. When `required`, a missing/invalid id is the same
  * pending-without-receipt error the webhook adapter raises.
- * @param {unknown} result
- * @param {boolean} required
- * @returns {ReceiptId | undefined}
+ * @param {unknown} result @param {boolean} required @returns {ReceiptId | undefined}
  */
 function receiptFromTransport(result, required) {
   const r = /** @type {LooseObject | null | undefined} */ (result);
@@ -696,25 +452,15 @@ function receiptFromTransport(result, required) {
   return id;
 }
 
-/**
- * @param {unknown} result
- * @returns {ReceiptId}
- */
+/** @param {unknown} result @returns {ReceiptId} */
 function transportReceiptId(result) { return /** @type {ReceiptId} */ (receiptFromTransport(result, true)); }
-/**
- * @param {unknown} result
- * @returns {ReceiptId | undefined}
- */
+/** @param {unknown} result @returns {ReceiptId | undefined} */
 function findReceiptId(result) { return receiptFromTransport(result, false); }
 
 /**
- * The webhook-shaped claimed-deliver arbitration, shared by chat and
- * voice: local sent record short-circuits; mayPost takes the locked
- * pending claim, heartbeats it, finds-before-posts, then sends exactly
- * once; losers/reconcilers wait on the sent record, gos stale only into
- * exact find reconciliation, and never blind-post a second copy.
- * @param {ClaimedConnectorOpts} opts
- * @returns {Connector}
+ * Only the claimant may send. Other callers reconcile against the local
+ * record or the remote transport, even after the heartbeat goes stale.
+ * @param {ClaimedConnectorOpts} opts @returns {Connector}
  */
 function makeClaimedTransportConnector({
   id, emit, deliveryDirectory, dirName, capabilities,
@@ -723,8 +469,7 @@ function makeClaimedTransportConnector({
 }) {
   const dir = deliveryDirectory ?? path.join(silkaConfigDir(), 'persistent-runs', dirName);
   /**
-   * @param {string} signal
-   * @param {ConnectorTarget | undefined} target
+   * @param {string} signal @param {ConnectorTarget | undefined} target
    * @returns {{ parsed: ParsedSignal, state: DeliveryState, pending: StateRecord }}
    */
   function stateFor(signal, target) {
@@ -739,18 +484,14 @@ function makeClaimedTransportConnector({
     return { parsed, state, pending };
   }
   /**
-   * @param {string} signal
-   * @param {ConnectorTarget | undefined} target
-   * @param {DeliveryState} state
-   * @param {ParsedSignal} parsed
-   * @returns {Promise<ReceiptId | undefined>}
+   * @param {string} signal @param {ConnectorTarget | undefined} target @param {DeliveryState} state
+   * @param {ParsedSignal} parsed @returns {Promise<ReceiptId | undefined>}
    */
   async function findInternal(signal, target, state, parsed) {
     const sent = state.readSent();
     if (sent) return sent.commentId;
     return findViaTransport(signal, parsed, target);
   }
-  /** @type {Connector} */
   const connector = /** @type {Connector} */ ({
     id,
     capabilities,
@@ -857,10 +598,9 @@ function makeClaimedTransportConnector({
       // Local validation only — checkTarget never networks (all adapters).
       await checkTargetHere(target);
     },
-    // Unclaimed direct-send shim for publisher-shape compatibility (mirror
-    // webhook publish): the claimed path is deliver() above.
+    // Direct webhook publishers also validate the URL and initialize the delivery directory.
     async publish(signal, { target } = {}) {
-      const parsed = parseSignal(signal);
+      const parsed = id === 'webhook' ? stateFor(signal, target).parsed : parseSignal(signal);
       return sendViaTransport(signal, parsed, target);
     },
     validateTarget: validateTargetHere,
@@ -881,10 +621,7 @@ function makeClaimedTransportConnector({
 // every publish, never stored in a profile, persisted, or logged — and
 // the followup watcher strips it from bridge child envs (run-followup.mjs).
 // ---------------------------------------------------------------------------
-/**
- * @param {ChatConnectorOpts} opts
- * @returns {Connector}
- */
+/** @param {ChatConnectorOpts} opts @returns {Connector} */
 function makeChatConnector({
   send, find: transportFind, env = process.env, channelId: defaultChannelId,
   deliveryDirectory, telemetry, now, boundTarget,
@@ -893,22 +630,15 @@ function makeChatConnector({
   if (defaultChannelId !== undefined) validateChatChannelId(defaultChannelId);
   const capabilities = typeof transportFind === 'function'
     ? ['deliver', 'find', 'checkTarget'] : ['deliver', 'checkTarget'];
-  /**
-   * @param {ConnectorTarget | undefined} target
-   * @returns {string}
-   */
+  /** @param {ConnectorTarget | undefined} target @returns {string} */
   function channelFor(target) {
     const raw = target?.connectorOptions?.channelId
       ?? boundTarget?.connectorOptions?.channelId ?? defaultChannelId;
-    if (raw === undefined) {
-      throw fail('E_CONNECTOR_TARGET', 'chat connector requires a channelId target.');
-    }
+    if (raw === undefined) throw fail('E_CONNECTOR_TARGET', 'chat connector requires a channelId target.');
     return validateChatChannelId(raw);
   }
   /**
-   * @param {string} signal
-   * @param {ParsedSignal} parsed
-   * @param {ConnectorTarget | undefined} target
+   * @param {string} signal @param {ParsedSignal} parsed @param {ConnectorTarget | undefined} target
    * @returns {Promise<ReceiptId>}
    */
   async function sendChat(signal, parsed, target) {
@@ -927,9 +657,7 @@ function makeChatConnector({
     return transportReceiptId(result);
   }
   /**
-   * @param {string} signal
-   * @param {ParsedSignal} parsed
-   * @param {ConnectorTarget | undefined} target
+   * @param {string} signal @param {ParsedSignal} parsed @param {ConnectorTarget | undefined} target
    * @returns {Promise<ReceiptId | undefined>}
    */
   async function findChat(signal, parsed, target) {
@@ -984,10 +712,7 @@ function makeChatConnector({
 // or capture are handled here. Voice channels rarely support search, so
 // capabilities are ['deliver'] unless the transport provides find.
 // ---------------------------------------------------------------------------
-/**
- * @param {string} signal
- * @returns {string}
- */
+/** @param {string} signal @returns {string} */
 export function voiceUtteranceForSignal(signal) {
   const { kind, eventId } = parseSignal(signal);
   const label = kind === 'completed' ? 'Completed' : 'Message';
@@ -996,8 +721,7 @@ export function voiceUtteranceForSignal(signal) {
 }
 
 /**
- * @param {TranscribeTransportFn | undefined} transcribeFn
- * @param {unknown} input
+ * @param {TranscribeTransportFn | undefined} transcribeFn @param {unknown} input
  * @returns {Promise<{ text: string, confidence?: number }>}
  */
 async function transcribeVoiceNote(transcribeFn, input) {
@@ -1041,10 +765,7 @@ export function createVoiceTranscriber({ transcribe: transcribeFn } = {}) {
   }));
 }
 
-/**
- * @param {VoiceConnectorOpts} opts
- * @returns {Connector}
- */
+/** @param {VoiceConnectorOpts} opts @returns {Connector} */
 function makeVoiceConnector({
   speak, find: transportFind, transcribe: transcribeFn, env = process.env,
   voiceId: defaultVoiceId, rate: defaultRate,
@@ -1056,10 +777,7 @@ function makeVoiceConnector({
     ...(defaultRate !== undefined ? { rate: defaultRate } : {}),
   });
   const capabilities = typeof transportFind === 'function' ? ['deliver', 'find'] : ['deliver'];
-  /**
-   * @param {ConnectorTarget | undefined} target
-   * @returns {VoiceOptions}
-   */
+  /** @param {ConnectorTarget | undefined} target @returns {VoiceOptions} */
   function optionsFor(target) {
     /** @type {VoiceOptions} */
     const merged = { ...defaults };
@@ -1074,9 +792,7 @@ function makeVoiceConnector({
     return normalizeVoiceOptions(merged);
   }
   /**
-   * @param {string} signal
-   * @param {ParsedSignal} parsed
-   * @param {ConnectorTarget | undefined} target
+   * @param {string} signal @param {ParsedSignal} parsed @param {ConnectorTarget | undefined} target
    * @returns {Promise<ReceiptId>}
    */
   async function sendVoice(signal, parsed, target) {
@@ -1100,9 +816,7 @@ function makeVoiceConnector({
     return transportReceiptId(result);
   }
   /**
-   * @param {string} signal
-   * @param {ParsedSignal} parsed
-   * @param {ConnectorTarget | undefined} target
+   * @param {string} signal @param {ParsedSignal} parsed @param {ConnectorTarget | undefined} target
    * @returns {Promise<ReceiptId | undefined>}
    */
   async function findVoice(signal, parsed, target) {
@@ -1165,8 +879,7 @@ function makeVoiceConnector({
  * A built-in registered without its transport (e.g. chat: {}) still
  * resolves, but publishing through it fails closed with
  * E_CONNECTOR_TRANSPORT — never a silent no-op delivery.
- * @param {ConnectorRegistryOpts} [opts]
- * @returns {ConnectorRegistry}
+ * @param {ConnectorRegistryOpts} [opts] @returns {ConnectorRegistry}
  */
 export function createConnectorRegistry({ github, webhook, chat, voice, connectors, telemetry, now } = {}) {
   /** @type {Map<string, Connector>} */
@@ -1244,8 +957,7 @@ export function createConnectorRegistry({ github, webhook, chat, voice, connecto
  * provider transport is invented here. For github (or default) targets
  * this returns undefined so the historical downstream github publisher
  * path (and any injected legacy publisher) is preserved byte-for-byte.
- * @param {ConnectorTarget} target
- * @param {ConnectorRegistryForTargetOpts} [opts]
+ * @param {ConnectorTarget} target @param {ConnectorRegistryForTargetOpts} [opts]
  * @returns {ConnectorRegistry | undefined}
  */
 export function connectorRegistryForTarget(target, {

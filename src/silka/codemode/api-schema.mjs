@@ -3,11 +3,7 @@ import { MAX_IPC_MESSAGE_BYTES } from './limits.mjs';
 
 /** @typedef {{path: string[], args?: unknown[], [key: string]: unknown}} IpcPayload */
 
-/**
- * @param {unknown} value
- * @param {string} name
- * @returns {string}
- */
+/** @param {unknown} value @param {string} name @returns {string} */
 function assertString(value, name) {
   if (typeof value !== 'string' || !value.trim()) {
     throw silkaError('E_POLICY', `Argument '${name}' must be a non-empty string.`);
@@ -15,20 +11,13 @@ function assertString(value, name) {
   return value.trim();
 }
 
-/**
- * @param {unknown} value
- * @param {string} name
- * @returns {string | undefined}
- */
+/** @param {unknown} value @param {string} name @returns {string | undefined} */
 function assertOptionalString(value, name) {
   if (value == null) return undefined;
   return assertString(value, name);
 }
 
-/**
- * @param {unknown} value
- * @returns {Record<string, unknown> & {version: number}}
- */
+/** @param {unknown} value @returns {Record<string, unknown> & {version: number}} */
 function assertReviewOpts(value) {
   if (value == null || typeof value !== 'object') {
     throw silkaError('E_POLICY', 'Provide the version number from the task card as { version }.');
@@ -40,10 +29,7 @@ function assertReviewOpts(value) {
   return { ...(/** @type {Record<string, unknown>} */ (value)), version };
 }
 
-/**
- * @param {unknown} payload
- * @returns {IpcPayload}
- */
+/** @param {unknown} payload @returns {IpcPayload} */
 export function validateIpcPayload(payload) {
   const raw = JSON.stringify(payload ?? {});
   if (Buffer.byteLength(raw, 'utf8') > MAX_IPC_MESSAGE_BYTES) {
@@ -55,11 +41,7 @@ export function validateIpcPayload(payload) {
   return /** @type {IpcPayload} */ (payload);
 }
 
-/**
- * @param {string[]} path
- * @param {unknown} args
- * @returns {unknown[]}
- */
+/** @param {string[]} path @param {unknown} args @returns {unknown[]} */
 export function validateApiArgs(path, args) {
   const method = path.join('.');
   const list = Array.isArray(args) ? args : [];
@@ -71,9 +53,7 @@ export function validateApiArgs(path, args) {
     case 'plan.fromFile':
       return [assertString(list[0], 'path')];
     case 'plan.fromList': {
-      if (!Array.isArray(list[0]) || !list[0].length) {
-        throw silkaError('E_POLICY', 'plan.fromList requires a task array.');
-      }
+      if (!Array.isArray(list[0]) || !list[0].length) throw silkaError('E_POLICY', 'plan.fromList requires a task array.');
       return list;
     }
     case 'wait':

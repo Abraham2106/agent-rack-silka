@@ -3,14 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-/**
- * @typedef {{ pid: number, startedAt: number, mtimeMs: number, partial: boolean }} LockSnapshot
- */
+/** @typedef {{ pid: number, startedAt: number, mtimeMs: number, partial: boolean }} LockSnapshot */
 
-/**
- * @param {number} ms
- * @returns {void}
- */
+/** @param {number} ms @returns {void} */
 function sleepMs(ms) {
   try {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -20,17 +15,14 @@ function sleepMs(ms) {
   }
 }
 
-/**
- * @param {number} pid
- * @returns {boolean}
- */
-function pidAlive(pid) {
+/** @param {number} pid @returns {boolean} */
+export function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    return (/** @type {{ code?: string }} */ (err)).code === 'EPERM';
+    return /** @type {{ code?: string } | null | undefined} */ (err)?.code === 'EPERM';
   }
 }
 
@@ -43,8 +35,7 @@ function selfProcessStartMs() {
 
 /**
  * Process start time in ms unix (epoch).
- * @param {number | string} pid
- * @returns {number | null}
+ * @param {number | string} pid @returns {number | null}
  */
 export function readProcessStartMs(pid) {
   const id = Number(pid);
@@ -84,10 +75,7 @@ export function readProcessStartMs(pid) {
  * legible content (its owner has just created it and has not written the pid) is NOT
  * "dead 'means the `partial` mark and only falls due to antiquity.
  */
-/**
- * @param {string} lockPath
- * @returns {LockSnapshot | null}
- */
+/** @param {string} lockPath @returns {LockSnapshot | null} */
 function readLockSnapshot(lockPath) {
   let stat;
   try { stat = fs.statSync(lockPath); } catch { return null; }
@@ -101,9 +89,7 @@ function readLockSnapshot(lockPath) {
 
 /**
  * Same lock instance: same owner and same mtime (a new lock never matches).
- * @param {LockSnapshot | null} left
- * @param {LockSnapshot | null} right
- * @returns {boolean}
+ * @param {LockSnapshot | null} left @param {LockSnapshot | null} right @returns {boolean}
  */
 function snapshotsMatch(left, right) {
   if (!left || !right) return false;
@@ -112,8 +98,7 @@ function snapshotsMatch(left, right) {
 
 /**
  * The owner of this photo is dead? It is decided on the photo, not by reading the file.
- * @param {LockSnapshot | null} snap
- * @returns {boolean}
+ * @param {LockSnapshot | null} snap @returns {boolean}
  */
 function snapshotDead(snap) {
   if (!snap) return false;
@@ -136,11 +121,7 @@ function snapshotDead(snap) {
  * if the lock remains EXACTALY the dead instance you saw (same owner and mtime).
  * It returns true if you deleted the rancid lock (the caller retries to create it with `wx`).
  */
-/**
- * @param {string} lockPath
- * @param {LockSnapshot | null} seen
- * @returns {boolean}
- */
+/** @param {string} lockPath @param {LockSnapshot | null} seen @returns {boolean} */
 export function tryClaimStaleLock(lockPath, seen) {
   const breaker = `${lockPath}.break`;
   let fd;
@@ -169,8 +150,7 @@ export function tryClaimStaleLock(lockPath, seen) {
 
 /**
  * The lock can be taken if the owner no longer exists or reused his PID (C-03).
- * @param {string} lockPath
- * @returns {boolean}
+ * @param {string} lockPath @returns {boolean}
  */
 export function lockHolderDead(lockPath) {
   return snapshotDead(readLockSnapshot(lockPath));
@@ -253,9 +233,7 @@ export function readJsonRetry(file, { retries = 1, fallback = null, parse = JSON
 
 /**
  * Write to a temporary and renombra it, with reattempt (Windows replaces without deleting before, C-02).
- * @param {string} file
- * @param {string} body
- * @returns {void}
+ * @param {string} file @param {string} body @returns {void}
  */
 export function writeAtomic(file, body) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -284,11 +262,7 @@ export function writeAtomic(file, body) {
   }
 }
 // Crash-safe replacement for receipts: private, synced, no non-atomic copy fallback.
-/**
- * @param {string} file
- * @param {unknown} data
- * @returns {void}
- */
+/** @param {string} file @param {unknown} data @returns {void} */
 export function writeDurableJson(file, data) {
   const tmp = file + '.' + randomUUID() + '.tmp';
   try {

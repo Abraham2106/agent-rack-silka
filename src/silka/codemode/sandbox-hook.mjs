@@ -18,19 +18,13 @@ export const DENIED = new Set([
   'module',
 ]);
 
-/**
- * @param {string | undefined} specifier
- * @returns {string}
- */
+/** @param {string | undefined} specifier @returns {string} */
 export function bareName(specifier) {
   const raw = String(specifier).replace(/^node:/, '');
   return raw.split('/')[0] ?? '';
 }
 
-/**
- * @param {string} base
- * @returns {Error & {code: string}}
- */
+/** @param {string} base @returns {Error & {code: string}} */
 export function deniedError(base) {
   return Object.assign(new Error(`E_POLICY: module '${base}' is not allowed in Code Mode`), { code: 'E_POLICY' });
 }

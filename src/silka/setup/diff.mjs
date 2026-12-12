@@ -3,9 +3,7 @@
 
 /**
  * Lines with prefix: "equal," - "is removed," + "is added. Empty if identical.
- * @param {unknown} before
- * @param {unknown} after
- * @returns {string[]}
+ * @param {unknown} before @param {unknown} after @returns {string[]}
  */
 export function lineDiff(before, after) {
   const a = String(before ?? '').split('\n');

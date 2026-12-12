@@ -1,10 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-/**
- * @param {string} root
- * @returns {string}
- */
+/** @param {string} root @returns {string} */
 function packageManager(root) {
   if (fs.existsSync(path.join(root, 'pnpm-lock.yaml'))) return 'pnpm';
   if (fs.existsSync(path.join(root, 'yarn.lock'))) return 'yarn';
@@ -12,11 +9,7 @@ function packageManager(root) {
   return 'npm';
 }
 
-/**
- * @param {string} pm
- * @param {string} script
- * @returns {string}
- */
+/** @param {string} pm @param {string} script @returns {string} */
 function runScript(pm, script) {
   if (pm === 'npm') return `npm run ${script}`;
   if (pm === 'yarn') return `yarn ${script}`;
@@ -46,11 +39,7 @@ export function inferVerifyCommands(worktreePath) {
   if (fs.existsSync(path.join(root, 'pyproject.toml')) || fs.existsSync(path.join(root, 'pytest.ini'))) {
     return ['python -m pytest'];
   }
-  if (fs.existsSync(path.join(root, 'Cargo.toml'))) {
-    return ['cargo test'];
-  }
-  if (fs.existsSync(path.join(root, 'go.mod'))) {
-    return ['go test ./...'];
-  }
+  if (fs.existsSync(path.join(root, 'Cargo.toml'))) return ['cargo test'];
+  if (fs.existsSync(path.join(root, 'go.mod'))) return ['go test ./...'];
   return null;
 }

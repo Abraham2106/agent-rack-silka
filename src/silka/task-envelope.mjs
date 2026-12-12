@@ -9,29 +9,18 @@ export const DEFAULT_RESULT_FORMAT = 'JSON result: {"summary":"","files":[],"tes
  * @typedef {{ resultFormat?: string }} TaskEnvelopeOptions
  */
 
-/**
- * @param {TaskEnvelopeOptions | null | undefined} options
- * @returns {string}
- */
+/** @param {TaskEnvelopeOptions | null | undefined} options @returns {string} */
 function formatOf(options) {
   const override = options?.resultFormat;
   return typeof override === 'string' && override ? override : DEFAULT_RESULT_FORMAT;
 }
 
-/**
- * @param {TaskEnvelopeSpec} spec
- * @param {TaskEnvelopeOptions} [options]
- * @returns {string}
- */
+/** @param {TaskEnvelopeSpec} spec @param {TaskEnvelopeOptions} [options] @returns {string} */
 export function taskEnvelope({ task, acceptance }, options = {}) {
   return `Task:\n${task}\n\nAcceptance criterion:\n${acceptance}\n\n${formatOf(options)}`;
 }
 
-/**
- * @param {string} text
- * @param {TaskEnvelopeOptions} [options]
- * @returns {string}
- */
+/** @param {string} text @param {TaskEnvelopeOptions} [options] @returns {string} */
 export function followUpEnvelope(text, options = {}) {
   return `${text}\n\n${formatOf(options)}`;
 }

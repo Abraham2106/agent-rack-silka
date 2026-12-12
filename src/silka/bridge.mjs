@@ -152,10 +152,7 @@ const STATE_TOOLS = [
 
 /**
  * SEC-15: The attempt to delegate above the depth is rejected with E_POLICY and is audited.
- * @param {string} name
- * @param {number} depth
- * @param {{code?: boolean}} [options]
- * @returns {BridgeTextResult}
+ * @param {string} name @param {number} depth @param {{code?: boolean}} [options] @returns {BridgeTextResult}
  */
 function depthBlocked(name, depth, { code = false } = {}) {
   const message = depthBlockMessage(depth);
@@ -164,19 +161,12 @@ function depthBlocked(name, depth, { code = false } = {}) {
   return textResult(text, true);
 }
 
-/**
- * @param {unknown} text
- * @param {boolean} [isError]
- * @returns {BridgeTextResult}
- */
+/** @param {unknown} text @param {boolean} [isError] @returns {BridgeTextResult} */
 function textResult(text, isError = false) {
   return { content: [{ type: 'text', text: String(text) }], ...(isError ? { isError: true } : {}) };
 }
 
-/**
- * @param {Record<string, unknown> | null | undefined} args
- * @returns {string}
- */
+/** @param {Record<string, unknown> | null | undefined} args @returns {string} */
 function workspaceOf(args) {
   const value = args?.workspace || args?.cwd || '';
   return value ? String(value) : '';
@@ -210,10 +200,7 @@ export function maxDepth() {
   return Number.isFinite(value) ? Math.floor(value) : 1;
 }
 
-/**
- * @param {string} name
- * @returns {boolean}
- */
+/** @param {string} name @returns {boolean} */
 export function isDelegatingTool(name) {
   return name === 'agent_run'
     || name === 'agent_session_create'
@@ -229,10 +216,7 @@ export function isDelegatingTool(name) {
  * it exactly like a sync run's session. agent_session_create is excluded:
  * its result already carries the session info in-band.
  */
-/**
- * @param {string} name
- * @returns {boolean}
- */
+/** @param {string} name @returns {boolean} */
 export function isSessionEnrichableTool(name) {
   return name === 'agent_run' || /_run$/.test(name) || name === 'agent_review';
 }
@@ -253,8 +237,7 @@ export function canSilkaSend({ from, manager, session, origins = {} }) {
 
 /**
  * Stored creation origin for a session id (exact, or unique prefix as clients may send).
- * @param {string | null | undefined} sessionId
- * @param {Record<string, OriginEntry>} [origins]
+ * @param {string | null | undefined} sessionId @param {Record<string, OriginEntry>} [origins]
  * @returns {OriginEntry | null}
  */
 export function originEntryFor(sessionId, origins = {}) {
@@ -295,10 +278,7 @@ export function performSilkaSend({ from, manager, session, origins, text, now })
   return sendToSession(session, sendArg);
 }
 
-/**
- * @param {unknown} from
- * @returns {boolean}
- */
+/** @param {unknown} from @returns {boolean} */
 export function isManager(from) {
   const label = originLabel(from);
   return label === 'tú' || label === 'claude';
@@ -306,9 +286,7 @@ export function isManager(from) {
 
 /**
  * At maximum depth only the readings of Silka remain. The notes, only the manager.
- * @param {string[]} names
- * @param {{depth?: number, max?: number, manager?: boolean}} [options]
- * @returns {string[]}
+ * @param {string[]} names @param {{depth?: number, max?: number, manager?: boolean}} [options] @returns {string[]}
  */
 export function visibleToolNames(names, { depth = 0, max = maxDepth(), manager = true } = {}) {
   return (names || []).filter((name) => {
@@ -318,26 +296,19 @@ export function visibleToolNames(names, { depth = 0, max = maxDepth(), manager =
   });
 }
 
-/**
- * @param {string} name
- * @returns {boolean}
- */
+/** @param {string} name @returns {boolean} */
 export function createsSession(name) {
   return isDelegatingTool(name);
 }
 
 /**
  * Reject `..` and any path outside allowedWorkspaces, already in canonical form.
- * @param {unknown} workspace
- * @param {string[] | undefined} allowedWorkspaces
- * @returns {string}
+ * @param {unknown} workspace @param {string[] | undefined} allowedWorkspaces @returns {string}
  */
 export function assertWorkspace(workspace, allowedWorkspaces) {
   const raw = String(workspace ?? '').trim();
   if (!raw) throw new Error('Workspace is required.');
-  if (raw.split(/[\\/]+/).includes('..')) {
-    throw new Error(`Workspace rechazado: '${raw}' contiene '..'.`);
-  }
+  if (raw.split(/[\\/]+/).includes('..')) throw new Error(`Workspace rechazado: '${raw}' contiene '..'.`);
   try {
     return validateWorkspacePath(raw, allowedWorkspaces || []).canonicalPath;
   } catch (err) {
@@ -345,10 +316,7 @@ export function assertWorkspace(workspace, allowedWorkspaces) {
   }
 }
 
-/**
- * @param {unknown} err
- * @returns {string | undefined}
- */
+/** @param {unknown} err @returns {string | undefined} */
 function codeOf(err) {
   if (!err || typeof err !== 'object' || !('code' in err)) return undefined;
   const code = /** @type {{code: unknown}} */ (err).code;
@@ -357,8 +325,7 @@ function codeOf(err) {
 
 /**
  * Closed-shape validation for agent_session_wait: sessionId required, timeout clamped 0-600 (default 60).
- * @param {unknown} args
- * @returns {WaitArgs}
+ * @param {unknown} args @returns {WaitArgs}
  */
 export function parseWaitArgs(args) {
   /** @type {(message: string) => Error & {code: string}} */
@@ -378,10 +345,7 @@ export function parseWaitArgs(args) {
 const TERMINAL_SESSION_STATUSES = new Set(['completed', 'failed', 'cancelled']);
 const WAIT_POLL_MS = 250;
 
-/**
- * @param {number} ms
- * @returns {Promise<void>}
- */
+/** @param {number} ms @returns {Promise<void>} */
 function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -423,10 +387,7 @@ export async function waitForSessionTerminal({ sessionId, timeoutSeconds = 60, f
  * (agent-rack dist/adapters/claude.js claudeArgsPinConversation): flags that
  * already pin the conversation, so the adapter must not add its own resume.
  */
-/**
- * @param {unknown} args
- * @returns {boolean}
- */
+/** @param {unknown} args @returns {boolean} */
 export function claudeArgsPinConversation(args) {
   if (!Array.isArray(args)) return false;
   return args.some((arg) => typeof arg === 'string' && (
@@ -445,10 +406,7 @@ export function claudeArgsPinConversation(args) {
  * 'none': no adapter supports follow-up for them, and refusing a follow-up
  * can never land in the wrong conversation.
  */
-/**
- * @param {AgentLike | null | undefined} agent
- * @returns {string}
- */
+/** @param {AgentLike | null | undefined} agent @returns {string} */
 export function followUpModeForAgent(agent) {
   switch (agent?.transport) {
     case 'pty_interactive': return 'live';
@@ -464,10 +422,7 @@ export function followUpModeForAgent(agent) {
  * explicit override), each under its true followUpMode, with a static
  * fallback naming the transports.
  */
-/**
- * @param {Record<string, AgentLike> | null | undefined} [agentsOverride]
- * @returns {string}
- */
+/** @param {Record<string, AgentLike> | null | undefined} [agentsOverride] @returns {string} */
 export function sendToolDescription(agentsOverride) {
   /** @type {string[]} */
   const live = [];
@@ -497,8 +452,7 @@ export function sendToolDescription(agentsOverride) {
 
 /**
  * Session ids present in `sessions` but not in the `before` set.
- * @param {Set<string> | string[] | null | undefined} before
- * @param {SessionSummary[]} [sessions]
+ * @param {Set<string> | string[] | null | undefined} before @param {SessionSummary[]} [sessions]
  * @returns {string[]}
  */
 export function newSessionIds(before, sessions = []) {
@@ -508,9 +462,7 @@ export function newSessionIds(before, sessions = []) {
 
 /**
  * Additive sync-result enrichment: surface the hub sessionId without touching content text.
- * @param {HubToolResult} result
- * @param {string} sessionId
- * @returns {HubToolResult}
+ * @param {HubToolResult} result @param {string} sessionId @returns {HubToolResult}
  */
 export function withSessionIdResult(result, sessionId) {
   if (!result || typeof result !== 'object' || !sessionId) return result;
@@ -525,11 +477,7 @@ export function withSessionIdResult(result, sessionId) {
  * concurrent sessions created during a long call — surface sorted as
  * sessionIds with no singular guess. No ids: result unchanged.
  */
-/**
- * @param {HubToolResult} result
- * @param {string[]} sessionIds
- * @returns {HubToolResult}
- */
+/** @param {HubToolResult} result @param {string[]} sessionIds @returns {HubToolResult} */
 export function withSessionIdsResult(result, sessionIds) {
   if (!result || typeof result !== 'object') return result;
   const ids = [...new Set((sessionIds || []).filter((id) => typeof id === 'string' && id))].sort();
@@ -546,11 +494,7 @@ export function withSessionIdsResult(result, sessionIds) {
  * structuredContent additively. Stored-ref outputs (out:<id> previews) have
  * no parsed in-band id and gain nothing — never fabricated.
  */
-/**
- * @param {HubToolResult} result
- * @param {CodeModeExecution | null | undefined} execution
- * @returns {HubToolResult}
- */
+/** @param {HubToolResult} result @param {CodeModeExecution | null | undefined} execution @returns {HubToolResult} */
 export function withExecutionSessionIds(result, execution) {
   return withSessionIdsResult(result, [...sessionIdsIn(execution?.value ?? execution)]);
 }
@@ -572,11 +516,7 @@ export const SYNC_RESULT_CEILING_CHARS = 40_000;
  * retrieval call and the original length, and structuredContent gains
  * truncated:true and originalLength. Error results are never touched.
  */
-/**
- * @param {HubToolResult} result
- * @param {string | null | undefined} sessionId
- * @returns {HubToolResult}
- */
+/** @param {HubToolResult} result @param {string | null | undefined} sessionId @returns {HubToolResult} */
 export function applySyncResultCeiling(result, sessionId) {
   if (!result || typeof result !== 'object' || result.isError) return result;
   const content = Array.isArray(result.content) ? result.content : [];
@@ -614,19 +554,13 @@ export function applySyncResultCeiling(result, sessionId) {
   };
 }
 
-/**
- * @param {number} [depth]
- * @returns {string}
- */
+/** @param {number} [depth] @returns {string} */
 export function depthBlockMessage(depth = currentDepth()) {
   const max = maxDepth();
   return `It cannot be delegated: SILKA_DEPTH=${depth} already reached the maximum (${max}). Subagents cannot delegate again.`;
 }
 
-/**
- * @param {{name?: unknown} | null | undefined} clientInfo
- * @returns {string}
- */
+/** @param {{name?: unknown} | null | undefined} clientInfo @returns {string} */
 export function callerFrom(clientInfo) {
   const name = String(clientInfo?.name ?? '').replace(/[\u0000-\u001f]/g, '').replace(/[\[\]]/g, '').trim();
   if (name) return originLabel(name);
@@ -636,11 +570,8 @@ export function callerFrom(clientInfo) {
 }
 
 /**
- * @param {string} name
- * @param {Record<string, unknown> | null | undefined} args
- * @param {number} depth
- * @param {string} from
- * @returns {Record<string, unknown>}
+ * @param {string} name @param {Record<string, unknown> | null | undefined} args @param {number} depth
+ * @param {string} from @returns {Record<string, unknown>}
  */
 function stampArgs(name, args, depth, from) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return args || {};
@@ -649,20 +580,14 @@ function stampArgs(name, args, depth, from) {
   return { ...args, prompt: stampPrompt(args.prompt, depth, from) };
 }
 
-/**
- * @param {Record<string, unknown> | null | undefined} args
- * @returns {number}
- */
+/** @param {Record<string, unknown> | null | undefined} args @returns {number} */
 function callTimeout(args) {
   const seconds = Number(args?.timeoutSeconds);
   const base = Number.isFinite(seconds) && seconds > 0 ? seconds : 900;
   return Math.min(base + 30, 3600) * 1000;
 }
 
-/**
- * @param {unknown} value
- * @returns {Set<string>}
- */
+/** @param {unknown} value @returns {Set<string>} */
 function sessionIdsIn(value) {
   /** @type {Set<string>} */
   const ids = new Set();
@@ -677,10 +602,7 @@ function sessionIdsIn(value) {
   return ids;
 }
 
-/**
- * @param {string} text
- * @returns {unknown}
- */
+/** @param {string} text @returns {unknown} */
 function parseJson(text) {
   try {
     return JSON.parse(text);
@@ -690,13 +612,8 @@ function parseJson(text) {
 }
 
 /**
- * @param {Set<string>} before
- * @param {string[] | Set<string>} afterIds
- * @param {string} resultText
- * @param {string} from
- * @param {number} depth
- * @param {string} parentSessionId
- * @param {SessionSummary[]} [sessions]
+ * @param {Set<string>} before @param {string[] | Set<string>} afterIds @param {string} resultText
+ * @param {string} from @param {number} depth @param {string} parentSessionId @param {SessionSummary[]} [sessions]
  * @returns {void}
  */
 function rememberNewSessions(before, afterIds, resultText, from, depth, parentSessionId, sessions = []) {
@@ -718,10 +635,7 @@ function rememberNewSessions(before, afterIds, resultText, from, depth, parentSe
   }
 }
 
-/**
- * @param {HubLink} hub
- * @returns {Promise<SessionSummary[]>}
- */
+/** @param {HubLink} hub @returns {Promise<SessionSummary[]>} */
 async function hubSessions(hub) {
   const result = await hub.callTool({ name: 'agent_session_list', arguments: {} }, undefined, { timeout: 20_000 });
   const text = result.content?.find((item) => item.type === 'text')?.text ?? '[]';
@@ -730,11 +644,8 @@ async function hubSessions(hub) {
 }
 
 /**
- * @param {string} name
- * @param {Record<string, unknown>} args
- * @param {string} from
- * @param {SessionSummary[]} sessions
- * @returns {BridgeTextResult | null}
+ * @param {string} name @param {Record<string, unknown>} args @param {string} from
+ * @param {SessionSummary[]} sessions @returns {BridgeTextResult | null}
  */
 function localTool(name, args, from, sessions) {
   if (!name.startsWith('silka_') || name === 'silka_notes') return null;
@@ -770,9 +681,7 @@ function localTool(name, args, from, sessions) {
   return null;
 }
 
-/**
- * @returns {Promise<void>}
- */
+/** @returns {Promise<void>} */
 export async function startBridge() {
   // Reconnecting link: if the hub is reinitiated (new token) or the SSE is dropped by
   // inactivity, the next tool reopens the connection (and raises the hub if he died)
@@ -874,9 +783,7 @@ export async function startBridge() {
         sessions,
         origins: readOrigins(),
       });
-      if (lineage.depth >= maxDepth() && !isManager(from)) {
-        return depthBlocked(name, lineage.depth, { code: true });
-      }
+      if (lineage.depth >= maxDepth() && !isManager(from)) return depthBlocked(name, lineage.depth, { code: true });
       try {
         const execution = await executeCodeMode({
           code: String(args.code || ''),
@@ -988,13 +895,9 @@ export async function startBridge() {
       sessions,
       origins: readOrigins(),
     });
-    if (isDelegatingTool(name) && lineage.depth >= maxDepth()) {
-      return depthBlocked(name, lineage.depth, { code: true });
-    }
+    if (isDelegatingTool(name) && lineage.depth >= maxDepth()) return depthBlocked(name, lineage.depth, { code: true });
     const known = tools.some((tool) => tool.name === name);
-    if (!known) {
-      return { content: [{ type: 'text', text: `Herramienta desconocida: ${name}` }], isError: true };
-    }
+    if (!known) return { content: [{ type: 'text', text: `Herramienta desconocida: ${name}` }], isError: true };
     if (createsSession(name) || name.startsWith('silka_')) {
       try {
         assertWorkspace(workspaceOf(args), loadSilkaConfig().config.allowedWorkspaces || []);

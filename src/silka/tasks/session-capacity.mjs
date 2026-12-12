@@ -8,10 +8,7 @@ export const SESSION_LIMIT_BACKOFF_MS = 30_000;
 /** Status of waiting (exported for evidence). */
 export const sessionLimit = { until: 0, logged: false };
 
-/**
- * @param {unknown} msg
- * @returns {boolean}
- */
+/** @param {unknown} msg @returns {boolean} */
 export function isSessionLimitError(msg) {
   return /Maximum concurrent sessions/i.test(String(msg || ''));
 }
@@ -22,11 +19,7 @@ export function resetSessionLimitBackoff() {
   sessionLimit.logged = false;
 }
 
-/**
- * @param {(msg: string) => void} log
- * @param {string} msg
- * @returns {void}
- */
+/** @param {(msg: string) => void} log @param {string} msg @returns {void} */
 export function noteSessionLimit(log, msg) {
   sessionLimit.until = Date.now() + SESSION_LIMIT_BACKOFF_MS;
   if (sessionLimit.logged) return;
@@ -34,10 +27,7 @@ export function noteSessionLimit(log, msg) {
   log(`[silka] agent-rack has reached its session limit (${msg.replace(/^.*?(Maximum)/i, '$1')}); pending tasks will retry every ${SESSION_LIMIT_BACKOFF_MS / 1000} s.`);
 }
 
-/**
- * @param {(msg: string) => void} log
- * @returns {void}
- */
+/** @param {(msg: string) => void} log @returns {void} */
 export function noteSessionCapacity(log) {
   if (!sessionLimit.logged) return;
   sessionLimit.logged = false;

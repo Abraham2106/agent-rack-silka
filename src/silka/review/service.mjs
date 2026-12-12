@@ -1,7 +1,7 @@
 import { silkaError } from '../codemode/errors.mjs';
 import { findGitRoot } from '../tasks/git.mjs';
 import { createTaskManager } from '../tasks/manager.mjs';
-import { canTransition, STATES } from '../tasks/states.mjs';
+import { recordTransition, STATES } from '../tasks/states.mjs';
 import { getTask, mutateTaskStore } from '../tasks/store.mjs';
 import { appendReviewAudit } from './audit.mjs';
 import { inboxItemFromTask, listInbox } from './inbox.mjs';
@@ -20,45 +20,18 @@ import { assertReviewNotPending } from './auto.mjs';
  * @typedef {{ inbox: () => import('./inbox.mjs').InboxItem[], approve: (taskId: string, options?: { version?: number }) => ApproveResult, reject: (taskId: string, note: string, options?: { version?: number }) => Promise<RejectResult>, discard: (taskId: string, options?: { version?: number }) => DiscardResult }} ReviewService
  */
 
-/**
- * @returns {string}
- */
+/** @returns {string} */
 function nowIso() {
   return new Date().toISOString();
 }
 
-/**
- * @param {TaskWithReview} task
- * @param {string} to
- * @param {string} [cause]
- * @returns {TaskWithReview}
- */
-function recordTransition(task, to, cause) {
-  /** @type {string} */
-  const from = /** @type {string} */ (task.state);
-  if (!canTransition(from, to)) {
-    throw silkaError('E_POLICY', `Invalid transition: ${from} → ${to}`);
-  }
-  task.state = to;
-  task.version = (Number(task.version) || 0) + 1;
-  task.transitions = task.transitions || [];
-  task.transitions.push({ at: nowIso(), from, to, cause: cause || '' });
-  return task;
-}
-
-/**
- * @param {import('../tasks/store.mjs').TaskRecord} task
- * @returns {never}
- */
+/** @param {import('../tasks/store.mjs').TaskRecord} task @returns {never} */
 function staleError(task) {
   const item = inboxItemFromTask(task) || { id: task.id, version: task.version, state: task.state };
   throw silkaError('E_STALE', 'The task changed since you last viewed it. Refresh the task card.', { card: item });
 }
 
-/**
- * @param {{ version?: unknown } | null | undefined} opts
- * @returns {number}
- */
+/** @param {{ version?: unknown } | null | undefined} opts @returns {number} */
 function assertVersion(opts) {
   const version = Number(opts?.version);
   if (!Number.isFinite(version) || version < 1) {
@@ -67,31 +40,18 @@ function assertVersion(opts) {
   return version;
 }
 
-/**
- * @param {TaskWithReview} task
- * @param {string} action
- * @param {number} seenVersion
- * @returns {boolean}
- */
+/** @param {TaskWithReview} task @param {string} action @param {number} seenVersion @returns {boolean} */
 function lastReviewMatches(task, action, seenVersion) {
   const lr = task.lastReview;
   return lr?.action === action && Number(lr.seenVersion) === Number(seenVersion);
 }
 
-/**
- * @param {string} repoRoot
- * @param {import('./audit.mjs').ReviewAuditRow} row
- * @returns {void}
- */
+/** @param {string} repoRoot @param {import('./audit.mjs').ReviewAuditRow} row @returns {void} */
 function auditDecision(repoRoot, row) {
   appendReviewAudit(repoRoot, row);
 }
 
-/**
- * @param {string} workspace
- * @param {ReviewServiceOptions} [opts]
- * @returns {ReviewService}
- */
+/** @param {string} workspace @param {ReviewServiceOptions} [opts] @returns {ReviewService} */
 export function createReviewService(workspace, opts = {}) {
   const repoRoot = findGitRoot(workspace) || workspace;
   const actor = opts.actor === 'manager' ? 'manager' : 'human';
@@ -108,7 +68,6 @@ export function createReviewService(workspace, opts = {}) {
       /** @type {TaskWithReview | null} */
       let resultTask = null;
       mutateTaskStore(repoRoot, (store) => {
-        /** @type {TaskWithReview | undefined} */
         const task = /** @type {TaskWithReview | undefined} */ (store.tasks.find((t) => t.id === taskId));
         if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
         if (lastReviewMatches(task, 'approve', seenVersion)) {
@@ -147,19 +106,15 @@ export function createReviewService(workspace, opts = {}) {
       const text = String(note ?? '').trim();
       if (!text) throw silkaError('E_POLICY', 'Rejection requires a non-empty note.');
       const seenVersion = assertVersion(options);
-      /** @type {TaskWithReview | null} */
       let task = /** @type {TaskWithReview | null} */ (getTask(repoRoot, taskId));
       if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
-      if (lastReviewMatches(task, 'reject', seenVersion)) {
-        return { noop: true, task };
-      }
+      if (lastReviewMatches(task, 'reject', seenVersion)) return { noop: true, task };
       if (Number(task.version) !== seenVersion) staleError(task);
       if (task.state !== STATES.READY_FOR_REVIEW && task.state !== STATES.REPAIRING) {
         throw silkaError('E_POLICY', `It cannot be rejected in state ${task.state}.`);
       }
 
       mutateTaskStore(repoRoot, (store) => {
-        /** @type {TaskWithReview | undefined} */
         const row = /** @type {TaskWithReview | undefined} */ (store.tasks.find((t) => t.id === taskId));
         if (!row) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
         if (row.state === STATES.READY_FOR_REVIEW) recordTransition(row, STATES.REJECTED, 'revision_rechazar');
@@ -198,7 +153,6 @@ export function createReviewService(workspace, opts = {}) {
 
     discard(taskId, options = {}) {
       const seenVersion = assertVersion(options);
-      /** @type {TaskWithReview | null} */
       const task = /** @type {TaskWithReview | null} */ (getTask(repoRoot, taskId));
       if (!task) throw silkaError('E_NOT_FOUND', `Task not found: ${taskId}`);
       if (lastReviewMatches(task, 'discard', seenVersion) || task.state === STATES.DISCARDED) {
@@ -216,7 +170,6 @@ export function createReviewService(workspace, opts = {}) {
         taskVersion: task.version,
       });
       mutateTaskStore(repoRoot, (store) => {
-        /** @type {TaskWithReview | undefined} */
         const row = /** @type {TaskWithReview | undefined} */ (store.tasks.find((t) => t.id === taskId));
         if (row) row.lastReview = { action: 'discard', seenVersion, at: nowIso(), actor };
         return store;

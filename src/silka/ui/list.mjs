@@ -2,27 +2,15 @@ import { clip, formatDuration, isBusy, originLabel, promptPreview, shortId, stat
 import { segLine } from './paint.mjs';
 import { agentColor, animOn, c, palette, shimmerSegments, SPINNER, statusTone } from './theme.mjs';
 
-/**
- * @typedef {{ session: import('./workspace-worker.mjs').UiSession, depth: number }} OrderedSession
- */
-/**
- * @typedef {{ model?: string, prompt?: string, steeredFrom?: string }} SessionMeta
- */
-/**
- * @typedef {{ from?: string, depth?: number, parentSessionId?: string }} SessionOrigin
- */
-/**
- * @typedef {{ id: string, author?: string, text: string, status?: string, now?: boolean, error?: string }} QueueItem
- */
-/**
- * @typedef {{ ok: boolean, until: number }} SessionFlash
- */
+/** @typedef {{ session: import('./workspace-worker.mjs').UiSession, depth: number }} OrderedSession */
+/** @typedef {{ model?: string, prompt?: string, steeredFrom?: string }} SessionMeta */
+/** @typedef {{ from?: string, depth?: number, parentSessionId?: string }} SessionOrigin */
+/** @typedef {{ id: string, author?: string, text: string, status?: string, now?: boolean, error?: string }} QueueItem */
+/** @typedef {{ ok: boolean, until: number }} SessionFlash */
 
 /**
  * List viewport: render only the rows around the selection.
- * @param {OrderedSession[]} ordered
- * @param {string | null | undefined} selectedId
- * @param {number} room
+ * @param {OrderedSession[]} ordered @param {string | null | undefined} selectedId @param {number} room
  * @returns {{ start: number, visibleCount: number, rows: OrderedSession[] }}
  */
 function sessionWindow(ordered, selectedId, room) {
@@ -41,8 +29,7 @@ function sessionWindow(ordered, selectedId, room) {
 }
 
 /**
- * @param {import('./paint.mjs').InkH} h
- * @param {import('./paint.mjs').InkComponent} Box
+ * @param {import('./paint.mjs').InkH} h @param {import('./paint.mjs').InkComponent} Box
  * @param {import('./paint.mjs').InkComponent} Text
  * @param {{ ordered: OrderedSession[], selectedId?: string | null, meta: Record<string, SessionMeta>, models: Record<string, string>, origins: Record<string, SessionOrigin>, noted: Set<string>, hotIds: Set<string>, queues: Record<string, QueueItem[]>, width: number, height: number, frame?: number, flashes?: Record<string, SessionFlash> }} opts
  * @returns {unknown}

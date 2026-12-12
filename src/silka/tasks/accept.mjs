@@ -4,10 +4,7 @@ import { silkaError } from '../codemode/errors.mjs';
 import { runVerifyCommands } from './verify.mjs';
 import { writeTaskLog } from './log-store.mjs';
 
-/**
- * @param {string} p
- * @returns {string}
- */
+/** @param {string} p @returns {string} */
 function realPathSafe(p) {
   try {
     if (typeof fs.realpathSync.native === 'function') return fs.realpathSync.native(p);
@@ -17,12 +14,7 @@ function realPathSafe(p) {
   }
 }
 
-/**
- * @param {string} rootReal
- * @param {string} targetReal
- * @param {string | undefined} label
- * @returns {void}
- */
+/** @param {string} rootReal @param {string} targetReal @param {string | undefined} label @returns {void} */
 function assertInsideRoot(rootReal, targetReal, label) {
   const rel = path.relative(rootReal, targetReal);
   if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
@@ -30,11 +22,7 @@ function assertInsideRoot(rootReal, targetReal, label) {
   }
 }
 
-/**
- * @param {string} worktree
- * @param {string | undefined} relPath
- * @returns {string}
- */
+/** @param {string} worktree @param {string | undefined} relPath @returns {string} */
 function resolveInWorktree(worktree, relPath) {
   const root = path.resolve(worktree);
   const abs = path.resolve(root, String(relPath));
@@ -51,8 +39,7 @@ function resolveInWorktree(worktree, relPath) {
 }
 
 /**
- * @param {string} worktree
- * @param {{ pattern?: string, path?: string, absent?: boolean }} criterion
+ * @param {string} worktree @param {{ pattern?: string, path?: string, absent?: boolean }} criterion
  * @returns {{ ok: boolean, detail: string }}
  */
 function checkGrep(worktree, { pattern, path: relPath, absent } = {}) {
@@ -65,8 +52,7 @@ function checkGrep(worktree, { pattern, path: relPath, absent } = {}) {
 }
 
 /**
- * @param {string} worktree
- * @param {{ path?: string, exists?: boolean }} criterion
+ * @param {string} worktree @param {{ path?: string, exists?: boolean }} criterion
  * @returns {{ ok: boolean, detail: string }}
  */
 function checkFile(worktree, { path: relPath, exists } = {}) {
@@ -79,9 +65,7 @@ function checkFile(worktree, { path: relPath, exists } = {}) {
 
 /**
  * SEC-07: only declared criteria; grep/file checks do not run a shell.
- * @param {string} repoRoot
- * @param {string} taskId
- * @param {string} worktree
+ * @param {string} repoRoot @param {string} taskId @param {string} worktree
  * @param {import('./model.mjs').AcceptCriterion[] | null | undefined} criteria
  * @param {{ timeoutMs?: number, env?: Record<string, string> }} [options]
  * @returns {{ ok: boolean, items: object[] }}

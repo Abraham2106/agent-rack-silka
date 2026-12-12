@@ -11,18 +11,12 @@ import { tokensFromAgentReport } from './tokens.mjs';
  * @typedef {{ id: string, agent: string, model: string | null, at: string, sources: Record<string, string>, [key: string]: unknown }} NormalizedMetric
  */
 
-/**
- * @param {string} workspace
- * @returns {string}
- */
+/** @param {string} workspace @returns {string} */
 export function metricsFile(workspace) {
   return path.join(silkaDir(workspace), 'metrics.jsonl');
 }
 
-/**
- * @param {MetricInput} input
- * @returns {NormalizedMetric}
- */
+/** @param {MetricInput} input @returns {NormalizedMetric} */
 function normalizeRecord(input) {
   const base = {
     id: String(input.id || ''),
@@ -49,19 +43,12 @@ function normalizeRecord(input) {
   return /** @type {NormalizedMetric} */ (merged);
 }
 
-/**
- * @param {MetricInput} input
- * @returns {NormalizedMetric}
- */
+/** @param {MetricInput} input @returns {NormalizedMetric} */
 export function buildTaskMetric(input) {
   return normalizeRecord(input);
 }
 
-/**
- * @param {string} workspace
- * @param {MetricInput} record
- * @returns {NormalizedMetric}
- */
+/** @param {string} workspace @param {MetricInput} record @returns {NormalizedMetric} */
 export function appendMetric(workspace, record) {
   const row = buildTaskMetric(record);
   const line = `${redactSecrets(JSON.stringify(row))}\n`;

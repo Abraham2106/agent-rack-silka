@@ -14,18 +14,10 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
 const fullId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-/**
- * @param {string} code
- * @param {string} message
- * @returns {CodedError}
- */
+/** @param {string} code @param {string} message @returns {CodedError} */
 const makeError = (code, message) => Object.assign(new Error(code + ': ' + message), { code });
 
-/**
- * @param {string} name
- * @param {unknown} err
- * @returns {CodedError}
- */
+/** @param {string} name @param {unknown} err @returns {CodedError} */
 export function projectToolTransportError(name, err) {
   const record = /** @type {{ code?: unknown } | null | undefined} */ (err);
   if (name === 'silka_delegate' && record?.code === ErrorCode.RequestTimeout) {
@@ -34,10 +26,7 @@ export function projectToolTransportError(name, err) {
   return makeError('E_CONNECTOR', 'The connector request could not complete.');
 }
 
-/**
- * @param {unknown} projectSessionId
- * @returns {void}
- */
+/** @param {unknown} projectSessionId @returns {void} */
 function validateId(projectSessionId) {
   if (typeof projectSessionId !== 'string' || !fullId.test(projectSessionId)) {
     throw makeError('E_INPUT', 'A full projectSessionId is required.');
@@ -45,8 +34,7 @@ function validateId(projectSessionId) {
 }
 
 /**
- * @param {string | undefined} profile
- * @param {ConnectProjectClientOpts} [opts]
+ * @param {string | undefined} profile @param {ConnectProjectClientOpts} [opts]
  * @returns {Promise<ProjectConnection>}
  */
 export async function connectProjectClient(profile, { env = process.env } = {}) {
@@ -93,11 +81,7 @@ export async function connectProjectClient(profile, { env = process.env } = {}) 
   };
 }
 
-/**
- * @param {ProjectConnection} connection
- * @param {string} projectSessionId
- * @returns {Promise<ProjectStatus>}
- */
+/** @param {ProjectConnection} connection @param {string} projectSessionId @returns {Promise<ProjectStatus>} */
 export async function projectStatus(connection, projectSessionId) {
   validateId(projectSessionId);
   const status = /** @type {ProjectStatus} */ (await connection.call('silka_project_status', { projectSessionId }));
@@ -110,11 +94,7 @@ export async function projectStatus(connection, projectSessionId) {
   return status;
 }
 
-/**
- * @param {string | undefined} profile
- * @param {string} projectSessionId
- * @returns {Promise<ProjectStatus>}
- */
+/** @param {string | undefined} profile @param {string} projectSessionId @returns {Promise<ProjectStatus>} */
 export async function reconnectProject(profile, projectSessionId) {
   validateId(projectSessionId);
   const connection = await connectProjectClient(profile);

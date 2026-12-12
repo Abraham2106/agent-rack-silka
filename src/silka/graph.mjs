@@ -7,9 +7,7 @@ const IS_WIN = process.platform === 'win32';
 export const GRAPH_TOOLS = 'query_graph, get_node, get_neighbors';
 
 /**
- * @param {string} cmd
- * @param {string[]} args
- * @param {{ timeout?: number, cwd?: string }} [opts]
+ * @param {string} cmd @param {string[]} args @param {{ timeout?: number, cwd?: string }} [opts]
  * @returns {import('node:child_process').SpawnSyncReturns<string>}
  */
 function run(cmd, args, opts = {}) {
@@ -59,10 +57,7 @@ function scriptDirs() {
   return dirs;
 }
 
-/**
- * @param {string} name
- * @returns {string}
- */
+/** @param {string} name @returns {string} */
 function commandOnPath(name) {
   const probe = IS_WIN ? 'where.exe' : 'which';
   const result = run(probe, [name]);
@@ -101,18 +96,12 @@ export function graphifyMcpCommand() {
   return null;
 }
 
-/**
- * @param {string} workspace
- * @returns {string}
- */
+/** @param {string} workspace @returns {string} */
 export function graphJsonPath(workspace) {
   return path.join(path.resolve(workspace || process.cwd()), 'graphify-out', 'graph.json');
 }
 
-/**
- * @param {string} workspace
- * @returns {string}
- */
+/** @param {string} workspace @returns {string} */
 export function graphHint(workspace) {
   const file = graphJsonPath(workspace);
   if (!fs.existsSync(file)) return '';

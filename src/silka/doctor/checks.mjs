@@ -29,17 +29,12 @@ const LARGE_NOTES_BYTES = 5 * 1024 * 1024;
 const LARGE_LOGS_BYTES = 200 * 1024 * 1024;
 const LARGE_REGISTRY_ENTRIES = 50;
 
-/**
- * @param {unknown} p
- * @returns {string}
- */
+/** @param {unknown} p @returns {string} */
 const norm = (p) => path.resolve(String(p)).replaceAll('\\', '/').replace(/\/$/, '').toLowerCase();
 
 /**
  * Does the `target` folder fall into any of the allowed ones (same rule as agent-rack)?
- * @param {unknown} allowed
- * @param {unknown} target
- * @returns {boolean}
+ * @param {unknown} allowed @param {unknown} target @returns {boolean}
  */
 export function coversPath(allowed, target) {
   const t = norm(target);
@@ -82,9 +77,7 @@ function listProcesses() {
 
 /**
  * Procesos node que corren `cli.mjs <rol>` (hub o bridge).
- * @param {DoctorProcess[]} procs
- * @param {DoctorRole} role
- * @returns {DoctorProcess[]}
+ * @param {DoctorProcess[]} procs @param {DoctorRole} role @returns {DoctorProcess[]}
  */
 function findRoleProcesses(procs, role) {
   const re = { hub: HUB_RE, bridge: BRIDGE_RE, 'delegation-mcp': DELEGATION_MCP_RE }[role];
@@ -94,8 +87,7 @@ function findRoleProcesses(procs, role) {
 
 /**
  * Time (ms) of last change of src/silka in git; null if no repo or git fails.
- * @param {string} root
- * @returns {number | null}
+ * @param {string} root @returns {number | null}
  */
 function lastSilkaChangeMs(root) {
   try {
@@ -111,17 +103,12 @@ function lastSilkaChangeMs(root) {
 
 /**
  * Is there anything listening in the port? Just connect and close; it sends nothing.
- * @param {number} port
- * @param {number} [timeoutMs]
- * @returns {Promise<boolean>}
+ * @param {number} port @param {number} [timeoutMs] @returns {Promise<boolean>}
  */
 function probePort(port, timeoutMs = 1500) {
   return new Promise((resolve) => {
     const sock = net.connect({ host: '127.0.0.1', port });
-    /**
-     * @param {boolean} ok
-     * @returns {void}
-     */
+    /** @param {boolean} ok @returns {void} */
     const done = (ok) => { sock.destroy(); resolve(ok); };
     sock.setTimeout(timeoutMs, () => done(false));
     sock.once('connect', () => done(true));
@@ -131,9 +118,7 @@ function probePort(port, timeoutMs = 1500) {
 
 /**
  * Size of a file tree (without following links). Deep cover not to override.
- * @param {string} dir
- * @param {number} [depth]
- * @returns {number}
+ * @param {string} dir @param {number} [depth] @returns {number}
  */
 function dirBytes(dir, depth = 6) {
   let total = 0;
@@ -153,10 +138,7 @@ function dirBytes(dir, depth = 6) {
   return total;
 }
 
-/**
- * @param {string} file
- * @returns {number}
- */
+/** @param {string} file @returns {number} */
 function fileBytes(file) {
   try {
     return fs.statSync(file).size;
@@ -165,17 +147,13 @@ function fileBytes(file) {
   }
 }
 
-/**
- * @param {number} bytes
- * @returns {string}
- */
+/** @param {number} bytes @returns {string} */
 const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
 /**
  * Default context. The tests replace parts (processes, port, config, repos) for not
  * depending on the equipment; the CLI uses these real values.
- * @param {Partial<DoctorContext>} [overrides]
- * @returns {Promise<DoctorContext>}
+ * @param {Partial<DoctorContext>} [overrides] @returns {Promise<DoctorContext>}
  */
 export async function makeContext(overrides = {}) {
   const hub = await import('../hub.mjs');
@@ -225,10 +203,7 @@ function listRegistry() {
 // ---------------------------------------------------------------------------------------------
 // Puntos
 
-/**
- * @param {DoctorContext} ctx
- * @returns {import('./result.mjs').DoctorPoint}
- */
+/** @param {DoctorContext} ctx @returns {import('./result.mjs').DoctorPoint} */
 export function checkNode(ctx) {
   const major = Number(String(ctx.nodeVersion).replace(/^v/, '').split('.')[0]);
   if (major >= 20) return point({ id: 'node', name: `Node ${ctx.nodeVersion}`, status: STATUS.OK });
@@ -241,8 +216,7 @@ export function checkNode(ctx) {
 
 /**
  * agent-rack installed and agent-rack.config.json of the present and legible repo.
- * @param {DoctorContext} ctx
- * @returns {import('./result.mjs').DoctorPoint | import('./result.mjs').DoctorPoint[]}
+ * @param {DoctorContext} ctx @returns {import('./result.mjs').DoctorPoint | import('./result.mjs').DoctorPoint[]}
  */
 function checkAgentRack(ctx) {
   /** @type {import('./result.mjs').DoctorPoint[]} */
@@ -277,10 +251,7 @@ function checkAgentRack(ctx) {
  * worktrees's Silka folder should be in allowedWorkspaces of the agent-rack running
  * (BUG-08). See the effective config that the last hub wrote for this port.
  */
-/**
- * @param {DoctorContext} ctx
- * @returns {import('./result.mjs').DoctorPoint}
- */
+/** @param {DoctorContext} ctx @returns {import('./result.mjs').DoctorPoint} */
 export function checkWorktreesAllowed(ctx) {
   const id = 'worktrees-allowed';
   const name = 'Allowed worktree root';
@@ -317,8 +288,7 @@ export function checkWorktreesAllowed(ctx) {
 
 /**
  * Hubs vivos: uno solo, y respondiendo.
- * @param {DoctorContext} ctx
- * @returns {Promise<import('./result.mjs').DoctorPoint>}
+ * @param {DoctorContext} ctx @returns {Promise<import('./result.mjs').DoctorPoint>}
  */
 export async function checkHubs(ctx) {
   const procs = ctx.listProcesses();
@@ -350,8 +320,7 @@ export async function checkHubs(ctx) {
 
 /**
  * Live hubs and brigs that were started before the last change of src/silka (old code).
- * @param {DoctorContext} ctx
- * @returns {Promise<import('./result.mjs').DoctorPoint[]>}
+ * @param {DoctorContext} ctx @returns {Promise<import('./result.mjs').DoctorPoint[]>}
  */
 export async function checkRunningCodeAge(ctx) {
   /** @type {import('./result.mjs').DoctorPoint[]} */
@@ -394,8 +363,7 @@ export async function checkRunningCodeAge(ctx) {
 
 /**
  * Each configured agent CLI: installed and session started (if you can check).
- * @param {DoctorContext} ctx
- * @returns {import('./result.mjs').DoctorPoint | import('./result.mjs').DoctorPoint[]}
+ * @param {DoctorContext} ctx @returns {import('./result.mjs').DoctorPoint | import('./result.mjs').DoctorPoint[]}
  */
 export function checkAgentClis(ctx) {
   /** @type {import('../hub.mjs').AgentRackConfig} */
@@ -425,8 +393,7 @@ export function checkAgentClis(ctx) {
 
 /**
  * Registration reviews: entries that no longer exist or have no tasks.
- * @param {DoctorContext} ctx
- * @returns {import('./result.mjs').DoctorPoint}
+ * @param {DoctorContext} ctx @returns {import('./result.mjs').DoctorPoint}
  */
 export function checkRepoRegistry(ctx) {
   const entries = ctx.repos();
@@ -445,8 +412,7 @@ export function checkRepoRegistry(ctx) {
 
 /**
  * Orphan worktrees and broken-mode node links, in the registered repos.
- * @param {DoctorContext} ctx
- * @returns {import('./result.mjs').DoctorPoint[]}
+ * @param {DoctorContext} ctx @returns {import('./result.mjs').DoctorPoint[]}
  */
 export function checkWorktrees(ctx) {
   let orphans = 0;
@@ -475,8 +441,7 @@ export function checkWorktrees(ctx) {
 
 /**
  * Link (junction or symlink) whose destination no longer exists.
- * @param {string} nm
- * @returns {boolean}
+ * @param {string} nm @returns {boolean}
  */
 export function isBrokenLink(nm) {
   /** @type {fs.Stats} */
@@ -489,8 +454,7 @@ export function isBrokenLink(nm) {
 
 /**
  * Size of notes, hub logs and task logs.
- * @param {DoctorContext} ctx
- * @returns {import('./result.mjs').DoctorPoint[]}
+ * @param {DoctorContext} ctx @returns {import('./result.mjs').DoctorPoint[]}
  */
 export function checkSizes(ctx) {
   /** @type {import('./result.mjs').DoctorPoint[]} */

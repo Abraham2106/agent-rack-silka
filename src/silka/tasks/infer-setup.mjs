@@ -3,8 +3,7 @@ import path from 'node:path';
 
 /**
  * Infiere setup commands according to lockfile (Node). Python: nothing but explicit statement.
- * @param {string} worktreePath
- * @returns {string[]}
+ * @param {string} worktreePath @returns {string[]}
  */
 export function inferSetupCommands(worktreePath) {
   const root = path.resolve(worktreePath);

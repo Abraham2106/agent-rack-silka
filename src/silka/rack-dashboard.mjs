@@ -3,34 +3,9 @@ import { escapeHtml, TRACE_CATEGORIES } from './trace.mjs';
 import { redactSecrets } from './redact.mjs';
 import { isLoopbackHost } from './run-sync-server.mjs';
 
-// Static web dashboard over rackSnapshot (MISSION §7.12 web slice, smallest
-// honest): a self-contained HTML page rendered VERBATIM from a snapshot
-// produced by rack-view.mjs — zero new aggregation logic here. Inline CSS
-// only, NO external assets or URLs, NO framework, and NO JavaScript at all:
-// auto-refresh, when requested, is a <meta http-equiv="refresh"> only.
-//
-// Honest refresh semantics: a static file:// page is point-in-time. Without
-// a server nothing can regenerate it; meta-refresh can only reload the file
-// itself from disk (useful only if something else rewrites the file). Live
-// mode is `silka rack serve` below: loopback-only HTTP that regenerates
-// rackSnapshot on EVERY request (no snapshot is cached across requests).
-//
-// Loopback trust boundary (serve mode): there is deliberately NO bearer
-// token in this slice. The bind is loopback-only and construction refuses
-// any non-loopback host with E_POLICY, exactly like the plaintext sync
-// server. Any local process can therefore GET /, /healthz and
-// /snapshot.json; the latter exposes run ids / receipt ids to local
-// processes — the same trust boundary as reading the local run-store files
-// directly. Do not extend this beyond loopback without authentication.
-//
-// Determinism + honesty: output depends only on the snapshot argument
-// (generatedAt comes FROM the snapshot; this module never reads a clock),
-// so the same snapshot renders byte-identical HTML. Reported tokens are
-// rendered as reported; null stays the word 'unmeasurable', never 0. A null
-// checkpoint total stays an em dash, never an invented number. All dynamic
-// text goes through the repo escape approach from trace.mjs (escapeHtml,
-// with redactSecrets first, like trace.mjs escText). The dashboard is
-// READ-ONLY: it links nowhere and offers no write actions.
+// Render only the supplied snapshot. A static file is a point-in-time view.
+// Live refresh uses a read-only loopback server without bearer auth. Do not
+// expose mutation endpoints or embed credentials in the page.
 
 /**
  * @typedef {{ [key: string]: unknown }} LooseObject
@@ -49,38 +24,23 @@ const input = (message = 'Invalid rack dashboard arguments.') => fail('E_INPUT',
 /** @type {(message: string) => CodedError} */
 const policy = (message) => fail('E_POLICY', message);
 
-/**
- * @param {unknown} value
- * @returns {string}
- */
+/** @param {unknown} value @returns {string} */
 function esc(value) {
   return escapeHtml(redactSecrets(String(value ?? '')));
 }
-/**
- * @param {unknown} value
- * @returns {string}
- */
+/** @param {unknown} value @returns {string} */
 function numOrDash(value) {
   return typeof value === 'number' && Number.isFinite(value) ? String(value) : '—';
 }
-/**
- * @param {unknown} value
- * @returns {string}
- */
+/** @param {unknown} value @returns {string} */
 function textOrDash(value) {
   return value === null || value === undefined || value === '' ? '—' : String(value);
 }
-/**
- * @param {number} value
- * @returns {number}
- */
+/** @param {number} value @returns {number} */
 function roundMs(value) {
   return Math.round(value * 100) / 100;
 }
-/**
- * @param {unknown} value
- * @returns {string}
- */
+/** @param {unknown} value @returns {string} */
 function fmtWallMs(value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
   if (value < 1000) return `${Math.round(value)}ms`;
@@ -88,17 +48,11 @@ function fmtWallMs(value) {
   if (value < 3_600_000) return `${Math.round(value / 60_000)}m`;
   return `${(value / 3_600_000).toFixed(1)}h`;
 }
-/**
- * @param {unknown} value
- * @returns {string}
- */
+/** @param {unknown} value @returns {string} */
 function fmtMs(value) {
   return typeof value === 'number' && Number.isFinite(value) ? `${roundMs(value)} ms` : '—';
 }
-/**
- * @param {LooseObject | null | undefined} mission
- * @returns {string}
- */
+/** @param {LooseObject | null | undefined} mission @returns {string} */
 function tokensText(mission) {
   const spend = /** @type {{ tokensReported?: unknown } | null | undefined} */ (mission?.spend);
   const budget = /** @type {{ dimensions?: { tokens?: { spent?: unknown } | null } | null } | null | undefined} */ (mission?.budget);
@@ -106,18 +60,12 @@ function tokensText(mission) {
     ?? budget?.dimensions?.tokens?.spent ?? null;
   return reported === null || reported === undefined ? 'unmeasurable' : String(reported);
 }
-/**
- * @param {unknown} state
- * @returns {string}
- */
+/** @param {unknown} state @returns {string} */
 function stateClass(state) {
   const cleaned = String(state ?? 'unknown').toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '');
   return cleaned || 'unknown';
 }
-/**
- * @param {number | undefined} refreshMs
- * @returns {number | undefined}
- */
+/** @param {number | undefined} refreshMs @returns {number | undefined} */
 function validateRefreshMs(refreshMs) {
   if (refreshMs === undefined) return undefined;
   if (!Number.isSafeInteger(refreshMs) || refreshMs < 1) throw input('Invalid rack dashboard refreshMs.');
@@ -140,10 +88,7 @@ const DASHBOARD_CSS = [
   '.run{word-break:break-all}.project{word-break:break-all;max-width:220px}',
 ].join('\n');
 
-/**
- * @param {LooseObject | null | undefined} mission
- * @returns {string}
- */
+/** @param {LooseObject | null | undefined} mission @returns {string} */
 function missionDetailText(mission) {
   /** @type {string[]} */
   const parts = [];
@@ -169,10 +114,7 @@ function missionDetailText(mission) {
   return parts.map(esc).join(' · ');
 }
 
-/**
- * @param {RackMission | LooseObject | null | undefined} mission
- * @returns {string[]}
- */
+/** @param {RackMission | LooseObject | null | undefined} mission @returns {string[]} */
 function missionRowHtml(mission) {
   const m = /** @type {LooseObject} */ (mission && typeof mission === 'object' ? mission : {});
   const runId = textOrDash(m.runId);
@@ -207,10 +149,7 @@ function missionRowHtml(mission) {
   ];
 }
 
-/**
- * @param {LooseObject | null | undefined} trace
- * @returns {string}
- */
+/** @param {LooseObject | null | undefined} trace @returns {string} */
 function traceRowHtml(trace) {
   const t = /** @type {LooseObject} */ (trace && typeof trace === 'object' ? trace : {});
   const runId = textOrDash(t.runId);
@@ -238,8 +177,7 @@ function traceRowHtml(trace) {
  * and traces render in snapshot order. `refreshMs`, when set, emits a meta
  * refresh (seconds, rounded) and no other refresh mechanism. Deterministic:
  * identical snapshot + options produce byte-identical HTML.
- * @param {RackSnapshot | null | undefined} snapshot
- * @param {{ title?: string, refreshMs?: number }} [opts]
+ * @param {RackSnapshot | null | undefined} snapshot @param {{ title?: string, refreshMs?: number }} [opts]
  * @returns {string}
  */
 export function rackDashboardHtml(snapshot, { title = 'Silka rack dashboard', refreshMs } = {}) {
@@ -307,10 +245,7 @@ export function rackDashboardHtml(snapshot, { title = 'Silka rack dashboard', re
 // Unknown paths refuse 404 E_NOT_FOUND; known paths with a non-GET method
 // refuse 405 E_METHOD_NOT_ALLOWED. Returns {listen(), close(), url, port,
 // address(), server} like createSyncServer in run-sync-server.mjs.
-/**
- * @param {RackDashboardServerOpts} [opts]
- * @returns {RackDashboardServerHandle}
- */
+/** @param {RackDashboardServerOpts} [opts] @returns {RackDashboardServerHandle} */
 export function createRackDashboardServer(opts = {}) {
   const { snapshot, host = '127.0.0.1', port = 0, refreshMs, title } = opts ?? {};
   if (typeof snapshot !== 'function') throw input('Rack dashboard server needs a snapshot function.');
@@ -321,12 +256,7 @@ export function createRackDashboardServer(opts = {}) {
   validateRefreshMs(refreshMs);
   if (title !== undefined && (typeof title !== 'string' || !title)) throw input('Invalid rack dashboard title.');
 
-  /**
-   * @param {import('node:http').ServerResponse} res
-   * @param {number} status
-   * @param {unknown} value
-   * @returns {void}
-   */
+  /** @param {import('node:http').ServerResponse} res @param {number} status @param {unknown} value @returns {void} */
   function sendJson(res, status, value) {
     const payload = JSON.stringify(value);
     res.writeHead(status, {
@@ -337,21 +267,13 @@ export function createRackDashboardServer(opts = {}) {
     res.end(payload);
   }
   /**
-   * @param {import('node:http').ServerResponse} res
-   * @param {number} status
-   * @param {string} code
-   * @param {string} message
-   * @returns {void}
+   * @param {import('node:http').ServerResponse} res @param {number} status @param {string} code
+   * @param {string} message @returns {void}
    */
   function sendError(res, status, code, message) {
     sendJson(res, status, { error: { code, message: redactSecrets(String(message)) } });
   }
-  /**
-   * @param {import('node:http').ServerResponse} res
-   * @param {number} status
-   * @param {string} html
-   * @returns {void}
-   */
+  /** @param {import('node:http').ServerResponse} res @param {number} status @param {string} html @returns {void} */
   function sendHtml(res, status, html) {
     res.writeHead(status, {
       'content-type': 'text/html; charset=utf-8',
@@ -419,10 +341,7 @@ export function createRackDashboardServer(opts = {}) {
     async listen() {
       if (listening) return handle;
       await /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
-        /**
-         * @param {Error} err
-         * @returns {void}
-         */
+        /** @param {Error} err @returns {void} */
         const onError = (err) => { httpServer.off('listening', onListening); reject(err); };
         const onListening = () => { httpServer.off('error', onError); resolve(); };
         httpServer.once('error', onError);

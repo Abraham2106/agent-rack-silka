@@ -20,10 +20,7 @@ const RISK_ORDER = { alto: 0, medio: 1, bajo: 2 };
 /** @type {Set<string | undefined>} */
 const INBOX_STATES = new Set([STATES.READY_FOR_REVIEW, STATES.VERIFICATION_FAILED]);
 
-/**
- * @param {import('../tasks/store.mjs').TaskRecord} task
- * @returns {string | undefined}
- */
+/** @param {import('../tasks/store.mjs').TaskRecord} task @returns {string | undefined} */
 function enteredAt(task) {
   const transitions = task.transitions || [];
   for (let i = transitions.length - 1; i >= 0; i -= 1) {
@@ -38,8 +35,7 @@ function enteredAt(task) {
 /**
  * review-guardrails: automatic review for the inbox. No review (disabled or never
  * launched) is null; a failure is marked "without automatic review" and does not carry findings.
- * @param {ReviewRecord | null | undefined} review
- * @returns {ReviewSummary | null}
+ * @param {ReviewRecord | null | undefined} review @returns {ReviewSummary | null}
  */
 export function reviewSummary(review) {
   if (!review) return null;
@@ -58,8 +54,7 @@ export function reviewSummary(review) {
 
 /**
  * Review inbox card without the full diff (FR-RV-05).
- * @param {import('../tasks/store.mjs').TaskRecord | null | undefined} task
- * @returns {InboxItem | null}
+ * @param {import('../tasks/store.mjs').TaskRecord | null | undefined} task @returns {InboxItem | null}
  */
 export function inboxItemFromTask(task) {
   if (!task?.card) return null;
@@ -94,10 +89,7 @@ export function inboxItemFromTask(task) {
   };
 }
 
-/**
- * @param {string} repoRoot
- * @returns {InboxItem[]}
- */
+/** @param {string} repoRoot @returns {InboxItem[]} */
 function waveInboxItems(repoRoot) {
   /** @type {InboxItem[]} */
   const items = [];
@@ -129,13 +121,9 @@ function waveInboxItems(repoRoot) {
   return items;
 }
 
-/**
- * @param {string} repoRoot
- * @returns {InboxItem[]}
- */
+/** @param {string} repoRoot @returns {InboxItem[]} */
 export function listInbox(repoRoot) {
   const store = readTaskStore(repoRoot);
-  /** @type {InboxItem[]} */
   const taskItems = /** @type {InboxItem[]} */ (store.tasks
     .map(inboxItemFromTask)
     .filter(Boolean));

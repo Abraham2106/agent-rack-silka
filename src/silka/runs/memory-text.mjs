@@ -29,20 +29,12 @@ export const memoryScopePattern = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 /** @typedef {{ source: string, decision?: RunDecisionView | null, replyTo?: string | null, to?: string, eventId: string, text?: unknown }} RunEventView */
 /** @typedef {{ status?: string | null, exitCode?: number | string | null }} RunReceiptView */
 /** @typedef {{ view: RunEventView, receipt?: RunReceiptView | null }} RunEventRecord */
-/**
- * @param {unknown} value
- * @param {number} [max]
- * @returns {string}
- */
+/** @param {unknown} value @param {number} [max] @returns {string} */
 function oneLine(value, max = 120) {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim();
   return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`;
 }
-/**
- * @param {string} text
- * @param {number} max
- * @returns {string}
- */
+/** @param {string} text @param {number} max @returns {string} */
 function truncateBytes(text, max) {
   if (Buffer.byteLength(text, 'utf8') <= max) return text;
   let out = '';
@@ -55,10 +47,7 @@ function truncateBytes(text, max) {
   }
   return `${out}…`;
 }
-/**
- * @param {unknown} text
- * @returns {string[]}
- */
+/** @param {unknown} text @returns {string[]} */
 export function lexicalTokens(text) {
   const found = String(text ?? '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
   return [...new Set(found.filter((token) => token.length >= 2))];
@@ -72,10 +61,7 @@ export function memorySource({ runId, projectSessionId, eventId, actor, scope, a
   return `run-memory:v1:run=${enc(runId)}:project=${enc(projectSessionId)}`
     + `:event=${enc(eventId ?? '-')}:actor=${enc(actor)}:scope=${enc(scope)}:at=${enc(at)}`;
 }
-/**
- * @param {unknown} source
- * @returns {ParsedMemorySource | null}
- */
+/** @param {unknown} source @returns {ParsedMemorySource | null} */
 export function parseMemorySource(source) {
   if (typeof source !== 'string' || !source.startsWith('run-memory:v1:')) return null;
   /** @type {Record<string, string>} */
@@ -89,26 +75,21 @@ export function parseMemorySource(source) {
   return { runId: value('run'), projectSessionId: value('project'), eventId: value('event'),
     actor: value('actor'), scope: value('scope'), at: value('at') };
 }
-/**
- * @param {unknown} value
- * @returns {string}
- */
+/** @param {unknown} value @returns {string} */
 export function cleanActorScope(value) {
   const clean = String(value ?? '').trim();
   if (!clean || clean.length > 64 || /[\u0000-\u001f\u007f]/.test(clean)) throw input();
   return clean;
 }
 /**
- * @param {MemoryIndexRow | null | undefined} row
- * @param {MemorySupersessionEntry | null | undefined} entry
+ * @param {MemoryIndexRow | null | undefined} row @param {MemorySupersessionEntry | null | undefined} entry
  * @returns {boolean}
  */
 export function isSuperseded(row, entry) {
   return Boolean(row?.supersededBy || entry?.replacedBy || entry?.status === 'reemplazada');
 }
 /**
- * @param {MemoryIndexRow | null | undefined} row
- * @param {MemorySupersessionEntry | null | undefined} entry
+ * @param {MemoryIndexRow | null | undefined} row @param {MemorySupersessionEntry | null | undefined} entry
  * @returns {string | null}
  */
 export function supersededByOf(row, entry) {
@@ -118,12 +99,7 @@ export function supersededByOf(row, entry) {
 // settled checkpoints (= accepted decisions, the only settlement the run
 // store records), receipts, accepted criteria, unanswered participant
 // events as pending, and the last event. Capped at 1024 bytes by bytes.
-/**
- * @param {string} runId
- * @param {string} projectSessionId
- * @param {RunEventRecord[]} records
- * @returns {string}
- */
+/** @param {string} runId @param {string} projectSessionId @param {RunEventRecord[]} records @returns {string} */
 export function deriveRunSummary(runId, projectSessionId, records) {
   const receipts = records.filter((r) => r.view.source === 'runtime');
   const decisions = records.filter((r) => r.view.decision);

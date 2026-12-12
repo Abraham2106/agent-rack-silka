@@ -21,7 +21,7 @@ import { createWorkspaceScanner } from './ui/scanner.mjs';
 import { readConversation } from './transcript.mjs';
 import { buildChatRows, flattenChatRows, renderChat } from './ui/chat.mjs';
 import { PICKER_ROWS, renderComposer } from './ui/entry.mjs';
-import { segLine } from './ui/paint.mjs';
+import { keyHints, segLine } from './ui/paint.mjs';
 import { animOn, c, palette, shimmerSegments, SPINNER, statusTone } from './ui/theme.mjs';
 import { cachedModels, loadModels, pickerItems, recentModels, rememberRecentModel, setDefaultModel } from './models.mjs';
 import { loadSilkaConfig } from './hub.mjs';
@@ -42,37 +42,20 @@ import { renderStatus } from './ui/status.mjs';
 import { createHubCallAdapter } from './tasks/hub-call.mjs';
 import { createReviewService } from './review/service.mjs';
 
-/**
- * @typedef {import('./ui/workspace-worker.mjs').UiSession} UiSession
- */
-/**
- * @typedef {import('./ui/list.mjs').QueueItem} QueueItem
- */
-/**
- * @typedef {import('./ui/chat.mjs').ChatEvent} ChatEvent
- */
-/**
- * @typedef {{ sessionId: string, agentId: string, status: string, turnCount?: number }} SessionLike
- */
-/**
- * @typedef {{ text: string, color: string, finished?: boolean, hub?: boolean }} Banner
- */
-/**
- * @typedef {{ rows?: number, columns?: number, on?: (event: string, listener: () => void) => unknown, off?: (event: string, listener: () => void) => unknown }} StdoutLike
- */
-/**
- * @typedef {{ createSession: (agent: string, prompt: string, workspace: string, model?: string) => Promise<{ sessionId?: string } | null>, getSessionStatus: (sessionId: string) => Promise<UiSession>, listSessions: () => Promise<UiSession[]>, cancelSession: (sessionId: string) => Promise<unknown>, sendInput: (sessionId: string, message: string) => Promise<unknown>, getSessionLogTail: (sessionId: string, count: number) => Promise<import('./tasks/hub-call.mjs').HubLogPage>, getSessionLogs: (sessionId: string, cursor?: number, limit?: number) => Promise<import('./tasks/hub-call.mjs').HubLogPage>, close: () => Promise<void> }} UiClient
- */
-/**
- * @typedef {{ agent?: string, error?: string, total?: number, models: import('./ui/entry.mjs').PickerItem[], loading?: boolean }} ModelCatalog
- */
+/** @typedef {import('./ui/workspace-worker.mjs').UiSession} UiSession */
+/** @typedef {import('./ui/list.mjs').QueueItem} QueueItem */
+/** @typedef {import('./ui/chat.mjs').ChatEvent} ChatEvent */
+/** @typedef {{ sessionId: string, agentId: string, status: string, turnCount?: number }} SessionLike */
+/** @typedef {{ text: string, color: string, finished?: boolean, hub?: boolean }} Banner */
+/** @typedef {{ rows?: number, columns?: number, on?: (event: string, listener: () => void) => unknown, off?: (event: string, listener: () => void) => unknown }} StdoutLike */
+/** @typedef {{ createSession: (agent: string, prompt: string, workspace: string, model?: string) => Promise<{ sessionId?: string } | null>, getSessionStatus: (sessionId: string) => Promise<UiSession>, listSessions: () => Promise<UiSession[]>, cancelSession: (sessionId: string) => Promise<unknown>, sendInput: (sessionId: string, message: string) => Promise<unknown>, getSessionLogTail: (sessionId: string, count: number) => Promise<import('./tasks/hub-call.mjs').HubLogPage>, getSessionLogs: (sessionId: string, cursor?: number, limit?: number) => Promise<import('./tasks/hub-call.mjs').HubLogPage>, close: () => Promise<void> }} UiClient */
+/** @typedef {{ agent?: string, error?: string, total?: number, models: import('./ui/entry.mjs').PickerItem[], loading?: boolean }} ModelCatalog */
 
 const h = React.createElement;
 
 /**
  * The exact stop of the terminal: if the layout is passed, Ink is a scrollback.
- * @param {number} termRows
- * @param {{ composerInner?: number }} [opts]
+ * @param {number} termRows @param {{ composerInner?: number }} [opts]
  * @returns {{ rows: number, header: number, body: number, composer: number, banner: number, footer: number }}
  */
 export function frameLayout(termRows, { composerInner = 2 } = {}) {
@@ -96,28 +79,15 @@ export function frameLayout(termRows, { composerInner = 2 } = {}) {
 
 /**
  * Stretches: the key highlights, the action is attenuated. They are cut if they do not fit.
- * @param {number} width
- * @returns {import('./ui/paint.mjs').Seg[]}
+ * @param {number} width @returns {import('./ui/paint.mjs').Seg[]}
  */
 export function footerKeys(width) {
   /** @type {Array<[string, string]>} */
   const keys = [['tab', 'switch'], ['n', 'new'], ['r', 'review'], ['e', 'status'], ['m', 'note'], ['c', 'cancel'], ['/', 'search'], ['ctrl+b', 'list'], ['?', 'help'], ['q', 'quit']];
-  /** @type {import('./ui/paint.mjs').Seg[]} */
-  const segs = [];
-  let used = 0;
-  for (const [key, label] of keys) {
-    const len = key.length + label.length + 4;
-    if (used + len > width) break;
-    segs.push({ text: key, color: palette.steelDim, bold: true }, { text: ` ${label}   `, color: palette.muted });
-    used += len;
-  }
-  return segs;
+  return keyHints(keys, width);
 }
 
-/**
- * @param {Record<string, string | undefined>} [env]
- * @returns {import('ink').RenderOptions}
- */
+/** @param {Record<string, string | undefined>} [env] @returns {import('ink').RenderOptions} */
 export function uiRenderOptions(env = process.env) {
   const fullscreen = env.SILKA_NO_FULLSCREEN !== '1';
   return {
@@ -128,10 +98,7 @@ export function uiRenderOptions(env = process.env) {
   };
 }
 
-/**
- * @param {string | null | undefined} sessionId
- * @returns {QueueItem[]}
- */
+/** @param {string | null | undefined} sessionId @returns {QueueItem[]} */
 function pendingQueue(sessionId) {
   return /** @type {QueueItem[]} */ (listQueue(/** @type {string} */ (sessionId)).filter((item) => item.status === 'pending'));
 }
@@ -251,10 +218,7 @@ export function App({ client, port, agents, models = {} }) {
     setBanner({ text: err instanceof Error ? err.message : String(err), color: 'red' });
   }
 
-  /**
-   * @param {UiSession[]} [sessionsNow]
-   * @returns {Record<string, QueueItem[]>}
-   */
+  /** @param {UiSession[]} [sessionsNow] @returns {Record<string, QueueItem[]>} */
   function queuesFrom(sessionsNow = sessionsRef.current) {
     /** @type {Record<string, QueueItem[]>} */
     const next = {};
@@ -466,10 +430,7 @@ export function App({ client, port, agents, models = {} }) {
     }
   }
 
-  /**
-   * @param {number} step
-   * @returns {boolean}
-   */
+  /** @param {number} step @returns {boolean} */
   function moveQueue(step) {
     const id = selectedIdRef.current;
     const items = pendingQueue(id);
@@ -596,10 +557,7 @@ export function App({ client, port, agents, models = {} }) {
     }
   }
 
-  /**
-   * @param {string} [ws]
-   * @returns {import('./ui/review.mjs').InboxItem[]}
-   */
+  /** @param {string} [ws] @returns {import('./ui/review.mjs').InboxItem[]} */
   function refreshReviewInbox(ws = reviewWsRef.current) {
     if (!ws) return [];
     const { items } = loadReviewInbox(ws);
@@ -632,11 +590,7 @@ export function App({ client, port, agents, models = {} }) {
     return items[at] || null;
   }
 
-  /**
-   * @param {string} kind
-   * @param {unknown} err
-   * @param {{ noop?: boolean } | null} [res]
-   */
+  /** @param {string} kind @param {unknown} err @param {{ noop?: boolean } | null} [res] */
   function runReviewBanner(kind, err, res) {
     const review = err ? reviewBannerFromError(err) : reviewBannerFromResult(kind, res ?? null);
     const color = (/** @type {Record<string, string>} */ ({ red: 'red', yellow: 'yellow', green: 'green' }))[review.color] || review.color;
@@ -1240,9 +1194,7 @@ export function App({ client, port, agents, models = {} }) {
  * @returns {Promise<void>}
  */
 export async function runUi({ client, port, agents, models }) {
-  if (!process.stdout.isTTY) {
-    throw new Error('silka ui needs an interactive terminal.');
-  }
+  if (!process.stdout.isTTY) throw new Error('silka ui needs an interactive terminal.');
   const options = uiRenderOptions();
   const fullscreen = options.alternateScreen;
   const stopInput = fullscreen ? installInputFix(process.stdin) : () => {};

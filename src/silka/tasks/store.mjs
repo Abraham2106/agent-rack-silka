@@ -38,58 +38,40 @@ import { readJsonRetry, withFileLock, writeAtomic } from '../lock.mjs';
  *   setupEvidence?: unknown,
  *   setupLockHash?: string,
  *   startError?: string,
- *   startingBy?: string,
+ *   startingBy?: { pid: number, at: number },
  *   sessionOutcome?: string,
  *   sessionOutcomeDetail?: string,
  *   verifyStartedAt?: string | number,
  *   mergeFailure?: unknown,
  * }} TaskRecord
  */
-/**
- * @typedef {{ version: number, tasks: TaskRecord[], plans?: unknown[], maxConcurrentTasks: number }} TaskStore
- */
+/** @typedef {{ version: number, tasks: TaskRecord[], plans?: unknown[], maxConcurrentTasks: number }} TaskStore */
 
-/**
- * @param {string} repoRoot
- * @returns {string}
- */
+/** @param {string} repoRoot @returns {string} */
 export function tasksRoot(repoRoot) {
   return path.join(repoRoot, '.silka', 'tasks-v1');
 }
 
-/**
- * @param {string} repoRoot
- * @returns {string}
- */
+/** @param {string} repoRoot @returns {string} */
 function storeFile(repoRoot) {
   return path.join(tasksRoot(repoRoot), 'tasks.json');
 }
 
-/**
- * @param {string} repoRoot
- * @returns {string}
- */
+/** @param {string} repoRoot @returns {string} */
 function lockFile(repoRoot) {
   return path.join(tasksRoot(repoRoot), 'tasks.lock');
 }
 
-/**
- * @returns {string}
- */
+/** @returns {string} */
 export function newTaskId() {
   return `tk-${crypto.randomBytes(4).toString('hex')}`;
 }
 
-/**
- * @param {string} repoRoot
- * @returns {TaskStore}
- */
+/** @param {string} repoRoot @returns {TaskStore} */
 export function readTaskStore(repoRoot) {
   const file = storeFile(repoRoot);
   const parsed = readJsonRetry(file, { retries: 1, fallback: null });
-  if (!parsed || typeof parsed !== 'object') {
-    return { version: 1, tasks: [], maxConcurrentTasks: 5 };
-  }
+  if (!parsed || typeof parsed !== 'object') return { version: 1, tasks: [], maxConcurrentTasks: 5 };
   return {
     version: Number(parsed.version) || 1,
     tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
@@ -98,11 +80,7 @@ export function readTaskStore(repoRoot) {
   };
 }
 
-/**
- * @param {string} repoRoot
- * @param {TaskStore} store
- * @returns {void}
- */
+/** @param {string} repoRoot @param {TaskStore} store @returns {void} */
 export function writeTaskStore(repoRoot, store) {
   writeAtomic(storeFile(repoRoot), `${JSON.stringify(store, null, 2)}\n`);
 }
@@ -117,11 +95,7 @@ export function withTaskStore(repoRoot, fn) {
   return withFileLock(lockFile(repoRoot), () => fn(readTaskStore(repoRoot)));
 }
 
-/**
- * @param {string} repoRoot
- * @param {(store: TaskStore) => (TaskStore | void)} mutator
- * @returns {TaskStore}
- */
+/** @param {string} repoRoot @param {(store: TaskStore) => (TaskStore | void)} mutator @returns {TaskStore} */
 export function mutateTaskStore(repoRoot, mutator) {
   return withFileLock(lockFile(repoRoot), () => {
     const store = readTaskStore(repoRoot);
@@ -131,11 +105,7 @@ export function mutateTaskStore(repoRoot, mutator) {
   });
 }
 
-/**
- * @param {string} repoRoot
- * @param {string} id
- * @returns {TaskRecord | null}
- */
+/** @param {string} repoRoot @param {string} id @returns {TaskRecord | null} */
 export function getTask(repoRoot, id) {
   const store = readTaskStore(repoRoot);
   return store.tasks.find((t) => t.id === id) || null;

@@ -8,18 +8,12 @@ import { STATES } from '../tasks/states.mjs';
  * @typedef {{ durationMs: number | null, sources?: Record<string, string> }} TaskDuration
  */
 
-/**
- * @param {MetricTask} task
- * @returns {number}
- */
+/** @param {MetricTask} task @returns {number} */
 function countAgentTurns(task) {
   return (task.transitions || []).filter((t) => t.cause === 'fin_turno_agente').length;
 }
 
-/**
- * @param {MetricTask} task
- * @returns {TaskDuration}
- */
+/** @param {MetricTask} task @returns {TaskDuration} */
 function taskDurationMs(task) {
   if (!task?.createdAt) return { durationMs: null };
   const ms = Date.now() - Date.parse(task.createdAt);
@@ -29,8 +23,7 @@ function taskDurationMs(task) {
 
 /**
  * Metric when the delivery is closed (ready for review or failed verification). FR-ME-01/02.
- * @param {MetricTask} task
- * @returns {import('./record.mjs').MetricInput}
+ * @param {MetricTask} task @returns {import('./record.mjs').MetricInput}
  */
 function buildDeliveryMetricInput(task) {
   const verifyOk = task.card?.verify?.ok ?? null;
@@ -66,21 +59,13 @@ function buildDeliveryMetricInput(task) {
   };
 }
 
-/**
- * @param {string} workspace
- * @param {MetricTask} task
- * @returns {import('./record.mjs').NormalizedMetric | null}
- */
+/** @param {string} workspace @param {MetricTask} task @returns {import('./record.mjs').NormalizedMetric | null} */
 function recordDeliveryMetric(workspace, task) {
   if (!task?.id) return null;
   return appendMetric(workspace, buildDeliveryMetricInput(task));
 }
 
-/**
- * @param {string} workspace
- * @param {string} taskId
- * @returns {import('./record.mjs').NormalizedMetric | null}
- */
+/** @param {string} workspace @param {string} taskId @returns {import('./record.mjs').NormalizedMetric | null} */
 export function recordDeliveryMetricIfClosed(workspace, taskId) {
   const task = /** @type {MetricTask | null} */ (getTask(workspace, taskId));
   if (!task) return null;
@@ -90,9 +75,7 @@ export function recordDeliveryMetricIfClosed(workspace, taskId) {
 
 /**
  * Metric at the end of a queued merge attempt.
- * @param {string} workspace
- * @param {MetricTask} task
- * @param {MergeOutcome} [outcome]
+ * @param {string} workspace @param {MetricTask} task @param {MergeOutcome} [outcome]
  * @returns {import('./record.mjs').NormalizedMetric | null}
  */
 function recordMergeMetric(workspace, task, { mergeBroke, verify } = {}) {
@@ -124,9 +107,7 @@ function recordMergeMetric(workspace, task, { mergeBroke, verify } = {}) {
 }
 
 /**
- * @param {string} workspace
- * @param {string} taskId
- * @param {MergeOutcome} outcome
+ * @param {string} workspace @param {string} taskId @param {MergeOutcome} outcome
  * @returns {import('./record.mjs').NormalizedMetric | null}
  */
 export function recordMergeMetricForTask(workspace, taskId, outcome) {

@@ -32,10 +32,7 @@ import { afterTaskMerged } from '../integration/runner.mjs';
  * @typedef {import('./queue.mjs').TaskWithMergeFields} TaskWithMergeFields
  */
 
-/**
- * @param {string} point
- * @returns {void}
- */
+/** @param {string} point @returns {void} */
 function injectCrash(point) {
   if (process.env.SILKA_MERGE_INJECT === point) {
     /** @type {Error & { code?: string }} */
@@ -45,11 +42,7 @@ function injectCrash(point) {
   }
 }
 
-/**
- * @param {string} kind
- * @param {Record<string, unknown>} detail
- * @returns {MergeDetail}
- */
+/** @param {string} kind @param {Record<string, unknown>} detail @returns {MergeDetail} */
 function formatMergeError(kind, detail) {
   return { kind, ...detail };
 }
@@ -57,20 +50,13 @@ function formatMergeError(kind, detail) {
 // The warning to the agent after a failed merge is no longer sent from here: failMerge leaves a
 // repair pending from the task supervisor (the merge runs in another process).
 
-/**
- * @param {string} repoRoot
- * @param {string} taskId
- * @param {boolean | null} [verify]
- * @returns {void}
- */
+/** @param {string} repoRoot @param {string} taskId @param {boolean | null} [verify] @returns {void} */
 function noteMergeBroken(repoRoot, taskId, verify = null) {
   recordMergeMetricForTask(repoRoot, taskId, { mergeBroke: true, verify });
 }
 
 /**
- * @param {string} repoRoot
- * @param {string} taskId
- * @param {MergeOneTaskOptions} [options]
+ * @param {string} repoRoot @param {string} taskId @param {MergeOneTaskOptions} [options]
  * @returns {Promise<MergeOneTaskResult>}
  */
 export async function mergeOneTask(repoRoot, taskId, { fencingToken, callHub, verifyTimeoutMs } = {}) {
@@ -91,9 +77,7 @@ export async function mergeOneTask(repoRoot, taskId, { fencingToken, callHub, ve
   }
   const branch = task.branch || branchName(taskId);
   const wt = task.worktreePath;
-  if (!wt || !fs.existsSync(wt)) {
-    throw silkaError('E_TASK_INVALID', `Missing worktree for ${taskId}`);
-  }
+  if (!wt || !fs.existsSync(wt)) throw silkaError('E_TASK_INVALID', `Missing worktree for ${taskId}`);
 
   writeMergeRuntime(repoRoot, { taskId, step: 'rebase', fencingToken });
 
@@ -257,11 +241,7 @@ export async function mergeOneTask(repoRoot, taskId, { fencingToken, callHub, ve
   return { merged: true, commit: newTip, integration };
 }
 
-/**
- * @param {string} repoRoot
- * @param {MergeOneTaskOptions} [opts]
- * @returns {Promise<DrainMergeQueueResult>}
- */
+/** @param {string} repoRoot @param {MergeOneTaskOptions} [opts] @returns {Promise<DrainMergeQueueResult>} */
 export async function drainMergeQueue(repoRoot, opts = {}) {
   assertFencing(repoRoot, opts.fencingToken);
   const queue = listMergeQueue(repoRoot);

@@ -9,10 +9,7 @@ import { silkaError } from './errors.mjs';
 /** @typedef {{content?: Array<{type: string, text: string}>, isError?: boolean}} TextResult */
 /** @typedef {(name: string, args: Record<string, unknown>, from: string, sessions: SessionSummary[]) => TextResult | null} LocalToolFn */
 
-/**
- * @param {HubLike} hub
- * @returns {HubCaller}
- */
+/** @param {HubLike} hub @returns {HubCaller} */
 export function createHubCaller(hub) {
   return async (name, args) => {
     try {

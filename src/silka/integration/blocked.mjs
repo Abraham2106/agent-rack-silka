@@ -4,8 +4,7 @@
 import { getPlan } from './store.mjs';
 
 /**
- * @param {string} repoRoot
- * @param {import('../tasks/store.mjs').TaskRecord | null | undefined} task
+ * @param {string} repoRoot @param {import('../tasks/store.mjs').TaskRecord | null | undefined} task
  * @returns {string | null}
  */
 export function integrationBlockedReason(repoRoot, task) {
@@ -15,16 +14,10 @@ export function integrationBlockedReason(repoRoot, task) {
   const wave = Number(task.wave) || 0;
   if (wave > 0) {
     const prev = plan.wavesState?.[wave - 1];
-    if (prev?.status !== 'passed') {
-      return prev?.blockedReason || `wave ${wave - 1} has not passed integration`;
-    }
+    if (prev?.status !== 'passed') return prev?.blockedReason || `wave ${wave - 1} has not passed integration`;
   }
   const cur = plan.wavesState?.[wave];
-  if (cur?.status === 'failed' && cur?.waveCard) {
-    return 'Wave integration failed; human review required';
-  }
-  if (cur?.status === 'running') {
-    return 'wave integration in progress';
-  }
+  if (cur?.status === 'failed' && cur?.waveCard) return 'Wave integration failed; human review required';
+  if (cur?.status === 'running') return 'wave integration in progress';
   return null;
 }

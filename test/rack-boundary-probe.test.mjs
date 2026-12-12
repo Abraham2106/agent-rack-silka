@@ -30,7 +30,7 @@ test('load passes foreign URLs through, traces allowed modules and refuses TUI a
   await load(source + 'paths.mjs', {}, next);
   assert.equal(fs.readFileSync(trace, 'utf8'), 'paths.mjs\n');
 
-  for (const forbidden of ['ui.mjs', 'ui/chat.mjs', 'persistent-runs.mjs', 'runs/run-store.mjs', 'run-tools-v2.json']) {
+  for (const forbidden of ['ui.mjs', 'ui/chat.mjs', 'persistent-runs.mjs', 'runs/run-store.mjs', 'run-tools-v2.mjs']) {
     await assert.rejects(load(source + forbidden, {}, next), { code: 'E_RACK_BOUNDARY' }, forbidden);
   }
   assert.equal(fs.readFileSync(trace, 'utf8'), 'paths.mjs\n', 'forbidden modules are never traced');

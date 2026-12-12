@@ -5,8 +5,7 @@ import { DEFAULT_SECRET_DENYLIST, isDeniedPath } from './tasks/denylist.mjs';
 import { redactSecrets } from './redact.mjs';
 
 /**
- * @param {import('./safety-policy.mjs').CodexTemplate | null | undefined} config
- * @param {string} shim
+ * @param {import('./safety-policy.mjs').CodexTemplate | null | undefined} config @param {string} shim
  * @returns {boolean}
  */
 export function supportsSandboxedCodex(config, shim) {
@@ -53,37 +52,25 @@ const SAFETY_KINDS = Object.freeze([
 ]);
 const DEFAULT_SHIM = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'shims', 'agent-shim.mjs');
-/**
- * @type {(code: string, message: string) => Error & { code: string }}
- */
+/** @type {(code: string, message: string) => Error & { code: string }} */
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
 /**
- * @param {string} decision
- * @param {string[]} reasons
- * @param {string} backend
- * @param {string} enforcement
- * @param {{ [key: string]: unknown }} [extra]
- * @returns {SafetyDecision}
+ * @param {string} decision @param {string[]} reasons @param {string} backend @param {string} enforcement
+ * @param {{ [key: string]: unknown }} [extra] @returns {SafetyDecision}
  */
 function decisionOf(decision, reasons, backend, enforcement, extra = {}) {
   return /** @type {SafetyDecision} */ ({ decision, reasons, backend, enforcement, ...extra });
 }
 
-/**
- * @param {SafetyAction} action
- * @param {SafetyProfile} profile
- * @returns {CodexTemplate | null}
- */
+/** @param {SafetyAction} action @param {SafetyProfile} profile @returns {CodexTemplate | null} */
 function templateConfigOf(action, profile) {
   return action.template ?? action.agentConfig ?? action.codexConfig
     ?? profile.template ?? profile.agentConfig ?? profile.codexConfig ?? null;
 }
 
 /**
- * @param {SafetyAction} action
- * @param {SafetyProfile} profile
- * @param {CodexTemplate | null} template
+ * @param {SafetyAction} action @param {SafetyProfile} profile @param {CodexTemplate | null} template
  * @returns {boolean}
  */
 function mentionsDangerFullAccess(action, profile, template) {
@@ -105,9 +92,7 @@ function mentionsDangerFullAccess(action, profile, template) {
  * asserted by the host (profile, or the host-built dispatch descriptor —
  * delegation descriptors are built by Silka code, never by the agent);
  * this slice issues no standing approvals itself (see persistent-runs).
- * @param {SafetyAction} [action]
- * @param {SafetyProfile} [profile]
- * @returns {SafetyDecision}
+ * @param {SafetyAction} [action] @param {SafetyProfile} [profile] @returns {SafetyDecision}
  */
 export function evaluateSafetyPolicy(action = {}, profile = {}) {
   action = action && typeof action === 'object' ? action : {};
@@ -140,16 +125,12 @@ export function evaluateSafetyPolicy(action = {}, profile = {}) {
     if (violation) return decisionOf('deny', ['cross-task-access-denied'], 'none', 'silka-check');
   }
 
-  if (!SAFETY_KINDS.includes(kind)) {
-    return decisionOf('deny', ['unknown-action-kind'], 'none', 'silka-check');
-  }
+  if (!SAFETY_KINDS.includes(kind)) return decisionOf('deny', ['unknown-action-kind'], 'none', 'silka-check');
 
   const standingApproval = profile?.hasStandingApproval === true || profile?.standingApproval === true
     || action?.hasStandingApproval === true;
 
-  if (kind === 'publish' && action?.markerOnly === true) {
-    return decisionOf('allow', ['publish-marker-only'], 'none', 'none');
-  }
+  if (kind === 'publish' && action?.markerOnly === true) return decisionOf('allow', ['publish-marker-only'], 'none', 'none');
   if (kind === 'publish' || kind === 'merge' || kind === 'spend') {
     if (standingApproval) {
       return decisionOf('allow', ['standing-approval', 'human-approval-required-satisfied'], 'none', 'silka-check');
@@ -184,9 +165,7 @@ export function evaluateSafetyPolicy(action = {}, profile = {}) {
         [verified === false ? 'codex-template-not-eligible' : 'codex-template-unverified'],
         'none', 'silka-check');
     }
-    if (verified === false) {
-      return decisionOf('deny', ['codex-template-not-eligible'], 'none', 'silka-check');
-    }
+    if (verified === false) return decisionOf('deny', ['codex-template-not-eligible'], 'none', 'silka-check');
     const extra = verified === true ? { silkaGuarantee: 'template-shape verified' } : {};
     return decisionOf('allow', ['read-only', ...(verified === true ? ['sandboxed-codex-template-eligible'] : [])],
       'codex-sandbox', 'os', extra);
@@ -209,9 +188,7 @@ export function evaluateSafetyPolicy(action = {}, profile = {}) {
 }
 
 /**
- * @param {SafetyDecision} decision
- * @param {SafetyAction} action
- * @param {SafetyEmit | undefined} emit
+ * @param {SafetyDecision} decision @param {SafetyAction} action @param {SafetyEmit | undefined} emit
  * @returns {void}
  */
 function emitDecision(decision, action, emit) {
@@ -234,12 +211,8 @@ function emitDecision(decision, action, emit) {
 }
 
 /**
- * @param {SafetyDecision} decision
- * @param {SafetyAction} action
- * @param {BlockedFn | undefined} blocked
- * @param {SafetyNow} now
- * @param {string | undefined} taskId
- * @returns {void}
+ * @param {SafetyDecision} decision @param {SafetyAction} action @param {BlockedFn | undefined} blocked
+ * @param {SafetyNow} now @param {string | undefined} taskId @returns {void}
  */
 function containDecision(decision, action, blocked, now, taskId) {
   if (decision.decision === 'allow' || typeof blocked !== 'function') return;
@@ -265,8 +238,7 @@ function containDecision(decision, action, blocked, now, taskId) {
  * audit store, and no target text — codes and backend labels only.
  */
 /**
- * @param {SafetyDecision} decision
- * @param {SafetyAction} [action]
+ * @param {SafetyDecision} decision @param {SafetyAction} [action]
  * @param {{ emit?: SafetyEmit, blocked?: BlockedFn, now?: SafetyNow, taskId?: string }} [options]
  * @returns {SafetyDecision}
  */
@@ -276,12 +248,7 @@ export function auditSafetyDecision(decision, action = {}, { emit, blocked = aud
   return decision;
 }
 
-/**
- * @param {string} code
- * @param {SafetyDecision} decision
- * @param {unknown} [cause]
- * @returns {SafetyError}
- */
+/** @param {string} code @param {SafetyDecision} decision @param {unknown} [cause] @returns {SafetyError} */
 function safetyError(code, decision, cause) {
   const err = /** @type {SafetyError} */ (fail(code, code === 'E_POLICY'
     ? `Safety policy denied (${decision.reasons.join(', ')}).`

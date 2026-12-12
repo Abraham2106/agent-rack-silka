@@ -44,16 +44,12 @@ const REVIEW_DIFF_MAX_BYTES = 60_000;
 const REVIEW_FINDINGS_MAX = 50;
 const REVIEW_TIMEOUT_MS = 10 * 60_000;
 
-/**
- * @param {string} repoRoot
- * @returns {string}
- */
+/** @param {string} repoRoot @returns {string} */
 const reviewConfigFile = (repoRoot) => path.join(repoRoot, '.silka', 'review.json');
 
 /**
  * Automatic review configuration. No file or invalid: disabled (with cause).
- * @param {string} repoRoot
- * @returns {AutoReviewConfig}
+ * @param {string} repoRoot @returns {AutoReviewConfig}
  */
 export function loadAutoReviewConfig(repoRoot) {
   /** @type {AutoReviewConfig} */
@@ -73,7 +69,6 @@ export function loadAutoReviewConfig(repoRoot) {
   if (!Array.isArray(candidates) || candidates.some((c) => typeof c !== 'string' || !c.trim())) {
     return { ...off, error: 'review.json: "candidates" must be a list of agents' };
   }
-  /** @type {string[]} */
   const candidateList = /** @type {string[]} */ (candidates);
   const minutes = doc.timeoutMinutes == null ? null : Number(doc.timeoutMinutes);
   const timeoutMs = minutes && minutes > 0 ? Math.round(minutes * 60_000) : REVIEW_TIMEOUT_MS;
@@ -82,9 +77,7 @@ export function loadAutoReviewConfig(repoRoot) {
 
 /**
  * RG-02: an agent other than the implementator; null if there is none.
- * @param {unknown} implementer
- * @param {string[]} [candidates]
- * @returns {string | null}
+ * @param {unknown} implementer @param {string[]} [candidates] @returns {string | null}
  */
 export function pickReviewerAgent(implementer, candidates = REVIEW_CANDIDATES) {
   const impl = String(implementer || '');
@@ -155,10 +148,7 @@ export function buildReviewPrompt({ task, diffText = '', workspace, repoRoot }) 
   ].filter((part) => part !== '').join('\n'));
 }
 
-/**
- * @param {unknown} text
- * @returns {Record<string, unknown> | null}
- */
+/** @param {unknown} text @returns {Record<string, unknown> | null} */
 function extractJsonObject(text) {
   const raw = String(text || '').trim();
   /** @type {string[]} */
@@ -180,13 +170,11 @@ function extractJsonObject(text) {
 /**
  * RG-04: reviewer findings as data. Returns {ok, findings, dropped}.
  * Findings with an unknown severity or missing file or reason are discarded and counted. Escape text before showing it in the review inbox.
- * @param {unknown} text
- * @returns {{ ok: boolean, findings: ReviewFinding[], dropped: number, reason?: string }}
+ * @param {unknown} text @returns {{ ok: boolean, findings: ReviewFinding[], dropped: number, reason?: string }}
  */
 export function parseReviewFindings(text) {
   const value = extractJsonObject(text);
   if (!value || !Array.isArray(value.findings)) return { ok: false, findings: [], dropped: 0, reason: 'the output has no "findings" list' };
-  /** @type {Array<{ severity?: unknown, file?: unknown, motivo?: unknown, reason?: unknown } | null>} */
   const rawFindings = /** @type {Array<{ severity?: unknown, file?: unknown, motivo?: unknown, reason?: unknown } | null>} */ (value.findings);
   /** @type {ReviewFinding[]} */
   const findings = [];
@@ -210,8 +198,7 @@ export function parseReviewFindings(text) {
  * with the "revision_automatica" reason and requires a human decision.
  * @param {{ allowNoVerify?: boolean }} task
  * @param {{ verify?: { ok?: boolean }, filesAll?: string[], outOfScope?: string[], diff?: { added?: number, removed?: number } }} card
- * @param {ReviewFinding[] | undefined} findings
- * @returns {RiskDetail}
+ * @param {ReviewFinding[] | undefined} findings @returns {RiskDetail}
  */
 export function riskAfterReview(task, card, findings) {
   return assessRisk({
@@ -226,14 +213,10 @@ export function riskAfterReview(task, card, findings) {
 
 /**
  * RG-01/RG-03: worktree state footprint (HEAD, git status and content of each changed path).
- * @param {string} worktreePath
- * @returns {string}
+ * @param {string} worktreePath @returns {string}
  */
 export function worktreeSnapshot(worktreePath) {
-  /**
-   * @param {string[]} args
-   * @returns {string}
-   */
+  /** @param {string[]} args @returns {string} */
   const git = (args) => execFileSync('git', args, { cwd: worktreePath, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
   const hash = crypto.createHash('sha256');
   hash.update(git(['rev-parse', 'HEAD']));
@@ -265,18 +248,12 @@ function reviewOutputFrom(page) {
   return { failed: false, text: String(text) };
 }
 
-/**
- * @param {{ content?: Array<{ type: string, text: string }> } | null | undefined} result
- * @returns {string}
- */
+/** @param {{ content?: Array<{ type: string, text: string }> } | null | undefined} result @returns {string} */
 function textOf(result) {
   return result?.content?.find((item) => item.type === 'text')?.text ?? '';
 }
 
-/**
- * @param {string} text
- * @returns {Record<string, unknown>}
- */
+/** @param {string} text @returns {Record<string, unknown>} */
 function parseJson(text) {
   try {
     return JSON.parse(text || '{}');
@@ -288,8 +265,7 @@ function parseJson(text) {
 /**
  * Launch the reviewer session in reading only. Returns the data from the pending review or
  * {status: 'failed', reason} if it cannot be launched (RG-06: never blocks the card).
- * @param {StartReviewOptions} options
- * @returns {Promise<ReviewRecord>}
+ * @param {StartReviewOptions} options @returns {Promise<ReviewRecord>}
  */
 export async function startReview({ repoRoot, task, callHub, candidates, defaultAgent, defaultModel, now = Date.now(), timeoutMs = REVIEW_TIMEOUT_MS, diffText }) {
   const target = resolveReviewerRouting(task, { repoRoot, candidates, defaultAgent, defaultModel });
@@ -330,8 +306,7 @@ export async function startReview({ repoRoot, task, callHub, candidates, default
 
 /**
  * Close an pending review: check the worktree, read findings and stress the risk.
- * @param {FinishReviewOptions} options
- * @returns {Promise<ReviewRecord | null>}
+ * @param {FinishReviewOptions} options @returns {Promise<ReviewRecord | null>}
  */
 export async function finishReview({ task, card: _card, review, callHub, session, busy, now = Date.now() }) {
   const elapsed = now - Date.parse(/** @type {string} */ (review.startedAt || 0));
@@ -367,15 +342,10 @@ export async function finishReview({ task, card: _card, review, callHub, session
 
 /**
  * Diff of the task against your base: file changes followed and content of the new ones.
- * @param {string} worktreePath
- * @param {string | null | undefined} baseCommit
- * @returns {string}
+ * @param {string} worktreePath @param {string | null | undefined} baseCommit @returns {string}
  */
 function diffTextFor(worktreePath, baseCommit) {
-  /**
-   * @param {string[]} args
-   * @returns {string}
-   */
+  /** @param {string[]} args @returns {string} */
   const git = (args) => execFileSync('git', args, { cwd: worktreePath, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
   let text = '';
   try {
@@ -398,11 +368,9 @@ function diffTextFor(worktreePath, baseCommit) {
  * A cycle of automatic review for a repo (supervisor).
  * Launches review for cards in `lista_para_revision` that do not have one yet, and closes pending ones whose session ended.
  * Never throws: each failure stays on the card (failed status) for the inbox to show.
- * @param {RunAutoReviewsOptions} [options]
- * @returns {Promise<number>}
+ * @param {RunAutoReviewsOptions} [options] @returns {Promise<number>}
  */
 export async function runAutoReviews({ repoRoot, callHub, byId = new Map(), defaultAgent = 'codex', defaultModel = '', log = () => {}, now = Date.now() } = {}) {
-  /** @type {string} */
   const root = /** @type {string} */ (repoRoot);
   /** @type {AutoReviewConfig} */
   let cfg;
@@ -455,11 +423,8 @@ export async function runAutoReviews({ repoRoot, callHub, byId = new Map(), defa
 }
 
 /**
- * @param {string} repoRoot
- * @param {string} taskId
- * @param {ReviewRecord} review
- * @param {{ recompute?: boolean }} [options]
- * @returns {Promise<void>}
+ * @param {string} repoRoot @param {string} taskId @param {ReviewRecord} review
+ * @param {{ recompute?: boolean }} [options] @returns {Promise<void>}
  */
 async function saveReview(repoRoot, taskId, review, { recompute = false } = {}) {
   mutateTaskStore(repoRoot, (store) => {
@@ -476,10 +441,7 @@ async function saveReview(repoRoot, taskId, review, { recompute = false } = {}) 
   });
 }
 
-/**
- * @param {DeliveryCard | null | undefined} card
- * @returns {void}
- */
+/** @param {DeliveryCard | null | undefined} card @returns {void} */
 export function assertReviewNotPending(card) {
   if (card?.review?.status === REVIEW_STATUS.PENDING) {
     throw silkaError('E_POLICY', 'The automatic review is still in progress; wait for it to be completed before approval.');

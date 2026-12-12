@@ -32,25 +32,13 @@ const BUDGET_KEYS = Object.freeze(['maxTurns', 'maxWallMs', 'maxTokensReported']
  * @typedef {{ view?: { source?: string, eventId?: string, [key: string]: unknown } | null, receipt?: unknown, at?: unknown, [key: string]: unknown }} SpendRecord
  */
 
-/**
- * @param {string} code
- * @param {string} message
- * @returns {Error & { code: string }}
- */
+/** @param {string} code @param {string} message @returns {Error & { code: string }} */
 const fail = (code, message) => Object.assign(new Error(message), { code });
-/**
- * @param {string} field
- * @param {string} detail
- * @returns {Error & { code: string }}
- */
+/** @param {string} field @param {string} detail @returns {Error & { code: string }} */
 const budgetFieldError = (field, detail) =>
   fail('E_INPUT', `Invalid budget field "${field}": ${detail}.`);
 
-/**
- * @param {unknown} budget
- * @param {string} [field]
- * @returns {BudgetConfig}
- */
+/** @param {unknown} budget @param {string} [field] @returns {BudgetConfig} */
 export function normalizeBudget(budget, field = 'budget') {
   if (budget === undefined) return {};
   if (!budget || typeof budget !== 'object' || Array.isArray(budget)) {
@@ -74,25 +62,16 @@ export function normalizeBudget(budget, field = 'budget') {
   return normalized;
 }
 
-/**
- * @param {unknown} budget
- * @returns {boolean}
- */
+/** @param {unknown} budget @returns {boolean} */
 export const hasBudget = (budget) => Boolean(budget) && BUDGET_KEYS.some((key) => (/** @type {Record<string, unknown>} */ (budget))[key] != null);
 
-/**
- * @param {unknown} task
- * @returns {string}
- */
+/** @param {unknown} task @returns {string} */
 export function normalizeTaskText(task) {
   if (typeof task !== 'string') throw budgetFieldError('task', 'task must be a string');
   return task.trim().replace(/\s+/g, ' ');
 }
 
-/**
- * @param {unknown} value
- * @returns {string}
- */
+/** @param {unknown} value @returns {string} */
 const hashOf = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 // Exact structural cache key over the normalized task text. This is called a
@@ -106,11 +85,7 @@ export function semanticCacheKey({ projectSessionId, task, access, role }) {
   return hashOf([projectSessionId, normalizeTaskText(task), access, role]);
 }
 
-/**
- * @param {Record<string, unknown> | null | undefined} obj
- * @param {readonly string[]} keys
- * @returns {number | null}
- */
+/** @param {Record<string, unknown> | null | undefined} obj @param {readonly string[]} keys @returns {number | null} */
 function pickInt(obj, keys) {
   for (const key of keys) {
     const value = obj?.[key];
@@ -123,10 +98,7 @@ function pickInt(obj, keys) {
 // or only partially reported. Only fields that exist upstream are read:
 // a whole-report total (tokensReported/totalTokens/total_tokens) or a
 // complete input+output pair (the metrics/tokens.mjs field sets).
-/**
- * @param {unknown} source
- * @returns {number | null}
- */
+/** @param {unknown} source @returns {number | null} */
 export function tokensReportedOf(source) {
   if (!source || typeof source !== 'object') return null;
   const src = /** @type {TokenSource} */ (source);
@@ -153,8 +125,7 @@ export function tokensReportedOf(source) {
 
 // Spend derived from journal records ([{view, receipt, at}] in journal order).
 /**
- * @param {SpendRecord[] | null | undefined} records
- * @param {{ nowMs?: number, startedAtMs?: number }} [options]
+ * @param {SpendRecord[] | null | undefined} records @param {{ nowMs?: number, startedAtMs?: number }} [options]
  * @returns {DerivedSpend}
  */
 export function deriveSpend(records, { nowMs, startedAtMs } = {}) {
@@ -197,11 +168,7 @@ export function deriveSpend(records, { nowMs, startedAtMs } = {}) {
 // Evaluate a normalized budget against derived spend. Exhaustion is measured
 // against the NEXT spend action (>= limit means the next delegate would
 // exceed), except tokens, which only exhaust on a complete reported total.
-/**
- * @param {BudgetConfig | null | undefined} budget
- * @param {SpendLike} spend
- * @returns {BudgetEvaluation}
- */
+/** @param {BudgetConfig | null | undefined} budget @param {SpendLike} spend @returns {BudgetEvaluation} */
 export function evaluateBudget(budget, spend) {
   const limits = {
     turns: budget?.maxTurns ?? null,
@@ -213,9 +180,7 @@ export function evaluateBudget(budget, spend) {
   const tokensSpent = /** @type {number | null} */ (spend.tokensReported);
   const tokensState = /** @type {string} */ (spend.tokensState);
   /**
-   * @param {number | null} limit
-   * @param {number | null | undefined} spent
-   * @param {string} state
+   * @param {number | null} limit @param {number | null | undefined} spent @param {string} state
    * @returns {BudgetDimension}
    */
   const dimension = (limit, spent, state) => ({ limit, spent: spent ?? null, state });

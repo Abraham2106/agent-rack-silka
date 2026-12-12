@@ -17,9 +17,7 @@ export function emptyHooksDir() {
 
 /**
  * Run git in `cwd` always with off-site hooks (SEC-06).
- * @param {string} cwd
- * @param {readonly string[]} args
- * @param {{ timeoutMs?: number, repoRoot?: string }} [options]
+ * @param {string} cwd @param {readonly string[]} args @param {{ timeoutMs?: number, repoRoot?: string }} [options]
  * @returns {{ ok: boolean, status: number, stdout: string, stderr: string, signal: string | null }}
  */
 export function gitRun(cwd, args, { timeoutMs, repoRoot: _repoRoot } = {}) {
@@ -43,10 +41,7 @@ export function gitRun(cwd, args, { timeoutMs, repoRoot: _repoRoot } = {}) {
   };
 }
 
-/**
- * @param {string} start
- * @returns {string | null}
- */
+/** @param {string} start @returns {string | null} */
 export function findGitRoot(start) {
   let dir = path.resolve(start);
   for (let i = 0; i < 40; i += 1) {
@@ -58,10 +53,7 @@ export function findGitRoot(start) {
   return null;
 }
 
-/**
- * @param {string} repoRoot
- * @returns {string}
- */
+/** @param {string} repoRoot @returns {string} */
 export function currentCommit(repoRoot) {
   const r = gitRun(repoRoot, ['rev-parse', 'HEAD'], { repoRoot });
   if (!r.ok) throw new Error(r.stderr || 'git rev-parse failed');
@@ -69,8 +61,7 @@ export function currentCommit(repoRoot) {
 }
 
 /**
- * @param {string} cwd
- * @param {string} baseCommit
+ * @param {string} cwd @param {string} baseCommit
  * @param {{ repoRoot?: string, ignoreUntracked?: (file: string) => boolean }} [options]
  * @returns {{ files: string[], added: number, removed: number, statText: string }}
  */

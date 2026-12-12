@@ -8,9 +8,7 @@ import { runSetupWithEvidence, setupForIntegration } from '../tasks/setup.mjs';
  */
 
 /**
- * @param {string} repoRoot
- * @param {string} cwd
- * @param {IntegrationConfig | null | undefined} integration
+ * @param {string} repoRoot @param {string} cwd @param {IntegrationConfig | null | undefined} integration
  * @param {{ timeoutMs?: number, taskId?: string }} [options]
  * @returns {{ ok: boolean, evidence: IntegrationEvidenceItem[] }}
  */

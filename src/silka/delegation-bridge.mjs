@@ -54,11 +54,8 @@ import { silkaSecretDenylist } from './tasks/denylist.mjs';
  */
 
 /**
- * @param {string} name
- * @param {string} description
- * @param {Record<string, SchemaProp>} properties
- * @param {string[]} [required]
- * @returns {ToolDefinition}
+ * @param {string} name @param {string} description @param {Record<string, SchemaProp>} properties
+ * @param {string[]} [required] @returns {ToolDefinition}
  */
 const schema = (name, description, properties, required = Object.keys(properties)) => ({ name, description, inputSchema: {
   type: 'object', properties, required, additionalProperties: false,
@@ -94,11 +91,7 @@ const projectTools = [
 ];
 
 
-/**
- * @param {string} code
- * @param {string} message
- * @returns {BridgeError}
- */
+/** @param {string} code @param {string} message @returns {BridgeError} */
 function error(code, message) {
   return Object.assign(new Error(message), { code });
 }
@@ -108,11 +101,7 @@ function error(code, message) {
  * hub never received it. Every other transport failure on create stays
  * ambiguous (E_HUB → E_LAUNCH_UNKNOWN, never a duplicate launch).
  */
-/**
- * @param {string} name
- * @param {unknown} err
- * @returns {boolean}
- */
+/** @param {string} name @param {unknown} err @returns {boolean} */
 export function isDefinitiveNotSentCreateError(name, err) {
   if (name !== 'agent_session_create' || !isNotSentError(err)) return false;
   const errRecord = /** @type {{ code?: unknown, message?: unknown, cause?: { code?: unknown, message?: unknown } | null | undefined } | null | undefined} */ (err);
@@ -122,10 +111,8 @@ export function isDefinitiveNotSentCreateError(name, err) {
 
 /**
  * Stamps prompts as the connected MCP client (fallback 'dot'); stampPrompt sanitizes the label.
- * @param {import('@modelcontextprotocol/sdk/server/index.js').Server} server
- * @param {string} prompt
- * @param {number} depth
- * @returns {string}
+ * @param {import('@modelcontextprotocol/sdk/server/index.js').Server} server @param {string} prompt
+ * @param {number} depth @returns {string}
  */
 export function stampForServer(server, prompt, depth) {
   let clientName;
@@ -136,10 +123,8 @@ export function stampForServer(server, prompt, depth) {
 
 
 /**
- * @param {import('@modelcontextprotocol/sdk/server/index.js').Server} server
- * @param {DelegationApi} delegation
- * @param {ProjectSessions | null | undefined} projects
- * @param {RunTools | null | undefined} runTools
+ * @param {import('@modelcontextprotocol/sdk/server/index.js').Server} server @param {DelegationApi} delegation
+ * @param {ProjectSessions | null | undefined} projects @param {RunTools | null | undefined} runTools
  * @returns {void}
  */
 export function registerDelegationTools(server, delegation, projects, runTools) {
@@ -227,9 +212,7 @@ export function registerDelegationTools(server, delegation, projects, runTools) 
         try { clientName = server.getClientVersion?.()?.name; } catch { clientName = undefined; }
         const clean = typeof clientName === 'string'
           ? clientName.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 128) : '';
-        if (!clean || !args || typeof args !== 'object' || Array.isArray(args)) {
-          return heartbeat(args, operation, signal);
-        }
+        if (!clean || !args || typeof args !== 'object' || Array.isArray(args)) return heartbeat(args, operation, signal);
         /** @type {Record<string, unknown>} */
         const meta = args.meta && typeof args.meta === 'object' && !Array.isArray(args.meta)
           ? { ...args.meta } : {};
@@ -280,10 +263,7 @@ export function matchesOpenCodeLauncher(agent, profile) {
   }
 }
 
-/**
- * @param {string} configFile
- * @returns {Promise<void>}
- */
+/** @param {string} configFile @returns {Promise<void>} */
 export async function startDelegationBridge(configFile) {
   if (!configFile || process.env.SILKA_TASK_ID || Number(process.env.SILKA_DEPTH ?? 0) > 0 || process.env.SILKA_AGENT) {
     throw error('E_POLICY', 'The connector requires explicit local configuration and cannot run inside a subagent.');

@@ -35,59 +35,16 @@ import { redactSecrets } from './redact.mjs';
  * @typedef {{ participantId: string, nodeId: string | null, actor: string | null, send: (inputEnvelope: A2AEnvelopeInput, opts?: SendOpts) => SendResult, inbox: (args?: { runId?: string, cursor?: string, limit?: number }) => PollResult, discover: (args?: { projectSessionId?: string, runId?: string }) => DiscoverResult, acceptOffer: (args?: { runId?: string, offerId?: string, note?: string }) => Promise<AcceptOfferResult>, rejectOffer: (args?: { runId?: string, offerId?: string, reason?: string }) => RejectOfferResult, scan: (runId: string) => DecodedMessage[], evidenceForResult: (envelopeOrMessage: unknown) => { receiptEventId: string, evidence: unknown }, mailbox: (runId: string) => A2AMailbox }} A2AChannel
  */
 
-// Agent-to-agent protocol (MISSION §7.14 smallest honest slice): an open,
-// minimal, VERSIONED protocol as an executable contract in code — typed
-// message schemas plus a thin in-process transport. It is NOT a network
-// service: the run journal (persistent-runs.mjs inbox/events) is the ONLY
-// durable log and the ONLY transport in this slice. send() appends one
-// participant event whose text is the encoded envelope, through the existing
-// send()/once() machinery with operation-id = message id, so redelivery
-// dedupes by the existing operations claim (no new table, no second bus).
-// Cross-node movement reuses run-sync packets unchanged: participant events
-// adopt generically on import, so A2A messages sync with their run.
-//
-// Kind set (closed), each justified by the existing Silka flow it wraps:
-//   discover  presence/capabilities announcement — wraps heartbeatPresence +
-//             listPresence reads (multiplayer slice).
-//   delegate  a task offer — wraps the supervisor checkpoint delegation
-//             fields, but creates NO reservation and NO worker until accepted.
-//   accept /  negotiation answers bound to one delegate offer — mirror the
-//   reject    acceptDecision one-time operations claim, keyed by offer id.
-//   result    terminal outcome — references a runtime receipt eventId ONLY;
-//             bodies/evidence are resolved via runs.evidence(), never carried.
-//   question  worker -> coordinator ask — wraps the send({to:'dot'}) flow
-//             that queueDotMessage + replyWorker already implement.
-//   decision  coordinator answer — references the question journal eventId
-//             (the exact id replyWorker consumes) plus its answer eventId.
-//
-// Delivery honesty: at-least-once is preserved because the journal is
-// append-only and cursors are caller state. A2AMailbox.poll() returns a
-// cursor string; re-polling from an older cursor REPLAYS messages (this
-// module stores no read receipts server-side). Consumers dedupe by message
-// id with dedupeById(). Idempotent send: operation-id = envelope id, so the
-// same message sent twice lands once (send() also pre-scans and reports
-// replayed=true).
-//
-// Version policy (explicit, never best-effort): version must be exactly 1.
-// An integer version > 1 fails E_VERSION; a missing/non-integer/<1 version,
-// an unknown kind, a wrong protocol tag, or any schema violation fails
-// E_INPUT — always before any write, so refusals leave the store untouched.
-//
-// Capability attestation honesty: presence meta is a CLOSED
-// {clientName?,cursor?} bag in persistent-runs (validated at heartbeat), so
-// capabilities cannot ride meta today. discover() therefore DERIVES them:
-// authoritative per-run grants first, then legacy-owner (no grants), then the
-// self-declared presence role, then a viewer baseline — each row names its
-// capabilitySource. Forward-compatible: if meta ever gains capabilities,
-// discover() reads them (source 'presence-meta'); until then no participant
-// can self-attest capabilities through the store.
+// Version 1 envelopes travel over the append-only run journal. Delivery is
+// at least once, so consumers deduplicate by message ID. Reject unsupported
+// versions and unknown kinds before writing. Replies must identify the offer.
+// Presence data is self-reported and cannot authorize a delegation.
 
 export const A2A_PROTOCOL = 'silka-a2a';
 export const A2A_VERSION = 1;
 export const A2A_KINDS = Object.freeze([
   'discover', 'delegate', 'accept', 'reject', 'result', 'question', 'decision',
 ]);
-export const A2A_TEXT_PREFIX = 'silka-a2a:v1:';
 
 const A2A_TEXT_RE = /^silka-a2a:v(\d+):/;
 const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -112,28 +69,16 @@ const isUuid = (value) => typeof value === 'string' && uuidPattern.test(value);
 /** @param {unknown} value @returns {value is string} */
 const isIsoStamp = (value) => typeof value === 'string' && value.length >= 1 && value.length <= 64
   && Number.isFinite(Date.parse(value));
-/**
- * @param {unknown} obj
- * @param {string[]} allow
- * @returns {boolean}
- */
+/** @param {unknown} obj @param {string[]} allow @returns {boolean} */
 const closedKeys = (obj, allow) => isPlainObject(obj)
   && Object.keys(obj).every((key) => allow.includes(key));
 
-/**
- * @param {unknown} value
- * @param {number} max
- * @returns {string}
- */
+/** @param {unknown} value @param {number} max @returns {string} */
 function assertTextField(value, max) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw input();
   return redactSecrets(value.trim());
 }
-/**
- * @param {unknown} value
- * @param {number} max
- * @returns {string | undefined}
- */
+/** @param {unknown} value @param {number} max @returns {string | undefined} */
 function optionalTextField(value, max) {
   if (value === undefined) return undefined;
   return assertTextField(value, max);
@@ -143,11 +88,7 @@ function optionalTextField(value, max) {
 // redactSecrets BEFORE encoding — the send() convention — so secrets never
 // reach the journal and the encoded JSON stays valid). Anything outside the
 // closed set, including artifact bodies on any kind, is E_INPUT.
-/**
- * @param {unknown} kind
- * @param {unknown} payload
- * @returns {A2APayload}
- */
+/** @param {unknown} kind @param {unknown} payload @returns {A2APayload} */
 function normalizePayload(kind, payload) {
   if (!isPlainObject(payload)) throw input('A2A payload must be an object.');
   if (kind === 'discover') {
@@ -240,10 +181,7 @@ function normalizePayload(kind, payload) {
   };
 }
 
-/**
- * @param {unknown} from
- * @returns {NormalizedFrom}
- */
+/** @param {unknown} from @returns {NormalizedFrom} */
 function normalizeFrom(from) {
   if (!closedKeys(from, ['nodeId', 'participantId', 'actor'])) throw input();
   const fromObj = /** @type {{ nodeId?: unknown, participantId?: unknown, actor?: unknown }} */ (from);
@@ -255,10 +193,7 @@ function normalizeFrom(from) {
   return { nodeId: /** @type {string | null} */ (nodeId), participantId: fromObj.participantId, actor: /** @type {string | null} */ (actor) };
 }
 
-/**
- * @param {unknown} to
- * @returns {NormalizedTo}
- */
+/** @param {unknown} to @returns {NormalizedTo} */
 function normalizeTo(to) {
   if (!isPlainObject(to) || !closedKeys(to, ['participantId', 'nodeId', 'broadcast'])) throw input();
   const toObj = /** @type {{ participantId?: unknown, nodeId?: unknown, broadcast?: unknown, [key: string]: unknown }} */ (to);
@@ -279,10 +214,7 @@ function normalizeTo(to) {
 // Pure wire validation: returns a normalized (redacted) envelope clone or
 // throws a typed error (E_VERSION for integer versions > 1; E_INPUT for
 // everything else malformed). Performs zero writes by construction.
-/**
- * @param {unknown} envelope
- * @returns {NormalizedEnvelope}
- */
+/** @param {unknown} envelope @returns {NormalizedEnvelope} */
 export function validateEnvelope(envelope) {
   if (!isPlainObject(envelope)) throw input();
   if (Object.keys(envelope).some((key) => !ENVELOPE_KEYS.includes(key))) throw input();
@@ -320,10 +252,7 @@ export function validateEnvelope(envelope) {
   return normalized;
 }
 
-/**
- * @param {unknown} envelope
- * @returns {string}
- */
+/** @param {unknown} envelope @returns {string} */
 export function encodeEnvelope(envelope) {
   const normalized = validateEnvelope(envelope);
   return `silka-a2a:v${normalized.version}:${JSON.stringify(normalized)}`;
@@ -333,10 +262,7 @@ export function encodeEnvelope(envelope) {
 // is shared with plain sends/receipts/decisions). A silka-a2a text that is
 // malformed, unknown-kind or future-version throws typed (fail closed: the
 // consumer must upgrade rather than best-effort-parse).
-/**
- * @param {unknown} text
- * @returns {NormalizedEnvelope | null}
- */
+/** @param {unknown} text @returns {NormalizedEnvelope | null} */
 export function decodeEnvelopeText(text) {
   if (typeof text !== 'string') return null;
   const match = A2A_TEXT_RE.exec(text);
@@ -351,10 +277,7 @@ export function decodeEnvelopeText(text) {
   return validateEnvelope(parsed);
 }
 
-/**
- * @param {unknown} view
- * @returns {DecodedMessage | null}
- */
+/** @param {unknown} view @returns {DecodedMessage | null} */
 export function decodeA2AView(view) {
   if (!view || typeof view !== 'object') return null;
   const viewObj = /** @type {{ eventId?: unknown, source?: unknown, text?: unknown, to?: unknown, replyTo?: unknown, [key: string]: unknown }} */ (view);
@@ -404,10 +327,7 @@ const ROLE_CAPABILITIES = Object.freeze({
 });
 
 /**
- * @param {A2ARuns} runs
- * @param {string} runId
- * @param {string | undefined} cursor
- * @param {number} limit
+ * @param {A2ARuns} runs @param {string} runId @param {string | undefined} cursor @param {number} limit
  * @returns {InboxResult}
  */
 function pageViews(runs, runId, cursor, limit) {
@@ -415,11 +335,7 @@ function pageViews(runs, runId, cursor, limit) {
 }
 
 // All raw journal views of a run (paging the existing inbox read).
-/**
- * @param {A2ARuns} runs
- * @param {string} runId
- * @returns {InboxView[]}
- */
+/** @param {A2ARuns} runs @param {string} runId @returns {InboxView[]} */
 function journalViews(runs, runId) {
   /** @type {InboxView[]} */
   const views = [];
@@ -436,17 +352,13 @@ function journalViews(runs, runId) {
   return views;
 }
 
-/**
- * @param {DecodedMessage} message
- * @returns {string | null}
- */
+/** @param {DecodedMessage} message @returns {string | null} */
 function messageKeyOf(message) {
   return message?.messageId ?? message?.envelope?.id ?? null;
 }
 
 /**
- * @param {NormalizedEnvelope} envelope
- * @param {{ participantId: string, nodeId: string | null }} addressee
+ * @param {NormalizedEnvelope} envelope @param {{ participantId: string, nodeId: string | null }} addressee
  * @returns {boolean}
  */
 function isAddressedTo(envelope, { participantId, nodeId }) {
@@ -461,10 +373,7 @@ function isAddressedTo(envelope, { participantId, nodeId }) {
 // caller state — poll() stores nothing server-side; re-polling an old cursor
 // replays (at-least-once), and dedupeById() collapses replays.
 export class A2AMailbox {
-  /**
-   * @param {A2ARuns} runs
-   * @param {{ runId?: string, participantId?: string, nodeId?: string | null }} [opts]
-   */
+  /** @param {A2ARuns} runs @param {{ runId?: string, participantId?: string, nodeId?: string | null }} [opts] */
   constructor(runs, { runId, participantId, nodeId = null } = {}) {
     if (!runs || typeof runs.inbox !== 'function') throw input();
     if (!isUuid(runId)) throw input();
@@ -476,10 +385,7 @@ export class A2AMailbox {
     this.nodeId = nodeId;
   }
 
-  /**
-   * @param {{ cursor?: string, limit?: number }} [opts]
-   * @returns {PollResult}
-   */
+  /** @param {{ cursor?: string, limit?: number }} [opts] @returns {PollResult} */
   poll({ cursor, limit = 100 } = {}) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw input();
     /** @type {DecodedMessage[]} */
@@ -506,10 +412,7 @@ export class A2AMailbox {
   }
 }
 
-/**
- * @param {CreateChannelOpts} [opts]
- * @returns {A2AChannel}
- */
+/** @param {CreateChannelOpts} [opts] @returns {A2AChannel} */
 export function createA2AChannel({ runs, participantId, actor = null, nodeId = null, now, delegate } = /** @type {CreateChannelOpts} */ ({})) {
   if (!runs || typeof runs.send !== 'function' || typeof runs.inbox !== 'function') throw input();
   if (typeof participantId !== 'string' || !tokenPattern.test(participantId)) throw input();
@@ -528,39 +431,24 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
 
   // Every decoded A2A message in one run journal (unfiltered), for offer /
   // answer lookups. Read-only.
-  /**
-   * @param {string} runId
-   * @returns {DecodedMessage[]}
-   */
+  /** @param {string} runId @returns {DecodedMessage[]} */
   function scan(runId) {
     if (!isUuid(runId)) throw input();
     return /** @type {DecodedMessage[]} */ (journalViews(runs, runId).map(decodeA2AView).filter(Boolean));
   }
 
-  /**
-   * @param {string} runId
-   * @param {string} messageId
-   * @returns {DecodedMessage | null}
-   */
+  /** @param {string} runId @param {string} messageId @returns {DecodedMessage | null} */
   function findInJournal(runId, messageId) {
     return scan(runId).find((m) => messageKeyOf(m) === messageId) ?? null;
   }
 
-  /**
-   * @param {string} runId
-   * @param {string} envelopeId
-   * @returns {string | undefined}
-   */
+  /** @param {string} runId @param {string} envelopeId @returns {string | undefined} */
   function journalEventIdFor(runId, envelopeId) {
     const found = findInJournal(runId, envelopeId);
     return found ? found.eventId : undefined;
   }
 
-  /**
-   * @param {string} runId
-   * @param {string} eventId
-   * @returns {boolean}
-   */
+  /** @param {string} runId @param {string} eventId @returns {boolean} */
   function eventExistsInRun(runId, eventId) {
     return journalViews(runs, runId).some((view) => view.eventId === eventId);
   }
@@ -570,11 +458,7 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
   // validated as-is (refusals throw before any write — zero writes).
   // opts.operation overrides the store operation-id (negotiation answers);
   // opts.journalReplyTo pins the journal reply linkage.
-  /**
-   * @param {A2AEnvelopeInput} inputEnvelope
-   * @param {SendOpts} [opts]
-   * @returns {SendResult}
-   */
+  /** @param {A2AEnvelopeInput} inputEnvelope @param {SendOpts} [opts] @returns {SendResult} */
   function send(inputEnvelope, opts = {}) {
     if (!isPlainObject(inputEnvelope)) throw input();
     if (Object.keys(inputEnvelope).some((key) => !ENVELOPE_KEYS.includes(key))) throw input();
@@ -605,9 +489,7 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
     // replay result, no second write. (The store once() claim with
     // operation-id = message id is the atomic backstop under concurrency.)
     const existing = findInJournal(runId, envelope.id);
-    if (existing) {
-      return { messageId: envelope.id, eventId: existing.eventId, envelope, replayed: true };
-    }
+    if (existing) return { messageId: envelope.id, eventId: existing.eventId, envelope, replayed: true };
     /** @type {string | undefined} */
     let journalReplyTo = opts.journalReplyTo;
     if (journalReplyTo === undefined) {
@@ -633,10 +515,7 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
     return { messageId: envelope.id, eventId: stored.eventId, envelope, replayed: false };
   }
 
-  /**
-   * @param {{ runId?: string, cursor?: string, limit?: number }} [args]
-   * @returns {PollResult}
-   */
+  /** @param {{ runId?: string, cursor?: string, limit?: number }} [args] @returns {PollResult} */
   function inbox({ runId, cursor, limit } = {}) {
     return new A2AMailbox(runs, { runId, participantId: /** @type {string} */ (participantId), nodeId }).poll({ cursor, limit });
   }
@@ -644,18 +523,13 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
   // Presence-backed discovery (read-only): live participants of a project
   // (optionally run-scoped) with freshness and derived capabilities.
   // Expired presence is already pruned by listPresence().
-  /**
-   * @param {{ projectSessionId?: string, runId?: string }} [args]
-   * @returns {DiscoverResult}
-   */
+  /** @param {{ projectSessionId?: string, runId?: string }} [args] @returns {DiscoverResult} */
   function discover({ projectSessionId, runId } = {}) {
     if (!isUuid(projectSessionId)) throw input();
     if (runId !== undefined && !isUuid(runId)) throw input();
     if (typeof runs.listPresence !== 'function') throw fail('E_POLICY', 'Presence reads are not available on this store.');
     const listed = runs.listPresence({ projectSessionId, ...(runId ? { runId } : {}) });
-    if (listed?.state !== 'found') {
-      return { state: 'unavailable', projectSessionId, runId: runId ?? null, participants: [] };
-    }
+    if (listed?.state !== 'found') return { state: 'unavailable', projectSessionId, runId: runId ?? null, participants: [] };
     /** @type {GrantLoose[]} */
     let grants = [];
     if (runId && typeof runs.listGrants === 'function') {
@@ -715,19 +589,14 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
     return { state: 'found', projectSessionId, runId: runId ?? null, participants };
   }
 
-  /**
-   * @param {DecodedMessage[]} messages
-   * @param {string} offerId
-   * @returns {DecodedMessage[]}
-   */
+  /** @param {DecodedMessage[]} messages @param {string} offerId @returns {DecodedMessage[]} */
   function answersFor(messages, offerId) {
     return messages.filter((m) => (m.kind === 'accept' || m.kind === 'reject')
       && m.envelope.replyTo === offerId);
   }
 
   /**
-   * @param {string} runId
-   * @param {string} offerId
+   * @param {string} runId @param {string} offerId
    * @returns {{ messages: DecodedMessage[], offer: DecodedMessage | null }}
    */
   function findOffer(runId, offerId) {
@@ -736,10 +605,7 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
     return { messages, offer };
   }
 
-  /**
-   * @param {DecodedMessage} offer
-   * @returns {void}
-   */
+  /** @param {DecodedMessage} offer @returns {void} */
   function assertOfferee(offer) {
     if (!isAddressedTo(offer.envelope, { participantId: /** @type {string} */ (participantId), nodeId })) {
       throw fail('E_FORBIDDEN', 'This channel is not the offeree of the delegate offer.');
@@ -755,9 +621,7 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
     createHash('sha256').update(JSON.stringify([projectSessionIdValue, { idempotencyKey }])).digest('hex');
 
   /**
-   * @param {string} runId
-   * @param {string} projectSessionIdValue
-   * @param {string} idempotencyKey
+   * @param {string} runId @param {string} projectSessionIdValue @param {string} idempotencyKey
    * @returns {{ followupId: string, sessionId: string | null }}
    */
   function followupForKey(runId, projectSessionIdValue, idempotencyKey) {
@@ -780,10 +644,7 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
   // the store-level once() claim itself refuses a conflicting same-actor
   // answer atomically; the journal scan covers cross-actor/cross-node
   // replays after sync.
-  /**
-   * @param {{ runId?: string, offerId?: string, note?: string }} [args]
-   * @returns {Promise<AcceptOfferResult>}
-   */
+  /** @param {{ runId?: string, offerId?: string, note?: string }} [args] @returns {Promise<AcceptOfferResult>} */
   async function acceptOffer({ runId, offerId, note } = {}) {
     if (typeof delegate !== 'function') throw fail('E_POLICY', 'A2A accept requires an injected delegate (the existing delegation path).');
     if (!isUuid(offerId)) throw input();
@@ -857,10 +718,7 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
   // Reject a delegate offer: recorded, closes the offer, launches nothing.
   // Replay returns the recorded rejection; rejecting an accepted offer
   // conflicts.
-  /**
-   * @param {{ runId?: string, offerId?: string, reason?: string }} [args]
-   * @returns {RejectOfferResult}
-   */
+  /** @param {{ runId?: string, offerId?: string, reason?: string }} [args] @returns {RejectOfferResult} */
   function rejectOffer({ runId, offerId, reason } = {}) {
     if (!isUuid(offerId)) throw input();
     if (!isUuid(runId)) throw input('rejectOffer requires runId.');
@@ -869,12 +727,8 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
     assertOfferee(offer);
     const prior = answersFor(messages, offerId);
     const priorReject = prior.find((m) => m.kind === 'reject');
-    if (priorReject) {
-      return { offerId, messageId: priorReject.messageId, eventId: priorReject.eventId, alreadyRejected: true };
-    }
-    if (prior.some((m) => m.kind === 'accept')) {
-      throw fail('E_CONFLICT', 'This delegate offer was already accepted.');
-    }
+    if (priorReject) return { offerId, messageId: priorReject.messageId, eventId: priorReject.eventId, alreadyRejected: true };
+    if (prior.some((m) => m.kind === 'accept')) throw fail('E_CONFLICT', 'This delegate offer was already accepted.');
     const sent = send({
       kind: 'reject',
       from: { ...identity },
@@ -892,10 +746,7 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
 
   // Resolve a result message's evidence through the existing evidence() —
   // the protocol itself never carries artifact bodies.
-  /**
-   * @param {unknown} envelopeOrMessage
-   * @returns {{ receiptEventId: string, evidence: unknown }}
-   */
+  /** @param {unknown} envelopeOrMessage @returns {{ receiptEventId: string, evidence: unknown }} */
   function evidenceForResult(envelopeOrMessage) {
     const messageObj = /** @type {{ envelope?: NormalizedEnvelope | null } | null | undefined} */ (envelopeOrMessage);
     const envelope = /** @type {NormalizedEnvelope} */ (messageObj?.envelope ?? envelopeOrMessage);

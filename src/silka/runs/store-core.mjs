@@ -1,39 +1,7 @@
 // @ts-check
-// Store core (TRIAGE-A3-SPLIT-WAVE3): the per-instance machinery every
-// remaining store method closes over, extracted behind an explicit context
-// object. createPersistentRuns constructs one core via createStoreCore and
-// hands it to method-domain factories; methods in the store module consume
-// the primitives only through that context (core.tx, core.runOf, ...).
-//
-// Context contract (createStoreCore -> core):
-//   directory   the store directory exactly as passed to the factory
-//   authorize   the injected per-project authorization callback
-//   actor       the session actor handed to journal append/once (as before,
-//               possibly undefined; method factories pass it to callerOf)
-//   now         the injected clock
-//   localNodeId this instance's sync node id or null
-//   tx(fn)      transaction entry, delegating to the run-store interface
-//               (runs/run-store.mjs transact; lock, all-or-nothing and
-//               listener-after-commit semantics live there, unchanged)
-//   runOf(db, id)       run lookup with uuid + authorization checks
-//   append(db, run, view, receipt)  journal append primitive
-//   once(db, id, method, operation, args, apply)  idempotency primitive
-//   subscribe(listener) change-listener registration; returns unsubscribe
-//   runStoreSeq()       durable log sequence (null on the file backend)
-// The run-store instance itself stays private to this module.
-// Deliberately NOT in the context (no god-object): the telemetry emitter,
-// workspace resolvers, observe/resume callbacks and completionTarget stay
-// with their owning methods; queueDotMessage below takes completionTarget
-// as an explicit parameter instead. registerFollowup also stays in the
-// store module this wave: it needs the telemetry emitter plus the role and
-// writer gates inside its tx (see the wave-3 report appendix).
-//
-// Listener registry: process-local, keyed by resolved store directory
-// (module state below, as before). Listeners run synchronously after the
-// file lock is released and after the durable commit (either backend); a
-// throwing listener never breaks the mutation. Registration order is
-// preserved: an `onChange` listener is registered BEFORE the run store is
-// constructed, exactly as in the pre-extraction factory.
+// Shared per-instance transaction and journal helpers. Listeners are
+// process-local and keyed by resolved store directory so independent
+// instances see one another's commits without crossing store boundaries.
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createRunStore } from './run-store.mjs';
@@ -56,10 +24,7 @@ import { assertUuid, fail, hash, input, recordOf, token, unavailable } from './r
 
 /** @type {Map<string, Set<ChangeListener>>} */
 const changeListenersByDirectory = new Map();
-/**
- * @param {string} directory
- * @returns {Set<ChangeListener>}
- */
+/** @param {string} directory @returns {Set<ChangeListener>} */
 function changeListenersFor(directory) {
   const key = path.resolve(directory);
   let listeners = changeListenersByDirectory.get(key);
@@ -69,10 +34,7 @@ function changeListenersFor(directory) {
   }
   return listeners;
 }
-/**
- * @param {string} directory
- * @returns {void}
- */
+/** @param {string} directory @returns {void} */
 function notifyRunsChanged(directory) {
   const listeners = changeListenersByDirectory.get(path.resolve(directory));
   if (!listeners) return;
@@ -81,11 +43,7 @@ function notifyRunsChanged(directory) {
   }
 }
 
-/**
- * @param {StoreDb} db
- * @param {string} projectSessionId
- * @returns {StoreSetup|undefined}
- */
+/** @param {StoreDb} db @param {string} projectSessionId @returns {StoreSetup|undefined} */
 export function setupOf(db, projectSessionId) {
   const setup = recordOf(db.setups, projectSessionId);
   if (!setup) return undefined;
@@ -98,11 +56,8 @@ export function setupOf(db, projectSessionId) {
   return setup;
 }
 /**
- * @param {StoreDb} db
- * @param {StoreRun} run
- * @param {string} eventId
- * @param {CompletionTarget|null|undefined} completionTarget
- * @returns {boolean}
+ * @param {StoreDb} db @param {StoreRun} run @param {string} eventId
+ * @param {CompletionTarget|null|undefined} completionTarget @returns {boolean}
  */
 export function queueDotMessage(db, run, eventId, completionTarget) {
   if (completionTarget?.wakeOnMessages !== true || completionTarget.projectSessionId !== run.projectId) return false;
@@ -113,10 +68,7 @@ export function queueDotMessage(db, run, eventId, completionTarget) {
   return true;
 }
 
-/**
- * @param {StoreCoreOptions} options
- * @returns {StoreCore}
- */
+/** @param {StoreCoreOptions} options @returns {StoreCore} */
 export function createStoreCore({ directory, authorize, actor, now, localNodeId, runStore, onChange }) {
   if (onChange !== undefined) {
     if (typeof onChange !== 'function') throw input();
@@ -140,11 +92,7 @@ export function createStoreCore({ directory, authorize, actor, now, localNodeId,
   function tx(fn) {
     return store.transact(fn);
   }
-  /**
-   * @param {StoreDb} db
-   * @param {string} id
-   * @returns {StoreRun}
-   */
+  /** @param {StoreDb} db @param {string} id @returns {StoreRun} */
   function runOf(db, id) {
     assertUuid(id);
     const run = recordOf(db.runs, id);
@@ -153,11 +101,8 @@ export function createStoreCore({ directory, authorize, actor, now, localNodeId,
     return run;
   }
   /**
-   * @param {StoreDb} db
-   * @param {StoreRun} run
-   * @param {{ source: string } & Record<string, unknown>} view
-   * @param {{ binding: { adapter: string } }|undefined} [receipt]
-   * @returns {string}
+   * @param {StoreDb} db @param {StoreRun} run @param {{ source: string } & Record<string, unknown>} view
+   * @param {{ binding: { adapter: string } }|undefined} [receipt] @returns {string}
    */
   function append(db, run, view, receipt) {
     const eventId = randomUUID();
@@ -188,10 +133,7 @@ export function createStoreCore({ directory, authorize, actor, now, localNodeId,
     db.operations[key] = { fingerprint, value: result.value };
     return result;
   }
-  /**
-   * @param {ChangeListener} listener
-   * @returns {() => void}
-   */
+  /** @param {ChangeListener} listener @returns {() => void} */
   function subscribe(listener) {
     if (typeof listener !== 'function') throw input();
     const listeners = changeListenersFor(directory);

@@ -8,16 +8,12 @@ import { silkaConfigDir } from './paths.mjs';
  * @typedef {{ from?: unknown, depth?: unknown, parentSessionId?: unknown }} RememberOriginOpts
  */
 
-/**
- * @returns {string}
- */
+/** @returns {string} */
 function originsFile() {
   return path.join(silkaConfigDir(), 'sessions.json');
 }
 
-/**
- * @returns {Record<string, OriginEntry>}
- */
+/** @returns {Record<string, OriginEntry>} */
 export function readOrigins() {
   try {
     const parsed = JSON.parse(fs.readFileSync(originsFile(), 'utf8'));
@@ -29,8 +25,7 @@ export function readOrigins() {
 
 /**
  * Nombres de cliente MCP → etiqueta corta (codex-mcp-client → codex, claude-code → claude).
- * @param {unknown} name
- * @returns {string}
+ * @param {unknown} name @returns {string}
  */
 export function originLabel(name) {
   const raw = String(name || '').replace(/[\u0000-\u001f]/g, '').trim();
@@ -39,11 +34,7 @@ export function originLabel(name) {
   return raw || 'tú';
 }
 
-/**
- * @param {string} sessionId
- * @param {RememberOriginOpts} opts
- * @returns {OriginEntry | null}
- */
+/** @param {string} sessionId @param {RememberOriginOpts} opts @returns {OriginEntry | null} */
 export function rememberOrigin(sessionId, { from, depth, parentSessionId }) {
   if (!sessionId) return null;
   return withFileLock(path.join(silkaConfigDir(), 'sessions.lock'), () => {

@@ -13,9 +13,7 @@ import { point, STATUS, summarize, toJson, toText } from './result.mjs';
 
 /**
  * One that throws does not bury the diagnosis: it is as if it fails.
- * @param {DoctorCheck[]} checks
- * @param {DoctorContext} ctx
- * @returns {Promise<DoctorPoint[]>}
+ * @param {DoctorCheck[]} checks @param {DoctorContext} ctx @returns {Promise<DoctorPoint[]>}
  */
 export async function runChecks(checks, ctx) {
   /** @type {DoctorPoint[]} */
@@ -40,8 +38,7 @@ export async function runChecks(checks, ctx) {
 /**
  * Run the diagnosis and return {points, exitCode, output} without printing anything.
  * `ctx` can replace parts (the tests use it); by default, the real environment.
- * @param {DiagnoseOpts} [opts]
- * @returns {Promise<Diagnosis>}
+ * @param {DiagnoseOpts} [opts] @returns {Promise<Diagnosis>}
  */
 export async function diagnose({ json = false, checks = defaultChecks(), ctx } = {}) {
   const context = ctx ?? await makeContext();
@@ -55,8 +52,7 @@ export async function diagnose({ json = false, checks = defaultChecks(), ctx } =
 
 /**
  * `silka doctor [--json]` Subcommand. Returns the exit code (1 if there is any failure).
- * @param {string[]} [args]
- * @returns {Promise<number>}
+ * @param {string[]} [args] @returns {Promise<number>}
  */
 export async function doctorCommand(args = []) {
   const { output, exitCode } = await diagnose({ json: args.includes('--json') });

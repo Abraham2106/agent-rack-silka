@@ -32,30 +32,14 @@ const BLOCK_KEYS = new Set(['alg', 'keyFingerprint', 'signature']);
  * @typedef {{ alg: string, keyFingerprint: string, signature: string }} SignatureBlock
  */
 
-/**
- * @param {string} code
- * @param {string} message
- * @param {Record<string, unknown>} [extra]
- * @returns {CodedError}
- */
+/** @param {string} code @param {string} message @param {Record<string, unknown>} [extra] @returns {CodedError} */
 const fail = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra);
-/**
- * @param {string} message
- * @returns {CodedError}
- */
+/** @param {string} message @returns {CodedError} */
 const input = (message) => fail('E_INPUT', message);
-/**
- * @param {string} reason
- * @param {string} message
- * @param {Record<string, unknown>} [extra]
- * @returns {CodedError}
- */
+/** @param {string} reason @param {string} message @param {Record<string, unknown>} [extra] @returns {CodedError} */
 const sigFail = (reason, message, extra = {}) => fail('E_SIGNATURE', message, { reason, ...extra });
 
-/**
- * @param {unknown} now
- * @returns {string}
- */
+/** @param {unknown} now @returns {string} */
 function nowIso(now) {
   const value = typeof now === 'function' ? /** @type {() => unknown} */ (now)() : now;
   const parsed = value instanceof Date ? value.getTime()
@@ -64,10 +48,7 @@ function nowIso(now) {
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : new Date().toISOString();
 }
 
-/**
- * @param {string} pem
- * @returns {import('node:crypto').KeyObject}
- */
+/** @param {string} pem @returns {import('node:crypto').KeyObject} */
 function parsePublicKey(pem) {
   if (typeof pem !== 'string' || !pem.trim()) throw input('Public key must be a non-empty PEM string.');
   let key;
@@ -80,10 +61,7 @@ function parsePublicKey(pem) {
   return key;
 }
 
-/**
- * @param {string} pem
- * @returns {import('node:crypto').KeyObject}
- */
+/** @param {string} pem @returns {import('node:crypto').KeyObject} */
 function parsePrivateKey(pem) {
   if (typeof pem !== 'string' || !pem.trim()) throw input('Private key must be a non-empty PEM string.');
   let key;
@@ -110,8 +88,7 @@ export function generateKeypair() {
 
 /**
  * sha256 hex of the DER-encoded SPKI public key — the key's identity.
- * @param {string} publicKeyPem
- * @returns {string}
+ * @param {string} publicKeyPem @returns {string}
  */
 export function fingerprintOfPublicKey(publicKeyPem) {
   const der = parsePublicKey(publicKeyPem).export({ type: 'spki', format: 'der' });
@@ -120,8 +97,7 @@ export function fingerprintOfPublicKey(publicKeyPem) {
 
 /**
  * Derive the canonical SPKI PEM public key belonging to a private key PEM.
- * @param {string} privateKeyPem
- * @returns {string}
+ * @param {string} privateKeyPem @returns {string}
  */
 export function publicKeyFromPrivate(privateKeyPem) {
   return /** @type {string} */ (createPublicKey(parsePrivateKey(privateKeyPem)).export({ type: 'spki', format: 'pem' }));
@@ -131,8 +107,7 @@ export function publicKeyFromPrivate(privateKeyPem) {
  * Validate a parsed keyring object strictly (closed keys at both levels,
  * duplicate fingerprints and fingerprints that do not match their public
  * key are E_INPUT). Returns a deep clone; never mutates the input.
- * @param {unknown} raw
- * @returns {Keyring}
+ * @param {unknown} raw @returns {Keyring}
  */
 export function validateKeyring(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw input('Keyring must be a JSON object.');
@@ -176,8 +151,7 @@ export function validateKeyring(raw) {
 
 /**
  * Load and validate a keyring JSON file. Missing file is E_NOT_FOUND.
- * @param {string} file
- * @returns {Keyring}
+ * @param {string} file @returns {Keyring}
  */
 export function loadKeyring(file) {
   if (typeof file !== 'string' || !file) throw input('loadKeyring requires a keyring file path.');
@@ -201,11 +175,7 @@ export function loadKeyring(file) {
   return validateKeyring(parsed);
 }
 
-/**
- * @param {string} file
- * @param {unknown} ring
- * @returns {void}
- */
+/** @param {string} file @param {unknown} ring @returns {void} */
 function writeKeyring(file, ring) {
   writeAtomic(path.resolve(file), `${JSON.stringify(validateKeyring(ring), null, 2)}\n`);
 }
@@ -214,10 +184,7 @@ function writeKeyring(file, ring) {
  * Add a public key to the keyring file at `file` (created when absent).
  * Rotation-safe: other entries are preserved, re-adding a present key is a
  * no-op (in particular it never un-revokes a revoked key). Returns the ring.
- * @param {string} file
- * @param {string} publicKeyPem
- * @param {{ now?: unknown }} [opts]
- * @returns {Keyring}
+ * @param {string} file @param {string} publicKeyPem @param {{ now?: unknown }} [opts] @returns {Keyring}
  */
 export function addKey(file, publicKeyPem, { now } = {}) {
   if (typeof file !== 'string' || !file) throw input('addKey requires a keyring file path.');
@@ -240,9 +207,7 @@ export function addKey(file, publicKeyPem, { now } = {}) {
 
 /**
  * Mark a key revoked in the keyring file. Revoked keys never verify.
- * @param {string} file
- * @param {string} fingerprint
- * @returns {Keyring}
+ * @param {string} file @param {string} fingerprint @returns {Keyring}
  */
 export function revokeKey(file, fingerprint) {
   if (typeof fingerprint !== 'string' || !FINGERPRINT_RE.test(fingerprint)) {
@@ -258,8 +223,7 @@ export function revokeKey(file, fingerprint) {
 
 /**
  * Manifest copy without its signature block — the exact signing payload.
- * @param {Record<string, unknown>} manifest
- * @returns {Record<string, unknown>}
+ * @param {Record<string, unknown>} manifest @returns {Record<string, unknown>}
  */
 function unsignedManifest(manifest) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw input('Manifest must be a JSON object.');
@@ -267,10 +231,7 @@ function unsignedManifest(manifest) {
   return rest;
 }
 
-/**
- * @param {Record<string, unknown>} manifest
- * @returns {Buffer}
- */
+/** @param {Record<string, unknown>} manifest @returns {Buffer} */
 function signingPayload(manifest) {
   return Buffer.from(canonicalJson(unsignedManifest(manifest)), 'utf8');
 }
@@ -281,9 +242,7 @@ function signingPayload(manifest) {
  * `fingerprint` is omitted it is derived from the private key; when supplied
  * it must match the derivation, else E_INPUT. Returns the signature block
  * {alg:'ed25519', keyFingerprint, signature:<base64>}.
- * @param {Record<string, unknown>} manifest
- * @param {string} privateKeyPem
- * @param {string | null} [fingerprint]
+ * @param {Record<string, unknown>} manifest @param {string} privateKeyPem @param {string | null} [fingerprint]
  * @returns {SignatureBlock}
  */
 export function signManifest(manifest, privateKeyPem, fingerprint) {
@@ -305,9 +264,7 @@ export function signManifest(manifest, privateKeyPem, fingerprint) {
  * Returns {keyFingerprint} on success. Every refusal is E_SIGNATURE with a
  * `reason`: 'alg-mismatch', 'malformed-signature', 'malformed-keyring',
  * 'unknown-key', 'revoked-key', or 'bad-signature'.
- * @param {Record<string, unknown>} manifest
- * @param {unknown} signatureBlock
- * @param {unknown} keyring
+ * @param {Record<string, unknown>} manifest @param {unknown} signatureBlock @param {unknown} keyring
  * @returns {{ keyFingerprint: string }}
  */
 export function verifyManifestSignature(manifest, signatureBlock, keyring) {

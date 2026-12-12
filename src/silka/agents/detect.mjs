@@ -17,9 +17,7 @@ const KNOWN_AGENT_BINS = ['codex', 'opencode', 'cursor'];
 
 /**
  * Find an executable in the given PATH (without launching it). In Windows test the usual extensions.
- * @param {string} name
- * @param {Record<string, string | undefined>} [env]
- * @returns {string | null}
+ * @param {string} name @param {Record<string, string | undefined>} [env] @returns {string | null}
  */
 export function findInPath(name, env = process.env) {
   const dirs = String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
@@ -37,9 +35,7 @@ export function findInPath(name, env = process.env) {
 
 /**
  * A file of credentials that each CLI leaves when you log in; null if you can't check it.
- * @param {string} agent
- * @param {DetectOpts} [opts]
- * @returns {string | null}
+ * @param {string} agent @param {DetectOpts} [opts] @returns {string | null}
  */
 function authFileFor(agent, { env = process.env, home = os.homedir() } = {}) {
   if (agent === 'codex') return path.join(home, '.codex', 'auth.json');
@@ -53,11 +49,7 @@ function authFileFor(agent, { env = process.env, home = os.homedir() } = {}) {
  * - authFile: credentials path (or null if not checked);
  * - session: true / false if there are credentials or not; null if it cannot be checked.
  */
-/**
- * @param {AgentBinEntry[]} entries
- * @param {DetectOpts} [opts]
- * @returns {DetectedAgent[]}
- */
+/** @param {AgentBinEntry[]} entries @param {DetectOpts} [opts] @returns {DetectedAgent[]} */
 export function detectAgents(entries, { env = process.env, home = os.homedir() } = {}) {
   return entries.map(({ agent, bin }) => {
     // `bin` can be a list of candidates (`cursor-agent` or `agent` installer).
@@ -74,8 +66,7 @@ export function detectAgents(entries, { env = process.env, home = os.homedir() }
 
 /**
  * Entradas `{ agent, bin }` from section `agents` de agent-rack.config.json.
- * @param {Record<string, AgentConfigSpec | undefined>} [agents]
- * @returns {AgentBinEntry[]}
+ * @param {Record<string, AgentConfigSpec | undefined>} [agents] @returns {AgentBinEntry[]}
  */
 export function entriesFromConfig(agents = {}) {
   return Object.entries(agents).map(([agent, spec]) => {

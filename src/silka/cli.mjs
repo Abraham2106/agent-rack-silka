@@ -204,10 +204,7 @@ async function main() {
     // Render the mark at its original size in 24-bit color for terminal review.
     const { logoRows } = await import('./ui/theme.mjs');
     const size = Number(argv[1]) === 32 ? 32 : 64;
-    /**
-     * @param {string} h
-     * @returns {string}
-     */
+    /** @param {string} h @returns {string} */
     const hex = (h) => { const n = Number.parseInt(h.slice(1), 16); return `${(n >> 16) & 255};${(n >> 8) & 255};${n & 255}`; };
     for (const row of logoRows(size)) {
       console.log(row.map((s) => (s.color ? `\x1b[38;2;${hex(s.color)}m` : '') + (s.backgroundColor ? `\x1b[48;2;${hex(s.backgroundColor)}m` : '') + s.text + '\x1b[0m').join(''));
