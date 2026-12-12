@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
 import { createMissionSupervisor } from '../src/silka/mission-supervisor.mjs';
 import { replayRun } from '../src/silka/run-snapshots.mjs';
-import { exportRun, importRun, failoverRun, runSyncCommand } from '../src/silka/run-sync.mjs';
+import { exportRun, importRun, failoverRun } from '../src/silka/run-sync.mjs';
+import { runSyncCommand } from '../src/silka/run-sync-command.mjs';
 import {
   createSyncServer, fetchSyncPacket, pushSyncPacket, remoteFailover,
   DEFAULT_MAX_BODY_BYTES,

@@ -14,7 +14,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
 import { createMissionSupervisor, expectedFollowupId } from '../src/silka/mission-supervisor.mjs';
-import { exportRun, importRun, failoverRun, parseSyncArgs, runSyncCommand } from '../src/silka/run-sync.mjs';
+import { exportRun, importRun, failoverRun } from '../src/silka/run-sync.mjs';
+import { parseSyncArgs, runSyncCommand } from '../src/silka/run-sync-command.mjs';
 import {
   createSyncServer, fetchSyncPacket, pushSyncPacket,
 } from '../src/silka/run-sync-server.mjs';

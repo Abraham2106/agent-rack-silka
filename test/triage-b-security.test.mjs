@@ -19,7 +19,7 @@ import {
   validateSyncBaseUrl, DEFAULT_MAX_BODY_BYTES,
   hashTokenForRing, loadTokenRingFile, createAuthRateLimiter,
 } from '../src/silka/run-sync-server.mjs';
-import { runSyncCommand } from '../src/silka/run-sync.mjs';
+import { runSyncCommand } from '../src/silka/run-sync-command.mjs';
 
 // TRIAGE-A2-FLAGS per-suite opt-in (merge collision fix): this B suite
 // predates the default-off SILKA_RUN_SYNC gate in runSyncCommand and

@@ -21,7 +21,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRunTools } from '../src/silka/run-connector.mjs';
-import { runSyncCommand } from '../src/silka/run-sync.mjs';
+import { runSyncCommand } from '../src/silka/run-sync-command.mjs';
 import { A2A_KINDS } from '../src/silka/a2a-protocol.mjs';
 import { NODE_ID_PATTERN } from '../src/silka/run-sync.mjs';
 

@@ -450,7 +450,7 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` of ${cat.tota
     const { assertRunFeatureEnabled } = await import('./feature-flags.mjs');
     assertRunFeatureEnabled('sync');
     if (argv[2] === 'watch') assertRunFeatureEnabled('autosync');
-    const { runSyncCommand } = await import('./run-sync.mjs');
+    const { runSyncCommand } = await import('./run-sync-command.mjs');
     await runSyncCommand(argv.slice(2));
     return;
   }
