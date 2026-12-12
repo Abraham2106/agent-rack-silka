@@ -29,6 +29,19 @@
 import { spawn } from 'node:child_process';
 import { redactSecrets } from '../../src/silka/redact.mjs';
 
+/**
+ * @typedef {{ stdout: string, stderr: string, code: number | null }} ClaudeExecResult
+ * @typedef {{ file?: string, args?: string[], input?: string, timeoutMs?: number, env?: Record<string, string | undefined> }} ClaudeExecPayload
+ * @typedef {(payload: ClaudeExecPayload) => Promise<ClaudeExecResult | string>} ClaudeExecFn
+ * @typedef {{ text: string, uso: import('../graders/rubric.mjs').JudgeUsage | null }} VerdictText
+ * @typedef {{ criterios?: unknown, criteria?: unknown, verdict?: unknown }} VerdictObject
+ * @typedef {{ input_tokens?: unknown, output_tokens?: unknown, cache_creation_input_tokens?: unknown, cache_read_input_tokens?: unknown }} ClaudeUsageEnvelope
+ * @typedef {{ usage?: ClaudeUsageEnvelope, total_cost_usd?: unknown }} ClaudeEnvelope
+ * @typedef {{ exec?: ClaudeExecFn, env?: Record<string, string | undefined>, timeoutMs?: number }} ClaudeCliOptions
+ * @typedef {{ exec?: ClaudeExecFn, env?: Record<string, string | undefined>, model?: string, timeoutMs?: number }} ClaudeJudgeOptions
+ * @typedef {((output: unknown, rubric: import('../graders/rubric.mjs').Rubric | null | undefined) => Promise<import('../graders/rubric.mjs').JudgeVerdict>) & { juez: string, model: string | null, isRealClaudeJudge: boolean, preflight: () => Promise<boolean> }} ClaudeJudge
+ */
+
 export const JUDGE_UNAVAILABLE_REASON = 'judge-unavailable';
 export const DEFAULT_CLAUDE_JUDGE_TIMEOUT_MS = 120_000;
 export const MAX_CANDIDATE_CHARS = 8_000;
@@ -41,6 +54,10 @@ const END_DELIMITER = '<<<END_CANDIDATE_DATA>>>';
 
 /** Typed judge failure. The runner records it as reason 'judge-unavailable'. */
 export class JudgeUnavailableError extends Error {
+  /**
+   * @param {unknown} message
+   * @param {{ cause?: unknown }} [options]
+   */
   constructor(message, options) {
     super(redactSecrets(String(message ?? 'claude judge unavailable')).slice(0, MAX_ERROR_CHARS), options);
     this.name = 'JudgeUnavailableError';
@@ -49,14 +66,28 @@ export class JudgeUnavailableError extends Error {
   }
 }
 
+/**
+ * @param {unknown} message
+ * @returns {never}
+ */
 function unavailable(message) {
   throw new JudgeUnavailableError(message);
 }
 
+/**
+ * @param {unknown} error
+ * @returns {string}
+ */
 function safeErrorText(error) {
-  return redactSecrets(String(error?.message ?? error ?? 'unknown error')).slice(0, MAX_ERROR_CHARS);
+  const errorRecord = /** @type {{ message?: unknown } | null | undefined} */ (error);
+  return redactSecrets(String(errorRecord?.message ?? error ?? 'unknown error')).slice(0, MAX_ERROR_CHARS);
 }
 
+/**
+ * @param {unknown} value
+ * @param {number} maxChars
+ * @returns {string}
+ */
 function boundedText(value, maxChars) {
   let text = redactSecrets(String(value ?? ''));
   // A candidate must not be able to close or reopen the DATA framing.
@@ -66,6 +97,10 @@ function boundedText(value, maxChars) {
   return `${text.slice(0, maxChars)}\n[truncated]`;
 }
 
+/**
+ * @param {unknown} output
+ * @returns {string}
+ */
 function serializeCandidate(output) {
   if (typeof output === 'string') return output;
   if (output === undefined || output === null) return '';
@@ -80,6 +115,9 @@ function serializeCandidate(output) {
  * Structured judge prompt: rubric + candidate as delimited data, nothing else.
  * The instruction line deliberately avoids the literal delimiters so the only
  * occurrences in the prompt are the DATA framing itself.
+ * @param {unknown} output
+ * @param {import('../graders/rubric.mjs').Rubric | null | undefined} rubric
+ * @returns {string}
  */
 export function buildClaudeJudgePrompt(output, rubric) {
   const criteria = (rubric?.criterios ?? []).map((c) => {
@@ -105,14 +143,23 @@ export function buildClaudeJudgePrompt(output, rubric) {
   ].join('\n');
 }
 
+/**
+ * @param {unknown} value
+ * @returns {number | null}
+ */
 function numOrNull(value) {
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }
 
-/** Usage from a `claude -p --output-format json` result envelope, or null. */
+/**
+ * Usage from a `claude -p --output-format json` result envelope, or null.
+ * @param {unknown} envelope
+ * @returns {import('../graders/rubric.mjs').JudgeUsage | null}
+ */
 function usageFromEnvelope(envelope) {
-  const usage = envelope?.usage;
+  const envelopeRecord = /** @type {ClaudeEnvelope | null | undefined} */ (envelope);
+  const usage = envelopeRecord?.usage;
   if (!usage || typeof usage !== 'object') return null;
   const input = numOrNull(usage.input_tokens);
   const output = numOrNull(usage.output_tokens);
@@ -122,10 +169,14 @@ function usageFromEnvelope(envelope) {
   return {
     tokens_entrada: input + cacheWrite + cacheRead,
     tokens_salida: output,
-    usd: numOrNull(envelope.total_cost_usd),
+    usd: numOrNull(envelopeRecord?.total_cost_usd),
   };
 }
 
+/**
+ * @param {unknown} stdout
+ * @returns {VerdictText}
+ */
 function extractVerdictText(stdout) {
   const raw = String(stdout ?? '').trim();
   if (!raw) unavailable('claude judge returned empty output');
@@ -156,6 +207,10 @@ function extractVerdictText(stdout) {
   return { text: raw, uso: null };
 }
 
+/**
+ * @param {unknown} text
+ * @returns {VerdictObject}
+ */
 function parseVerdictObject(text) {
   const trimmed = String(text ?? '').trim();
   const tries = [trimmed];
@@ -179,6 +234,10 @@ function parseVerdictObject(text) {
  * Parse a `claude -p --output-format json` stdout into the rubric.mjs verdict
  * shape. Throws JudgeUnavailableError on any unparsable or incomplete verdict;
  * missing criteria are never silently scored as either pass or fail-to-pass.
+ * @param {unknown} stdout
+ * @param {import('../graders/rubric.mjs').Rubric | null | undefined} rubric
+ * @param {{ model?: string }} [options]
+ * @returns {import('../graders/rubric.mjs').JudgeVerdict}
  */
 export function parseClaudeVerdict(stdout, rubric, { model } = {}) {
   const { text, uso } = extractVerdictText(stdout);
@@ -187,18 +246,20 @@ export function parseClaudeVerdict(stdout, rubric, { model } = {}) {
   if (!Array.isArray(list)) {
     return unavailable('claude judge verdict is missing the "criterios" array');
   }
+  /** @type {Map<string, boolean>} */
   const byId = new Map();
   for (const entry of list) {
-    if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string' || typeof entry.ok !== 'boolean') {
+    const criterion = /** @type {{ id?: unknown, ok?: unknown } | null} */ (entry);
+    if (!criterion || typeof criterion !== 'object' || typeof criterion.id !== 'string' || typeof criterion.ok !== 'boolean') {
       return unavailable('claude judge verdict has a malformed criterion (string id and boolean ok are required)');
     }
-    byId.set(entry.id, entry.ok);
+    byId.set(criterion.id, criterion.ok);
   }
   const criteria = (rubric?.criterios ?? []).map((c) => {
     if (!byId.has(c.id)) {
       return unavailable(`claude judge verdict is missing criterion "${c.id}"`);
     }
-    return { id: c.id, ok: byId.get(c.id) };
+    return { id: c.id, ok: /** @type {boolean} */ (byId.get(c.id)) };
   });
   const passedCount = criteria.filter((c) => c.ok).length;
   return {
@@ -209,7 +270,11 @@ export function parseClaudeVerdict(stdout, rubric, { model } = {}) {
   };
 }
 
-/** Default exec seam: spawn the `claude` CLI, prompt on stdin, bounded output. */
+/**
+ * Default exec seam: spawn the `claude` CLI, prompt on stdin, bounded output.
+ * @param {ClaudeExecPayload} payload
+ * @returns {Promise<ClaudeExecResult>}
+ */
 function defaultClaudeExec({ file = 'claude', args = [], input = '', timeoutMs, env }) {
   return new Promise((resolve, reject) => {
     let child;
@@ -243,16 +308,29 @@ function defaultClaudeExec({ file = 'claude', args = [], input = '', timeoutMs, 
   });
 }
 
+/**
+ * @param {unknown} result
+ * @returns {ClaudeExecResult}
+ */
 function execResultParts(result) {
   if (typeof result === 'string') return { stdout: result, stderr: '', code: 0 };
+  const resultRecord = /** @type {{ stdout?: unknown, stderr?: unknown, code?: number | null, exitCode?: number | null } | null | undefined} */ (result);
   return {
-    stdout: String(result?.stdout ?? ''),
-    stderr: String(result?.stderr ?? ''),
-    code: result?.code ?? result?.exitCode ?? 0,
+    stdout: String(resultRecord?.stdout ?? ''),
+    stderr: String(resultRecord?.stderr ?? ''),
+    code: resultRecord?.code ?? resultRecord?.exitCode ?? 0,
   };
 }
 
+/**
+ * @param {ClaudeExecFn} execFn
+ * @param {ClaudeExecPayload} payload
+ * @param {number} timeoutMs
+ * @param {string} what
+ * @returns {Promise<ClaudeExecResult | string>}
+ */
 async function callExec(execFn, payload, timeoutMs, what) {
+  /** @type {NodeJS.Timeout | undefined} */
   let timer;
   const timeout = new Promise((_resolve, reject) => {
     timer = setTimeout(() => reject(new JudgeUnavailableError(`claude judge ${what} timed out after ${timeoutMs} ms`)), timeoutMs);
@@ -267,11 +345,19 @@ async function callExec(execFn, payload, timeoutMs, what) {
   }
 }
 
+/**
+ * @param {ClaudeExecFn | undefined} exec
+ * @returns {ClaudeExecFn}
+ */
 function resolveExec(exec) {
   if (exec !== undefined && typeof exec !== 'function') throw new TypeError('exec must be a function');
   return exec ?? defaultClaudeExec;
 }
 
+/**
+ * @param {number} timeoutMs
+ * @returns {number}
+ */
 function validTimeout(timeoutMs) {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new TypeError('timeoutMs must be a positive number');
   return timeoutMs;
@@ -281,10 +367,13 @@ function validTimeout(timeoutMs) {
  * Preflight: confirm the `claude` CLI runs (`claude --version`). Throws a
  * typed JudgeUnavailableError with a clear message when it does not, before
  * any case is judged or credited.
+ * @param {ClaudeCliOptions} [options]
+ * @returns {Promise<boolean>}
  */
 export async function checkClaudeCli({ exec, env = process.env, timeoutMs = 15_000 } = {}) {
   const execFn = resolveExec(exec);
   validTimeout(timeoutMs);
+  /** @type {ClaudeExecResult} */
   let parts;
   try {
     parts = execResultParts(await callExec(
@@ -308,15 +397,15 @@ export async function checkClaudeCli({ exec, env = process.env, timeoutMs = 15_0
 /**
  * Create the real Claude judge: async (output, rubric) -> rubric.mjs verdict.
  *
- * @param {object} [options]
- * @param {Function} [options.exec]  seam exec({file, args, input, timeoutMs, env})
+ * @param {ClaudeJudgeOptions} [options]
+ *   exec: seam exec({file, args, input, timeoutMs, env})
  *   -> Promise<{stdout, stderr, code}> (or a stdout string). Defaults to
  *   spawning the local `claude` CLI. Tests inject a fake; production never does.
- * @param {object} [options.env]  env handed to the CLI subprocess (its own
+ *   env: env handed to the CLI subprocess (its own
  *   auth env/config lives there; this module never reads or logs credentials).
- * @param {string} [options.model]  model id passed as `--model`; omitted =
- *   the CLI default model.
- * @param {number} [options.timeoutMs]  per-call timeout (default 120000).
+ *   model: model id passed as `--model`; omitted = the CLI default model.
+ *   timeoutMs: per-call timeout (default 120000).
+ * @returns {ClaudeJudge}
  */
 export function createClaudeJudge({ exec, env = process.env, model, timeoutMs = DEFAULT_CLAUDE_JUDGE_TIMEOUT_MS } = {}) {
   const execFn = resolveExec(exec);
@@ -324,6 +413,11 @@ export function createClaudeJudge({ exec, env = process.env, model, timeoutMs = 
   const modelId = model === undefined || model === null || String(model).trim() === '' ? undefined : String(model).trim();
   const args = ['-p', '--output-format', 'json', ...(modelId ? ['--model', modelId] : [])];
 
+  /**
+   * @param {unknown} output
+   * @param {import('../graders/rubric.mjs').Rubric | null | undefined} rubric
+   * @returns {Promise<import('../graders/rubric.mjs').JudgeVerdict>}
+   */
   async function claudeJudge(output, rubric) {
     const criteria = rubric?.criterios ?? [];
     if (!Array.isArray(criteria) || criteria.length === 0) {

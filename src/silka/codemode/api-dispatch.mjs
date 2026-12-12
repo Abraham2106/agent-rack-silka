@@ -288,7 +288,7 @@ export function createApiDispatcher(ctx) {
     }
 
     if (method === 'agents.models') {
-      const agent = validated[0];
+      const agent = /** @type {string} */ (validated[0]);
       /** @type {{length?: number, [key: string]: unknown} | unknown[]} */
       let models = cachedModels(agent);
       if (!models?.length) {
