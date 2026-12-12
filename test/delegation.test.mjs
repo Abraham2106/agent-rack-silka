@@ -459,6 +459,8 @@ test('project-mode schemas carry server patterns/lengths without breaking requir
 
 test('unverified candidate needs a positive agent match for delegate and send (item 2)', async (t) => {
   let sendCalls = 0;
+  /** @type {string | undefined} */
+  let reportedAgent = undefined;
   const hub = fakeHub(t, {
     create: async () => ({ status: 'queued', sessionId, agentId: 'cursor' }),
     status: async () => ({
@@ -476,7 +478,7 @@ test('unverified candidate needs a positive agent match for delegate and send (i
   await assert.rejects(api.delegate(args), { code: 'E_LAUNCH_UNKNOWN' });
   assert.equal(hub.creates(), 1);
   // Positive match: adopts (reused) and send proceeds.
-  const reportedAgent = 'codex';
+  reportedAgent = 'codex';
   const adopted = await api.delegate(args);
   assert.equal(adopted.reused, true);
   assert.equal(hub.creates(), 1);
