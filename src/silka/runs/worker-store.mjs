@@ -4,11 +4,11 @@
  * names its session, and then launched. Both tables live in the coordinator
  * state, so each change commits with its journal event.
  *
- * @typedef {{ task:string, doneWhen?:string, session?:string }} WorkerAsk `session` continues that worker instead of starting one
+ * @typedef {{ task:string, name?:string, doneWhen?:string, session?:string }} WorkerAsk `session` continues that worker instead of starting one
  * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', prompt?:string, launches?:number, retryAt?:number }} WorkerRequest
  * @typedef {{ turn:number, done:boolean, since:number, request?:string, late?:boolean, status?:string, commit?:string|null, ref?:string, outcome?:string, judged?:string|null }} WorkerRow
  * @typedef {{ maxTotal:number, turns:()=>number, canContinue:(sessionId:string)=>boolean }} WorkerLimits
- * @typedef {{ available:number, open:{request:string,task:string}[], more?:number, canContinue?:string[] }} WorkerFacts
+ * @typedef {{ available:number, open:{request:string,name?:string,task:string}[], more?:number, canContinue?:string[] }} WorkerFacts
  * @typedef {import('./wake-store.mjs').WakeState} WakeState
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
  */
@@ -16,6 +16,7 @@
 // Enough to recognize a request. The prompt has other things to carry.
 const TITLE = 80;
 const LISTED = 20;
+const NAME = /^[a-z][a-z0-9-]{0,39}$/;
 
 /** @param {WorkerRequest} r */
 const unstarted = r => r.state === 'waiting' || r.state === 'launching';
@@ -34,7 +35,7 @@ export function workerFacts(state, limits) {
   const idle = Object.entries(state.workers ?? {}).filter(([id, w]) => w.done && w.request
     && !requests.some(r => r.session === id && unstarted(r))).map(([id]) => id).slice(-LISTED).filter(limits.canContinue);
   return { available: Math.max(0, Math.min(limits.maxTotal - requests.length, turns)),
-    open: open.slice(0, LISTED).map(r => ({ request: r.id, task: r.task.slice(0, TITLE) })),
+    open: open.slice(0, LISTED).map(r => ({ request: r.id, ...(r.name ? { name: r.name } : {}), task: r.task.slice(0, TITLE) })),
     ...(open.length > LISTED ? { more: open.length - LISTED } : {}), ...(idle.length ? { canContinue: idle } : {}) };
 }
 
@@ -44,9 +45,13 @@ export function workerAskProblem(asks, { available, canContinue = [] }) {
   if (asks.length > available) return `workers asks for ${asks.length} and only ${available} can be asked for now`;
   /** @param {unknown} text @param {number} max */
   const valid = (text, max) => typeof text === 'string' && text.trim() !== '' && !text.includes('\0') && text.length <= max;
-  if (!asks.every(ask => ask && typeof ask === 'object' && Object.keys(ask).every(key => ['task', 'doneWhen', 'session'].includes(key))
+  if (!asks.every(ask => ask && typeof ask === 'object' && Object.keys(ask).every(key => ['task', 'name', 'doneWhen', 'session'].includes(key))
     && valid(ask.task, 8000) && (ask.doneWhen === undefined || valid(ask.doneWhen, 3000)))) {
-    return 'each worker needs a task of at most 8000 characters and may have doneWhen of at most 3000 and session, nothing else';
+    return 'each worker needs a task of at most 8000 characters and may have name, doneWhen of at most 3000 and session, nothing else';
+  }
+  const names = asks.map(ask => ask.name).filter(name => name !== undefined);
+  if (!names.every(name => typeof name === 'string' && NAME.test(name)) || new Set(names).size !== names.length) {
+    return 'name must be a short word in lowercase letters, digits and dashes, once in the list';
   }
   const continued = asks.map(ask => ask.session).filter(id => id !== undefined);
   return continued.every(id => canContinue.includes(id)) && new Set(continued).size === continued.length

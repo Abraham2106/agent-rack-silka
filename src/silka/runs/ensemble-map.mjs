@@ -66,7 +66,7 @@ export function ensembleMap(core, db, row) {
     const session = doneBy.get(r.id);
     const w = session ? workers[session] : undefined;
     const current = w?.request === r.id;
-    return { id: r.id, title: firstLine(r.task), agent: session && r.state !== 'refused' ? labels.get(session) ?? null : null, commit: current ? w?.commit ?? null : null,
+    return { id: r.id, title: (r.name ? r.name + ': ' : '') + firstLine(r.task), agent: session && r.state !== 'refused' ? labels.get(session) ?? null : null, commit: current ? w?.commit ?? null : null,
       state: r.state !== 'launched' ? r.state : w && current ? rowState(w) : 'continued' };
   });
   const agents = sessions.map(sessionId => {
@@ -74,7 +74,7 @@ export function ensembleMap(core, db, row) {
     const own = requests.filter(r => doneBy.get(r.id) === sessionId);
     return { label: labels.get(sessionId) ?? '', sessionId, state: w ? rowState(w) : 'starting', turn: w?.turn ?? 1,
       // The first request says what the agent is for. A later one is usually a correction.
-      title: firstLine(own[0]?.task), asked: own.length > 0 };
+      title: (own[0]?.name ? own[0].name + ': ' : '') + firstLine(own[0]?.task), asked: own.length > 0 };
   });
 
   /** @type {MapMessage[]} */

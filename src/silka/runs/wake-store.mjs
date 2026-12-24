@@ -29,7 +29,7 @@ const INSTRUCTIONS = [
   'When present: rejected says why your previous answer was discarded, firedAlarm is the alarm that caused this turn, and pendingAlarm is still set unless you return a new wakeAt.',
 ];
 // Only for a grant that lets its coordinator ask for workers.
-const WORKER_INSTRUCTIONS = 'You may ask the hub for workers with optional workers: [{task:"complete instructions",doneWhen:"acceptance, or omit it to use the charter\'s"}], at most workers.available. Each one starts from the base commit in its own copy and sees only its task, not this conversation or other workers\' files. workers.open is already requested. A worker-finished message tells you what the hub observed: commit, files and status. Its claims are the worker\'s own words, not facts. Only a verdict message says that a commit was checked. Read a commit with git show. To correct or finish the work of one worker, add session:"id" with an id of workers.canContinue: your task is then its next message, and it keeps its conversation and its copy. With several commits, submit may be a list. Your context is only your own words: a worker exists only if workers.open lists it or a message reports it. While workers.open is empty, an answer without workers, submit, note or wakeAt is discarded, because nothing would continue the work. If nothing is left to do, say so in a note.';
+const WORKER_INSTRUCTIONS = 'You may ask the hub for workers with optional workers: [{name:"short-name",task:"complete instructions",doneWhen:"acceptance, or omit it to use the charter\'s"}], at most workers.available. Each one starts from the base commit in its own copy and sees only its task, not this conversation or other workers\' files. workers.open is already requested. A worker-finished message tells you what the hub observed: commit, files and status. Its claims are the worker\'s own words, not facts. Only a verdict message says that a commit was checked. Read a commit with git show. To correct or finish the work of one worker, add session:"id" with an id of workers.canContinue: your task is then its next message, and it keeps its conversation and its copy. With several commits, submit may be a list. Your context is only your own words: a worker exists only if workers.open lists it or a message reports it. While workers.open is empty, an answer without workers, submit, note or wakeAt is discarded, because nothing would continue the work. If nothing is left to do, say so in a note.';
 
 /**
  * Escaping covers every quote and backslash, so this is never less than what
@@ -231,7 +231,7 @@ export function createWakeStore(core, completionTarget) {
           for (const commit of new Set([d.submit ?? []].flat())) core.append(db, run, { source: 'coordinator', kind: 'verification-request', text: commit });
           for (const ask of d.workers ?? []) {
             const id = core.append(db, run, { source: 'coordinator', kind: 'worker-request', text: ask.task });
-            (s.requests ??= []).push({ id, task: ask.task, ...(ask.doneWhen ? { doneWhen: ask.doneWhen } : {}), ...(ask.session ? { session: ask.session } : {}), state: 'waiting' });
+            (s.requests ??= []).push({ id, task: ask.task, ...(ask.name ? { name: ask.name } : {}), ...(ask.doneWhen ? { doneWhen: ask.doneWhen } : {}), ...(ask.session ? { session: ask.session } : {}), state: 'waiting' });
           }
           if (d.wakeAt) s.wakeAt = Math.max(now + 60000, Date.parse(d.wakeAt));
           s.context = d.context;
