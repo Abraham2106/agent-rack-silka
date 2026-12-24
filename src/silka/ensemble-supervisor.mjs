@@ -7,6 +7,7 @@ import { claimHubOwnership, releaseHubOwnership } from './hub-owner.mjs';
 import { OUT_OF_USAGE, parseDecision, wakePrompt } from './runs/wake-store.mjs';
 import { silkaConfigDir } from './paths.mjs';
 import { followUp } from './rack-conversations.mjs';
+import { redactSecrets } from './redact.mjs';
 
 /**
  * @typedef {NonNullable<ReturnType<typeof import('./hub-authority.mjs').installAuthority>>} Authority
@@ -30,9 +31,9 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
   if (!b || (state.retryAt ?? 0) > Date.now()) return;
   const receipts = path.join(silkaConfigDir(), 'launch-receipts', 'authority');
   const file = path.join(receipts, b.operation + '.json');
-  /** @param {string} code @param {string} [reason] */
-  const fail = (code, reason) => {
-    const next = store.step(row, b, { fail: code, reason }, maxAttempts);
+  /** @param {string} code @param {string} [reason] @param {string} [answer] */
+  const fail = (code, reason, answer) => {
+    const next = store.step(row, b, { fail: code, reason, answer }, maxAttempts);
     if (next.blocked) {
       console.error('Ensemble requires operator review', row.id, next.blocked,
         store.notifies(row) ? '' : '(recorded in the run journal only: this hub has no completion destination)');
@@ -101,7 +102,7 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
   if (info.status !== 'completed' || session.result?.exitCode !== 0) { fail(outOfUsage(info.summary) ? OUT_OF_USAGE : 'failed'); return; }
   let reason = '';
   const decision = parseDecision(info.summary, b.epoch, b.messages.length, why => { reason = why; }, b.workers, Boolean(state.wakeAt));
-  if (!decision) { fail('invalid-decision', reason); return; }
+  if (!decision) { fail('invalid-decision', reason, redactSecrets(info.summary ?? '')); return; }
   store.step(row, b, { decision }, maxAttempts);
   boundary('settled');
 }

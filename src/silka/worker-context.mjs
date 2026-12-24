@@ -29,7 +29,8 @@ export function workerContext(argv) {
     do {
       const page = runs.inbox({ runId: row.rootRunId, after, limit: 100 });
       for (const view of page.items) {
-        if (view.source !== 'ensemble') continue;
+        // A task that was cut in its prompt is read by its id. Those of others are not listed.
+        if (view.source !== 'ensemble' && !(cmd === 'open' && view.kind === 'worker-request')) continue;
         if (cmd === 'open' && view.eventId === key) return { view };
         if (cmd === 'search' && [view.eventId, view.kind, view.text].some(v => v?.toLowerCase().includes(key?.toLowerCase() ?? ''))) {
           items.push({ id: view.eventId, title: (view.kind ?? '') + ' ' + (view.text ?? '').split('\n')[0]?.slice(0, 80) });

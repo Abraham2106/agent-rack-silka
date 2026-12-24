@@ -32,8 +32,10 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   an alarm or say in a note that nothing is left. Any other answer is discarded and the messages come again (ADR-0035).
 - A grant can name a `checker`: the coordinator may ask that agent, read-only and in its own copy, what is wrong with
   a delivery. Its answer is an opinion and never a verdict (ADR-0035).
-- The prompt of the coordinator says how long an answer may be. On its first real task the model wrote more than that,
-  and a turn of four minutes was discarded.
+- An answer of the coordinator is never rejected for its length. On its first real task the model wrote a good plan of
+  26000 characters, the limit was 10000, and a turn of four minutes was lost. A task that does not fit in the prompt of
+  its worker stays whole in the journal, and the worker is told how to read it. An answer that cannot be used for
+  another reason goes back to the coordinator to be corrected instead of being written again (ADR-0034).
 - The coordinator can name its tasks and make one wait for others with `after`. It starts by itself when they passed
   their checks, and is told their commits (ADR-0035).
 - `silka ensembles` shows who is in each ensemble, its tasks, messages and notes, and `silka ensembles serve` draws them

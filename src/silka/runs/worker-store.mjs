@@ -74,11 +74,11 @@ export function workerFacts(state, limits) {
 export function workerAskProblem(asks, { available, open, canContinue = [], canCheck = [], named: known = {} }) {
   if (!Array.isArray(asks)) return 'workers must be a list';
   if (asks.length > available) return `workers asks for ${asks.length} and only ${available} can be asked for now`;
-  /** @param {unknown} text @param {number} max */
-  const valid = (text, max) => typeof text === 'string' && text.trim() !== '' && !text.includes('\0') && text.length <= max;
+  /** @param {unknown} text */
+  const valid = text => typeof text === 'string' && text.trim() !== '' && !text.includes('\0');
   if (!asks.every(ask => ask && typeof ask === 'object' && Object.keys(ask).every(key => ['task', 'name', 'after', 'doneWhen', 'session', 'check'].includes(key))
-    && valid(ask.task, 8000) && (ask.doneWhen === undefined || valid(ask.doneWhen, 3000)))) {
-    return 'each worker needs a task of at most 8000 characters and may have name, after, doneWhen of at most 3000, session and check, nothing else';
+    && valid(ask.task) && (ask.doneWhen === undefined || valid(ask.doneWhen)))) {
+    return 'each worker needs a nonempty task and may have name, after, doneWhen, session and check, nothing else';
   }
   const names = asks.map(ask => ask.name).filter(name => name !== undefined);
   if (!names.every(name => typeof name === 'string' && NAME.test(name)) || new Set(names).size !== names.length) {

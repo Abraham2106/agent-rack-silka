@@ -63,8 +63,11 @@ settle. The hub saves the decision before applying it. Output events, cursor
 and context commit in one locked run-store transaction. A crash after
 settlement replays the decision without invoking the model. Coordinator
 events do not trigger another wake. The cursor stays put on failure.
-A rejected answer records why, and the next attempt is told. One code fence
-around the whole answer is accepted, prose is not.
+One code fence around the whole answer is accepted, prose is not. An answer that
+cannot be used is kept, without secrets, and the next attempt receives it with the
+reason, to correct it instead of thinking everything again. Its length is never a
+reason: context, note and tasks are stored whole. A prompt shows what fits, and a
+worker whose task was cut is told the command that prints all of it.
 After exhaustion or a policy rejection a needs-human event and blocked
 reason remain for operator review. `silka resume` (ADR-0033) retries the same
 range with fresh attempts once the cause is fixed. Stale epoch writes are rejected.

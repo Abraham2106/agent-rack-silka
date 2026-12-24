@@ -2,6 +2,7 @@
 // it asked for, and tells the journal what every worker of the ensemble delivered.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createDelegation, delegationKey } from './delegation.mjs';
 import { belongs, readTrustedVerification } from './evidence.mjs';
 import { stampPrompt } from './mark.mjs';
@@ -27,6 +28,7 @@ import { gitRun } from './tasks/git.mjs';
 // About two and a half minutes of backoff before a request is reported as not started.
 export const MAX_LAUNCHES = 10;
 const WORKER_TIMEOUT = 3600000;
+const CLI = fileURLToPath(new URL('./cli.mjs', import.meta.url));
 // Asking again would get the same answer.
 const REFUSALS = new Set(['E_BUDGET_EXHAUSTED', 'E_POLICY', 'E_APPROVAL_REQUIRED', 'E_CONFLICT', 'E_SCOPE', 'E_INPUT']);
 
@@ -232,6 +234,16 @@ function nextMessage({ task, doneWhen }, mode) {
 }
 
 /**
+ * What does not fit in a prompt is whole in the journal, and the worker can read it there.
+ * @param {import('./runs/worker-store.mjs').WorkerRequest} request
+ */
+function shown(request) {
+  /** @param {string} text @param {number} max */
+  const cut = (text, max) => text.length <= max ? text : clip(text, max - 500, `before you start, read all of it with: node "${CLI}" open ${request.id}`);
+  return { ...request, task: cut(request.task, 8000), ...(request.doneWhen ? { doneWhen: cut(request.doneWhen, 3000) } : {}) };
+}
+
+/**
  * An opinion helps only if it does not start from the opinion of the worker, so its words are left out.
  * @param {import('./runs/ensemble-methods.mjs').Ensemble} row @param {import('./runs/wake-store.mjs').WakeState} state
  * @param {import('./runs/worker-store.mjs').WorkerRequest} request
@@ -275,7 +287,8 @@ export async function startWorkers(ctx, authority, grant, boundary) {
   if (!project) return;
   const delegation = workerDelegation(ctx, authority, grant, project);
   let active = Object.values(workers).filter(w => !w.done).length;
-  for (const request of due) {
+  for (const whole of due) {
+    const request = shown(whole);
     if (active >= (limits.maxActive ?? 2) || hubIsFull(ctx)) return;
     const budget = authority.guard.budget(grant);
     if (request.state === 'waiting' && budget.remaining < 2) {

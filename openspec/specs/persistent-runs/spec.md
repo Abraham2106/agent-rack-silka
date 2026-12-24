@@ -245,6 +245,14 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 - **WHEN** a decision asks for more workers than the prompt offered, or its grant did not opt in
 - **THEN** the whole answer is rejected with the reason and nothing launches
 
+#### Scenario: The coordinator writes a long answer (ensemble-answers.test.mjs)
+- **WHEN** an answer, its context, its note or a task is longer than a prompt can hold
+- **THEN** the hub accepts it and stores it whole, and a worker whose prompt shows only a part is told the command that prints the rest
+
+#### Scenario: An answer cannot be used (ensemble-answers.test.mjs)
+- **WHEN** an answer breaks the format, and attempts are left
+- **THEN** the next attempt receives the reason and that answer, without secrets, to correct it
+
 #### Scenario: A task waits for others (ensemble-dependencies.test.mjs)
 - **WHEN** the coordinator names tasks and lists some of them in `after`
 - **THEN** the hub starts the waiting task only after every named one passed a check for its current commit, tells it those commits, and lets the coordinator drop a task whose work will never pass
