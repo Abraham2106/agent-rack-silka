@@ -196,6 +196,10 @@ An enabled strict hub SHALL retain a frozen journal range and a unique epoch per
 - **WHEN** a wake is due while every hub session is taken, or its launch throws before leaving a receipt
 - **THEN** it is deferred without a charge in the first case and retries the same reserved operation in the second
 
+#### Scenario: The account runs out of usage (ensemble-supervisor.test.mjs, ensemble-deliveries.test.mjs)
+- **WHEN** a turn ends because the account of the agent has no usage left
+- **THEN** the same messages are tried again after a growing wait of at most one hour, without a used attempt, no worker starts meanwhile, and the operator can see the wait and end it
+
 #### Scenario: More messages than one prompt can carry (ensemble-supervisor.test.mjs)
 - **WHEN** the pending messages, one single message or the charter would exceed the prompt limit
 - **THEN** the rest stay pending, only the prompt copy is cut with a marker, and the stored records stay whole

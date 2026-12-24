@@ -7,7 +7,7 @@ import { assertWriter } from './writer-lineage.mjs';
 
 /**
  * @typedef {{ epoch:number, context:string, routes?:import('./shadow.mjs').Route[], workers?:import('./worker-store.mjs').WorkerAsk[], note?:string, submit?:string|string[], wakeAt?:string }} Decision
- * @typedef {{ epoch:number, operation:string, from:number, end:number, attempt:number, messages:import('../persistent-runs.mjs').PersistentEventView[], started:number, alarm?:number, workers?:import('./worker-store.mjs').WorkerFacts, launches?:number, sessionId?:string, decision?:Decision }} Batch
+ * @typedef {{ epoch:number, operation:string, from:number, end:number, attempt:number, messages:import('../persistent-runs.mjs').PersistentEventView[], started:number, alarm?:number, workers?:import('./worker-store.mjs').WorkerFacts, launches?:number, waits?:number, sessionId?:string, decision?:Decision }} Batch
  * @typedef {{ epoch:number, cursor:number, context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, paused?:string[], rejected?:string, history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
  */
@@ -46,6 +46,10 @@ export function clip(text, keep, where) {
 }
 
 const PAUSE = 'silka stop';
+/** The account of the agent has nothing left for now. Time solves it, so it is not a failed attempt. */
+export const OUT_OF_USAGE = 'out-of-usage';
+/** Minutes before each new try. An account can be out for hours, and every try costs one turn. @param {number} waits */
+const usageWait = waits => Math.min(60, 5 * 2 ** (waits - 1)) * 60000;
 /** @returns {WakeState} */
 const fresh = () => ({ epoch: 0, cursor: 0, context: '', history: [] });
 /** @param {WakeState} state @param {import('../persistent-runs.mjs').PersistentRun} run */
@@ -235,7 +239,9 @@ export function createWakeStore(core, completionTarget) {
         delete s.active;
         if (action.fail) {
           if (action.reason) s.rejected = action.reason;
-          const blocked = !stopped && (b.attempt >= maxAttempts || action.fail.startsWith('E_'));
+          const waits = (b.waits ?? 0) + (action.fail === OUT_OF_USAGE ? 1 : 0);
+          const waiting = waits > (b.waits ?? 0);
+          const blocked = !stopped && !waiting && (b.attempt >= maxAttempts || action.fail.startsWith('E_'));
           if (blocked || stopped) {
             // The cursor keeps the messages, but only the batch knows about its alarm.
             if (b.alarm) s.wakeAt = b.alarm;
@@ -247,8 +253,8 @@ export function createWakeStore(core, completionTarget) {
               text: action.fail + (action.reason ? ': ' + action.reason : '') });
             queueDotMessage(db, run, eventId, completionTarget);
           } else if (!stopped) {
-            s.retryAt = now + 1000 * b.attempt;
-            s.active = { ...b, attempt: b.attempt + 1, operation: randomUUID(), epoch: ++s.epoch,
+            s.retryAt = now + (waiting ? usageWait(waits) : 1000 * b.attempt);
+            s.active = { ...b, waits, attempt: b.attempt + (waiting ? 0 : 1), operation: randomUUID(), epoch: ++s.epoch,
               started: s.retryAt, launches: undefined, sessionId: undefined, decision: undefined };
           }
         }
@@ -257,11 +263,16 @@ export function createWakeStore(core, completionTarget) {
     },
     /**
      * Operator action once the cause is fixed. The cursor never moved, so the
-     * same range is delivered again with a fresh attempt count.
+     * same range is delivered again with a fresh attempt count. It also ends a
+     * wait for usage, which the operator may know to be back.
      * @param {Ensemble} row
      */
     unblock(row) {
       return update(row, (s, run, db) => {
+        if (s.active?.waits && s.retryAt) {
+          delete s.retryAt;
+          return true;
+        }
         if (!s.blocked) return false;
         core.append(db, run, { source: 'coordinator', kind: 'unblocked', text: s.blocked });
         delete s.blocked;
@@ -291,9 +302,10 @@ export function createWakeStore(core, completionTarget) {
     /** What the operator has to know when nothing advances. @param {Ensemble} row */
     state(row) {
       return core.tx(/** @returns {{value:string}} */ db => {
-        const { blocked, paused } = db.coordinators?.[row.id] ?? {};
+        const { blocked, paused, active, retryAt = 0 } = db.coordinators?.[row.id] ?? {};
         return { value: paused?.length ? 'paused' : core.runOf(db, row.rootRunId).halted ? 'halted'
-          : blocked ? 'blocked: ' + blocked : 'active' };
+          : blocked ? 'blocked: ' + blocked
+            : active?.waits && retryAt > Date.parse(core.now()) ? 'out of usage, next try at ' + new Date(retryAt).toISOString() : 'active' };
       });
     },
     /** @param {Ensemble} row */

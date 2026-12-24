@@ -588,3 +588,44 @@ test('child boards requested by command are counted apart from graded decisions'
   assert.equal(decisions.length, 1);
   assert.match(commandRequests[0].text, /^Audit the release/);
 });
+
+test('an account out of usage is a wait, not a failed attempt', async t => {
+  const h = hub(t, { maxAttempts: 1 });
+  h.post('work');
+  await h.pass();
+  await h.pass();
+  const { messages } = h.state().active;
+  const run = summary => Object.assign(h.sessions.get(h.state().active.sessionId), { status: 'completed', live: false, result: { exitCode: 1 }, summary });
+  for (const [i, minutes] of [5, 10, 20, 40, 60, 60].entries()) {
+    run("You've hit your 5-hour limit · resets 1:10pm (America/Chicago)");
+    await h.pass();
+    assert.match(h.runs.wakes.state(h.row), /^out of usage, next try at /);
+    t.mock.timers.tick(minutes * 60000 - 1000);
+    await h.pass();
+    assert.equal(h.launches.length, i + 1, 'nothing starts before its time');
+    t.mock.timers.tick(1000);
+    await h.pass();
+    await h.pass();
+    assert.deepEqual([h.launches.length, h.turns()], [i + 2, i + 2], 'every try is one new charged turn');
+  }
+  assert.equal(h.runs.wakes.state(h.row), 'active');
+  assert.deepEqual([h.state().active.attempt, h.state().active.messages], [1, messages]);
+
+  run('Error: 429 Too Many Requests');
+  await h.pass();
+  h.runs.wakes.unblock(h.row);
+  await h.pass();
+  await h.pass();
+  assert.equal(h.launches.length, 8, 'the operator can end the wait');
+  h.finish({});
+  await h.pass();
+  await h.pass();
+  assert.deepEqual([h.state().blocked, h.state().active, h.state().context], [undefined, undefined, 'done']);
+
+  h.post('more');
+  await h.pass();
+  await h.pass();
+  run('The module handles a full queue.\nIt says so when the rate limit is reached.');
+  await h.pass();
+  assert.equal(h.state().blocked, 'failed', 'words in a longer answer are not the reason');
+});

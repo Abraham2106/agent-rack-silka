@@ -85,6 +85,25 @@ test('uncommitted work and a failed exit are visible, and never look like a deli
   assert.deepEqual([seen.status, seen.reason, seen.commit, seen.uncommitted, seen.files], ['failed', 'exit code 7', null, true, ['half.txt']]);
 });
 
+test('while the account is out of usage no other worker starts, and the lost one says why', async t => {
+  const f = fixture(t, { workers: { maxActive: 1 } });
+  const out = session => Object.assign(session, { status: 'completed', live: false, result: { exitCode: 1 }, summary: "You've hit your usage limit. Try again at 1:10 PM." });
+  f.post('work');
+  await f.answer({ workers: [{ task: 'a' }, { task: 'b' }] });
+  const [a] = f.running();
+  f.post('more');
+  await f.pass();
+  out(f.sessions.get(f.state().active.sessionId));
+  await f.pass();
+  out(a);
+  await f.pass();
+  assert.deepEqual([f.running().length, f.workers().length], [0, 1]);
+  assert.equal(f.delivery(f.events('worker-finished')[0]).reason, 'exit code 1, its account is out of usage');
+  t.mock.timers.tick(5 * 60000);
+  await f.pass();
+  assert.deepEqual(f.running().map(s => /\nb\n/.test(s.args.prompt)), [true]);
+});
+
 test('a worker the operator started is reported on every turn it ends, and history stays silent', async t => {
   const f = fixture(t, { workers: null });
   const entry = extra => ({ workspace: 'shared-project', root: path.join(f.dir, 'repo'), agent: 'claude', access: 'read-only', status: 'running', ...extra });

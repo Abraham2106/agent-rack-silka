@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { ensembleProject, hubIsFull, MAX_LAUNCHES, rackTimeout, reportWorkers, startWorkers } from './ensemble-workers.mjs';
+import { ensembleProject, hubIsFull, MAX_LAUNCHES, outOfUsage, rackTimeout, reportWorkers, startWorkers } from './ensemble-workers.mjs';
 import { createStoreWatchWake } from './watch-wake.mjs';
 import { claimHubOwnership, releaseHubOwnership } from './hub-owner.mjs';
-import { parseDecision, wakePrompt } from './runs/wake-store.mjs';
+import { OUT_OF_USAGE, parseDecision, wakePrompt } from './runs/wake-store.mjs';
 import { silkaConfigDir } from './paths.mjs';
 import { followUp } from './rack-conversations.mjs';
 
@@ -98,7 +98,7 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
     fail('timeout');
     return;
   }
-  if (info.status !== 'completed' || session.result?.exitCode !== 0) { fail('failed'); return; }
+  if (info.status !== 'completed' || session.result?.exitCode !== 0) { fail(outOfUsage(info.summary) ? OUT_OF_USAGE : 'failed'); return; }
   let reason = '';
   const decision = parseDecision(info.summary, b.epoch, b.messages.length, why => { reason = why; }, b.workers);
   if (!decision) { fail('invalid-decision', reason); return; }

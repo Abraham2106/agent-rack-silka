@@ -51,6 +51,13 @@ nothing. A launch that leaves no receipt started nothing, so it retries the
 same operation with backoff and one charge, and counts as a failed attempt
 after ten tries.
 
+An account that ran out of usage says so in one short line and exits like any
+other error. That is a wait, not a failed attempt: the same range is tried again
+after 5, 10, 20 and 40 minutes and then every hour, and no worker starts in the
+meantime. Every try costs one turn, so the turn limit and the expiry still end it.
+`silka budget` shows the time of the next try and `silka resume` ends the wait. The
+line is recognized by its words. An unknown message still blocks after `maxAttempts`.
+
 Only a zero-exit completed session with a valid current-epoch decision can
 settle. The hub saves the decision before applying it. Output events, cursor
 and context commit in one locked run-store transaction. A crash after

@@ -37,6 +37,16 @@ export const rackTimeout = timeoutMs => Math.ceil(timeoutMs / 1000) + 60;
 
 /** @param {string} status */
 const isLive = status => status === 'running' || status === 'cancelling';
+/**
+ * A CLI whose account has nothing left says so in one short line instead of an answer,
+ * and its exit code is the same as for any other error.
+ * @param {unknown} text the last words of a turn that failed
+ */
+export function outOfUsage(text) {
+  const [line = ''] = String(text ?? '').trim().split('\n', 1);
+  return line.length < 400 && /\b(?:hit|reached|exceeded)\b.{0,40}\blimit\b|\b(?:usage|rate)[ -]limit|\bquota\b|\btoo many requests\b/i.test(line);
+}
+
 /** @param {string} id */
 const requestKey = id => 'coordinator:' + id;
 /** @param {string} code @param {string} message */
@@ -135,7 +145,7 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
   for (const [key, entry] of entries) {
     const sessionId = /** @type {string} */ (entry.sessionId);
     const known = state.workers?.[sessionId];
-    /** @type {{status:string, turnCount?:number, exitCode?:number}|undefined} rack-receipt-preload adds the exit code */
+    /** @type {{status:string, turnCount?:number, exitCode?:number, summary?:string}|undefined} rack-receipt-preload adds the exit code */
     const info = session(entry)?.getInfo();
     const turn = info?.turnCount ?? known?.turn ?? 1;
     // A new turn answers the follow-up being sent. Any other one answers what the worker was last asked.
@@ -156,7 +166,7 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
       // Rack failed the turn itself, so what it still holds are the words of an earlier one.
       const broken = info?.status === 'failed';
       const reason = known?.late ? 'timeout' : broken ? redactSecrets(session(entry)?.error ?? 'unknown').slice(0, 200)
-        : info?.exitCode ? 'exit code ' + info.exitCode : undefined;
+        : info?.exitCode ? 'exit code ' + info.exitCode + (outOfUsage(info.summary) ? ', its account is out of usage' : '') : undefined;
       store.finished(row, sessionId, { turn, request, status, commit: delivery.commit, text: JSON.stringify({ session: sessionId, status, turn,
         reason, ...delivery,
         ...(result && !broken ? { claims: { summary: result.summary, tests: result.tests.slice(0, 4), blockers: result.blockers.slice(0, 4) } } : {}) }) });
@@ -221,7 +231,9 @@ export async function startWorkers(ctx, authority, grant, boundary) {
   const row = authority.ensemble(grant);
   const { wakes, ensembleBoard } = authority.runs;
   if (!limits || wakes.halted(row)) return;
-  const { requests = [], workers = {} } = wakes.workers.view(row);
+  const { requests = [], workers = {}, active: turn, retryAt = 0 } = wakes.workers.view(row);
+  // They use the account that the coordinator waits for.
+  if (turn?.waits && retryAt > Date.now()) return;
   const due = requests.filter(r => (r.state === 'waiting' || r.state === 'launching') && (r.retryAt ?? 0) <= Date.now());
   if (!due.length) return;
   const project = ensembleProject(grant.project);
