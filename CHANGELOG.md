@@ -30,6 +30,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   worker keeps its conversation and its copy (ADR-0036).
 - A coordinator cannot drop a request in silence. When no worker is open, it has to ask for one, submit a commit, set
   an alarm or say in a note that nothing is left. Any other answer is discarded and the messages come again (ADR-0035).
+- A grant can name a `checker`: the coordinator may ask that agent, read-only and in its own copy, what is wrong with
+  a delivery. Its answer is an opinion and never a verdict (ADR-0035).
 - The prompt of the coordinator says how long an answer may be. On its first real task the model wrote more than that,
   and a turn of four minutes was discarded.
 - The coordinator can name its tasks and make one wait for others with `after`. It starts by itself when they passed

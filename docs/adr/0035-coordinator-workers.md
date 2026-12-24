@@ -143,6 +143,19 @@ and `workers.named` the state of every name. Nothing brings such a task by itsel
 does not keep the last turn waiting and does not excuse an answer that asks for nothing.
 When its work will never pass, the coordinator ends it with `drop`.
 
+## An optional checker
+
+`"workers": { "checker": "claude" }` names an agent of the hub that can be held to
+read-only. The coordinator may then return `check` with the session of a finished worker.
+The hub starts that agent in a new copy of the base, and its prompt names the commit that
+was there when the coordinator asked, what the worker was asked for and what to look at. It
+leaves out what the worker said about its own work, so that the opinion is independent.
+
+The answer arrives as a `worker-finished` message with `checkOf` and `checked`. It is an
+opinion: only a check of the operator passes a task, `after` does not wait for it, and
+nobody can continue it. It counts against `maxTotal`, `maxActive` and the turns like a
+worker. The grant admits this other agent only for read-only sessions.
+
 ## Limits
 
 - The coordinator continues only workers it asked for, and only when they are idle

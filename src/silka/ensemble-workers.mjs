@@ -82,20 +82,21 @@ function ledgerEntries(id) {
  * The same delegation a connector uses, over the same ledger, from inside the hub.
  * @param {Rack} ctx @param {Authority} authority @param {Grant} grant @param {ProjectRecord} project
  * @param {string} [request] the follow-up to send, which is also its operation
+ * @param {string} [agent] who starts, when it is not the agent of the grant
  */
-function workerDelegation(ctx, authority, grant, project, request) {
+function workerDelegation(ctx, authority, grant, project, request, agent = grant.agent) {
   const directory = path.join(silkaConfigDir(), 'delegation', 'shared');
   return createDelegation({
     file: path.join(directory, project.id + '.json'),
     // Only this hub launches these keys, so there is nobody to wait for.
     launchWaitMs: 0,
     resolveWorkspace: () => project.root,
-    selectAgent: () => ({ agent: grant.agent }),
+    selectAgent: () => ({ agent }),
     stamp: prompt => stampPrompt(prompt, Math.max(1, Number(process.env.SILKA_MAX_DEPTH) || 1), 'silka-ensemble'),
     prepareTask: key => prepareProjectWorktree(project, key),
     taskChanges: entry => projectChanges(project, entry),
     validateTask: entry => projectWorktreeExists(project, entry),
-    assertSafetyAllowed: createSafetyAssertion({ projectSessionId: project.id, profile: authority.safetyProfile(grant) }),
+    assertSafetyAllowed: createSafetyAssertion({ projectSessionId: project.id, profile: authority.safetyProfile(grant, agent) }),
     // One that already left its receipt only has to be recorded, even if nothing could continue it now.
     conversation: async id => followUp(ctx.sessionManager, id)
       ?? (request && authority.launched(request) ? { agentId: grant.agent, turnCount: 1 } : undefined),
@@ -158,6 +159,7 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
     // A new turn answers the follow-up being sent. Any other one answers what the worker was last asked.
     const sending = turn === known?.turn ? undefined : state.requests?.find(r => r.session === sessionId && r.state === 'launching');
     const request = sending?.id ?? known?.request ?? links.get(key);
+    const looked = state.requests?.find(r => r.id === request && r.check);
     if (info && isLive(info.status)) {
       if (!known || known.done || known.turn !== turn) store.running(row, sessionId, turn, request);
       // The operator's own workers keep whatever time the operator gives them.
@@ -175,7 +177,7 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
       const reason = known?.late ? 'timeout' : broken ? redactSecrets(session(entry)?.error ?? 'unknown').slice(0, 200)
         : info?.exitCode ? 'exit code ' + info.exitCode + (outOfUsage(info.summary) ? ', its account is out of usage' : '') : undefined;
       store.finished(row, sessionId, { turn, request, status, commit: delivery.commit, text: JSON.stringify({ session: sessionId, status, turn,
-        reason, ...delivery,
+        reason, ...(looked ? { checkOf: looked.check, checked: looked.commit } : delivery),
         ...(result && !broken ? { claims: { summary: result.summary, tests: result.tests.slice(0, 4), blockers: result.blockers.slice(0, 4) } } : {}) }) });
       boundary('worker-reported');
       continue;
@@ -230,6 +232,22 @@ function nextMessage({ task, doneWhen }, mode) {
 }
 
 /**
+ * An opinion helps only if it does not start from the opinion of the worker, so its words are left out.
+ * @param {import('./runs/ensemble-methods.mjs').Ensemble} row @param {import('./runs/wake-store.mjs').WakeState} state
+ * @param {import('./runs/worker-store.mjs').WorkerRequest} request
+ */
+function checkTask({ charter }, state, { task, check, commit }) {
+  const asked = state.requests?.filter(r => (r.worker ?? r.session) === check) ?? [];
+  return ['Your task: say what is wrong with the work of another agent. You cannot change files.',
+    `The work is commit ${commit}. Your copy has only the base it started from. See the work with: git diff HEAD ${commit}`,
+    'Look at this: ' + task,
+    'The other agent was asked: ' + clip(asked.map(r => r.task).join('\nThen: '), 3000, 'the rest was cut'),
+    'It is part of: ' + clip(charter.originalRequest, 1000, 'full text in the stored charter'),
+    'The limits of the operator apply to that work and to you: ' + clip(charter.limits, 1500, 'full text in the stored charter'),
+    'Report only problems that you can show, the worst first, each with its file, its line and an input that fails. If there is none, say so.'];
+}
+
+/**
  * The commits this task waited for. The worker merges them, so that a conflict is its work and not the hub's.
  * @param {import('./runs/wake-store.mjs').WakeState} state @param {import('./runs/worker-store.mjs').WorkerRequest} request
  */
@@ -266,12 +284,16 @@ export async function startWorkers(ctx, authority, grant, boundary) {
       continue;
     }
     const parts = passedParts(state, request);
-    const task = wakes.workers.launching(row, request.id, [...(request.session ? [nextMessage(request, grant.mode)]
-      : [String(ensembleBoard(row, ['budget'], budget).prefix), ...workerTask(row, request.task, grant.mode)]), ...parts].join('\n'));
+    const prefix = String(ensembleBoard(row, ['budget'], budget).prefix);
+    const task = wakes.workers.launching(row, request.id, [...(request.session ? [nextMessage(request, grant.mode)] : request.check ? [prefix, ...checkTask(row, state, request)]
+      : [prefix, ...workerTask(row, request.task, grant.mode)]), ...parts].join('\n'));
     boundary('worker-prepared');
     try {
       if (request.session) await workerDelegation(ctx, authority, grant, project, request.id).send({ sessionId: request.session, text: task });
-      else await delegation.delegate({ workspace: 'shared-project', role: 'implement', access: grant.mode, idempotencyKey: requestKey(request.id),
+      else if (request.check) {
+        await workerDelegation(ctx, authority, grant, project, undefined, limits.checker).delegate({ workspace: 'shared-project', role: 'review', access: 'read-only',
+          idempotencyKey: requestKey(request.id), task, acceptance: request.doneWhen ?? 'Every problem is shown with its file and line, or there is none.' });
+      } else await delegation.delegate({ workspace: 'shared-project', role: 'implement', access: grant.mode, idempotencyKey: requestKey(request.id),
         task, acceptance: request.doneWhen ?? row.charter.doneWhen });
       active++;
     } catch (e) {

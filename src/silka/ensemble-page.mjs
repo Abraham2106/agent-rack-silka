@@ -35,7 +35,7 @@ export function tone(state) {
 
 /** Agents first. Tasks that nobody has started are drawn too, as empty places. @param {EnsembleMap} map @returns {Node[]} */
 function nodes(map) {
-  const places = [...map.agents.map(a => ({ key: a.label, label: a.label, title: a.title || 'started by the operator', state: a.state, detail: a.turn > 1 ? `turn ${a.turn}` : '' })),
+  const places = [...map.agents.map(a => ({ key: a.label, label: a.label, title: a.title || 'started by the operator', state: a.state, detail: a.checks ? 'checks ' + a.checks : a.turn > 1 ? `turn ${a.turn}` : '' })),
     ...map.tasks.filter(t => !t.agent && t.state !== 'refused').map(t => ({ key: t.id, label: '', title: t.title, state: t.state, detail: '' }))].slice(0, SHOWN);
   return places.map((place, i) => {
     const row = Math.floor(i / BOX.columns);
@@ -56,9 +56,10 @@ function graph(map) {
     + `<text class="name" x="${x + width / 2}" y="${y + 27}">${esc(title)}</text><text class="more" x="${x + width / 2}" y="${y + 47}">${esc(detail)}</text></g>`;
   // Lines go around the boxes: the first row hangs from the bar, the others from the gap on their left.
   const lines = list.map(({ x, y }) => y === TOP ? `M${x + BOX.width / 2} ${bus}V${y - 3}` : `M${x - BOX.gap / 2} ${bus}V${y + BOX.height / 2}H${x - 3}`);
-  // A dashed line goes from the work that has to pass to the task that waits for it.
+  // A dashed line goes from work to who builds on it or checks it.
   const place = /** @param {import('./runs/ensemble-map.mjs').MapTask|undefined} t */ t => list.find(n => n.key === (t?.agent ?? t?.id));
-  const waits = map.tasks.flatMap(t => t.after.map(name => ({ from: place(map.tasks.filter(other => other.name === name).at(-1)), to: place(t) })))
+  const waits = [...map.tasks.flatMap(t => t.after.map(name => ({ from: place(map.tasks.filter(other => other.name === name).at(-1)), to: place(t) }))),
+    ...map.agents.filter(a => a.checks).map(a => ({ from: list.find(n => n.key === a.checks), to: list.find(n => n.key === a.label) }))]
     .flatMap(({ from, to }) => from && to && from !== to ? [`M${from.x + BOX.width / 2 + 20} ${from.y + BOX.height}`
       + (from.y < to.y ? `C${from.x + BOX.width / 2 + 20} ${to.y - 10} ${to.x + BOX.width / 2 - 20} ${from.y + BOX.height + 10} ${to.x + BOX.width / 2 - 20} ${to.y - 3}`
         : `C${from.x + BOX.width / 2 + 20} ${from.y + BOX.height + 34} ${to.x + BOX.width / 2 - 20} ${to.y + BOX.height + 34} ${to.x + BOX.width / 2 - 20} ${to.y + BOX.height + 3}`)] : []);

@@ -4,7 +4,7 @@
  * coordinator wrote is shown as their own words, and only a verdict says that work passed.
  *
  * @typedef {{ id:string, title:string, name:string|null, after:string[], state:string, agent:string|null, commit:string|null }} MapTask
- * @typedef {{ label:string, sessionId:string, state:string, turn:number, title:string, asked:boolean }} MapAgent
+ * @typedef {{ label:string, sessionId:string, state:string, turn:number, title:string, asked:boolean, checks:string|null }} MapAgent
  * @typedef {{ id:string, at:string, from:string, to:string, kind:string, text:string }} MapMessage
  * @typedef {{ id:string, name:string, projectSessionId:string, createdAt:string, request:string, coordinator:{ state:string, turns:number },
  *   tasks:MapTask[], agents:MapAgent[], messages:MapMessage[], notes:MapMessage[], checks:{ passed:number, other:number, pending:number } }} EnsembleMap
@@ -73,7 +73,8 @@ export function ensembleMap(core, db, row) {
     const own = requests.filter(r => doneBy.get(r.id) === sessionId);
     return { label: labels.get(sessionId) ?? '', sessionId, state: w ? workerState(w) : 'starting', turn: w?.turn ?? 1,
       // The first request says what the agent is for. A later one is usually a correction.
-      title: (own[0]?.name ? own[0].name + ': ' : '') + firstLine(own[0]?.task), asked: own.length > 0 };
+      title: (own[0]?.name ? own[0].name + ': ' : '') + firstLine(own[0]?.task), asked: own.length > 0,
+      checks: own[0]?.check ? labels.get(own[0].check) ?? null : null };
   });
 
   /** @type {MapMessage[]} */
@@ -87,7 +88,7 @@ export function ensembleMap(core, db, row) {
       : source !== 'coordinator' ? ['human', 'coordinator'] : kind === 'worker-request' ? ['coordinator', asked]
         : kind === 'verification-request' ? ['coordinator', 'verifier'] : ['coordinator', 'human'];
     return { id, at, from, to, kind, text: kind === 'verdict' ? `${worker} ${data.outcome ?? ''} ${commit}`.trim()
-      : kind === 'worker-finished' ? [data.status, data.reason, commit, data.claims?.summary && 'says: ' + data.claims.summary].filter(Boolean).join(' · ')
+      : kind === 'worker-finished' ? [data.status, data.reason, data.checkOf ? 'an opinion on ' + (labels.get(data.checkOf) ?? 'a worker') : commit, data.claims?.summary && 'says: ' + data.claims.summary].filter(Boolean).join(' · ')
         : kind === 'verification-request' ? text.slice(0, 8) : text };
   });
   const verdicts = events.filter(({ view }) => view.kind === 'verdict').map(({ view }) => parsed(view.text));

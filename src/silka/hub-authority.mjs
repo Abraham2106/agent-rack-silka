@@ -14,7 +14,7 @@ import { stripSilkaMark } from './mark.mjs';
 
 /**
  * @typedef {{ id:string, project:string, parentId?:string, maxTurns:number, expiresAt:string, agent:string, mode:string, allowCodexCommits?:boolean, coordinator?:{agent?:string,maxAttempts?:number,timeoutMs?:number,workers?:WorkerGrant} }} Grant
- * @typedef {{ maxActive?:number, maxTotal?:number, timeoutMs?:number, acceptUnsandboxedAgentWorkspaceWriteRisk?:boolean }} WorkerGrant
+ * @typedef {{ checker?:string, maxActive?:number, maxTotal?:number, timeoutMs?:number, acceptUnsandboxedAgentWorkspaceWriteRisk?:boolean }} WorkerGrant
  * @typedef {{ owner:string, digest:string, at:string, sessionId?:string }} Reservation
  * @typedef {{ version:1, reservations:Record<string,Reservation>, parents:Record<string,string|null> }} Ledger
  */
@@ -146,6 +146,7 @@ function assertWorkerLimits(workers) {
   /** @type {Record<string, [number, number]>} */
   const ranges = { maxActive: [1, 10], maxTotal: [1, 100], timeoutMs: [1000, 86400000] };
   if (!workers || typeof workers !== 'object' || Array.isArray(workers) || Object.entries(workers).some(([key, value]) => {
+    if (key === 'checker') return typeof value !== 'string' || !value;
     const range = ranges[key];
     return range ? typeof value !== 'number' || !Number.isInteger(value) || value < range[0] || value > range[1]
       : key !== 'acceptUnsandboxedAgentWorkspaceWriteRisk' || typeof value !== 'boolean';
@@ -165,8 +166,8 @@ export function installAuthority(ctx, policy) {
     if (!row || row.id !== grant.id) throw Error('Grant does not match the registered ensemble.');
     return row;
   };
-  /** The hub's own configuration decides, as a connector's does. @param {Grant} grant */
-  const safetyProfile = grant => ({ template: ctx.config.agents[grant.agent], executionPolicy: ctx.config.security?.executionPolicy,
+  /** The hub's own configuration decides, as a connector's does. @param {Grant} grant @param {string} [agent] */
+  const safetyProfile = (grant, agent = grant.agent) => ({ template: ctx.config.agents[agent], executionPolicy: ctx.config.security?.executionPolicy,
     acceptUnsandboxedAgentWorkspaceWriteRisk: grant.coordinator?.workers?.acceptUnsandboxedAgentWorkspaceWriteRisk === true });
   for (const grant of grants) {
     if (grant.allowCodexCommits) {
@@ -191,6 +192,11 @@ export function installAuthority(ctx, policy) {
       if (grant.coordinator.workers !== undefined && (evaluateSafetyPolicy({ kind: 'delegate', agent: grant.agent, access: grant.mode }, safetyProfile(grant)).decision !== 'allow'
         || (grant.mode === 'workspace-write' && ctx.config.security?.executionPolicy === 'read-only'))) {
         throw Error('The hub cannot launch workers with this agent and access. See ADR-0035.');
+      }
+      const checker = grant.coordinator.workers?.checker;
+      if (checker !== undefined && (!Object.hasOwn(ctx.config.agents, checker) || nativePolicy(ctx, checker, 'read-only').refused
+        || evaluateSafetyPolicy({ kind: 'delegate', agent: checker, access: 'read-only' }, safetyProfile(grant, checker)).decision !== 'allow')) {
+        throw Error('The checker has to be an agent of the hub that can be held to read-only. See ADR-0035.');
       }
     }
     ensemble(grant);
@@ -262,7 +268,9 @@ export function installAuthority(ctx, policy) {
     const entry = Object.values(ledger.entries).find(e => sending
       ? typeof payload.sessionId === 'string' && e.sessionId === payload.sessionId : e.launchOperation === operation);
     const projectRow = read(path.join(shared, 'projects.json')).projects.find(/** @param {{id:string}} p */ p => p.id === g.project);
-    if (!entry || !projectRow || !projectWorktreeExists(projectRow, entry) || entry.agent !== g.agent
+    if (!entry || !projectRow || !projectWorktreeExists(projectRow, entry)
+      // Another agent than the one of the grant may only look.
+      || (entry.agent !== g.agent && !(entry.agent === g.coordinator?.workers?.checker && entry.access === 'read-only' && !sending))
       || (g.mode === 'read-only' && entry.access !== 'read-only')
       || (!sending && (payload.agent !== entry.agent || payload.mode !== entry.access
         || typeof payload.workspace !== 'string' || !pathsEqual(payload.workspace, entry.worktreePath)

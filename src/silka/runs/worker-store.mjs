@@ -5,12 +5,13 @@
  * state, so each change commits with its journal event.
  *
  * `session` continues that worker instead of starting one. `after` names tasks that have to pass first.
+ * `check` asks another agent, read-only, for an opinion on what that worker delivered, which is `commit`.
  *
- * @typedef {{ task:string, name?:string, after?:string[], doneWhen?:string, session?:string }} WorkerAsk
- * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', worker?:string, prompt?:string, launches?:number, retryAt?:number }} WorkerRequest
+ * @typedef {{ task:string, name?:string, after?:string[], doneWhen?:string, session?:string, check?:string }} WorkerAsk
+ * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', commit?:string, worker?:string, prompt?:string, launches?:number, retryAt?:number }} WorkerRequest
  * @typedef {{ turn:number, done:boolean, since:number, request?:string, late?:boolean, status?:string, commit?:string|null, ref?:string, outcome?:string, judged?:string|null }} WorkerRow
- * @typedef {{ maxTotal:number, turns:()=>number, canContinue:(sessionId:string)=>boolean }} WorkerLimits
- * @typedef {{ available:number, open:{request:string,name?:string,task:string,waitsFor?:string[]}[], more?:number, canContinue?:string[], named?:Record<string,string> }} WorkerFacts
+ * @typedef {{ maxTotal:number, turns:()=>number, canContinue:(sessionId:string)=>boolean, checker?:boolean }} WorkerLimits
+ * @typedef {{ available:number, open:{request:string,name?:string,task:string,waitsFor?:string[]}[], more?:number, canContinue?:string[], canCheck?:string[], named?:Record<string,string> }} WorkerFacts
  * @typedef {import('./wake-store.mjs').WakeState} WakeState
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
  */
@@ -55,27 +56,29 @@ export function workerFacts(state, limits) {
   // One turn is about to be charged for this wake and one is kept to read the results.
   const turns = limits.turns() - 2 - requests.filter(unstarted).length;
   // Only workers the coordinator asked for: the others belong to the operator.
-  const idle = Object.entries(state.workers ?? {}).filter(([id, w]) => w.done && w.request
-    && !requests.some(r => r.session === id && unstarted(r))).map(([id]) => id).slice(-LISTED).filter(limits.canContinue);
+  const checks = new Set(requests.filter(r => r.check).map(r => r.id));
+  const done = Object.entries(state.workers ?? {}).filter(([, w]) => w.done && w.request && !checks.has(w.request));
+  const idle = done.map(([id]) => id).filter(id => !requests.some(r => r.session === id && unstarted(r))).slice(-LISTED).filter(limits.canContinue);
+  const delivered = limits.checker ? done.filter(([, w]) => w.commit).map(([id]) => id).slice(-LISTED) : [];
   const names = [...new Set(requests.flatMap(r => r.name ?? []))].slice(-2 * LISTED);
   return { available: Math.max(0, Math.min(limits.maxTotal - requests.length, turns)),
     open: open.slice(0, LISTED).map(r => {
       const missing = waitsFor(state, r);
       return { request: r.id, ...(r.name ? { name: r.name } : {}), task: r.task.slice(0, TITLE), ...(missing.length ? { waitsFor: missing } : {}) };
     }),
-    ...(open.length > LISTED ? { more: open.length - LISTED } : {}), ...(idle.length ? { canContinue: idle } : {}),
+    ...(open.length > LISTED ? { more: open.length - LISTED } : {}), ...(idle.length ? { canContinue: idle } : {}), ...(delivered.length ? { canCheck: delivered } : {}),
     ...(names.length ? { named: Object.fromEntries(names.map(name => [name, named(state, name).state])) } : {}) };
 }
 
-/** @param {unknown} asks @param {Pick<WorkerFacts,'available'|'open'|'canContinue'|'named'>} offer @returns {string|undefined} why the list is not valid */
-export function workerAskProblem(asks, { available, open, canContinue = [], named: known = {} }) {
+/** @param {unknown} asks @param {Pick<WorkerFacts,'available'|'open'|'canContinue'|'canCheck'|'named'>} offer @returns {string|undefined} why the list is not valid */
+export function workerAskProblem(asks, { available, open, canContinue = [], canCheck = [], named: known = {} }) {
   if (!Array.isArray(asks)) return 'workers must be a list';
   if (asks.length > available) return `workers asks for ${asks.length} and only ${available} can be asked for now`;
   /** @param {unknown} text @param {number} max */
   const valid = (text, max) => typeof text === 'string' && text.trim() !== '' && !text.includes('\0') && text.length <= max;
-  if (!asks.every(ask => ask && typeof ask === 'object' && Object.keys(ask).every(key => ['task', 'name', 'after', 'doneWhen', 'session'].includes(key))
+  if (!asks.every(ask => ask && typeof ask === 'object' && Object.keys(ask).every(key => ['task', 'name', 'after', 'doneWhen', 'session', 'check'].includes(key))
     && valid(ask.task, 8000) && (ask.doneWhen === undefined || valid(ask.doneWhen, 3000)))) {
-    return 'each worker needs a task of at most 8000 characters and may have name, after, doneWhen of at most 3000 and session, nothing else';
+    return 'each worker needs a task of at most 8000 characters and may have name, after, doneWhen of at most 3000, session and check, nothing else';
   }
   const names = asks.map(ask => ask.name).filter(name => name !== undefined);
   if (!names.every(name => typeof name === 'string' && NAME.test(name)) || new Set(names).size !== names.length) {
@@ -90,6 +93,9 @@ export function workerAskProblem(asks, { available, open, canContinue = [], name
       return 'after must list names of workers.named or of earlier tasks in the list';
     }
     if (name) earlier.add(name);
+  }
+  if (asks.some(ask => ask.check !== undefined && (!canCheck.includes(ask.check) || ask.session !== undefined || ask.after !== undefined || ask.name !== undefined))) {
+    return 'check must be one of workers.canCheck, without name, after or session';
   }
   const continued = asks.map(ask => ask.session).filter(id => id !== undefined);
   return continued.every(id => canContinue.includes(id)) && new Set(continued).size === continued.length
