@@ -262,3 +262,18 @@ The hub SHALL keep what resumes a conversation on disk, without prompts, answers
 #### Scenario: Something forbids it (rack-conversations.test.mjs)
 - **WHEN** the session was cancelled or deleted, its process is alive, its agent is gone or the policy became stricter
 - **THEN** nothing starts and the session stays forgotten
+
+### Requirement: FR-PR-24 A coordinator continues its workers
+A coordinator decision MAY name one of the idle workers the prompt offered instead of asking for a new one. The hub SHALL send that follow-up once under one operation, one charge and one receipt, within the same limits as a new worker, and SHALL report the turn as the answer to that request.
+
+#### Scenario: Correct a rejected delivery (ensemble-followups.test.mjs, scripts/e2e-workers.mjs)
+- **WHEN** the check of a delivery fails and the coordinator continues that worker
+- **THEN** the worker corrects its own copy in a second turn, and its new commit gets its own report and verdict
+
+#### Scenario: The hub dies during a follow-up (ensemble-followups.test.mjs)
+- **WHEN** the hub stops before the send, after its receipt, after the launch or before the report
+- **THEN** one process ran at most, one turn is charged and the turn is reported once
+
+#### Scenario: The worker cannot take it (ensemble-followups.test.mjs)
+- **WHEN** the hub is full, or somebody else is using the worker
+- **THEN** the request waits under its reservation, or is reported as not started

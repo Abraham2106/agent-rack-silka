@@ -482,12 +482,14 @@ El **escritor de verificaciones**. Es pequeño, sirve aunque se abandone la idea
 | 4. Coordinador | Mitad cumplida | `npm run e2e:coordinator` y `npm run e2e:workers` matan el hub sin duplicar lanzamientos. Con Claude Opus 5.6 hay ventanas de 2 minutos y una prueba de 5 minutos en la que repartió dos módulos sencillos entre dos trabajadores, con una caída del hub. La noche sin intervención sigue pendiente |
 | 5. Ensembles hijos | Sin empezar | Las solicitudes en sombra se guardan, pero no hay datos para decidir |
 
+El coordinador ya puede continuar a un trabajador, por ejemplo para corregir una entrega rechazada. Las conversaciones sobreviven a un reinicio y cada seguimiento deja recibo (ADR-0036). `npm run e2e:workers` lo prueba con un hub real que se mata a mitad de un turno, con agentes deterministas.
+
 Unos minutos prueban el mecanismo. No prueban que aguante una noche ni que reparta bien un trabajo difícil.
 
 ### Lo que falta, por importancia
 
 1. **El coordinador depende de una persona para verificar.** Pide trabajadores, y lo despiertan sus entregas y los veredictos (ADR-0035). Pero cada commit lo comprueba el operador con `silka verify`: `silka budget` muestra los que esperan.
-2. **El coordinador no puede continuar a un trabajador**, solo pedir otro. Un envío no deja recibo duradero y podría cobrarse dos veces.
+2. **Un agente que da su identificador al final no se puede continuar si el hub muere en su primer turno.** Les pasa a OpenCode, a Cursor y a Claude Code con salida `json`. Codex lo da al empezar (ADR-0036).
 3. **Un aviso de «necesita una persona» no sale de la máquina.** Queda en el diario, en el registro del hub y en `silka budget`.
 4. **Los turnos no se reparten por hijo.** Un hijo puede gastar los de otro. Los agentes activos y el total solo se limitan para los trabajadores que pide un coordinador (6.5).
 5. **Los mensajes sin prueba no se marcan** y las reglas no empiezan como propuestas (6.7).

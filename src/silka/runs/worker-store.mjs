@@ -4,11 +4,11 @@
  * names its session, and then launched. Both tables live in the coordinator
  * state, so each change commits with its journal event.
  *
- * @typedef {{ task:string, doneWhen?:string }} WorkerAsk
+ * @typedef {{ task:string, doneWhen?:string, session?:string }} WorkerAsk `session` continues that worker instead of starting one
  * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', prompt?:string, launches?:number, retryAt?:number }} WorkerRequest
  * @typedef {{ turn:number, done:boolean, since:number, request?:string, late?:boolean, status?:string, commit?:string|null, ref?:string, outcome?:string, judged?:string|null }} WorkerRow
- * @typedef {{ maxTotal:number, turns:()=>number }} WorkerLimits
- * @typedef {{ available:number, open:{request:string,task:string}[], more?:number }} WorkerFacts
+ * @typedef {{ maxTotal:number, turns:()=>number, canContinue:(sessionId:string)=>boolean }} WorkerLimits
+ * @typedef {{ available:number, open:{request:string,task:string}[], more?:number, canContinue?:string[] }} WorkerFacts
  * @typedef {import('./wake-store.mjs').WakeState} WakeState
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
  */
@@ -30,20 +30,27 @@ export function workerFacts(state, limits) {
   const open = requests.filter(r => unstarted(r) || running.has(r.id));
   // One turn is about to be charged for this wake and one is kept to read the results.
   const turns = limits.turns() - 2 - requests.filter(unstarted).length;
+  // Only workers the coordinator asked for: the others belong to the operator.
+  const idle = Object.entries(state.workers ?? {}).filter(([id, w]) => w.done && w.request
+    && !requests.some(r => r.session === id && unstarted(r))).map(([id]) => id).slice(-LISTED).filter(limits.canContinue);
   return { available: Math.max(0, Math.min(limits.maxTotal - requests.length, turns)),
     open: open.slice(0, LISTED).map(r => ({ request: r.id, task: r.task.slice(0, TITLE) })),
-    ...(open.length > LISTED ? { more: open.length - LISTED } : {}) };
+    ...(open.length > LISTED ? { more: open.length - LISTED } : {}), ...(idle.length ? { canContinue: idle } : {}) };
 }
 
-/** @param {unknown} asks @param {number} available @returns {string|undefined} why the list is not valid */
-export function workerAskProblem(asks, available) {
+/** @param {unknown} asks @param {Pick<WorkerFacts,'available'|'canContinue'>} offer @returns {string|undefined} why the list is not valid */
+export function workerAskProblem(asks, { available, canContinue = [] }) {
   if (!Array.isArray(asks)) return 'workers must be a list';
   if (asks.length > available) return `workers asks for ${asks.length} and only ${available} can be asked for now`;
   /** @param {unknown} text @param {number} max */
   const valid = (text, max) => typeof text === 'string' && text.trim() !== '' && !text.includes('\0') && text.length <= max;
-  return asks.every(ask => ask && typeof ask === 'object' && Object.keys(ask).every(key => ['task', 'doneWhen'].includes(key))
-    && valid(ask.task, 8000) && (ask.doneWhen === undefined || valid(ask.doneWhen, 3000)))
-    ? undefined : 'each worker needs a task of at most 8000 characters and may have doneWhen of at most 3000, nothing else';
+  if (!asks.every(ask => ask && typeof ask === 'object' && Object.keys(ask).every(key => ['task', 'doneWhen', 'session'].includes(key))
+    && valid(ask.task, 8000) && (ask.doneWhen === undefined || valid(ask.doneWhen, 3000)))) {
+    return 'each worker needs a task of at most 8000 characters and may have doneWhen of at most 3000 and session, nothing else';
+  }
+  const continued = asks.map(ask => ask.session).filter(id => id !== undefined);
+  return continued.every(id => canContinue.includes(id)) && new Set(continued).size === continued.length
+    ? undefined : 'session must be one of workers.canContinue, once each';
 }
 
 /**
@@ -88,6 +95,7 @@ export function createWorkerStore(core, update) {
         const workers = s.workers ??= {};
         const old = workers[sessionId];
         if (old && !old.done && old.turn === turn) return false;
+        if (old?.done && old.turn === turn && requestId && old.request === requestId) return false;
         const link = requestId ?? old?.request;
         workers[sessionId] = { turn, done: false, since: Date.parse(core.now()), ...(link ? { request: link } : {}) };
         launched(s, requestId);

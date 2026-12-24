@@ -1,7 +1,8 @@
-// One coordinator, three workers and the operator, over a real hub that is killed
-// once while a worker runs (ADR-0035). One deterministic process plays both the
-// coordinator and the workers, not a model. The last part reads the disk: what was
-// asked, launched, charged and reported has to agree.
+// One coordinator, two workers and the operator, over a real hub that is killed
+// once while a worker runs (ADR-0035). The coordinator continues the worker that the
+// hub lost and the one whose delivery failed its check (ADR-0036). One deterministic
+// process plays both the coordinator and the workers, not a model. The last part reads
+// the disk: what was asked, launched, continued, charged and reported has to agree.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -30,7 +31,7 @@ const journal = path.join(configDir, 'persistent-runs', 'runs.json');
 // One line per process that really started, one per worker that finished, and a
 // flag that keeps a worker running until the hub has been killed.
 const files = { processes: path.join(dir, 'processes.jsonl'), ended: path.join(dir, 'ended.jsonl'), hold: path.join(dir, 'hold') };
-const maxTurns = 12;
+const maxTurns = 20;
 const env = {
   ...Object.fromEntries(Object.entries(harnessFreeEnv(process.env)).filter(([key]) => !/^SILKA_/i.test(key))),
   SILKA_CONFIG: config, SILKA_CONFIG_DIR: configDir, SILKA_DATA_DIR: path.join(dir, 'data'),
@@ -47,6 +48,10 @@ function play({ processes, ended, hold }) {
     ? fs.readFileSync(file, 'utf8').trim().split('\n').map(text => JSON.parse(text)) : [];
   const input = fs.readFileSync(0, 'utf8');
   const me = { pid: process.pid, ppid: process.ppid, start: Math.round(performance.timeOrigin) };
+  const say = event => fs.writeSync(1, JSON.stringify(event) + '\n');
+  const resumed = process.argv.find(arg => arg.startsWith('thread-'));
+  // Like the real CLI, before any work: the hub may die at any moment after this.
+  say({ type: 'thread.started', thread_id: resumed ?? 'thread-' + process.pid });
   const asked = input.split('\n').find(text => text.startsWith('{"epoch":'));
   let answer;
   if (asked) {
@@ -66,12 +71,13 @@ function play({ processes, ended, hold }) {
           // Either request may have launched first. With one worker at a time,
           // the oldest one that never finished is the one the hub lost.
           const done = new Set(rows(ended).map(row => row.pid));
-          wanted.push(request(rows(processes).find(row => row.role === 'worker' && !done.has(row.pid)).variant));
+          wanted.push({ session: report.session, ...request(rows(processes).find(row => row.role === 'worker' && !done.has(row.pid)).variant) });
         }
       }
       if (kind === 'verdict') {
         const verdict = JSON.parse(text);
         (memory[verdict.outcome] ??= []).push(verdict.commit);
+        if (verdict.outcome === 'failed') wanted.push({ session: verdict.session, ...request('correct') });
       }
     }
     // A decision carries one commit. Another one waits for the next wake.
@@ -81,10 +87,12 @@ function play({ processes, ended, hold }) {
     const run = (...args) => execFileSync('git', ['-c', 'user.name=Worker', '-c', 'user.email=worker@example.invalid',
       '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', windowsHide: true }).trim();
     const variant = /\[variant:(\w+)\]/.exec(input)?.[1];
-    record(processes, { ...me, role: 'worker', variant, cwd: process.cwd(), base: run('rev-parse', 'HEAD') });
+    record(processes, { ...me, role: 'worker', variant, resumed, cwd: process.cwd(), base: run('rev-parse', 'HEAD') });
     if (!variant) throw Error('A worker prompt without its task.');
+    const old = fs.existsSync('feature.mjs') ? fs.readFileSync('feature.mjs', 'utf8') : '';
     fs.writeFileSync('feature.mjs', 'export const limit = n => Math.min(10, '
       + (variant === 'correct' ? 'Math.max(0, n)' : 'n') + ');\n');
+    if (resumed && !old) throw Error('A continued worker without its earlier work.');
     const age = () => Date.now() - me.start;
     do Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
     while (age() < 1000 || (fs.existsSync(hold) && age() < 40000));
@@ -93,9 +101,8 @@ function play({ processes, ended, hold }) {
     record(ended, { pid: me.pid, variant, commit: run('rev-parse', 'HEAD'), end: Date.now() });
     answer = { summary: 'delivered ' + variant, files: ['feature.mjs'], tests: [], blockers: [] };
   }
-  for (const event of [{ type: 'thread.started', thread_id: 'fixture' },
-    { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(answer) } },
-    { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }]) console.log(JSON.stringify(event));
+  say({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(answer) } });
+  say({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } });
 }
 
 const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
@@ -251,7 +258,7 @@ try {
 
   fs.writeFileSync(policy, JSON.stringify({ grants: [{ id: ensemble.id, project, agent: 'codex', mode: 'workspace-write',
     maxTurns, expiresAt: new Date(Date.now() + 600000).toISOString(),
-    coordinator: { maxAttempts: 3, timeoutMs: 45000, workers: { maxActive: 1, maxTotal: 3 } } }] }));
+    coordinator: { maxAttempts: 3, timeoutMs: 45000, workers: { maxActive: 1, maxTotal: 4 } } }] }));
   env.SILKA_AUTHORITY_POLICY = policy;
   fs.writeFileSync(files.hold, '');
   await start();
@@ -275,12 +282,12 @@ try {
   await start();
   await waitFor('the interruption to be reported', () => look().finished.some(report => report.status === 'interrupted'));
   await waitFor('the second request to launch', () => started('worker').length > 1);
-  await waitFor('the request for a replacement', () => look().requests.length === 3);
-  console.log('PASS: after the restart the loss was reported, the waiting request ran and a replacement was asked for');
+  await waitFor('the lost worker to be continued', () => started('worker').some(row => row.resumed === 'thread-' + interrupted.pid));
+  console.log('PASS: after the restart the loss was reported, the waiting request ran and the lost worker went on in its own copy');
 
   // The operator checks what the coordinator submits, with the shipped command.
   const outcomes = new Map();
-  while (outcomes.size < 2) {
+  while (outcomes.size < 3) {
     const commit = await waitFor('submitted delivery ' + (outcomes.size + 1), () => look().submitted.find(id => !outcomes.has(id)));
     const delivery = look().finished.find(report => report.commit === commit);
     assert.ok(delivery, 'the submitted commit was reported by the hub');
@@ -288,14 +295,15 @@ try {
     assert.ok(['passed', 'failed'].includes(record.outcome), JSON.stringify(record));
     outcomes.set(commit, record.outcome);
   }
-  const commitOf = variant => logged(files.ended).find(row => row.variant === variant).commit;
-  const good = commitOf('correct');
-  const bad = commitOf('unclamped');
-  assert.deepEqual(Object.fromEntries(outcomes), { [good]: 'passed', [bad]: 'failed' });
-  await waitFor('the coordinator to learn both verdicts', () => {
+  const commitsOf = variant => sorted(logged(files.ended).filter(row => row.variant === variant).map(row => row.commit));
+  const good = commitsOf('correct');
+  const bad = commitsOf('unclamped');
+  assert.deepEqual([good.length, bad.length], [2, 1]);
+  assert.deepEqual(Object.fromEntries(outcomes), Object.fromEntries([...good.map(id => [id, 'passed']), ...bad.map(id => [id, 'failed'])]));
+  await waitFor('the coordinator to learn every verdict', () => {
     const { state } = look();
     const { passed, failed } = JSON.parse(state.context);
-    return !state.active && passed.length && failed.length;
+    return !state.active && passed.length === 2 && failed.length === 1;
   });
   const turns = look().state.history.length;
   // A repeated launch, report or wake would show up here.
@@ -305,42 +313,45 @@ try {
 
   const { views, state, requests, finished, verdicts, submitted } = look();
   const memory = JSON.parse(state.context);
-  assert.deepEqual([memory.passed, memory.failed], [[good], [bad]], 'the context names both results');
-  assert.deepEqual(sorted(submitted), sorted([good, bad]), 'each delivery was submitted once');
-  console.log('PASS: the coordinator submitted both deliveries and knows which commit passed and which failed');
+  assert.deepEqual([sorted(memory.passed), memory.failed], [good, bad], 'the context names every result');
+  assert.deepEqual(sorted(submitted), sorted([...good, ...bad]), 'each delivery was submitted once');
+  console.log('PASS: the coordinator submitted every delivery, and the worker that failed its check corrected it');
 
   const entries = Object.values(read(path.join(configDir, 'delegation', 'shared', project + '.json')).entries);
   const [lost] = finished.filter(report => report.status === 'interrupted');
   const lostEntry = entries.find(entry => fs.realpathSync(entry.worktreePath) === fs.realpathSync(interrupted.cwd));
   const position = id => views.findIndex(view => view.eventId === id);
-  assert.equal(requests.length, 3);
-  assert.equal(entries.length, 3);
-  assert.deepEqual(sorted(finished.map(report => report.session)), sorted(entries.map(entry => entry.sessionId)),
-    'one report per worker session');
+  assert.equal(requests.length, 4);
+  assert.equal(entries.length, 2, 'two workers, however many turns');
+  assert.deepEqual(sorted(finished.map(report => report.session + report.turn)), sorted(entries.flatMap(({ sessionId }) => [sessionId + 1, sessionId + 2])),
+    'one report per worker turn');
   assert.deepEqual(sorted(finished.map(report => report.replyTo)), sorted(requests.map(view => view.eventId)),
     'each report answers its own request');
-  assert.deepEqual(sorted(finished.map(report => report.status)), ['completed', 'completed', 'interrupted']);
+  assert.deepEqual(sorted(finished.map(report => report.status)), ['completed', 'completed', 'completed', 'interrupted']);
   assert.equal(lost.session, lostEntry.sessionId, 'the interruption names the session that was running');
   assert.ok(!lost.commit || lost.commit === base, 'the lost worker delivered no commit');
-  assert.ok(position(requests[2].eventId) > position(lost.eventId), 'the replacement answers the interruption');
+  assert.ok(position(requests[2].eventId) > position(lost.eventId), 'the first follow-up answers the interruption');
   for (const report of finished.filter(item => item !== lost)) assert.match(JSON.stringify(report.files), /feature\.mjs/);
   const sessionOf = commit => finished.find(report => report.commit === commit).session;
-  assert.deepEqual(Object.fromEntries(verdicts.map(verdict => [verdict.session, [verdict.commit, verdict.outcome]])),
-    { [sessionOf(good)]: [good, 'passed'], [sessionOf(bad)]: [bad, 'failed'] });
-  assert.equal(verdicts.length, 2, 'one verdict per verified session');
+  assert.deepEqual(sorted(verdicts.map(verdict => [verdict.session, verdict.commit, verdict.outcome].join())),
+    sorted([...outcomes].map(([commit, outcome]) => [sessionOf(commit), commit, outcome].join())), 'one verdict per check');
   assert.ok(finished.every(report => report.source === 'worker') && verdicts.every(verdict => verdict.source === 'verifier'));
   const coordinators = started('coordinator');
   const received = coordinators.flatMap(row => row.events);
   for (const id of [note, ...finished.map(report => report.eventId), ...verdicts.map(verdict => verdict.eventId)]) {
     assert.equal(received.filter(event => event === id).length, 1, 'the coordinator received each event once');
   }
-  console.log('PASS: three requests, one report per session and one verdict per check, across the restart');
+  console.log('PASS: four requests, one report per turn and one verdict per check, across the restart');
 
   const workers = started('worker').sort((a, b) => a.start - b.start);
   const ends = new Map([[interrupted.pid, killedAt], ...logged(files.ended).map(row => [row.pid, row.end])]);
-  assert.deepEqual(sorted(workers.map(row => row.variant)), sorted(['correct', 'unclamped', interrupted.variant]));
-  assert.equal(new Set(workers.map(row => row.cwd)).size, 3, 'one worktree each');
-  assert.ok(workers.every(row => row.base === base), 'every worktree starts at the pinned base');
+  assert.deepEqual(sorted(workers.map(row => row.variant)), sorted(['correct', 'unclamped', interrupted.variant, 'correct']));
+  assert.equal(new Set(workers.map(row => row.cwd)).size, 2, 'one worktree each');
+  assert.ok(workers.every(row => row.resumed || row.base === base), 'every worktree starts at the pinned base');
+  for (const { cwd } of entries.map(entry => ({ cwd: fs.realpathSync(entry.worktreePath) }))) {
+    const [first, second] = workers.filter(row => fs.realpathSync(row.cwd) === cwd);
+    assert.deepEqual([first.resumed, second.resumed], [undefined, 'thread-' + first.pid], 'the second turn continues the first conversation');
+  }
   for (const [i, row] of workers.entries()) {
     assert.ok(ends.get(row.pid) - row.start >= 1000, 'a worker lasts long enough to overlap another');
     if (i) assert.ok(row.start >= ends.get(workers[i - 1].pid), 'two workers ran at once');
@@ -351,7 +362,7 @@ try {
   const { open } = offers.at(-1);
   assert.equal(Array.isArray(open) ? open.length : open, 0, 'no request is left open');
   assert.equal(git('rev-parse', 'HEAD'), base, 'the base stays with the operator');
-  console.log('PASS: three worker processes in their own worktrees, never two at once');
+  console.log('PASS: two workers of two turns each, in their own worktrees, never two processes at once');
 
   assert.equal(state.active, undefined);
   assert.equal(state.history.length, turns, 'no wake without a new event');
@@ -359,7 +370,8 @@ try {
   assert.deepEqual(coordinators.map(row => row.epoch), state.history.map(turn => turn.epoch), 'one process per coordinator turn');
   const receipts = path.join(configDir, 'launch-receipts', 'authority');
   const operations = [...state.history.map(turn => [turn.operation, turn.sessionId]),
-    ...entries.map(entry => [entry.launchOperation, entry.sessionId])];
+    ...entries.map(entry => [entry.launchOperation, entry.sessionId]),
+    ...state.requests.filter(request => request.session).map(request => [request.id, request.session])];
   const ids = sorted(operations.map(([operation]) => operation));
   assert.equal(new Set(ids).size, ids.length, 'an operation belongs to one turn');
   assert.deepEqual(sorted(Object.keys(read(path.join(configDir, 'authority', 'ledger.json')).reservations)), ids);
@@ -369,7 +381,7 @@ try {
   assert.equal(ids.length, charged, 'one charge per process');
   assert.deepEqual([budget.tree[0].turns, budget.remaining, budget.state], [charged, maxTurns - charged, 'active']);
   // The ADR names what the budget lists, not the fields, and it may shorten a commit.
-  for (const text of [good.slice(0, 7), bad.slice(0, 7), 'passed', 'failed']) {
+  for (const text of [...good.map(commit => commit.slice(0, 7)), 'passed']) {
     assert.ok(JSON.stringify(budget).includes(text), 'silka budget lists ' + text);
   }
   console.log('PASS:', coordinators.length, 'coordinator turns and', workers.length, 'workers agree with', ids.length,

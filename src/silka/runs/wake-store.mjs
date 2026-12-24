@@ -29,7 +29,7 @@ const INSTRUCTIONS = [
   'When present: rejected says why your previous answer was discarded, firedAlarm is the alarm that caused this turn, and pendingAlarm is still set unless you return a new wakeAt.',
 ];
 // Only for a grant that lets its coordinator ask for workers.
-const WORKER_INSTRUCTIONS = 'You may ask the hub for workers with optional workers: [{task:"complete instructions",doneWhen:"acceptance, or omit it to use the charter\'s"}], at most workers.available. Each one starts from the base commit in its own copy and sees only its task, not this conversation or other workers\' files. workers.open is already requested. A worker-finished message tells you what the hub observed: commit, files and status. Its claims are the worker\'s own words, not facts. Only a verdict message says that a commit was checked. Read a commit with git show. With several commits, submit may be a list. If nothing is left to ask or decide, just update the context: the next message wakes you.';
+const WORKER_INSTRUCTIONS = 'You may ask the hub for workers with optional workers: [{task:"complete instructions",doneWhen:"acceptance, or omit it to use the charter\'s"}], at most workers.available. Each one starts from the base commit in its own copy and sees only its task, not this conversation or other workers\' files. workers.open is already requested. A worker-finished message tells you what the hub observed: commit, files and status. Its claims are the worker\'s own words, not facts. Only a verdict message says that a commit was checked. Read a commit with git show. To correct or finish the work of one worker, add session:"id" with an id of workers.canContinue: your task is then its next message, and it keeps its conversation and its copy. With several commits, submit may be a list. If nothing is left to ask or decide, just update the context: the next message wakes you.';
 
 /**
  * Escaping covers every quote and backslash, so this is never less than what
@@ -95,10 +95,10 @@ export function wakePrompt(row, state, { epoch, messages, alarm, workers }) {
  * Explains a rejection in fixed words: the reason reaches the next prompt and
  * the journal, so it never quotes the answer beyond a plain field name.
  * @param {unknown} text @param {number} epoch @param {number} [count] @param {(reason:string)=>void} [explain]
- * @param {number} [available] workers it may ask for; absent when its grant allows none at all
+ * @param {import('./worker-store.mjs').WorkerFacts} [offer] what the prompt offered; absent when its grant allows no workers
  * @returns {Decision|null}
  */
-export function parseDecision(text, epoch, count = 0, explain = () => {}, available = undefined) {
+export function parseDecision(text, epoch, count = 0, explain = () => {}, offer = undefined) {
   /** @param {string} reason */
   const reject = reason => { explain(reason); return null; };
   if (typeof text !== 'string' || !text.trim()) return reject('the answer is empty');
@@ -108,7 +108,7 @@ export function parseDecision(text, epoch, count = 0, explain = () => {}, availa
   // One fence around the whole answer is formatting. Anything else around it is prose.
   try { d = JSON.parse(/^```(?:json)?([\s\S]*)```$/i.exec(text.trim())?.[1] ?? text); } catch { d = null; }
   if (!d || typeof d !== 'object' || Array.isArray(d)) return reject('the answer is not a single JSON object');
-  const unknown = Object.keys(d).find(key => !['epoch','context','note','submit','wakeAt','routes', ...(available === undefined ? [] : ['workers'])].includes(key));
+  const unknown = Object.keys(d).find(key => !['epoch','context','note','submit','wakeAt','routes', ...(offer ? ['workers'] : [])].includes(key));
   if (unknown !== undefined) return reject('unknown field' + (/^\w{1,40}$/.test(unknown) ? ` "${unknown}"` : ''));
   for (const key of ['note','submit','wakeAt','routes','workers']) if (d[key] === null) delete d[key];
   if (d.epoch !== epoch) return reject('epoch is not the number in the prompt');
@@ -116,10 +116,10 @@ export function parseDecision(text, epoch, count = 0, explain = () => {}, availa
   if (!validRoutes(d.routes, count)) return reject('routes must name distinct messages of this batch with message, request and reason');
   if (d.note !== undefined && (typeof d.note !== 'string' || !d.note.trim() || d.note.length > 3000)) return reject('note must be nonempty text of at most 3000 characters');
   // Several workers can deliver before one wake.
-  const submitted = available !== undefined && Array.isArray(d.submit) && d.submit.length <= 12 ? d.submit : [d.submit];
+  const submitted = offer && Array.isArray(d.submit) && d.submit.length <= 12 ? d.submit : [d.submit];
   if (d.submit !== undefined && !submitted.every(/** @param {unknown} v */ v => typeof v === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v))) return reject('submit must be a full commit hash');
   if (d.wakeAt !== undefined && (typeof d.wakeAt !== 'string' || !Number.isFinite(Date.parse(d.wakeAt)))) return reject('wakeAt must be an ISO time');
-  const problem = d.workers === undefined ? undefined : workerAskProblem(d.workers, available ?? 0);
+  const problem = d.workers === undefined ? undefined : workerAskProblem(d.workers, offer ?? { available: 0 });
   return problem ? reject(problem) : d;
 }
 
@@ -222,7 +222,7 @@ export function createWakeStore(core, completionTarget) {
           for (const commit of new Set([d.submit ?? []].flat())) core.append(db, run, { source: 'coordinator', kind: 'verification-request', text: commit });
           for (const ask of d.workers ?? []) {
             const id = core.append(db, run, { source: 'coordinator', kind: 'worker-request', text: ask.task });
-            (s.requests ??= []).push({ id, task: ask.task, ...(ask.doneWhen ? { doneWhen: ask.doneWhen } : {}), state: 'waiting' });
+            (s.requests ??= []).push({ id, task: ask.task, ...(ask.doneWhen ? { doneWhen: ask.doneWhen } : {}), ...(ask.session ? { session: ask.session } : {}), state: 'waiting' });
           }
           if (d.wakeAt) s.wakeAt = Math.max(now + 60000, Date.parse(d.wakeAt));
           s.context = d.context;

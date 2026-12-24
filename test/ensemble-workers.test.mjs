@@ -132,7 +132,7 @@ test('the budget bounds what may be asked and a turn stays to read the results',
   assert.equal(f.state().active.workers.available, 2);
   const over = JSON.stringify({ epoch: 1, context: 'x', workers: [{ task: 'a' }, { task: 'b' }, { task: 'c' }] });
   let reason;
-  assert.equal(parseDecision(over, 1, 1, why => { reason = why; }, 2), null);
+  assert.equal(parseDecision(over, 1, 1, why => { reason = why; }, { available: 2 }), null);
   assert.equal(reason, 'workers asks for 3 and only 2 can be asked for now');
   await f.answer({ workers: [{ task: 'a' }, { task: 'b' }] });
   assert.equal(f.turns(), 3);
@@ -178,7 +178,7 @@ test('a prepared request keeps its text, and a refusal of the hub ends it withou
   await f.pass();
   assert.equal(f.state().requests[0].state, 'launching');
   // The prompt shows the turns left. A new prompt, once they changed, would be a conflict.
-  f.auth.guard.reserve(f.grant, randomUUID(), 'somebody else', true);
+  f.auth.guard.reserve(f.grant, randomUUID(), 'somebody else');
   f.rackError = null;
   t.mock.timers.tick(2000);
   await f.pass();
@@ -228,16 +228,16 @@ test('without the opt-in the prompt and the accepted answer do not change', asyn
 
 test('worker requests are checked field by field', () => {
   const reasons = [];
-  const parse = workers => parseDecision(JSON.stringify({ epoch: 1, context: 'x', workers }), 1, 1, why => reasons.push(why), 2);
+  const parse = workers => parseDecision(JSON.stringify({ epoch: 1, context: 'x', workers }), 1, 1, why => reasons.push(why), { available: 2 });
   assert.ok(parse([]));
   assert.ok(parse(null));
   assert.ok(parse([{ task: 'a', doneWhen: 'b' }]));
   for (const wrong of [{}, 'a', [null], [{ task: ' ' }], [{ task: 'a', agent: 'codex' }], [{ task: 'a', doneWhen: '' }], [{ task: 'a\0' }]]) assert.equal(parse(wrong), null);
   assert.equal(reasons.length, 7);
-  const submit = (value, available) => parseDecision(JSON.stringify({ epoch: 1, context: 'x', submit: value }), 1, 1, () => {}, available);
+  const submit = (value, offer) => parseDecision(JSON.stringify({ epoch: 1, context: 'x', submit: value }), 1, 1, () => {}, offer);
   const [a, b] = ['a'.repeat(40), 'b'.repeat(40)];
-  assert.ok(submit([a, b], 0));
-  assert.equal(submit([a, 'main'], 0), null);
+  assert.ok(submit([a, b], { available: 0 }));
+  assert.equal(submit([a, 'main'], { available: 0 }), null);
   assert.equal(submit([a, b]), null, 'one commit without the opt-in');
 });
 

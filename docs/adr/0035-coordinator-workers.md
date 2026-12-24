@@ -18,8 +18,8 @@ they were:
 ```
 
 - `maxActive`: workers of this ensemble running at once (1 to 10, default 2).
-- `maxTotal`: workers the coordinator may create in its whole life (1 to 100,
-  default 10). It stops a loop that creates them one by one.
+- `maxTotal`: requests the coordinator may make in its whole life, new workers and
+  follow-ups together (1 to 100, default 10). It stops a loop that makes them one by one.
 - `timeoutMs`: how long one worker turn may run before the hub cancels it
   (default one hour). It also replaces Rack's own limit, ten minutes by default.
 - `acceptUnsandboxedAgentWorkspaceWriteRisk: true` is required when the grant
@@ -89,9 +89,8 @@ that turn completed, and only for the commit it recorded.
 
 ## Limits
 
-- The coordinator cannot send a follow-up to a worker, only the operator can. A
-  send has no durable receipt, so it could be charged twice. The coordinator asks
-  for a new worker instead.
+- The coordinator continues only workers it asked for, and only when they are idle
+  (ADR-0036). A worker that ran out of time was cancelled, so it asks for another one.
 - The agent of a worker needs permission to commit. Claude Code asks for it even
   with write access: allow `Bash(git add *)` and `Bash(git commit *)` in its template.
 - A worker cannot see another worker's files, only commits it is told about.

@@ -178,7 +178,6 @@ test('a turn the operator added is reported even when the hub dies at once', asy
   const [a] = f.running();
   f.deliver(a, good);
   await f.pass();
-  f.onSend = () => Object.assign(a, { status: 'running', turnCount: 2 });
   await f.auth.admit(f.grant, 'silka_internal_send', { operation: randomUUID(), sessionId: a.id, message: 'go on' });
   f.restart();
   await f.pass();

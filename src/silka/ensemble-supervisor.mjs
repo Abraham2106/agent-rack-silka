@@ -6,6 +6,7 @@ import { createStoreWatchWake } from './watch-wake.mjs';
 import { claimHubOwnership, releaseHubOwnership } from './hub-owner.mjs';
 import { parseDecision, wakePrompt } from './runs/wake-store.mjs';
 import { silkaConfigDir } from './paths.mjs';
+import { followUp } from './rack-conversations.mjs';
 
 /**
  * @typedef {NonNullable<ReturnType<typeof import('./hub-authority.mjs').installAuthority>>} Authority
@@ -23,7 +24,8 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
   if (!row || row.id !== grant.id || !grant.coordinator) throw Error('Invalid coordinator registration.');
   const { maxAttempts = 3, timeoutMs = 300000, workers } = grant.coordinator;
   const store = runs.wakes;
-  const state = store.prepare(row, workers && { maxTotal: workers.maxTotal ?? 10, turns: () => guard.budget(grant).remaining });
+  const state = store.prepare(row, workers && { maxTotal: workers.maxTotal ?? 10, turns: () => guard.budget(grant).remaining,
+    canContinue: id => Boolean(followUp(ctx.sessionManager, id)) });
   const b = state.active;
   if (!b || (state.retryAt ?? 0) > Date.now()) return;
   const receipts = path.join(silkaConfigDir(), 'launch-receipts', 'authority');
@@ -98,7 +100,7 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
   }
   if (info.status !== 'completed' || session.result?.exitCode !== 0) { fail('failed'); return; }
   let reason = '';
-  const decision = parseDecision(info.summary, b.epoch, b.messages.length, why => { reason = why; }, b.workers?.available);
+  const decision = parseDecision(info.summary, b.epoch, b.messages.length, why => { reason = why; }, b.workers);
   if (!decision) { fail('invalid-decision', reason); return; }
   store.step(row, b, { decision }, maxAttempts);
   boundary('settled');

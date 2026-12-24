@@ -26,6 +26,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   wrapped in a code block no longer blocks it for good, and only one hub can coordinate a configuration directory.
 - A coordinator can ask for workers, and the hub launches them within the limits of the grant. Every delivery and
   every verdict of `silka verify` wakes it, also after a crash of the hub. Opt in per grant (ADR-0035).
+- A coordinator can also continue one of its workers, for example to correct a delivery that failed its check. The
+  worker keeps its conversation and its copy (ADR-0036).
 - `silka verify` also works after the hub forgot the session, for the exact commit it recorded.
 - A worktree that was left half created by a killed hub is completed before a worker uses it. It used to be reused
   with files missing and tracked secrets in place, or to fail on every retry.

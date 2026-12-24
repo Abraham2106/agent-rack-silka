@@ -8,6 +8,7 @@ import { stampPrompt } from './mark.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 import { silkaConfigDir } from './paths.mjs';
 import { prepareProjectWorktree, projectChanges, projectWorktreeExists } from './project-sessions.mjs';
+import { followUp } from './rack-conversations.mjs';
 import { launchTool } from './rack-launch-receipts.mjs';
 import { redactSecrets } from './redact.mjs';
 import { clip } from './runs/wake-store.mjs';
@@ -63,8 +64,9 @@ function ledgerEntries(id) {
 /**
  * The same delegation a connector uses, over the same ledger, from inside the hub.
  * @param {Rack} ctx @param {Authority} authority @param {Grant} grant @param {ProjectRecord} project
+ * @param {string} [request] the follow-up to send, which is also its operation
  */
-function workerDelegation(ctx, authority, grant, project) {
+function workerDelegation(ctx, authority, grant, project, request) {
   const directory = path.join(silkaConfigDir(), 'delegation', 'shared');
   return createDelegation({
     file: path.join(directory, project.id + '.json'),
@@ -77,7 +79,15 @@ function workerDelegation(ctx, authority, grant, project) {
     taskChanges: entry => projectChanges(project, entry),
     validateTask: entry => projectWorktreeExists(project, entry),
     assertSafetyAllowed: createSafetyAssertion({ projectSessionId: project.id, profile: authority.safetyProfile(grant) }),
-    async callHub(name, { sessionId }) {
+    // One that already left its receipt only has to be recorded, even if nothing could continue it now.
+    conversation: async id => followUp(ctx.sessionManager, id)
+      ?? (request && authority.launched(request) ? { agentId: grant.agent, turnCount: 1 } : undefined),
+    async callHub(name, { sessionId, message }) {
+      if (name === 'agent_session_send') {
+        const sent = JSON.parse((await authority.admit(grant, 'silka_internal_send', { operation: request, sessionId, message }, undefined, request)).content[0]?.text ?? '{}');
+        if (sent.code) throw error(sent.code, 'The hub did not admit this follow-up.');
+        return sent;
+      }
       const session = name === 'agent_session_status' ? ctx.sessionManager.getSession(String(sessionId)) : undefined;
       if (!session) throw error('E_EXPIRED', 'The session is no longer in the hub.');
       return { ...session.getInfo() };
@@ -125,10 +135,12 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
   for (const [key, entry] of entries) {
     const sessionId = /** @type {string} */ (entry.sessionId);
     const known = state.workers?.[sessionId];
-    const request = links.get(key);
     /** @type {{status:string, turnCount?:number, exitCode?:number}|undefined} rack-receipt-preload adds the exit code */
     const info = session(entry)?.getInfo();
     const turn = info?.turnCount ?? known?.turn ?? 1;
+    // A new turn answers the follow-up being sent. Any other one answers what the worker was last asked.
+    const sending = turn === known?.turn ? undefined : state.requests?.find(r => r.session === sessionId && r.state === 'launching');
+    const request = sending?.id ?? known?.request ?? links.get(key);
     if (info && isLive(info.status)) {
       if (!known || known.done || known.turn !== turn) store.running(row, sessionId, turn, request);
       // The operator's own workers keep whatever time the operator gives them.
@@ -194,6 +206,12 @@ function workerTask({ charter }, task, mode) {
     ...(mode === 'read-only' ? [] : ['Commit the finished work in this worktree: only a commit can be checked.'])];
 }
 
+/** The conversation already holds the work, the request and the limits. @param {import('./runs/worker-store.mjs').WorkerRequest} request @param {string} mode */
+function nextMessage({ task, doneWhen }, mode) {
+  return ['The coordinator reviewed your work. Continue it here, under the same limits:', task, ...(doneWhen ? ['Accept when: ' + doneWhen] : []),
+    ...(mode === 'read-only' ? [] : ['Commit the finished work in this worktree: only a commit can be checked.'])].join('\n');
+}
+
 /**
  * Launches what the coordinator asked for, within the limits of its grant.
  * @param {Rack} ctx @param {Authority} authority @param {Grant} grant @param {(point:string)=>void} boundary
@@ -218,18 +236,20 @@ export async function startWorkers(ctx, authority, grant, boundary) {
       wakes.workers.refused(row, request.id, 'E_BUDGET_EXHAUSTED');
       continue;
     }
-    const task = wakes.workers.launching(row, request.id,
-      [String(ensembleBoard(row, ['budget'], budget).prefix), ...workerTask(row, request.task, grant.mode)].join('\n'));
+    const task = wakes.workers.launching(row, request.id, request.session ? nextMessage(request, grant.mode)
+      : [String(ensembleBoard(row, ['budget'], budget).prefix), ...workerTask(row, request.task, grant.mode)].join('\n'));
     boundary('worker-prepared');
     try {
-      await delegation.delegate({ workspace: 'shared-project', role: 'implement', access: grant.mode, idempotencyKey: requestKey(request.id),
+      if (request.session) await workerDelegation(ctx, authority, grant, project, request.id).send({ sessionId: request.session, text: task });
+      else await delegation.delegate({ workspace: 'shared-project', role: 'implement', access: grant.mode, idempotencyKey: requestKey(request.id),
         task, acceptance: request.doneWhen ?? row.charter.doneWhen });
       active++;
     } catch (e) {
       const { code = '', message = '' } = /** @type {{code?:string,message?:string}} */ (e);
       if (code === 'E_HALTED') return;
       console.error('Worker launch failed', grant.id, code, message.slice(0, 160));
-      if (REFUSALS.has(code) || (request.launches ?? 0) + 1 >= MAX_LAUNCHES) wakes.workers.refused(row, request.id, code || 'launch-failed');
+      // A worker that cannot take a message now needs another decision, not another try.
+      if (REFUSALS.has(code) || (request.session && code) || (request.launches ?? 0) + 1 >= MAX_LAUNCHES) wakes.workers.refused(row, request.id, code || 'launch-failed');
       else wakes.workers.retry(row, request.id);
       continue;
     }
