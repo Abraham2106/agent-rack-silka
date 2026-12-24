@@ -39,6 +39,12 @@ test('a file that ends the process before its tests finish is never a pass', t =
   assert.deepEqual(brief(runNodeChecks(root, ['fails-then-exits.mjs'])), { outcome: 'failed' });
 });
 
+test('a check that ran out of time says so instead of blaming the delivery', t => {
+  const { root } = fixture(t);
+  fs.writeFileSync(path.join(root, 'slow.mjs'), "import test from 'node:test'; test('slow', () => new Promise(done => setTimeout(done, 6000)));");
+  assert.deepEqual(brief(runNodeChecks(root, ['slow.mjs'], 1500)), { outcome: 'not_run', reason: 'timeout' });
+});
+
 test('tests registered by an imported helper count for the named file', t => {
   const { root } = fixture(t);
   assert.deepEqual(brief(runNodeChecks(root, ['via-helper.mjs'])), { outcome: 'passed' });

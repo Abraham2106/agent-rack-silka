@@ -30,6 +30,12 @@ test('a record says what ran, who ran it, when and with which output', async t =
   assert.equal(again.outputHash, record.outputHash);
 });
 
+test('the operator can give slow tests more minutes, within an hour', async t => {
+  const s = deliveredSession(t, { access: 'workspace-write', delivery: { 'src/app.mjs': 'export default 1;' } });
+  assert.equal((await s.check(good, '--minutes', '10')).outcome, 'passed');
+  for (const wrong of ['0', '61', 'ten', '']) await assert.rejects(s.check(good, '--minutes', wrong), /--minutes <1-60>/);
+});
+
 test('a check that never ran says so instead of naming a command', async t => {
   const s = deliveredSession(t, { access: 'workspace-write' });
   const { command, exitCode, testsRun, outputHash, startedAt, finishedAt } = await s.check(good);

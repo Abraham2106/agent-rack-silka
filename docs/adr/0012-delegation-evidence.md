@@ -32,7 +32,9 @@ A temporary clone separates checkout files only. Tests execute with the operator
 OS permissions. Use a separate account or sandbox for untrusted code.
 
 Each named file must run to its end and have a passing test. A process that exits
-early gives not_run. So does a writing turn that committed nothing. Review changes
+early gives not_run. So does a writing turn that committed nothing. The whole check has
+two minutes. `--minutes <1-60>` gives slow tests more, and one that runs out of time is
+not_run with the reason `timeout`: nobody can tell a slow test from a busy machine. Review changes
 to the named files manually. Imported helpers and configuration are outside that
 check. Add `--protect <path>` (a file or directory, repeatable) to treat them like
 the named files. A link or submodule is refused there, because Git would not show

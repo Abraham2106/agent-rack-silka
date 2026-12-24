@@ -147,6 +147,10 @@ Silka SHALL run operator-selected Node tests in a clean copy of the exact commit
 - **WHEN** the delivered code calls `process.exit(0)` after some selected tests passed and before the rest ran
 - **THEN** the outcome is `not_run`, never `passed`
 
+#### Scenario: A check runs out of time (node-check-runner.test.mjs, verifier-record.test.mjs)
+- **WHEN** the selected tests need more than the two minutes of a check, or than the minutes the operator gave
+- **THEN** the outcome is `not_run` with the reason `timeout`, and the operator can repeat it with up to an hour
+
 #### Scenario: The operator verifies a committed delivery over a live hub (scripts/e2e-ensemble.mjs)
 - **WHEN** a worker commits a delivery and the operator runs `silka verify` with a missing test and then with a base test that only the delivery can satisfy
 - **THEN** the completed turn and the missing test give no approval, and the second run is the first one reported as `passed`

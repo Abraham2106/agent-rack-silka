@@ -48,14 +48,16 @@ export async function verifySession(directory, args, status) {
   const files = [];
   /** @type {string[]} */
   const protect = [];
+  let minutes = 2;
   for (let i = 0; i < rest.length; i += 1) {
     if (rest[i] === '--protect') protect.push(rest[++i] ?? '');
+    else if (rest[i] === '--minutes') minutes = Number(rest[++i]);
     else files.push(/** @type {string} */ (rest[i]));
   }
   if (!projectId || !sessionId || !commit || ![projectId, sessionId].every(id => /^[\w-]{8,128}$/.test(id))
     || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) || !files.length
-    || ![...files, ...protect].every(plainPath) || !files.every(file => /\.[cm]?js$/.test(file))) {
-    throw new Error('Usage: silka verify <projectId> <sessionId> <full-commit> <test-file>... [--protect <path>]...');
+    || ![...files, ...protect].every(plainPath) || !files.every(file => /\.[cm]?js$/.test(file)) || !(minutes >= 1 && minutes <= 60)) {
+    throw new Error('Usage: silka verify <projectId> <sessionId> <full-commit> <test-file>... [--protect <path>]... [--minutes <1-60>]');
   }
   const snapshot = async () => {
     const info = await status(sessionId);
@@ -124,7 +126,7 @@ export async function verifySession(directory, args, status) {
         result = { outcome: 'not_run', reason: 'unsupported-protected' };
       }
       else {
-        const { outcome, reason, failures, ...ran } = runNodeChecks(temp, files);
+        const { outcome, reason, failures, ...ran } = runNodeChecks(temp, files, minutes * 60000);
         audit = ran;
         result = { outcome, ...(reason ? { reason } : {}), ...(failures ? { failures } : {}) };
       }

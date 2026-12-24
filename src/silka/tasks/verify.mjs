@@ -155,17 +155,19 @@ function failuresOf(line) {
 /**
  * @typedef {{ file: string, test: string, error: string }} CheckFailure
  * @typedef {{ command: string[] | null, exitCode: number | null, testsRun: number, outputHash: string | null }} NodeCheckAudit
- * @param {string} cwd @param {string[]} files
+ * @param {string} cwd @param {string[]} files @param {number} [timeoutMs]
  * @returns {{ outcome: string, reason?: string, failures?: CheckFailure[] } & NodeCheckAudit}
  */
-export function runNodeChecks(cwd, files) {
+export function runNodeChecks(cwd, files, timeoutMs = 120_000) {
   // Do not forward provider tokens, hub configuration or Node preload flags.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(?:PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|TEMP|TMP|TMPDIR|LANG|LC_ALL)$/i.test(key)));
   const r = spawnSync(process.execPath, [nodeCheckRunner, ...files], {
-    cwd, env, windowsHide: true, encoding: 'utf8', timeout: 120_000,
+    cwd, env, windowsHide: true, encoding: 'utf8', timeout: timeoutMs,
   });
   const output = r.stdout ?? '';
+  // Slow tests or a busy machine: that says nothing about the delivery, only that it needs more time.
+  const late = /** @type {NodeJS.ErrnoException | undefined} */ (r.error)?.code === 'ETIMEDOUT';
   const [report, failed = ''] = output.split('\n');
   const audit = { command: [process.execPath, nodeCheckRunner, ...files], exitCode: r.status,
     testsRun: 0, outputHash: createHash('sha256').update(failed ? report + '\n' : output).digest('hex') };
@@ -178,5 +180,5 @@ export function runNodeChecks(cwd, files) {
       return { ...verdict, ...(failures.length ? { failures } : {}), ...audit, testsRun: ran.reduce((sum, f) => sum + f.tests, 0) };
     }
   } catch { /* no usable report */ }
-  return { outcome: 'not_run', reason: 'runner-error', ...audit };
+  return { outcome: 'not_run', reason: late ? 'timeout' : 'runner-error', ...audit };
 }

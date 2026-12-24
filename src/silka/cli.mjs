@@ -61,7 +61,7 @@ function printHelp() {
   silka task run <plan-file> [--workspace dir] [--replace-discarded]
   silka plan status <planId> [workspace]
   silka task ls [workspace]
-  silka verify <projectId> <sessionId> <full-commit> <test-file>... [--protect <path>]...
+  silka verify <projectId> <sessionId> <full-commit> <test-file>... [--protect <path>]... [--minutes <1-60>]
   silka task verify <id> [workspace]
   silka workspace run|stop|ls|archive <task> [name] [--workspace dir]   (recipe from silka.json)
   silka review ls [workspace]
