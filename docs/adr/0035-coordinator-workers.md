@@ -136,6 +136,13 @@ on the PATH. The agent needs permission to run it: in Claude Code, allow it in t
 The Codex sandbox cannot write to the journal, and reading needs its lock too. Both commands
 then fail at once and tell the worker to use its final answer.
 
+That is not always the end of it. When the Codex configuration of the user has an automatic
+reviewer of approvals (`approvals_reviewer = "auto_review"`), a worker can ask to run one
+command outside the sandbox, and in a real run the reviewer allowed `post` and `inbox`. So
+with that setting messages work, and the sandbox is a limit that a reviewer can lift, not a
+wall. Silka does not change it for a worker that writes. It does for a read-only turn, such
+as the ones of a coordinator or a checker: the shim starts it with `approval_policy="never"`.
+
 ## Commits from the Codex sandbox
 
 Only a commit can be checked, and a Codex worker cannot make one. A linked worktree

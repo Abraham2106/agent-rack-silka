@@ -22,6 +22,14 @@ test('exec summary conserves the sandbox via -c (rejects --sandbox)', () => {
   assert.deepEqual(normalizeCodexArgs(['exec', '--json', '--sandbox', 'workspace-write', 'hola']).slice(0, 4), ['exec', '--json', '--sandbox', 'workspace-write']);
 });
 
+test('a read-only codex turn cannot ask to leave its sandbox, and one that writes still can', () => {
+  const never = ['-c', 'approval_policy="never"'];
+  assert.deepEqual(normalizeCodexArgs(['exec', '--json', '--sandbox', 'read-only', 'look']), ['exec', ...never, '--json', '--sandbox', 'read-only', 'look']);
+  assert.deepEqual(normalizeCodexArgs(['resume', 'exec', '--json', '--sandbox', 'read-only', 'thread', 'go on']),
+    ['exec', 'resume', ...never, '--json', '-c', 'sandbox_mode="read-only"', 'thread', 'go on']);
+  assert.ok(!normalizeCodexArgs(['exec', '--json', '--sandbox', 'workspace-write', 'write']).includes(never[1]));
+});
+
 test('parseShimArgs reads model and permission-mode', () => {
   const parsed = parseShimArgs(['--permission-mode', 'plan', '--model=grok', 'haz esto']);
   assert.equal(parsed.opts['permission-mode'], 'plan');

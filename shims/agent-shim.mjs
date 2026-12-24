@@ -1091,13 +1091,25 @@ function cursorSpec() {
 // We reorder `resume exec ...` - > `exec resume ...` (so weapon agent-rack the summary
 // when the first arg configured is this script).
 /**
+ * A read-only turn may not ask to leave its sandbox. The configuration of the user can name an
+ * automatic reviewer of approvals, and that one would let it write.
+ * @param {string[]} args
+ * @returns {string[]}
+ */
+function strictReadOnly(args) {
+  const at = args[1] === 'resume' ? 2 : 1;
+  const readOnly = args.some((arg, i) => (arg === '--sandbox' && args[i + 1] === 'read-only') || arg === '--sandbox=read-only' || arg === 'sandbox_mode="read-only"');
+  return args[0] === 'exec' && readOnly ? [...args.slice(0, at), '-c', 'approval_policy="never"', ...args.slice(at)] : args;
+}
+
+/**
  * `exec resume` of this Codex does not accept `--sandbox`; the thread already has its own.
  * @param {string[]} argv
  * @returns {string[]}
  */
 export function normalizeCodexArgs(argv) {
   const args = argv[0] === 'resume' && argv[1] === 'exec' ? ['exec', 'resume', ...argv.slice(2)] : [...argv];
-  if (args[0] !== 'exec' || args[1] !== 'resume') return args;
+  if (args[0] !== 'exec' || args[1] !== 'resume') return strictReadOnly(args);
   // `exec resume` rejects --sandbox, but accepts -c. We translated it so that the turn
   // resumed keep the same sandbox and do not run with the user's config.toml.
   /** @type {string[]} */
@@ -1112,7 +1124,7 @@ export function normalizeCodexArgs(argv) {
     if (mode !== undefined) { if (mode) next.push('-c', `sandbox_mode="${mode}"`); continue; }
     next.push(currentArg);
   }
-  return next;
+  return strictReadOnly(next);
 }
 
 /**

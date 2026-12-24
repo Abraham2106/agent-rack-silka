@@ -33,6 +33,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
 - A grant can name a `checker`: the coordinator may ask that agent, read-only and in its own copy, what is wrong with
   a delivery. Its answer is an opinion and never a verdict (ADR-0035). The coordinator reads all of it: the first real
   checks named the line and the input of every defect, and only "one defect found" arrived.
+- A read-only Codex turn cannot ask to leave its sandbox, also when the Codex configuration of the user approves such
+  requests by itself (ADR-0035).
 - An answer of the coordinator is never rejected for its length. On its first real task the model wrote a good plan of
   26000 characters, the limit was 10000, and a turn of four minutes was lost. A task that does not fit in the prompt of
   its worker stays whole in the journal, and the worker is told how to read it. An answer that cannot be used for
