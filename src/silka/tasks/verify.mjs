@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { silkaError } from '../codemode/errors.mjs';
 import { harnessFreeEnv } from '../hub-config.mjs';
 import { writeTaskLog } from './log-store.mjs';
@@ -130,10 +131,18 @@ export function assertVerifyDeclared(commands, { allowNoVerify } = {}) {
   if (!Array.isArray(commands) || !commands.length) throw silkaError('E_TASK_INVALID', 'Verify has no commands.');
   return commands;
 }
-// Count real test events. Node also emits a passing file event for an empty script.
 const nodeCheckRunner = fileURLToPath(new URL('./node-check-runner.mjs', import.meta.url));
+/** @type {Record<number, { outcome: string, reason?: string }>} */
+const nodeCheckVerdicts = {
+  0: { outcome: 'passed' }, 1: { outcome: 'failed' },
+  2: { outcome: 'not_run', reason: 'no-tests' }, 3: { outcome: 'not_run', reason: 'incomplete-run' },
+};
 
-/** @param {string} cwd @param {string[]} files */
+/**
+ * @typedef {{ command: string[] | null, exitCode: number | null, testsRun: number, outputHash: string | null }} NodeCheckAudit
+ * @param {string} cwd @param {string[]} files
+ * @returns {{ outcome: string, reason?: string } & NodeCheckAudit}
+ */
 export function runNodeChecks(cwd, files) {
   // Do not forward provider tokens, hub configuration or Node preload flags.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
@@ -141,7 +150,16 @@ export function runNodeChecks(cwd, files) {
   const r = spawnSync(process.execPath, [nodeCheckRunner, ...files], {
     cwd, env, windowsHide: true, encoding: 'utf8', timeout: 120_000,
   });
-  if (r.error || r.stdout?.trim() !== 'silka-check:' + r.status) return { outcome: 'not_run', reason: 'runner-error' };
-  if (r.status === 2) return { outcome: 'not_run', reason: 'no-tests' };
-  return { outcome: r.status === 0 ? 'passed' : 'failed' };
+  const output = r.stdout ?? '';
+  const audit = { command: [process.execPath, nodeCheckRunner, ...files], exitCode: r.status,
+    testsRun: 0, outputHash: createHash('sha256').update(output).digest('hex') };
+  try {
+    const report = /** @type {{ exitCode: number, files: { tests: number }[] }} */ (JSON.parse(output));
+    const verdict = nodeCheckVerdicts[report.exitCode];
+    // The report and the exit code must agree; a runner cut short has neither.
+    if (!r.error && verdict && report.exitCode === r.status) {
+      return { ...verdict, ...audit, testsRun: report.files.reduce((sum, f) => sum + f.tests, 0) };
+    }
+  } catch { /* no usable report */ }
+  return { outcome: 'not_run', reason: 'runner-error', ...audit };
 }

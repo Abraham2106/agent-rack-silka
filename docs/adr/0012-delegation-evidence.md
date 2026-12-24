@@ -31,7 +31,8 @@ The first version supports self-contained Node tests. It installs no dependencie
 A temporary clone separates checkout files only. Tests execute with the operator's
 OS permissions. Use a separate account or sandbox for untrusted code.
 
-Each named file must have a passing test. Review changes to these files manually.
+Each named file must run to its end and have a passing test. A process that exits
+early gives not_run. Review changes to the named files manually.
 The operator must also review imported helpers and configuration, which are outside
 the automatic file check. The CLI records passed, failed, not_run or stale.
 Only passed exits zero. The existing reader treats unavailable or stale evidence
