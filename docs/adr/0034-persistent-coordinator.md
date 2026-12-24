@@ -17,8 +17,13 @@ grant's agent in read-only mode and the same ancestor turn limits. Every
 attempt is a fresh session. Waiting holds no model session.
 
 The hub watches the persistent run store and polls as a fallback. It freezes
-up to twelve external events from the setup journal per wake. A timer can
-also wake an idle coordinator. The assignment, saved context, range and
+up to twelve external events from the setup journal per wake, fewer when the
+JSON-escaped prompt would reach 24,000 characters: some agents receive it as
+an argument, and Windows caps a command line near 32,767. The rest wait for
+the next wake. One message that is too long on its own, and long charter
+fields, are cut in the prompt with a marker, never in the stored record. A
+timer can also wake an idle coordinator. A message that arrives first does
+not cancel it. The assignment, saved context, range and
 epoch are supplied as data. The coordinator returns a JSON object with
 epoch and updated context. Optional note, submit and wakeAt fields request
 a board note, independent commit verification or an ISO time alarm. The
@@ -36,11 +41,20 @@ a turn even if the process had not started. The same range is retried with
 a fresh operation and epoch. This gives at-most-once dispatch per operation,
 with possible re-execution of read-only work after interruption.
 
+Halting the run cancels the session and releases the range without blocking
+or using an attempt; a decision that already settled commits after resume.
+A wake waits for a free hub session before it reserves, so a busy hub costs
+nothing. A launch that leaves no receipt started nothing, so it retries the
+same operation with backoff and one charge, and counts as a failed attempt
+after ten tries.
+
 Only a zero-exit completed session with a valid current-epoch decision can
 settle. The hub saves the decision before applying it. Output events, cursor
 and context commit in one locked run-store transaction. A crash after
 settlement replays the decision without invoking the model. Coordinator
 events do not trigger another wake. The cursor stays put on failure.
+A rejected answer records why, and the next attempt is told. One code fence
+around the whole answer is accepted, prose is not.
 After exhaustion or a policy rejection a needs-human event and blocked
 reason remain for operator review. Stale epoch writes are rejected.
 

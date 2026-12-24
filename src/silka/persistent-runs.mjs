@@ -653,7 +653,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   return {
     ...createEnsembleMethods(core),
     ensembleBoard: createBoard(core),
-    wakes: createWakeStore(core),
+    wakes: createWakeStore(core, completionTarget),
     // Process-local change subscription for this store directory (any
     // instance in this process writing commits notifies). Returns an
     // unsubscribe function. See watch-wake.mjs for cross-process wakeups.

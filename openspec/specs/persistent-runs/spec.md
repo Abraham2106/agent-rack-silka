@@ -158,7 +158,7 @@ The coordinator CLI and MCP SHALL use one grammar for post, search, open, claim,
 - **THEN** equivalent operations agree, the child request is denied with a durable reason, and submit returns only a verification request identifier
 
 ### Requirement: FR-PR-18 Persistent coordinator wakes
-An enabled strict hub SHALL retain a frozen journal range and a unique epoch per attempt, reserve before dispatch, require durable launch receipts and commit context, output and cursor together only after a successful current turn. An idle coordinator SHALL release its model session and ignore its own posts.
+An enabled strict hub SHALL retain a frozen journal range and a unique epoch per attempt, reserve before dispatch, require durable launch receipts and commit context, output and cursor together only after a successful current turn. An idle coordinator SHALL release its model session and ignore its own posts. A halt, a full hub or a launch that left no receipt SHALL NOT block it or be charged twice.
 
 #### Scenario: The host crashes between wake transitions (scripts/e2e-coordinator.mjs)
 - **WHEN** the authenticated host is killed at each wake boundary, including during worker execution and after settlement
@@ -167,6 +167,22 @@ An enabled strict hub SHALL retain a frozen journal range and a unique epoch per
 #### Scenario: A previous epoch reports late or retries run out (ensemble-supervisor.test.mjs)
 - **WHEN** an interrupted turn reports after replacement or a range exhausts its attempts
 - **THEN** stale results are rejected, unhandled messages stay pending and exhaustion leaves a single needs-human event
+
+#### Scenario: Halt and resume during a wake (ensemble-supervisor.test.mjs)
+- **WHEN** the operator halts the run while a turn is active or already settled, and resumes it later
+- **THEN** the session is cancelled, the same messages are delivered again without a used attempt, and a settled decision commits after the resume
+
+#### Scenario: The hub has no free session (ensemble-supervisor.test.mjs)
+- **WHEN** a wake is due while every hub session is taken, or its launch throws before leaving a receipt
+- **THEN** it is deferred without a charge in the first case and retries the same reserved operation in the second
+
+#### Scenario: More messages than one prompt can carry (ensemble-supervisor.test.mjs)
+- **WHEN** the pending messages, one single message or the charter would exceed the prompt limit
+- **THEN** the rest stay pending, only the prompt copy is cut with a marker, and the stored records stay whole
+
+#### Scenario: An answer is rejected (ensemble-supervisor.test.mjs)
+- **WHEN** a turn returns prose, an unknown field or a wrong epoch
+- **THEN** the reason is recorded and included in the next attempt, while one surrounding code fence or a `null` optional field is accepted
 
 ### Requirement: FR-PR-19 Coordinator shadow decisions
 The hub SHALL bind a coordinator's shadow decisions to distinct messages within its current wake and persist them with the cursor. A child request SHALL be denied without dispatch. Missing scores SHALL remain unknown.
