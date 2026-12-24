@@ -32,6 +32,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   an alarm or say in a note that nothing is left. Any other answer is discarded and the messages come again (ADR-0035).
 - The prompt of the coordinator says how long an answer may be. On its first real task the model wrote more than that,
   and a turn of four minutes was discarded.
+- The coordinator can name its tasks and make one wait for others with `after`. It starts by itself when they passed
+  their checks, and is told their commits (ADR-0035).
 - `silka ensembles` shows who is in each ensemble, its tasks, messages and notes, and `silka ensembles serve` draws them
   as a graph with three boards on 127.0.0.1. It only reads the journal (ADR-0037).
 - `coordinator.agent` in a grant gives the coordinator another agent than its workers, for example a stronger model

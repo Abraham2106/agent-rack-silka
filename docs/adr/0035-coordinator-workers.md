@@ -130,6 +130,19 @@ The hub refuses to start with the option for another agent, for read-only access
 a repository with `extensions.worktreeConfig`, where that check would not be enough. A
 child cannot have it when its parent does not.
 
+## Tasks that wait for others
+
+A task may have a `name` and list in `after` the names it builds on. The hub starts it
+when all of them passed a check of the operator, not when they were delivered, and its
+prompt lists their commits to merge. The worker merges them, so a conflict is its work.
+A name follows its worker through corrections, and the last task with a name counts.
+
+`after` accepts only names that exist already or come earlier in the same answer, so two
+tasks cannot wait for each other. `workers.open` shows `waitsFor` for a task that waits,
+and `workers.named` the state of every name. Nothing brings such a task by itself, so it
+does not keep the last turn waiting and does not excuse an answer that asks for nothing.
+When its work will never pass, the coordinator ends it with `drop`.
+
 ## Limits
 
 - The coordinator continues only workers it asked for, and only when they are idle

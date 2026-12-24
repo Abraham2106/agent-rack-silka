@@ -245,6 +245,10 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 - **WHEN** a decision asks for more workers than the prompt offered, or its grant did not opt in
 - **THEN** the whole answer is rejected with the reason and nothing launches
 
+#### Scenario: A task waits for others (ensemble-dependencies.test.mjs)
+- **WHEN** the coordinator names tasks and lists some of them in `after`
+- **THEN** the hub starts the waiting task only after every named one passed a check for its current commit, tells it those commits, and lets the coordinator drop a task whose work will never pass
+
 #### Scenario: A person looks at an ensemble (ensemble-map.test.mjs)
 - **WHEN** the operator runs `silka ensembles`, with `--html` or `serve` for the drawing
 - **THEN** it shows the coordinator, every worker, the tasks, the messages and the notes from the journal, marks a delivery as passed only after a verdict, escapes what others wrote, and changes nothing

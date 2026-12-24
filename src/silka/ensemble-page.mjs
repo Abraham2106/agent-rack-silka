@@ -10,7 +10,7 @@ import { escapeHtml } from './trace.mjs';
 
 /**
  * @typedef {import('./runs/ensemble-map.mjs').EnsembleMap} EnsembleMap
- * @typedef {{ label:string, title:string, state:string, detail:string, x:number, y:number }} Node
+ * @typedef {{ key:string, label:string, title:string, state:string, detail:string, x:number, y:number }} Node
  */
 
 const SHOWN = 40;
@@ -29,26 +29,26 @@ const clock = at => { const d = new Date(at); return [d.getHours(), d.getMinutes
 export function tone(state) {
   if (['running', 'thinking', 'starting', 'launching'].includes(state)) return 'moving';
   if (state === 'passed') return 'good';
-  if (['idle', 'waiting', 'continued'].includes(state)) return 'quiet';
+  if (['idle', 'waiting', 'blocked', 'continued', 'refused'].includes(state)) return 'quiet';
   return state === 'delivered' || state === 'paused' || state === 'out of usage' ? 'pending' : 'bad';
 }
 
 /** Agents first. Tasks that nobody has started are drawn too, as empty places. @param {EnsembleMap} map @returns {Node[]} */
 function nodes(map) {
-  const places = [...map.agents.map(a => ({ label: a.label, title: a.title || 'started by the operator', state: a.state, detail: a.turn > 1 ? `turn ${a.turn}` : '' })),
-    ...map.tasks.filter(t => !t.agent && t.state !== 'refused').map(t => ({ label: '', title: t.title, state: t.state, detail: '' }))].slice(0, SHOWN);
+  const places = [...map.agents.map(a => ({ key: a.label, label: a.label, title: a.title || 'started by the operator', state: a.state, detail: a.turn > 1 ? `turn ${a.turn}` : '' })),
+    ...map.tasks.filter(t => !t.agent && t.state !== 'refused').map(t => ({ key: t.id, label: '', title: t.title, state: t.state, detail: '' }))].slice(0, SHOWN);
   return places.map((place, i) => {
     const row = Math.floor(i / BOX.columns);
     const inRow = Math.min(BOX.columns, places.length - row * BOX.columns);
     const left = (WIDTH - inRow * BOX.width - (inRow - 1) * BOX.gap) / 2;
-    return { ...place, x: left + (i % BOX.columns) * (BOX.width + BOX.gap), y: TOP + row * (BOX.height + 34) };
+    return { ...place, x: left + (i % BOX.columns) * (BOX.width + BOX.gap), y: TOP + row * (BOX.height + 52) };
   });
 }
 
 /** @param {EnsembleMap} map */
 function graph(map) {
   const list = nodes(map);
-  const height = (list.at(-1)?.y ?? TOP - 60) + BOX.height + 16;
+  const height = (list.at(-1)?.y ?? TOP - 60) + BOX.height + 34;
   const middle = WIDTH / 2;
   const bus = TOP - 24;
   /** @param {number} x @param {number} y @param {number} width @param {number} h @param {string} kind @param {string} title @param {string} detail */
@@ -56,6 +56,12 @@ function graph(map) {
     + `<text class="name" x="${x + width / 2}" y="${y + 27}">${esc(title)}</text><text class="more" x="${x + width / 2}" y="${y + 47}">${esc(detail)}</text></g>`;
   // Lines go around the boxes: the first row hangs from the bar, the others from the gap on their left.
   const lines = list.map(({ x, y }) => y === TOP ? `M${x + BOX.width / 2} ${bus}V${y - 3}` : `M${x - BOX.gap / 2} ${bus}V${y + BOX.height / 2}H${x - 3}`);
+  // A dashed line goes from the work that has to pass to the task that waits for it.
+  const place = /** @param {import('./runs/ensemble-map.mjs').MapTask|undefined} t */ t => list.find(n => n.key === (t?.agent ?? t?.id));
+  const waits = map.tasks.flatMap(t => t.after.map(name => ({ from: place(map.tasks.filter(other => other.name === name).at(-1)), to: place(t) })))
+    .flatMap(({ from, to }) => from && to && from !== to ? [`M${from.x + BOX.width / 2 + 20} ${from.y + BOX.height}`
+      + (from.y < to.y ? `C${from.x + BOX.width / 2 + 20} ${to.y - 10} ${to.x + BOX.width / 2 - 20} ${from.y + BOX.height + 10} ${to.x + BOX.width / 2 - 20} ${to.y - 3}`
+        : `C${from.x + BOX.width / 2 + 20} ${from.y + BOX.height + 34} ${to.x + BOX.width / 2 - 20} ${to.y + BOX.height + 34} ${to.x + BOX.width / 2 - 20} ${to.y + BOX.height + 3}`)] : []);
   const ends = list.map(({ x, y }) => y === TOP ? x + BOX.width / 2 : x - BOX.gap / 2);
   const { passed, other, pending } = map.checks;
   // A failure that was corrected is history. One that still stands is not.
@@ -66,6 +72,7 @@ function graph(map) {
 <path class="line" marker-end="url(#tip)" d="M${middle + 130} 148H${middle + 247}"/>
 ${list.length ? `<path class="line" d="M${middle} 180V${bus}M${Math.min(middle, ...ends)} ${bus}H${Math.max(middle, ...ends)}"/>` : ''}
 ${lines.map(d => `<path class="line" marker-end="url(#tip)" d="${d}"/>`).join('')}
+${[...new Set(waits)].map(d => `<path class="line waits" marker-end="url(#tip)" d="${d}"/>`).join('')}
 ${plain(middle - 130, 14, 260, 60, 'person', 'Human', 'goals and approval')}
 ${plain(middle - 130, 116, 260, 64, tone(map.coordinator.state), 'Coordinator', `${cut(map.coordinator.state, 24)} · ${map.coordinator.turns} turns`)}
 ${plain(middle + 250, 116, 230, 64, failing ? 'bad' : pending ? 'pending' : passed ? 'good' : 'quiet', 'Verifier', `${passed} passed · ${other} not · ${pending} to check`)}
@@ -91,7 +98,7 @@ function ensembleHtml(map) {
   return `<article><h2>${esc(map.name)}</h2><p class="request">${esc(cut(map.request, 300))}</p>
 <div class="graph">${graph(map)}</div>
 <div class="boards">
-${board('Task board', 'What the coordinator asked for.', [...map.tasks].reverse(), t => `<div class="head"><b>${esc(t.agent ? 'Agent ' + t.agent : 'Nobody yet')}</b>${chip(t.state)}</div><div class="text">${esc(t.title)}</div>`)}
+${board('Task board', 'What the coordinator asked for.', [...map.tasks].reverse(), t => `<div class="head"><b>${esc(t.agent ? 'Agent ' + t.agent : 'Nobody yet')}</b>${chip(t.state)}</div><div class="text">${esc(t.title)}</div>${t.after.length || t.commit ? `<div class="head"><span>${esc([t.after.length && 'after ' + t.after.join(', '), t.commit && 'commit ' + t.commit.slice(0, 8)].filter(Boolean).join(' · '))}</span></div>` : ''}`)}
 ${board('Message board', 'What each one told another. A delivery is the word of the worker until it is checked.', [...map.messages].reverse(), message)}
 ${board('Notes board', 'Context and decisions that stay.', [...map.notes].reverse(), message)}
 </div></article>`;
@@ -102,7 +109,7 @@ const CSS = `:root{color-scheme:light dark;--page:#f4f3ee;--card:#fcfdf9;--ink:#
 *{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--ink);font:15px/1.5 system-ui,sans-serif}main{max-width:1120px;margin:0 auto;padding:28px 20px 48px}
 h1{font-size:24px;margin:0}h2{font-size:19px;margin:0 0 4px}h3{font-size:16px;margin:0}.digest,.request,.board p{color:var(--soft);margin:2px 0 14px}
 article{margin-top:28px}.graph{overflow-x:auto;background:var(--card);border:1px solid var(--edge);border-radius:12px;padding:12px}.graph svg{display:block;width:100%;min-width:720px}
-.line{fill:none;stroke:var(--line);stroke-width:2}.tip{fill:var(--line)}.node rect{stroke:var(--edge);stroke-width:1.5}.node text{text-anchor:middle;font:13px system-ui,sans-serif}.node .name{font-size:16px;font-weight:650}
+.line{fill:none;stroke:var(--line);stroke-width:2}.waits{stroke-dasharray:5 4;opacity:.75}.tip{fill:var(--line)}.node rect{stroke:var(--edge);stroke-width:1.5}.node text{text-anchor:middle;font:13px system-ui,sans-serif}.node .name{font-size:16px;font-weight:650}
 .empty rect{stroke-dasharray:6 5}${['moving', 'good', 'bad', 'pending', 'quiet'].map(t => `.${t} rect{fill:var(--${t})}.${t} text{fill:var(--${t}-ink)}.chip.${t}{background:var(--${t});color:var(--${t}-ink)}`).join('')}
 .person rect{fill:var(--card)}.person text{fill:var(--ink)}.boards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px;margin-top:16px}
 .board{background:var(--card);border:1px solid var(--edge);border-radius:12px;padding:16px;min-width:0}.board ol{list-style:none;margin:0;padding:0;max-height:520px;overflow:auto}.board li{border-top:1px solid var(--edge);padding:9px 0}

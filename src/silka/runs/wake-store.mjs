@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { redactSecrets } from '../redact.mjs';
 import { validRoutes } from './shadow.mjs';
 import { queueDotMessage } from './store-core.mjs';
-import { awaitsWorkers, createWorkerStore, workerAskProblem, workerFacts } from './worker-store.mjs';
+import { awaitsWorkers, createWorkerStore, waitsFor, workerAskProblem, workerFacts } from './worker-store.mjs';
 import { assertWriter } from './writer-lineage.mjs';
 
 /**
- * @typedef {{ epoch:number, context:string, routes?:import('./shadow.mjs').Route[], workers?:import('./worker-store.mjs').WorkerAsk[], note?:string, submit?:string|string[], wakeAt?:string }} Decision
+ * @typedef {{ epoch:number, context:string, routes?:import('./shadow.mjs').Route[], workers?:import('./worker-store.mjs').WorkerAsk[], note?:string, submit?:string|string[], drop?:string[], wakeAt?:string }} Decision
  * @typedef {{ epoch:number, operation:string, from:number, end:number, attempt:number, messages:import('../persistent-runs.mjs').PersistentEventView[], started:number, alarm?:number, workers?:import('./worker-store.mjs').WorkerFacts, launches?:number, waits?:number, sessionId?:string, decision?:Decision }} Batch
  * @typedef {{ epoch:number, cursor:number, context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, paused?:string[], rejected?:string, history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
@@ -32,7 +32,7 @@ const INSTRUCTIONS = [
   'When present: rejected says why your previous answer was discarded, firedAlarm is the alarm that caused this turn, and pendingAlarm is still set unless you return a new wakeAt.',
 ];
 // Only for a grant that lets its coordinator ask for workers.
-const WORKER_INSTRUCTIONS = 'You may ask the hub for workers with optional workers: [{name:"short-name",task:"complete instructions",doneWhen:"acceptance, or omit it to use the charter\'s"}], at most workers.available. Each one starts from the base commit in its own copy and sees only its task, not this conversation or other workers\' files. workers.open is already requested. A worker-finished message tells you what the hub observed: commit, files and status. Its claims are the worker\'s own words, not facts. Only a verdict message says that a commit was checked. Read a commit with git show. To correct or finish the work of one worker, add session:"id" with an id of workers.canContinue: your task is then its next message, and it keeps its conversation and its copy. With several commits, submit may be a list. Your context is only your own words: a worker exists only if workers.open lists it or a message reports it. While workers.open is empty, an answer without workers, submit, note or wakeAt is discarded, because nothing would continue the work. If nothing is left to do, say so in a note.';
+const WORKER_INSTRUCTIONS = 'You may ask the hub for workers with optional workers: [{name:"short-name",task:"complete instructions",doneWhen:"acceptance, or omit it to use the charter\'s"}], at most workers.available. Each one starts from the base commit in its own copy and sees only its task, not this conversation or other workers\' files. workers.open is already requested. A worker-finished message tells you what the hub observed: commit, files and status. Its claims are the worker\'s own words, not facts. Only a verdict message says that a commit was checked. Read a commit with git show. To correct or finish the work of one worker, add session:"id" with an id of workers.canContinue: your task is then its next message, and it keeps its conversation and its copy. When a task needs the work of others, add after:["name"]: it starts by itself once those tasks passed and is told their commits. Such a task shows waitsFor in workers.open; if that will never pass, end it with drop:["name"]. workers.named is what the hub knows of each name. With several commits, submit may be a list. Your context is only your own words: a worker exists only if workers.open lists it or a message reports it. While workers.open is empty, an answer without workers, submit, note or wakeAt is discarded, because nothing would continue the work. If nothing is left to do, say so in a note.';
 
 /**
  * Escaping covers every quote and backslash, so this is never less than what
@@ -116,9 +116,9 @@ export function parseDecision(text, epoch, count = 0, explain = () => {}, offer 
   // One fence around the whole answer is formatting. Anything else around it is prose.
   try { d = JSON.parse(/^```(?:json)?([\s\S]*)```$/i.exec(text.trim())?.[1] ?? text); } catch { d = null; }
   if (!d || typeof d !== 'object' || Array.isArray(d)) return reject('the answer is not a single JSON object');
-  const unknown = Object.keys(d).find(key => !['epoch','context','note','submit','wakeAt','routes', ...(offer ? ['workers'] : [])].includes(key));
+  const unknown = Object.keys(d).find(key => !['epoch','context','note','submit','wakeAt','routes', ...(offer ? ['workers', 'drop'] : [])].includes(key));
   if (unknown !== undefined) return reject('unknown field' + (/^\w{1,40}$/.test(unknown) ? ` "${unknown}"` : ''));
-  for (const key of ['note','submit','wakeAt','routes','workers']) if (d[key] === null) delete d[key];
+  for (const key of ['note','submit','wakeAt','routes','workers','drop']) if (d[key] === null) delete d[key];
   if (d.epoch !== epoch) return reject('epoch is not the number in the prompt');
   if (typeof d.context !== 'string' || !d.context.trim() || d.context.length > CONTEXT_LIMIT) return reject(`context must be nonempty text of at most ${CONTEXT_LIMIT} characters`);
   if (!validRoutes(d.routes, count)) return reject('routes must name distinct messages of this batch with message, request and reason');
@@ -127,11 +127,14 @@ export function parseDecision(text, epoch, count = 0, explain = () => {}, offer 
   const submitted = offer && Array.isArray(d.submit) && d.submit.length <= 12 ? d.submit : [d.submit];
   if (d.submit !== undefined && !submitted.every(/** @param {unknown} v */ v => typeof v === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v))) return reject('submit must be a full commit hash');
   if (d.wakeAt !== undefined && (typeof d.wakeAt !== 'string' || !Number.isFinite(Date.parse(d.wakeAt)))) return reject('wakeAt must be an ISO time');
-  const problem = d.workers === undefined ? undefined : workerAskProblem(d.workers, offer ?? { available: 0 });
+  const open = offer?.open ?? [];
+  const idle = open.filter(r => r.waitsFor);
+  if (d.drop !== undefined && !(Array.isArray(d.drop) && d.drop.every(/** @param {unknown} key */ key => idle.some(r => key === r.name || key === r.request)))) return reject('drop must list tasks of workers.open that show waitsFor');
+  const problem = d.workers === undefined ? undefined : workerAskProblem(d.workers, offer ?? { available: 0, open: [] });
   if (problem) return reject(problem);
   // A model can write that it asked for a worker and not ask. With nothing open, no later message would show it.
   const acts = d.workers?.length || d.note || d.wakeAt || [d.submit ?? []].flat().length;
-  if (offer && !offer.open.length && !alarm && !acts) return reject('no worker is open and the answer asks for nothing, so the work would stop: use workers, submit or wakeAt, or say in a note that nothing is left to do');
+  if (offer && open.length === idle.length && !alarm && !acts) return reject('no worker is open and the answer asks for nothing, ' + (idle.length ? 'and a task with waitsFor does not start alone, ' : '') + 'so the work would stop: use workers, submit or wakeAt, or say in a note that nothing is left to do');
   return d;
 }
 
@@ -232,9 +235,16 @@ export function createWakeStore(core, completionTarget) {
           }
           if (d.note) core.append(db, run, { source: 'coordinator', kind: 'note', text: d.note });
           for (const commit of new Set([d.submit ?? []].flat())) core.append(db, run, { source: 'coordinator', kind: 'verification-request', text: commit });
+          for (const key of d.drop ?? []) {
+            const r = s.requests?.filter(({ id, name }) => key === id || key === name).at(-1);
+            // It can have started since the prompt. Then it is a worker like the others.
+            if (!r || !waitsFor(s, r).length) continue;
+            r.state = 'refused';
+            core.append(db, run, { source: 'coordinator', kind: 'dropped', replyTo: r.id, text: r.name ?? r.id });
+          }
           for (const ask of d.workers ?? []) {
             const id = core.append(db, run, { source: 'coordinator', kind: 'worker-request', text: ask.task });
-            (s.requests ??= []).push({ id, task: ask.task, ...(ask.name ? { name: ask.name } : {}), ...(ask.doneWhen ? { doneWhen: ask.doneWhen } : {}), ...(ask.session ? { session: ask.session } : {}), state: 'waiting' });
+            (s.requests ??= []).push({ id, task: ask.task, ...(ask.name ? { name: ask.name } : {}), ...(ask.after ? { after: ask.after } : {}), ...(ask.doneWhen ? { doneWhen: ask.doneWhen } : {}), ...(ask.session ? { session: ask.session } : {}), state: 'waiting' });
           }
           if (d.wakeAt) s.wakeAt = Math.max(now + 60000, Date.parse(d.wakeAt));
           s.context = d.context;

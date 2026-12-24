@@ -4,11 +4,13 @@
  * names its session, and then launched. Both tables live in the coordinator
  * state, so each change commits with its journal event.
  *
- * @typedef {{ task:string, name?:string, doneWhen?:string, session?:string }} WorkerAsk `session` continues that worker instead of starting one
- * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', prompt?:string, launches?:number, retryAt?:number }} WorkerRequest
+ * `session` continues that worker instead of starting one. `after` names tasks that have to pass first.
+ *
+ * @typedef {{ task:string, name?:string, after?:string[], doneWhen?:string, session?:string }} WorkerAsk
+ * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', worker?:string, prompt?:string, launches?:number, retryAt?:number }} WorkerRequest
  * @typedef {{ turn:number, done:boolean, since:number, request?:string, late?:boolean, status?:string, commit?:string|null, ref?:string, outcome?:string, judged?:string|null }} WorkerRow
  * @typedef {{ maxTotal:number, turns:()=>number, canContinue:(sessionId:string)=>boolean }} WorkerLimits
- * @typedef {{ available:number, open:{request:string,name?:string,task:string}[], more?:number, canContinue?:string[] }} WorkerFacts
+ * @typedef {{ available:number, open:{request:string,name?:string,task:string,waitsFor?:string[]}[], more?:number, canContinue?:string[], named?:Record<string,string> }} WorkerFacts
  * @typedef {import('./wake-store.mjs').WakeState} WakeState
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
  */
@@ -21,8 +23,29 @@ const NAME = /^[a-z][a-z0-9-]{0,39}$/;
 /** @param {WorkerRequest} r */
 const unstarted = r => r.state === 'waiting' || r.state === 'launching';
 
-/** @param {WakeState} state */
-export const awaitsWorkers = state => Boolean(state.requests?.some(unstarted)) || Object.values(state.workers ?? {}).some(w => !w.done);
+/** @param {WorkerRow} w */
+export const workerState = w => !w.done ? 'running' : w.outcome ?? (w.status === 'completed' ? 'delivered' : w.status ?? 'finished');
+
+/**
+ * What stands behind a name now. The last task with that name counts, and its worker keeps
+ * it through every correction, so whoever waits for the name waits for the corrected work.
+ * @param {WakeState} state @param {string} name @returns {{ state:string, commit?:string }}
+ */
+export function named(state, name) {
+  const r = state.requests?.filter(request => request.name === name).at(-1);
+  const w = state.workers?.[r?.worker ?? r?.session ?? ''];
+  if (!r || r.state !== 'launched' || !w) return { state: r?.state ?? 'unknown' };
+  // Only the commit that was checked is a base for others.
+  return w.done && w.outcome === 'passed' && w.judged ? { state: 'passed', commit: w.judged } : { state: workerState(w) };
+}
+/** @param {WakeState} state @param {WorkerRequest} r the tasks that still have to pass before this one starts */
+export const waitsFor = (state, r) => r.state === 'waiting' ? (r.after ?? []).filter(name => named(state, name).state !== 'passed') : [];
+
+/**
+ * A task that waits for others does not count: nothing brings its delivery by itself.
+ * @param {WakeState} state
+ */
+export const awaitsWorkers = state => Boolean(state.requests?.some(r => unstarted(r) && !waitsFor(state, r).length)) || Object.values(state.workers ?? {}).some(w => !w.done);
 
 /** @param {WakeState} state @param {WorkerLimits} limits @returns {WorkerFacts} */
 export function workerFacts(state, limits) {
@@ -34,24 +57,39 @@ export function workerFacts(state, limits) {
   // Only workers the coordinator asked for: the others belong to the operator.
   const idle = Object.entries(state.workers ?? {}).filter(([id, w]) => w.done && w.request
     && !requests.some(r => r.session === id && unstarted(r))).map(([id]) => id).slice(-LISTED).filter(limits.canContinue);
+  const names = [...new Set(requests.flatMap(r => r.name ?? []))].slice(-2 * LISTED);
   return { available: Math.max(0, Math.min(limits.maxTotal - requests.length, turns)),
-    open: open.slice(0, LISTED).map(r => ({ request: r.id, ...(r.name ? { name: r.name } : {}), task: r.task.slice(0, TITLE) })),
-    ...(open.length > LISTED ? { more: open.length - LISTED } : {}), ...(idle.length ? { canContinue: idle } : {}) };
+    open: open.slice(0, LISTED).map(r => {
+      const missing = waitsFor(state, r);
+      return { request: r.id, ...(r.name ? { name: r.name } : {}), task: r.task.slice(0, TITLE), ...(missing.length ? { waitsFor: missing } : {}) };
+    }),
+    ...(open.length > LISTED ? { more: open.length - LISTED } : {}), ...(idle.length ? { canContinue: idle } : {}),
+    ...(names.length ? { named: Object.fromEntries(names.map(name => [name, named(state, name).state])) } : {}) };
 }
 
-/** @param {unknown} asks @param {Pick<WorkerFacts,'available'|'canContinue'>} offer @returns {string|undefined} why the list is not valid */
-export function workerAskProblem(asks, { available, canContinue = [] }) {
+/** @param {unknown} asks @param {Pick<WorkerFacts,'available'|'open'|'canContinue'|'named'>} offer @returns {string|undefined} why the list is not valid */
+export function workerAskProblem(asks, { available, open, canContinue = [], named: known = {} }) {
   if (!Array.isArray(asks)) return 'workers must be a list';
   if (asks.length > available) return `workers asks for ${asks.length} and only ${available} can be asked for now`;
   /** @param {unknown} text @param {number} max */
   const valid = (text, max) => typeof text === 'string' && text.trim() !== '' && !text.includes('\0') && text.length <= max;
-  if (!asks.every(ask => ask && typeof ask === 'object' && Object.keys(ask).every(key => ['task', 'name', 'doneWhen', 'session'].includes(key))
+  if (!asks.every(ask => ask && typeof ask === 'object' && Object.keys(ask).every(key => ['task', 'name', 'after', 'doneWhen', 'session'].includes(key))
     && valid(ask.task, 8000) && (ask.doneWhen === undefined || valid(ask.doneWhen, 3000)))) {
-    return 'each worker needs a task of at most 8000 characters and may have name, doneWhen of at most 3000 and session, nothing else';
+    return 'each worker needs a task of at most 8000 characters and may have name, after, doneWhen of at most 3000 and session, nothing else';
   }
   const names = asks.map(ask => ask.name).filter(name => name !== undefined);
   if (!names.every(name => typeof name === 'string' && NAME.test(name)) || new Set(names).size !== names.length) {
     return 'name must be a short word in lowercase letters, digits and dashes, once in the list';
+  }
+  const taken = open.find(r => r.name && names.includes(r.name));
+  if (taken) return `the name ${taken.name} belongs to an open task`;
+  // Only what is already there can be waited for, so two tasks of one answer cannot wait for each other.
+  const earlier = new Set(Object.keys(known));
+  for (const { name, after } of asks) {
+    if (after !== undefined && (!Array.isArray(after) || !after.length || after.length > 8 || !after.every(other => earlier.has(other)))) {
+      return 'after must list names of workers.named or of earlier tasks in the list';
+    }
+    if (name) earlier.add(name);
   }
   const continued = asks.map(ask => ask.session).filter(id => id !== undefined);
   return continued.every(id => canContinue.includes(id)) && new Set(continued).size === continued.length
@@ -69,11 +107,12 @@ export function createWorkerStore(core, update) {
     if (!found) throw Error('Unknown worker request.');
     return found;
   };
-  /** @param {WakeState} s @param {string|undefined} id */
-  const launched = (s, id) => {
+  /** @param {WakeState} s @param {string|undefined} id @param {string} worker */
+  const launched = (s, id, worker) => {
     if (!id) return;
     const r = request(s, id);
     r.state = 'launched';
+    r.worker = worker;
     delete r.prompt;
     delete r.retryAt;
   };
@@ -103,7 +142,7 @@ export function createWorkerStore(core, update) {
         if (old?.done && old.turn === turn && requestId && old.request === requestId) return false;
         const link = requestId ?? old?.request;
         workers[sessionId] = { turn, done: false, since: Date.parse(core.now()), ...(link ? { request: link } : {}) };
-        launched(s, requestId);
+        launched(s, requestId, sessionId);
         return true;
       });
     },
@@ -126,7 +165,7 @@ export function createWorkerStore(core, update) {
         if (old?.done && old.turn === turn) return false;
         core.append(db, run, { source: 'worker', kind: 'worker-finished', text, ...(requestId ? { replyTo: requestId } : {}) });
         workers[sessionId] = { turn, done: true, since: Date.parse(core.now()), status, commit, ...(requestId ? { request: requestId } : {}) };
-        launched(s, requestId);
+        launched(s, requestId, sessionId);
         return true;
       });
     },

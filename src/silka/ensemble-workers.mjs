@@ -12,6 +12,7 @@ import { followUp } from './rack-conversations.mjs';
 import { launchTool } from './rack-launch-receipts.mjs';
 import { redactSecrets } from './redact.mjs';
 import { clip } from './runs/wake-store.mjs';
+import { named, waitsFor } from './runs/worker-store.mjs';
 import { createSafetyAssertion } from './safety-policy.mjs';
 import { gitRun } from './tasks/git.mjs';
 
@@ -229,6 +230,15 @@ function nextMessage({ task, doneWhen }, mode) {
 }
 
 /**
+ * The commits this task waited for. The worker merges them, so that a conflict is its work and not the hub's.
+ * @param {import('./runs/wake-store.mjs').WakeState} state @param {import('./runs/worker-store.mjs').WorkerRequest} request
+ */
+function passedParts(state, { after = [] }) {
+  return after.length ? ['Your copy does not have these parts yet. They passed their checks, and your task builds on them. Bring them in first:',
+    ...after.map(name => `git merge --no-edit ${named(state, name).commit}  (${name})`)] : [];
+}
+
+/**
  * Launches what the coordinator asked for, within the limits of its grant.
  * @param {Rack} ctx @param {Authority} authority @param {Grant} grant @param {(point:string)=>void} boundary
  */
@@ -237,10 +247,11 @@ export async function startWorkers(ctx, authority, grant, boundary) {
   const row = authority.ensemble(grant);
   const { wakes, ensembleBoard } = authority.runs;
   if (!limits || wakes.halted(row)) return;
-  const { requests = [], workers = {}, active: turn, retryAt = 0 } = wakes.workers.view(row);
+  const state = wakes.workers.view(row);
+  const { requests = [], workers = {}, active: turn, retryAt = 0 } = state;
   // The same agent uses the account that the coordinator waits for.
   if (coordinatorAgent(grant) === grant.agent && turn?.waits && retryAt > Date.now()) return;
-  const due = requests.filter(r => (r.state === 'waiting' || r.state === 'launching') && (r.retryAt ?? 0) <= Date.now());
+  const due = requests.filter(r => (r.state === 'waiting' || r.state === 'launching') && (r.retryAt ?? 0) <= Date.now() && !waitsFor(state, r).length);
   if (!due.length) return;
   const project = ensembleProject(grant.project);
   if (!project) return;
@@ -254,8 +265,9 @@ export async function startWorkers(ctx, authority, grant, boundary) {
       wakes.workers.refused(row, request.id, 'E_BUDGET_EXHAUSTED');
       continue;
     }
-    const task = wakes.workers.launching(row, request.id, request.session ? nextMessage(request, grant.mode)
-      : [String(ensembleBoard(row, ['budget'], budget).prefix), ...workerTask(row, request.task, grant.mode)].join('\n'));
+    const parts = passedParts(state, request);
+    const task = wakes.workers.launching(row, request.id, [...(request.session ? [nextMessage(request, grant.mode)]
+      : [String(ensembleBoard(row, ['budget'], budget).prefix), ...workerTask(row, request.task, grant.mode)]), ...parts].join('\n'));
     boundary('worker-prepared');
     try {
       if (request.session) await workerDelegation(ctx, authority, grant, project, request.id).send({ sessionId: request.session, text: task });

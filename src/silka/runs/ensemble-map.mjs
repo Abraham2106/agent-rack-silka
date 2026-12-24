@@ -3,13 +3,15 @@
  * each one does and what they told each other. It only reads. Everything a worker or the
  * coordinator wrote is shown as their own words, and only a verdict says that work passed.
  *
- * @typedef {{ id:string, title:string, state:string, agent:string|null, commit:string|null }} MapTask
+ * @typedef {{ id:string, title:string, name:string|null, after:string[], state:string, agent:string|null, commit:string|null }} MapTask
  * @typedef {{ label:string, sessionId:string, state:string, turn:number, title:string, asked:boolean }} MapAgent
  * @typedef {{ id:string, at:string, from:string, to:string, kind:string, text:string }} MapMessage
  * @typedef {{ id:string, name:string, projectSessionId:string, createdAt:string, request:string, coordinator:{ state:string, turns:number },
  *   tasks:MapTask[], agents:MapAgent[], messages:MapMessage[], notes:MapMessage[], checks:{ passed:number, other:number, pending:number } }} EnsembleMap
  * @typedef {import('./wake-store.mjs').WakeState} WakeState
  */
+
+import { waitsFor, workerState } from './worker-store.mjs';
 
 const NOTES = new Set(['note', 'decision', 'rule']);
 // Records of the machinery. They say nothing that the tasks and the agents do not show.
@@ -37,9 +39,6 @@ function coordinatorState(s, halted, now) {
   return 'idle';
 }
 
-/** @param {import('./worker-store.mjs').WorkerRow} w */
-const rowState = w => !w.done ? 'running' : w.outcome ?? (w.status === 'completed' ? 'delivered' : w.status ?? 'finished');
-
 /**
  * @param {import('../persistent-runs.mjs').PersistentCore} core @param {import('../persistent-runs.mjs').PersistentDb} db
  * @param {import('./ensemble-methods.mjs').Ensemble} row @returns {EnsembleMap}
@@ -53,7 +52,7 @@ export function ensembleMap(core, db, row) {
 
   // The journal still knows which session did a request after a later one continued it.
   /** @type {Map<string, string>} */
-  const doneBy = new Map(requests.flatMap(r => r.session ? [[r.id, r.session]] : []));
+  const doneBy = new Map(requests.flatMap(r => r.worker ?? r.session ? [[r.id, r.worker ?? r.session ?? '']] : []));
   for (const { view } of events) {
     const { session } = view.kind === 'worker-finished' && view.replyTo ? parsed(view.text) : {};
     if (typeof session === 'string') doneBy.set(String(view.replyTo), session);
@@ -66,13 +65,13 @@ export function ensembleMap(core, db, row) {
     const session = doneBy.get(r.id);
     const w = session ? workers[session] : undefined;
     const current = w?.request === r.id;
-    return { id: r.id, title: (r.name ? r.name + ': ' : '') + firstLine(r.task), agent: session && r.state !== 'refused' ? labels.get(session) ?? null : null, commit: current ? w?.commit ?? null : null,
-      state: r.state !== 'launched' ? r.state : w && current ? rowState(w) : 'continued' };
+    return { id: r.id, name: r.name ?? null, after: r.after ?? [], title: (r.name ? r.name + ': ' : '') + firstLine(r.task), agent: session && r.state !== 'refused' ? labels.get(session) ?? null : null, commit: current ? w?.commit ?? null : null,
+      state: state && waitsFor(state, r).length ? 'blocked' : r.state !== 'launched' ? r.state : w && current ? workerState(w) : 'continued' };
   });
   const agents = sessions.map(sessionId => {
     const w = workers[sessionId];
     const own = requests.filter(r => doneBy.get(r.id) === sessionId);
-    return { label: labels.get(sessionId) ?? '', sessionId, state: w ? rowState(w) : 'starting', turn: w?.turn ?? 1,
+    return { label: labels.get(sessionId) ?? '', sessionId, state: w ? workerState(w) : 'starting', turn: w?.turn ?? 1,
       // The first request says what the agent is for. A later one is usually a correction.
       title: (own[0]?.name ? own[0].name + ': ' : '') + firstLine(own[0]?.task), asked: own.length > 0 };
   });
