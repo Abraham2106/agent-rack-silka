@@ -92,3 +92,14 @@ test('an operation reserved before expiry starts nothing afterwards unless its r
   assert.equal((await f.launch()).sessionId, 'started');
   assert.equal(f.reservations(), 1);
 });
+
+test('a read-only launch its agent cannot enforce is refused before it costs a turn', async t => {
+  const f = preparedLaunch(t, { agent: 'pty', mode: 'read-only' });
+  assert.deepEqual(await f.launch(), { code: 'E_POLICY' });
+  assert.equal(f.launches.length, 0);
+  assert.equal(f.reservations(), 0);
+});
+
+test('a coordinator agent that cannot enforce read-only stops the hub at startup', t => {
+  assert.throws(() => fixture(t, { parent: { agent: 'pty', coordinator: {} } }), /cannot enforce read-only/);
+});

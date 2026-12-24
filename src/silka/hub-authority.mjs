@@ -5,7 +5,7 @@ import { withFileLock, writeDurableJson } from './lock.mjs';
 import { silkaConfigDir, pathsEqual } from './paths.mjs';
 import { projectWorktreeExists } from './project-sessions.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
-import { launchTool } from './rack-launch-receipts.mjs';
+import { launchTool, nativePolicy } from './rack-launch-receipts.mjs';
 import { stripSilkaMark } from './mark.mjs';
 
 /**
@@ -142,6 +142,7 @@ export function installAuthority(ctx, policy) {
         || maxAttempts < 1 || maxAttempts > 10 || !Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 3600000) {
         throw Error('Invalid coordinator limits.');
       }
+      if (nativePolicy(ctx, grant.agent, 'read-only').refused) throw Error('The coordinator agent cannot enforce read-only.');
     }
     const row = runs.findEnsemble(grant.project);
     if (!row || row.id !== grant.id) throw Error('Grant does not match the registered ensemble.');
@@ -176,6 +177,10 @@ export function installAuthority(ctx, policy) {
         || (!sending && (payload.agent !== entry.agent || payload.mode !== entry.access
           || typeof payload.workspace !== 'string' || !pathsEqual(payload.workspace, entry.worktreePath)
           || typeof payload.prompt !== 'string' || !payload.prompt))) return reply(guard.deny(name, 'E_POLICY', g.id));
+      // The launcher would refuse this too, but only after the turn was charged.
+      if (!sending && !launched(operation) && nativePolicy(ctx, entry.agent, entry.access).refused) {
+        return reply(guard.deny(name, 'E_POLICY', g.id));
+      }
       const digest = createHash('sha256').update(JSON.stringify([name, project, payload.sessionId,
         payload.workspace, payload.agent, payload.mode, payload.model, stripSilkaMark(String(payload.prompt ?? payload.message))])).digest('hex');
       const denied = guard.reserve(g, operation, digest, !sending);

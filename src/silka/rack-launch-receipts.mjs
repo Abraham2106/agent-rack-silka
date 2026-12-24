@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { resolvePolicySupport } from 'agent-rack/dist/security/policy.js';
 import { withFileLock, writeDurableJson } from './lock.mjs';
 import { stripSilkaMark } from './mark.mjs';
 import { pathKey } from './paths.mjs';
@@ -20,6 +21,19 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 /** @param {unknown} result @returns {{ content: Array<{ type: string, text: string }> }} */
 const reply = (result) => ({ content: [{ type: 'text', text: JSON.stringify(result) }] });
+
+/**
+ * Rack silently drops a mode its adapter does not know, so name Silka's access
+ * the way this agent's transport does (read-only is `plan` for Claude's CLI).
+ * @param {import('agent-rack').AgentMCPServerContext} ctx @param {string} agent
+ * @param {'read-only'|'workspace-write'} access
+ * @returns {{ mode: string | undefined, refused: boolean }} refused: read-only would only be a request in the prompt
+ */
+export function nativePolicy(ctx, agent, access) {
+  const transport = /** @type {Parameters<typeof resolvePolicySupport>[0]} */ (ctx.config.agents[agent]?.transport);
+  const { mode, isNativelyEnforced } = resolvePolicySupport(transport, access);
+  return { mode, refused: access === 'read-only' && !isNativelyEnforced };
+}
 
 /**
  * Rack 0.12.1 calls trackRun after assigning the ID and before starting
@@ -55,7 +69,9 @@ export function installLaunchReceipts(ctx, directory) {
         || !['read-only', 'workspace-write'].includes(/** @type {string} */ (mode))
         || ![agent, workspace, prompt].every((value) => typeof value === 'string' && value)
         || (model !== undefined && typeof model !== 'string')) return reply({ code: 'E_INPUT' });
-      const payload = { agent, workspace, mode, model, prompt };
+      const policy = nativePolicy(ctx, /** @type {string} */ (agent), /** @type {'read-only'|'workspace-write'} */ (mode));
+      const payload = { agent, workspace, mode: policy.mode, model, prompt };
+      // Bound to the Silka access, not its translation: older receipts still match.
       const binding = digest([project, agent, pathKey(workspace), mode, model, stripSilkaMark(prompt)]);
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
       const file = path.join(directory, /** @type {string} */ (operation) + '.json');
@@ -77,6 +93,7 @@ export function installLaunchReceipts(ctx, directory) {
           return reply(session ? { sessionId: session.id, agentId: agent, status: session.status, reused: true }
             : { sessionId: saved.sessionId, agentId: agent, status: 'interrupted', reused: true });
         }
+        if (policy.refused) return reply({ code: 'E_POLICY' });
         /** @type {LaunchClaim} */
         const claim = { file, binding };
         // The pinned native handler enters trackRun synchronously. Hold the

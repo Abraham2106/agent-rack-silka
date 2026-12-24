@@ -52,6 +52,10 @@ never launched. It does not terminate active processes. The
 existing run budgets can be stricter. This ledger does not estimate money or
 unreported tokens. Direct denials are recorded in authority/audit.jsonl.
 
+Access is translated to the mode each agent understands: Claude Code takes
+`plan` for read-only. An agent that cannot enforce read-only is refused before
+the turn is charged. `spawn` uses the access of the grant.
+
 The shim drops common publishing tokens, askpass and SSH agent variables from
 the agents it launches. The hub, task checks and workspace recipes are the
 operator's own processes and keep them.

@@ -16,6 +16,8 @@ mandatory. An ordinary hub starts no coordinator. The coordinator uses the
 grant's agent in read-only mode and the same ancestor turn limits. Every
 attempt is a fresh session. Waiting holds no model session.
 
+The hub refuses to start a coordinator whose agent cannot enforce read-only.
+
 The hub watches the persistent run store and polls as a fallback. It freezes
 up to twelve external events from the setup journal per wake, fewer when the
 JSON-escaped prompt would reach 24,000 characters: some agents receive it as
