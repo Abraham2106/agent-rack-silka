@@ -110,6 +110,21 @@ export function isDefinitiveNotSentCreateError(name, err) {
 }
 
 /**
+ * Rack confirms a turn in plain text and only Silka's own denials are JSON.
+ * Reading a confirmation as a failure makes the caller pay for the turn twice.
+ * @param {unknown} raw @returns {HubInfo}
+ */
+export function acceptedTurn(raw) {
+  let result = raw;
+  if (typeof raw === 'string') {
+    try { result = JSON.parse(raw); } catch { return {}; }
+  }
+  const info = /** @type {(HubInfo & { code?: string }) | null | undefined} */ (result);
+  if (info?.code) throw error(info.code, 'Hub denied this turn.');
+  return info ?? {};
+}
+
+/**
  * Stamps prompts as the connected MCP client (fallback 'dot'); stampPrompt sanitizes the label.
  * @param {import('@modelcontextprotocol/sdk/server/index.js').Server} server @param {string} prompt
  * @param {number} depth @returns {string}
@@ -441,11 +456,8 @@ export async function startDelegationBridge(configFile) {
       sharedFile: null,
       async callHub(name, args) {
         if (!settings.ensembleCredential || name !== 'agent_session_send') return dependencies.callHub(name, args);
-        const raw = await hub.callTool('silka_internal_send', { ...args, project: project.id,
-          operation: randomUUID(), credential: settings.ensembleCredential });
-        const result = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (result?.code) throw error(result.code, 'Hub denied this turn.');
-        return result;
+        return acceptedTurn(await hub.callTool('silka_internal_send', { ...args, project: project.id,
+          operation: randomUUID(), credential: settings.ensembleCredential }));
       },
       ...(settings.ensembleCredential || process.env.SILKA_DURABLE_LAUNCH === '1' ? { async durableLaunch(operation, payload) {
         if (payload.agent === 'opencode' && !openCodeWorker()) throw error('E_NOT_SENT', 'The OpenCode launcher changed before launch.');

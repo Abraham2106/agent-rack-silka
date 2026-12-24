@@ -8,6 +8,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createDelegation } from '../src/silka/delegation.mjs';
 import {
+  acceptedTurn,
   isDefinitiveNotSentCreateError,
   registerDelegationTools,
   stampForServer,
@@ -666,6 +667,12 @@ test('persistent project retry keeps the same host operation after losing the ac
   assert.deepEqual(calls[0], calls[1]);
   assert.equal(calls[0].workspace, worktree);
   assert.equal(f.calls.length, 0);
+});
+
+test('an accepted ensemble turn is plain text from Rack; only a JSON code is a denial', () => {
+  assert.doesNotThrow(() => acceptedTurn(`Successfully sent message to session '${sessionId}'.`));
+  assert.throws(() => acceptedTurn('{"code":"E_BUDGET_EXHAUSTED"}'), { code: 'E_BUDGET_EXHAUSTED' });
+  assert.throws(() => acceptedTurn({ code: 'E_POLICY' }), { code: 'E_POLICY' });
 });
 
 // --- Structured-result extraction: prose preamble / trailing prose ---
