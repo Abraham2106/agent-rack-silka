@@ -8,6 +8,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
 ### Ensembles (opt-in)
 - `silka verify` runs operator-selected Node tests on a clean copy of the exact commit and records the trusted
   verification that the default mission gate reads (ADR-0012).
+- Named ensembles keep one identity, root run and immutable charter per project. Moving the base commit is an
+  explicit, audited fast-forward (ADR-0032).
 
 First beta. It promises only what has tests and a measured or demonstrated result; the rest is
 experimental (default-off flags) or postponed (`FUTURE.md`). Evidence: `docs/reports/`.

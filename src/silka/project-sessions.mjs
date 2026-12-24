@@ -12,14 +12,14 @@ const projectIdPattern = /^[0-9a-f-]{36}$/;
 const sourcePattern = /^[a-z0-9_.:-]{1,100}$/i;
 /**
  * @typedef {Error & { code: string }} ProjectError
- * @typedef {{ id: string, name: string, root: string, origin: string, baseCommit: string, openedAt: string, sourceSessionId?: string, [key: string]: unknown }} ProjectRecord
+ * @typedef {{ id: string, name: string, root: string, origin: string, baseCommit: string, baseHistory?: {from:string,to:string,reason:string,at:string}[], openedAt: string, sourceSessionId?: string, [key: string]: unknown }} ProjectRecord
  * @typedef {{ projectSessionId: string, name: string, workspace: string | undefined, origin: string, baseCommit: string, openedAt: string }} ProjectView
  * @typedef {{ alias: string, root: string }} ProjectRootEntry
  * @typedef {{ directory: string, roots: () => ProjectRootEntry[], resolveWorkspace: (alias: string) => string, ensureReady: () => Promise<unknown> }} CreateProjectSessionsOpts
- * @typedef {{ requireProject: (id: string) => ProjectRecord, open: (raw: Record<string, unknown>, clientName?: string) => Promise<ProjectView>, find: (raw?: Record<string, unknown>) => { matches: ProjectView[], total: number, ambiguous: boolean }, describe: (id: string) => ProjectView }} ProjectSessionsApi
+ * @typedef {{ advanceBase: (id:string,expected:unknown,next:unknown,reason:unknown)=>unknown, requireProject: (id: string) => ProjectRecord, open: (raw: Record<string, unknown>, clientName?: string) => Promise<ProjectView>, find: (raw?: Record<string, unknown>) => { matches: ProjectView[], total: number, ambiguous: boolean }, describe: (id: string) => ProjectView }} ProjectSessionsApi
  * @typedef {{ workspace?: string, name?: unknown, sourceSessionId?: unknown, [key: string]: unknown }} OpenInput
  * @typedef {{ name?: string, origin?: string }} FindInput
- * @typedef {{ taskId?: string, worktreePath?: string, branch?: unknown, [key: string]: unknown }} ProjectTaskInput
+ * @typedef {{ baseCommit?: unknown, taskId?: string, worktreePath?: string, branch?: unknown, [key: string]: unknown }} ProjectTaskInput
  * @typedef {{ taskId: string, worktreePath: string, branch: string }} RequiredProjectTask
  */
 
@@ -71,6 +71,26 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
 
   return {
     requireProject,
+    /** @param {string} id @param {unknown} expected @param {unknown} next @param {unknown} reason */
+    advanceBase(id, expected, next, reason) {
+      requireProject(id);
+      if (typeof reason !== 'string' || !reason.trim() || reason.length > 3000 || redactSecrets(reason) !== reason
+        || typeof next !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(next) || expected === next) {
+        throw fail('E_INPUT', 'Provide a new commit and a reason.');
+      }
+      return store(rows => {
+        const project = rows.find(row => row.id === id);
+        if (!project || project.origin !== 'silka-ensemble' || project.baseCommit !== expected
+          || currentCommit(project.root) !== next
+          || !gitRun(project.root, ['merge-base', '--is-ancestor', project.baseCommit, next]).ok) {
+          throw fail('E_CONFLICT', 'Expected the current base and a descendant at HEAD.');
+        }
+        const change = { from: project.baseCommit, to: next, reason, at: new Date().toISOString() };
+        project.baseHistory = [...(project.baseHistory ?? []), change];
+        project.baseCommit = next;
+        return { rows, value: change };
+      });
+    },
     /**
      * @param {Record<string, unknown> | null | undefined} raw @param {string} [clientName]
      * @returns {Promise<ProjectView>}
@@ -156,7 +176,7 @@ export function prepareProjectWorktree(project, key) {
   }
   if (headMatchesBase
     && projectWorktreeExists(project, { taskId, worktreePath: expectedPath, branch })) {
-    return { taskId, worktreePath: expectedPath, branch };
+    return { taskId, worktreePath: expectedPath, branch, baseCommit: project.baseCommit };
   }
   return { taskId, ...createTaskWorktree(project.root, taskId, project.baseCommit, { excludeState: false }) };
 }
@@ -187,10 +207,11 @@ export function projectWorktreeExists(project, task) {
 export function projectChanges(project, task) {
   const t = /** @type {RequiredProjectTask} */ (task);
   if (!projectWorktreeExists(project, task)) return { available: false };
-  const diff = observedDiff(t.worktreePath, project.baseCommit);
+  const baseCommit = typeof task.baseCommit === 'string' ? task.baseCommit : project.baseCommit;
+  const diff = observedDiff(t.worktreePath, baseCommit);
   if (!diff) return { available: false };
   return {
-    available: true, branch: t.branch, baseCommit: project.baseCommit,
+    available: true, branch: t.branch, baseCommit,
     files: diff.files.slice(0, 30).map((file) => redactSecrets(file).slice(0, 180)),
     fileCount: diff.files.length, added: diff.added, removed: diff.removed,
   };
@@ -198,5 +219,5 @@ export function projectChanges(project, task) {
 
 /** @param {ProjectRecord} project @param {ProjectTaskInput} task @returns {string | null} */
 export function projectArtifactIdentity(project, task) {
-  return projectWorktreeExists(project, task) ? worktreeArtifactIdentity(task.worktreePath, project.baseCommit) : null;
+  return projectWorktreeExists(project, task) ? worktreeArtifactIdentity(task.worktreePath, typeof task.baseCommit === 'string' ? task.baseCommit : project.baseCommit) : null;
 }

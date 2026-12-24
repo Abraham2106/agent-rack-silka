@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createOpenCodeObserver, openCodeMessageId } from './opencode-observer.mjs';
 import { completionTarget } from './run-followup.mjs';
+import { parseCharter } from './runs/ensemble-methods.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 import { silkaConfigDir } from './paths.mjs';
 import { runFeatureStates } from './feature-flags.mjs';
@@ -394,6 +395,34 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     const { priority: _priority, wake: _wake, ...rest } = /** @type {Record<string, unknown>} */ (args);
     return runs.open(/** @type {import('./persistent-runs.mjs').OpenArgs} */ (rest), operation);
   });
+  if (settings.ensembles === true) {
+    const text = { type: 'string', minLength: 1, maxLength: 3000 };
+    const pin = { type: 'string', pattern: '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' };
+    exposed.push(schema('silka_ensemble_open', 'Open or recover a named ensemble with an immutable charter.', {
+      workspace: text, name: { ...text, maxLength: 80 }, originalRequest: { ...text, maxLength: 16000 },
+      purpose: text, doneWhen: text, limits: text,
+    }), schema('silka_ensemble_get', 'Read the charter and current base of an authorized ensemble.', {
+      projectSessionId: projectSessionIdProp,
+    }), schema('silka_ensemble_advance_base', 'Advance future tasks to the specified descendant HEAD and record the reason.', {
+      projectSessionId: projectSessionIdProp, expectedBase: pin, newBase: pin, reason: text,
+    }));
+    runActions.set('silka_ensemble_open', async args => {
+      parseCharter(args);
+      const project = await projects.open({ workspace: args.workspace, name: args.name }, 'silka-ensemble');
+      runs.setup({ projectSessionId: project.projectSessionId });
+      return { ...runs.openEnsemble(project, args), baseCommit: project.baseCommit };
+    });
+    runActions.set('silka_ensemble_get', args => {
+      const project = projects.requireProject(String(args.projectSessionId));
+      const row = runs.findEnsemble(project.id);
+      return { ensemble: row ? { ...row, baseCommit: project.baseCommit, baseHistory: project.baseHistory ?? [] } : null };
+    });
+    runActions.set('silka_ensemble_advance_base', args => {
+      const id = String(args.projectSessionId);
+      if (!runs.findEnsemble(id)) throw Object.assign(new Error('Ensemble unavailable.'), { code: 'E_NOT_FOUND' });
+      return projects.advanceBase(id, args.expectedBase, args.newBase, args.reason);
+    });
+  }
   runActions.set('silka_run_setup', async (args) => {
     if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, 'projectSessionId')) {
       throw Object.assign(new Error('Use projectSessionId.'), { code: 'E_INPUT' });

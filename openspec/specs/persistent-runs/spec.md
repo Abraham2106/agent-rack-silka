@@ -130,3 +130,11 @@ Silka SHALL run operator-selected Node tests in a clean copy of the exact commit
 #### Scenario: Only a current successful check opens the mission gate (verifier.test.mjs)
 - **WHEN** the operator verifies a clean delivery and later repeats verification with a missing test
 - **THEN** the first pass opens the default gate and the new attempt removes that approval while retaining its history
+
+### Requirement: FR-PR-15 Named ensembles retain identity and charter
+When persistent runs and ensembles are enabled, two clients opening the same normalized name in the same authorized workspace SHALL recover one project session, root setup run and ensemble. Silka SHALL preserve the exact original request and its SHA-256 digest, reject charter replacement and only advance the project base through an explicit audited fast-forward.
+
+#### Scenario: Concurrent open and hub restart (scripts/e2e-ensemble.mjs)
+- **WHEN** two clients open the same charter, advance the pinned base and reconnect after a hub restart
+- **THEN** both recover the same ensemble and root run with the original charter and the recorded base change
+- **AND** a conflicting charter and a stale base update are rejected

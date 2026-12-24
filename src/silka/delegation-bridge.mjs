@@ -45,7 +45,7 @@ import { silkaSecretDenylist } from './tasks/denylist.mjs';
  * @typedef {{ projectSessionId: string, name: string, workspace: string | undefined, origin: string, baseCommit: string, openedAt: string }} ProjectView
  * @typedef {{ delegateProject: (args: { workspace?: string, [key: string]: unknown }, beforeLaunch?: BeforeLaunchFn, signal?: AbortSignal) => Promise<LaunchResult>, sendProject: (args: { sessionId: string, text: string, [key: string]: unknown }, beforeSend?: BeforeSendFn) => Promise<{ sessionId: string, accepted: boolean }> }} ProjectDelegationExtras
  * @typedef {DelegationApi & ProjectDelegationExtras} ProjectDelegationGroup
- * @typedef {{ requireProject: (id: string) => ProjectRecord, open: (raw: Record<string, unknown>, clientName?: string) => Promise<ProjectView>, find: (raw?: Record<string, unknown>) => { matches: ProjectView[], total: number, ambiguous: boolean }, describe: (id: string) => ProjectView, delegation: (id: string) => ProjectDelegationGroup }} ProjectSessions
+ * @typedef {{ advanceBase: (id:string,expected:unknown,next:unknown,reason:unknown)=>unknown, requireProject: (id: string) => ProjectRecord, open: (raw: Record<string, unknown>, clientName?: string) => Promise<ProjectView>, find: (raw?: Record<string, unknown>) => { matches: ProjectView[], total: number, ambiguous: boolean }, describe: (id: string) => ProjectView, delegation: (id: string) => ProjectDelegationGroup }} ProjectSessions
  * @typedef {{ requestApproval: (args: import('./persistent-runs.mjs').RequestApprovalArgs) => unknown, decideApproval: (args: import('./persistent-runs.mjs').DecideApprovalArgs) => unknown, listApprovals: (args: import('./persistent-runs.mjs').ListApprovalsArgs) => unknown, consumeApproval: (args: { projectSessionId: unknown, runId: unknown, followupId: unknown, actionKind: string | undefined, targetKey: unknown, participantId: unknown }) => Promise<{ approvalId?: unknown } | null | undefined> | import('./persistent-runs.mjs').ConsumeApprovalResult }} ApprovalsAdapter
  * @typedef {(runId: string, projectSessionId: string, idempotencyKey: string) => { followupId: string }} ReserveDelegationFn
  * @typedef {(runId: string, projectSessionId: string, sessionId: string, turn: number) => { followupId: string } | Promise<{ followupId: string }>} ReserveSendTurnFn
@@ -449,7 +449,7 @@ export async function startDelegationBridge(configFile) {
       } } : {}),
       file: path.join(projectDirectory, project.id + '.json'),
       resolveWorkspace: () => projects.requireProject(id).root,
-      prepareTask: (key) => prepareProjectWorktree(project, key),
+      prepareTask: (key) => prepareProjectWorktree(projects.requireProject(id), key),
       taskChanges: (entry) => projectChanges(project, entry),
       readVerification: (sessionId) => readTrustedVerification(path.join(projectDirectory, project.id, 'verification'), sessionId),
       artifactIdentity: (entry) => projectArtifactIdentity(project, entry),
