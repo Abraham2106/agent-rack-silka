@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createStoreWatchWake } from './watch-wake.mjs';
+import { claimHubOwnership, releaseHubOwnership } from './hub-owner.mjs';
 import { parseDecision, wakePrompt } from './runs/wake-store.mjs';
 import { silkaConfigDir } from './paths.mjs';
 
@@ -13,6 +14,8 @@ import { silkaConfigDir } from './paths.mjs';
 
 // About two and a half minutes of backoff before a launch counts as an attempt.
 const MAX_LAUNCHES = 10;
+// Hub ownership is per port. This record covers the whole configuration directory.
+const LEASE = 'coordinator';
 
 /** Counts like Rack's own limit: a settled session holds its slot until the process exits. @param {Rack} ctx */
 function full(ctx) {
@@ -114,6 +117,11 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
 export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
   const grants = authority.grants.filter(g => g.coordinator);
   if (!grants.length) return () => {};
+  // Two hubs would read each other's sessions as interrupted and replace them.
+  const claim = claimHubOwnership(LEASE);
+  if (!claim.ok) {
+    throw Error(`Another hub (pid ${claim.owner.pid}) already coordinates this Silka configuration directory. Stop it or give this hub its own SILKA_CONFIG_DIR.`);
+  }
   const watch = createStoreWatchWake({ directory: path.join(silkaConfigDir(), 'persistent-runs') });
   const stop = new AbortController();
   const loop = async () => {
@@ -126,6 +134,7 @@ export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
       await watch.wake.wait({ timeoutMs: 1000, signal: stop.signal });
     }
   };
-  void loop();
+  // Hold the lease until a pass in flight ends, or the next hub would overlap it.
+  void loop().finally(() => releaseHubOwnership(LEASE));
   return () => { stop.abort(); watch.close(); };
 }

@@ -158,7 +158,7 @@ The coordinator CLI and MCP SHALL use one grammar for post, search, open, claim,
 - **THEN** equivalent operations agree, the child request is denied with a durable reason, and submit returns only a verification request identifier
 
 ### Requirement: FR-PR-18 Persistent coordinator wakes
-An enabled strict hub SHALL retain a frozen journal range and a unique epoch per attempt, reserve before dispatch, require durable launch receipts and commit context, output and cursor together only after a successful current turn. An idle coordinator SHALL release its model session and ignore its own posts. A halt, a full hub or a launch that left no receipt SHALL NOT block it or be charged twice.
+An enabled strict hub SHALL retain a frozen journal range and a unique epoch per attempt, reserve before dispatch, require durable launch receipts and commit context, output and cursor together only after a successful current turn. An idle coordinator SHALL release its model session and ignore its own posts. A halt, a full hub or a launch that left no receipt SHALL NOT block it or be charged twice. Only one hub per configuration directory SHALL run coordinators.
 
 #### Scenario: The host crashes between wake transitions (scripts/e2e-coordinator.mjs)
 - **WHEN** the authenticated host is killed at each wake boundary, including during worker execution and after settlement

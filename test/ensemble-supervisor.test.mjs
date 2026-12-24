@@ -5,9 +5,12 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
 import { createAuthority } from '../src/silka/hub-authority.mjs';
-import { wakeOnce } from '../src/silka/ensemble-supervisor.mjs';
+import { startEnsembleSupervisor, wakeOnce } from '../src/silka/ensemble-supervisor.mjs';
 import { parseDecision } from '../src/silka/runs/wake-store.mjs';
 
 function fixture(t, runStore, destination) {
@@ -531,4 +534,36 @@ test('a turn that finished is read even when the pass comes after its deadline',
   await h.pass();
   assert.equal(h.cancelled.length, 1);
   assert.equal(h.state().blocked, 'timeout');
+});
+
+test('one configuration directory has one coordinator and a dead owner is replaced', async t => {
+  const h = hub(t);
+  t.mock.timers.reset();
+  const url = new URL('../src/silka/ensemble-supervisor.mjs', import.meta.url).href;
+  const other = spawn(process.execPath, ['--input-type=module', '-e',
+    `import { startEnsembleSupervisor } from ${JSON.stringify(url)};
+     startEnsembleSupervisor({}, { grants: [{ coordinator: {} }], runs: { findEnsemble: () => null } });
+     console.log('started'); setTimeout(() => {}, 60000);`], { env: process.env, stdio: ['ignore', 'pipe', 'ignore'] });
+  t.after(() => other.kill());
+  await once(other.stdout, 'data');
+  let second;
+  t.after(() => second?.());
+  assert.throws(() => { second = startEnsembleSupervisor(h.ctx, h.authority); },
+    new RegExp('hub \\(pid ' + other.pid + '\\) already coordinates'));
+  // rack-host starts the coordinator after it listens: the error has to end that process too.
+  const listening = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import http from 'node:http';
+     import { startEnsembleSupervisor } from ${JSON.stringify(url)};
+     await new Promise(resolve => http.createServer().listen(0, '127.0.0.1', resolve));
+     startEnsembleSupervisor({}, { grants: [{ coordinator: {} }] });`], { env: process.env, encoding: 'utf8', timeout: 30000 });
+  assert.equal(listening.status, 1);
+  assert.match(listening.stderr, /already coordinates/);
+  other.kill();
+  await once(other, 'exit');
+  const lease = path.join(h.dir, 'hub-coordinator.owner.json');
+  const stop = startEnsembleSupervisor(h.ctx, h.authority);
+  assert.equal(JSON.parse(fs.readFileSync(lease, 'utf8')).pid, process.pid);
+  stop();
+  for (let i = 0; i < 50 && fs.existsSync(lease); i++) await delay(20);
+  assert.equal(fs.existsSync(lease), false);
 });

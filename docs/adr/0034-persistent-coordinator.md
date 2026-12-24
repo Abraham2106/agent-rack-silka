@@ -58,6 +58,10 @@ around the whole answer is accepted, prose is not.
 After exhaustion or a policy rejection a needs-human event and blocked
 reason remain for operator review. Stale epoch writes are rejected.
 
+One hub per configuration directory runs coordinators. A second one exits
+with an error instead of reading the first one's sessions as lost. The lease
+does not see a hub that predates it.
+
 ## Reproduction
 
 - `node --test test/ensemble-supervisor.test.mjs` checks both store backends,
