@@ -301,6 +301,14 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 - **WHEN** workers post notes, decisions and questions from their worktrees, the coordinator returns `decide`, and the hub restarts or repeats a launch
 - **THEN** the author comes from the worktree and the ledger, only a question wakes the coordinator, each post reaches it once, a worker can wait for what others write after a given event, and the next prompt of a worker has the decisions and the posts for its task that it was not given, within a bound, and the same text on a retry
 
+#### Scenario: Workers know who is beside them (ensemble-messages.test.mjs)
+- **WHEN** a worker starts or continues while other tasks are at work or about to start
+- **THEN** its prompt names them with the first words of each task, and leaves out those that wait for others or have ended
+
+#### Scenario: What the operator tells the coordinator stays there (ensemble-messages.test.mjs)
+- **WHEN** the operator posts a note or a question, and a worker starts, reads its inbox, searches or opens that event by its id
+- **THEN** the coordinator receives it, no worker does, and a decision or a rule of the operator still reaches the workers
+
 ### Requirement: FR-PR-22 Deliveries and verdicts wake the coordinator
 The hub SHALL journal each finished worker turn once, with the commit and files it observed and the claims of the worker apart, and each finished operator check of that delivery once. A failed check SHALL name the first tests that failed and what they printed, short, redacted and as data. Both SHALL wake the coordinator. A request for a check SHALL NOT count as one. The last budget turn SHALL wait until every open worker has ended.
 

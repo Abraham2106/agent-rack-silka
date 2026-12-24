@@ -79,6 +79,8 @@ export function answerWorker(runs, project, [ledgerKey, entry], argv) {
     for (const view of page.items) {
       // A task that was cut in its prompt is read by its id. Those of others are not listed.
       if (view.source !== 'ensemble' && !(cmd === 'open' && view.kind === 'worker-request')) continue;
+      // The operator wrote these to the coordinator, who decides what a worker needs of them.
+      if (view.kind === 'note' || view.kind === 'question') continue;
       if (cmd === 'open' && view.eventId === key) return { view };
       if (cmd === 'search' && [view.eventId, view.kind, view.text].some(v => v?.toLowerCase().includes(key?.toLowerCase() ?? ''))) {
         items.push({ id: view.eventId, title: (view.kind ?? '') + ' ' + (view.text ?? '').split('\n')[0]?.slice(0, 80) });

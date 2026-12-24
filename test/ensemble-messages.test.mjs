@@ -128,6 +128,41 @@ test('workers talk to each other, to the coordinator and to the workers that com
   });
 });
 
+test('what the operator writes to the coordinator reaches no worker, and a decision for everybody does', async t => {
+  const f = fixture(t, { workers: { maxActive: 2 } });
+  const { eventId } = operator(f, 'k1', 'note', 'Between us: the client may cancel.');
+  const asked = operator(f, 'k2', 'question', 'Is the client named?').eventId;
+  const wake = await f.answer({ workers: [{ name: 'api', task: 'Write the api' }] });
+  assert.deepEqual(wake.messages.map(m => m.text), ['Between us: the client may cancel.', 'Is the client named?']);
+  const [api] = f.running();
+  const rule = operator(f, 'k3', 'rule', 'The client has no name in the code.').eventId;
+  operator(f, 'k4', 'decision', 'The client signs on Friday.');
+  assert.doesNotMatch(api.args.prompt, /Between us|cancel|named\?/);
+  assert.deepEqual(as(api, 'search', 'client').items.map(i => i.title), ['rule The client has no name in the code.', 'decision The client signs on Friday.']);
+  for (const id of [eventId, asked]) assert.throws(() => as(api, 'open', id), /No matching ensemble context/);
+  assert.equal(as(api, 'open', rule).view.text, 'The client has no name in the code.');
+  assert.deepEqual(as(api, 'inbox').items.map(m => m.text), ['The client signs on Friday.']);
+});
+
+test('a worker is told who works beside it, and not who comes later or has ended', async t => {
+  const f = fixture(t, { workers: { maxActive: 2 } });
+  f.post('build it');
+  await f.answer({ workers: [{ name: 'api', task: 'Write src/api.mjs\nand its tests' }, { name: 'web', task: 'Write src/web.mjs ' + 'x'.repeat(200) },
+    { name: 'docs', task: 'Write the docs' }, { name: 'all', task: 'Join them', after: ['api', 'web'] }] });
+  const beside = text => /^At work beside you, .*$/m.exec(text)?.[0];
+  const [api, web] = f.running();
+  assert.match(beside(api.args.prompt), /own copy: web \(Write src\/web\.mjs x+\); docs \(Write the docs\)\. Leave their files to them\./);
+  assert.ok(beside(api.args.prompt).length < 350);
+  assert.match(beside(web.args.prompt), /own copy: api \(Write src\/api\.mjs and its tests\); docs/);
+  f.deliver(api, good);
+  await f.pass();
+  assert.match(beside(f.running().find(s => s !== web).args.prompt), /own copy: web \([^)]*\)\. Leave/, 'api has ended');
+  f.deliver(web, { 'web.mjs': '' });
+  f.deliver(f.running()[0], { 'docs.md': 'x' });
+  await f.answer({ workers: [{ session: api.id, task: 'Correct it' }] });
+  assert.equal(beside(f.sends[0].message), undefined, 'nobody else is working');
+});
+
 test('a worker waits for what others write after an event, and not for its own words', async t => {
   const f = fixture(t, { workers: { maxActive: 2 } });
   f.post('build it');

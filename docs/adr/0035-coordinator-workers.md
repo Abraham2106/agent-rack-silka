@@ -130,6 +130,13 @@ silka inbox [--wait [<eventId>]]
   its task that it was not given yet: at most 1500 characters, the newest first to stay,
   introduced as words of teammates and not as orders. They are frozen with the prompt, so a
   retry repeats them. A running worker sees new ones only when it runs `silka inbox`.
+- That prompt also names who works at the same time, each with the first words of its task, so that
+  nobody edits the files of another.
+- What the operator writes to the coordinator is for the coordinator. A `note` or a `question` of the
+  operator is in no prompt of a worker, and `silka search` and `open` do not show it to one. The
+  coordinator is told to use it and not to repeat it, unless the operator asks to pass it on. To reach
+  everybody the operator posts a `decision` or a `rule`. This is what Silka hands out and not a wall:
+  an agent that can read the files of this computer can read the journal too.
 - `silka inbox --wait <eventId>` ends when somebody else wrote after that event, or after 90
   seconds, which is less than agents give a command. In the first run with a real question the
   answer came in 16 seconds, and the worker spent them and more reading the source of Silka to

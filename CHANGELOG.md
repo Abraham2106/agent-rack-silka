@@ -39,6 +39,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   checks named the line and the input of every defect, and only "one defect found" arrived.
 - A read-only Codex turn cannot ask to leave its sandbox, also when the Codex configuration of the user approves such
   requests by itself (ADR-0035). `SILKA_CODEX_ESCALATION=0` in the `env` of an agent does the same for turns that write.
+- What the operator writes to a coordinator is for the coordinator: a worker can no longer find those notes with
+  `silka search` or `open`. A worker is told who works beside it, so that they leave each other's files alone (ADR-0035).
 - A Codex worker that may commit finds the rest of its environment ready: it can talk to its team from inside its
   sandbox, and on Windows `CHROME_PATH` names a browser that answers there. In a real run, 14 of 25 minutes went to
   correcting code against a browser that never loaded a page. Such a worker no longer asks to leave its sandbox (ADR-0035).

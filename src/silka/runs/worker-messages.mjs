@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { redactSecrets } from '../redact.mjs';
 import { answeredBy } from './ensemble-map.mjs';
 import { fail } from './run-primitives.mjs';
+import { named, waitsFor } from './worker-store.mjs';
 
 const KINDS = ['note', 'question', 'decision'];
 const MAX_TEXT = 1000;
@@ -23,6 +24,9 @@ const BATCH = 12;
 export const WAIT_MS = 90000;
 // All that others wrote, in one prompt.
 const NEWS = 1500;
+// The tasks that go on beside a worker, and what one line says of each.
+const BESIDE = 8;
+const TITLE = 80;
 // What the delegation accepts as one task. A longer one would be refused for good.
 const TASK = 12000;
 
@@ -35,7 +39,7 @@ const file = fileURLToPath(new URL('../cli.mjs', import.meta.url));
 const command = `node "${process.platform === 'win32' ? file.replaceAll('\\', '/') : file}"`;
 // The hub refuses a prompt that seems to hold a credential, and a folder can be called sk-something.
 export const CLI = redactSecrets(command) === command ? command : 'silka';
-const HOW = `\nTo tell the others something: ${CLI} post <note|question|decision> "<text>" [--to <task-name>]. Without --to it is for the coordinator and everybody. A question wakes the coordinator. If it fails, say it in your final answer.`
+const HOW = `\nTo tell the others something: ${CLI} post <note|question|decision> "<text>" [--to <task-name>]. Three short sentences at most. Without --to it is for the coordinator and everybody. A question wakes the coordinator. If it fails, say it in your final answer.`
   + `\nTo read what they wrote since, and the names of the tasks: ${CLI} inbox`
   + `\nTo wait for an answer or for a teammate: ${CLI} inbox --wait <eventId>, with the id that post gave you, or the last one you read. It ends when something new is there, or after ${WAIT_MS / 1000} seconds. All you need is in this worktree or comes this way: do not look for it in other folders.`;
 
@@ -98,6 +102,19 @@ function newsOf(views, authorOf, room) {
 }
 
 /**
+ * Who works at the same time, so that nobody edits the files of another. A task that waits for others comes later.
+ * @param {import('./wake-store.mjs').WakeState|undefined} state @param {(string|undefined)[]} mine
+ */
+function besideOf(state, mine) {
+  const others = (state?.requests ?? []).filter((r, i, all) => state && r.name && !mine.includes(r.name) && !waitsFor(state, r).length
+    && !all.some((other, at) => at > i && other.name === r.name) && ['waiting', 'launching', 'running'].includes(named(state, r.name).state));
+  if (!others.length) return '';
+  const line = (/** @type {WorkerRequest} */ r) => `${r.name} (${r.task.replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, TITLE).replace(/[\ud800-\udbff]$/, '')})`;
+  return redactSecrets(`\nAt work beside you, each in its own copy: ${others.slice(0, BESIDE).map(line).join('; ')}${others.length > BESIDE ? `; and ${others.length - BESIDE} more` : ''}.`
+    + ' Leave their files to them. When you touch or decide something that one of them uses, post it.');
+}
+
+/**
  * @param {import('../persistent-runs.mjs').PersistentCore} core
  * @param {(row:Ensemble, change:(state:import('./wake-store.mjs').WakeState,run:import('../persistent-runs.mjs').PersistentRun,db:Db)=>boolean)=>unknown} update
  */
@@ -109,7 +126,7 @@ export function createWorkerMessages(core, update) {
     const events = core.runOf(db, row.rootRunId).events.flatMap(id => db.events[id] ?? []);
     const by = answeredBy(events, state);
     const requestsOf = (/** @type {string|null|undefined} */ id, /** @type {string|undefined} */ of) => requests.filter(r => r.id === id || (of !== undefined && by.get(r.id) === of));
-    return { requests, events, views: events.map(e => e.view), own: requestsOf(started, session),
+    return { state, requests, events, views: events.map(e => e.view), own: requestsOf(started, session),
       // A worker that was continued without a new name keeps the one it had.
       authorOf: (/** @type {View} */ { source, replyTo }) => source === 'coordinator' ? 'coordinator' : source !== 'worker' ? 'operator'
         : requests.find(r => r.id === replyTo)?.name ?? requestsOf(replyTo, by.get(replyTo ?? '')).flatMap(r => r.name ?? []).at(-1) ?? 'worker' };
@@ -166,9 +183,11 @@ export function createWorkerMessages(core, update) {
      * @returns {{prompt:string, given:string[]}} `given` has to be frozen with the prompt
      */
     brief(row, { id, session }, task) {
-      const prompt = !session && task.length + HOW.length <= TASK ? task + HOW : task;
       return core.tx(db => {
-        const { views, own, authorOf } = look(db, row, { session, started: id });
+        const { state, views, own, authorOf } = look(db, row, { session, started: id });
+        const beside = besideOf(state, own.map(r => r.name));
+        let prompt = task;
+        for (const more of [session ? '' : HOW, beside]) if (prompt.length + more.length <= TASK) prompt += more;
         const known = new Set(own.flatMap(r => r.given ?? []));
         const mine = new Set(own.map(r => r.id));
         const fresh = addressed(views, own.map(r => r.name)).filter(v => !known.has(v.eventId) && !(v.source === 'worker' && mine.has(v.replyTo ?? '')));
