@@ -26,6 +26,7 @@ test('a task starts by itself once the tasks it names passed, and gets their com
   assert.equal(failed.workers.named.limit, 'failed');
   const map = f.auth.runs.ensembleMaps();
   assert.deepEqual(map[0].tasks.map(x => [x.name, x.state, x.after]), [['limit', 'continued', []], ['page', 'blocked', ['limit']], [null, 'running', []]]);
+  assert.deepEqual(map[0].tasks[1].waits, ['limit']);
   assert.match(ensemblePage(map), /class="line waits"/);
   const right = f.deliver(f.running()[0], good);
   await f.answer({ submit: right });
@@ -35,6 +36,7 @@ test('a task starts by itself once the tasks it names passed, and gets their com
   f.restart();
   await f.pass();
   assert.deepEqual(prompts(f), ['write limit', 'write the page']);
+  assert.deepEqual(f.auth.runs.ensembleMaps()[0].tasks[1].waits, [], 'it builds on it and no longer waits');
   assert.ok(f.workers()[1].prompt.includes(`git merge --no-edit ${right}  (limit)`));
   const [page] = f.running();
   f.git(page.args.workspace, 'merge', '--no-edit', right);

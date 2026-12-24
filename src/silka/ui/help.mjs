@@ -8,6 +8,7 @@ function helpLines() {
     'queue       ctrl+enter or alt+enter sends the selected message now',
     'esc       clear the selected queued message or the input',
     'ctrl+b    hide the session list and expand the chat',
+    'ctrl+e    ensembles: workers, tasks, messages, notes and evidence (read only)',
     '/         search the chat',
     'pgup/dn   page through the chat and stop following new messages',
     'n         new session: agent, optional model, prompt',

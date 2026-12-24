@@ -6,6 +6,7 @@ import { silkaConfigDir } from './paths.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 import { createRackDashboardServer } from './rack-dashboard.mjs';
 import { redactSecrets } from './redact.mjs';
+import { tone } from './runs/ensemble-map.mjs';
 import { escapeHtml } from './trace.mjs';
 
 /**
@@ -24,14 +25,6 @@ const esc = value => escapeHtml(redactSecrets(String(value ?? '')));
 const cut = (text, length) => text.length > length ? text.slice(0, length - 1).trimEnd() + '…' : text;
 /** @param {string} at the clock of this computer */
 const clock = at => { const d = new Date(at); return [d.getHours(), d.getMinutes()].map(n => String(n).padStart(2, '0')).join(':'); };
-
-/** Four looks for every state: moving, good, bad or waiting for somebody. @param {string} state */
-export function tone(state) {
-  if (['running', 'thinking', 'starting', 'launching'].includes(state)) return 'moving';
-  if (state === 'passed') return 'good';
-  if (['idle', 'waiting', 'blocked', 'continued', 'refused'].includes(state)) return 'quiet';
-  return state === 'delivered' || state === 'paused' || state === 'out of usage' ? 'pending' : 'bad';
-}
 
 /** Agents first. Tasks that nobody has started are drawn too, as empty places. @param {EnsembleMap} map @returns {Node[]} */
 function nodes(map) {
@@ -135,6 +128,17 @@ export function ensembleText(maps) {
     ...map.tasks.filter(t => !t.agent && t.state !== 'refused').map(t => ` ·  ${t.state}  ${cut(redactSecrets(t.title), 90)}`)].join('\n')).join('\n\n') || 'No ensemble is registered here.';
 }
 
+/** Reads every ensemble of this computer on each call. Looking must not create a store. */
+export function ensembleReader() {
+  const directory = path.join(silkaConfigDir(), 'persistent-runs');
+  /** @type {ReturnType<typeof createPersistentRuns>|undefined} */
+  let runs;
+  return () => {
+    if (!runs && fs.existsSync(directory)) runs = createPersistentRuns({ directory, authorize: () => {}, actor: 'viewer' });
+    return runs?.ensembleMaps() ?? [];
+  };
+}
+
 const USAGE = 'Usage: silka ensembles [--json | --html <file>]  |  silka ensembles serve [--port <n>] [--interval <ms>]';
 
 /** @param {string[]} argv @param {{ print?:(text:string)=>void, signal?:AbortSignal }} [deps] */
@@ -149,10 +153,7 @@ export async function ensemblesCli(argv, { print = console.log, signal } = {}) {
     options.set(key, value);
   }
   if (options.size > 1 && !serve) throw Error(USAGE);
-  const directory = path.join(silkaConfigDir(), 'persistent-runs');
-  // Looking must not create a store.
-  const runs = fs.existsSync(directory) ? createPersistentRuns({ directory, authorize: () => {}, actor: 'viewer' }) : undefined;
-  const maps = () => runs?.ensembleMaps() ?? [];
+  const maps = ensembleReader();
   if (!serve) {
     const file = options.get('--html');
     if (file) { fs.writeFileSync(file, ensemblePage(maps()), { mode: 0o600 }); print('Written to ' + file); }

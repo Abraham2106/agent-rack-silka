@@ -92,7 +92,7 @@ export function buildChatRows(events, queued, query) {
  * Part a text in lines of `width` columns respecting words.
  * @param {string | undefined} text @param {number} width @returns {string[]}
  */
-function wrapText(text, width) {
+export function wrapText(text, width) {
   const w = Math.max(8, width);
   /** @type {string[]} */
   const out = [];

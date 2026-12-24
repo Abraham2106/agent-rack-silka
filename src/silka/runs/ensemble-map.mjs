@@ -3,8 +3,13 @@
  * each one does and what they told each other. It only reads. Everything a worker or the
  * coordinator wrote is shown as their own words, and only a verdict says that work passed.
  *
- * @typedef {{ id:string, title:string, name:string|null, after:string[], state:string, agent:string|null, commit:string|null }} MapTask
- * @typedef {{ label:string, sessionId:string, state:string, turn:number, title:string, asked:boolean, checks:string|null }} MapAgent
+ * `waits` are the names of `after` that have not passed yet. `delivery` is the last report of the hub about that worker,
+ * where only `said` are words of the worker. `verdict` is the last check of the operator, maybe of an earlier turn.
+ *
+ * @typedef {{ id:string, title:string, name:string|null, after:string[], waits:string[], state:string, agent:string|null, commit:string|null }} MapTask
+ * @typedef {{ turn:number, status:string, reason:string|null, commit:string|null, kept:string|null, files:string[], fileCount:number, said:string|null }} MapDelivery
+ * @typedef {{ turn:number, outcome:string, commit:string|null }} MapVerdict
+ * @typedef {{ label:string, sessionId:string, state:string, turn:number, title:string, asked:boolean, checks:string|null, delivery:MapDelivery|null, verdict:MapVerdict|null }} MapAgent
  * @typedef {{ id:string, at:string, from:string, to:string, kind:string, text:string }} MapMessage
  * @typedef {{ id:string, name:string, projectSessionId:string, createdAt:string, request:string, coordinator:{ state:string, turns:number },
  *   tasks:MapTask[], agents:MapAgent[], messages:MapMessage[], notes:MapMessage[], checks:{ passed:number, other:number, pending:number } }} EnsembleMap
@@ -27,6 +32,14 @@ function parsed(text) {
     const value = JSON.parse(text ?? '');
     return value && typeof value === 'object' ? value : {};
   } catch { return {}; }
+}
+
+/** Four looks for every state: moving, good, bad or waiting for somebody. @param {string} state */
+export function tone(state) {
+  if (['running', 'thinking', 'starting', 'launching'].includes(state)) return 'moving';
+  if (state === 'passed') return 'good';
+  if (['idle', 'waiting', 'blocked', 'continued', 'refused'].includes(state)) return 'quiet';
+  return state === 'delivered' || state === 'paused' || state === 'out of usage' ? 'pending' : 'bad';
 }
 
 /** @param {WakeState|undefined} s @param {boolean} halted @param {number} now */
@@ -56,6 +69,21 @@ export function answeredBy(events, state) {
   return by;
 }
 
+/** The last report and the last verdict of every session. @param {import('../persistent-runs.mjs').PersistentEventRecord[]} events */
+function evidenceOf(events) {
+  /** @type {Map<string, MapDelivery>} */
+  const deliveries = new Map();
+  /** @type {Map<string, MapVerdict>} */
+  const verdicts = new Map();
+  for (const { view } of events) {
+    if (view.kind !== 'worker-finished' && view.kind !== 'verdict') continue;
+    const { session, turn, commit = null, outcome, status, reason = null, kept = null, files = [], fileCount = files.length, claims } = parsed(view.text);
+    if (view.kind === 'verdict') verdicts.set(session, { turn, outcome, commit });
+    else deliveries.set(session, { turn, status, reason, commit, kept, files, fileCount, said: claims?.summary ?? null });
+  }
+  return { deliveries, verdicts };
+}
+
 /**
  * @param {import('../persistent-runs.mjs').PersistentCore} core @param {import('../persistent-runs.mjs').PersistentDb} db
  * @param {import('./ensemble-methods.mjs').Ensemble} row @returns {EnsembleMap}
@@ -75,16 +103,19 @@ export function ensembleMap(core, db, row) {
     const session = doneBy.get(r.id);
     const w = session ? workers[session] : undefined;
     const current = w?.request === r.id;
-    return { id: r.id, name: r.name ?? null, after: r.after ?? [], title: (r.name ? r.name + ': ' : '') + firstLine(r.task), agent: session && r.state !== 'refused' ? labels.get(session) ?? null : null, commit: current ? w?.commit ?? null : null,
-      state: state && waitsFor(state, r).length ? 'blocked' : r.state !== 'launched' ? r.state : w && current ? workerState(w) : 'continued' };
+    const waits = state ? waitsFor(state, r) : [];
+    return { id: r.id, name: r.name ?? null, after: r.after ?? [], waits, title: (r.name ? r.name + ': ' : '') + firstLine(r.task), agent: session && r.state !== 'refused' ? labels.get(session) ?? null : null, commit: current ? w?.commit ?? null : null,
+      state: waits.length ? 'blocked' : r.state !== 'launched' ? r.state : w && current ? workerState(w) : 'continued' };
   });
+  const { deliveries, verdicts: judgements } = evidenceOf(events);
   const agents = sessions.map(sessionId => {
     const w = workers[sessionId];
     const own = requests.filter(r => doneBy.get(r.id) === sessionId);
     return { label: labels.get(sessionId) ?? '', sessionId, state: w ? workerState(w) : 'starting', turn: w?.turn ?? 1,
       // The first request says what the agent is for. A later one is usually a correction.
       title: (own[0]?.name ? own[0].name + ': ' : '') + firstLine(own[0]?.task), asked: own.length > 0,
-      checks: own[0]?.check ? labels.get(own[0].check) ?? null : null };
+      checks: own[0]?.check ? labels.get(own[0].check) ?? null : null,
+      delivery: deliveries.get(sessionId) ?? null, verdict: judgements.get(sessionId) ?? null };
   });
 
   /** @type {MapMessage[]} */

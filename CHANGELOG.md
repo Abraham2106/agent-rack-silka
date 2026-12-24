@@ -46,6 +46,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   `decide`, are in the prompt of every worker that starts or continues later (ADR-0035).
 - `silka ensembles` shows who is in each ensemble, its tasks, messages and notes, and `silka ensembles serve` draws them
   as a graph with three boards on 127.0.0.1. It only reads the journal (ADR-0037).
+- `ctrl+e` in `silka ui` shows the ensembles too: a tree of who works, waits and checks, the three boards, and for each
+  worker its last delivery and verdict next to what it says about them. It only reads (ADR-0037).
 - `coordinator.agent` in a grant gives the coordinator another agent than its workers, for example a stronger model
   that divides and reviews what cheaper ones write (ADR-0035).
 - `allowCodexCommits` in a grant lets its Codex workers commit, which their sandbox forbids and `silka verify` needs.

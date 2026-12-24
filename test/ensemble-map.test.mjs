@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { ensemblePage, ensemblesCli, ensembleText, tone } from '../src/silka/ensemble-page.mjs';
+import { ensemblePage, ensemblesCli, ensembleText } from '../src/silka/ensemble-page.mjs';
+import { tone } from '../src/silka/runs/ensemble-map.mjs';
 import { bad, fixture, good } from './worker-fixture.mjs';
 
 /** Two rounds of work: one part passes, another fails and is corrected, a third has not started. */
@@ -23,7 +24,7 @@ async function busy(t) {
 }
 
 test('an ensemble at work', async t => {
-  const { f, a, b, one } = await busy(t);
+  const { f, a, b, one, two } = await busy(t);
   await f.pass();
   const maps = f.auth.runs.ensembleMaps();
   const [map] = maps;
@@ -40,6 +41,12 @@ test('an ensemble at work', async t => {
     }
     assert.ok(map.messages.some(m => m.kind === 'verdict' && m.text === 'A passed ' + one.slice(0, 8)));
     assert.ok(map.messages.some(m => m.kind === 'worker-finished' && m.text.includes('says: done')), 'the words of a worker are shown as its words');
+  });
+
+  await t.test('keeps the last delivery and verdict of each worker, and none for one that has not delivered', () => {
+    assert.deepEqual(map.agents[1].delivery, { turn: 1, status: 'completed', reason: null, commit: two, kept: null, files: ['feature.mjs'], fileCount: 1, said: 'done, "all" good' });
+    assert.deepEqual(map.agents.map(x => x.verdict), [{ turn: 1, outcome: 'passed', commit: one }, { turn: 1, outcome: 'failed', commit: two }, null]);
+    assert.equal(map.agents[2].delivery, null);
   });
 
   await t.test('the page draws all of it, without scripts, links or markup of others', () => {
@@ -91,6 +98,7 @@ test('an ensemble at work', async t => {
     // C is still at work, so two run at once and the correction starts too.
     assert.deepEqual(now.tasks.filter(x => x.agent === 'B').map(x => [x.title, x.state]), [['Write <script>alert(1)</script>', 'continued'], ['Fix the lower limit', 'running']]);
     assert.deepEqual([now.agents[1].turn, now.agents[1].title], [2, 'Write <script>alert(1)</script>']);
+    assert.deepEqual([now.agents[1].verdict.turn, now.agents[1].delivery.turn], [1, 1], 'what is known is still about the first turn');
   });
 });
 

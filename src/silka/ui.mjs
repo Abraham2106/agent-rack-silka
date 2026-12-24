@@ -21,6 +21,7 @@ import { createWorkspaceScanner } from './ui/scanner.mjs';
 import { readConversation } from './transcript.mjs';
 import { buildChatRows, flattenChatRows, renderChat } from './ui/chat.mjs';
 import { PICKER_ROWS, renderComposer } from './ui/entry.mjs';
+import { FIRST_VIEW, ensembleFooterKeys, ensembleHint, ensembleKey, ensembleScreen, isEnsemblesKey, renderEnsembles } from './ui/ensembles.mjs';
 import { keyHints, segLine } from './ui/paint.mjs';
 import { animOn, c, palette, shimmerSegments, SPINNER, statusTone } from './ui/theme.mjs';
 import { cachedModels, loadModels, pickerItems, recentModels, rememberRecentModel, setDefaultModel } from './models.mjs';
@@ -83,7 +84,7 @@ export function frameLayout(termRows, { composerInner = 2 } = {}) {
  */
 export function footerKeys(width) {
   /** @type {Array<[string, string]>} */
-  const keys = [['tab', 'switch'], ['n', 'new'], ['r', 'review'], ['e', 'status'], ['m', 'note'], ['c', 'cancel'], ['/', 'search'], ['ctrl+b', 'list'], ['?', 'help'], ['q', 'quit']];
+  const keys = [['tab', 'switch'], ['n', 'new'], ['r', 'review'], ['e', 'status'], ['m', 'note'], ['c', 'cancel'], ['/', 'search'], ['ctrl+b', 'list'], ['?', 'help'], ['q', 'quit'], ['ctrl+e', 'ensembles']];
   return keyHints(keys, width);
 }
 
@@ -104,6 +105,7 @@ function pendingQueue(sessionId) {
 }
 
 const FLASH_MS = 2400;
+const ENSEMBLES_MS = 3000;
 
 /**
  * @param {{ client: UiClient, port: number, agents: string[], models?: Record<string, string> }} props
@@ -149,6 +151,8 @@ export function App({ client, port, agents, models = {} }) {
   const [reviewIndex, setReviewIndex] = useState(0);
   const [reviewWs, setReviewWs] = useState('');
   const [reviewDetail, setReviewDetail] = useState(/** @type {string[]} */ ([]));
+  const [ensembles, setEnsembles] = useState(/** @type {import('./ui/ensembles.mjs').EnsembleData} */ ({ maps: null, activity: [], error: '' }));
+  const [ensembleView, setEnsembleView] = useState(FIRST_VIEW);
 
   const sessionsRef = useRef(/** @type {UiSession[]} */ ([]));
   const selectedIdRef = useRef(/** @type {string | null} */ (null));
@@ -170,6 +174,8 @@ export function App({ client, port, agents, models = {} }) {
   const reviewIndexRef = useRef(0);
   const reviewItemsRef = useRef(/** @type {import('./ui/review.mjs').InboxItem[]} */ ([]));
   const reviewWsRef = useRef('');
+  const ensemblesRef = useRef(ensembles);
+  const ensembleViewRef = useRef(ensembleView);
 
   sessionsRef.current = sessions;
   selectedIdRef.current = selectedId;
@@ -185,6 +191,8 @@ export function App({ client, port, agents, models = {} }) {
   reviewIndexRef.current = reviewIndex;
   reviewItemsRef.current = reviewItems;
   reviewWsRef.current = reviewWs;
+  ensemblesRef.current = ensembles;
+  ensembleViewRef.current = ensembleView;
 
   /**
    * Sessions that went from working to finishing: pulse on the list and warning.
@@ -399,6 +407,24 @@ export function App({ client, port, agents, models = {} }) {
       scanner.close();
     };
   }, [client, port]);
+
+  // The journal is read only while somebody looks at it. Not in a thread, like git: one that is
+  // stopped in the middle of a read leaves the lock behind, and the hub needs it.
+  const watching = mode === 'ensembles';
+  const watched = watching && ensembleView.open ? ensembleView.pick : null;
+  useEffect(() => {
+    if (!watching) return undefined;
+    let cancel = false;
+    const reader = import('./ensemble-page.mjs').then((page) => page.ensembleReader());
+    const read = () => reader.then((maps) => {
+      if (!cancel) setEnsembles({ maps: maps(), activity: watched ? readConversation(watched) : [], error: '' });
+    }).catch((err) => {
+      if (!cancel) setEnsembles((old) => ({ ...old, error: err instanceof Error ? err.message : String(err) }));
+    });
+    void read();
+    const timer = setInterval(read, ENSEMBLES_MS);
+    return () => { cancel = true; clearInterval(timer); };
+  }, [watching, watched]);
 
   /** @returns {UiSession | null} */
   function selectedSession() {
@@ -786,6 +812,13 @@ export function App({ client, port, agents, models = {} }) {
       return;
     }
 
+    if (currentMode === 'ensembles') {
+      const next = ensembleKey(ensemblesRef.current.maps ?? [], ensembleViewRef.current, input, key, pageRef.current);
+      if (!next) { setMode('main'); return; }
+      ensembleViewRef.current = next;
+      setEnsembleView(next);
+      return;
+    }
     if (currentMode === 'help') {
       if (key.escape || input === '?' || input === 'q') setMode('main');
       return;
@@ -932,6 +965,10 @@ export function App({ client, port, agents, models = {} }) {
       setListHidden((value) => !value);
       return;
     }
+    if (isEnsemblesKey(input, key)) {
+      setMode('ensembles');
+      return;
+    }
     if (banner) setBanner(null);
 
     if (key.pageUp) {
@@ -1074,7 +1111,7 @@ export function App({ client, port, agents, models = {} }) {
   else if (mode === 'confirm' || mode === 'search') composerInner = 2;
   else if (wizard?.step === 'prompt') composerInner = 4;
   else if (mode === 'steer' || mode === 'note') composerInner = 2;
-  else if (mode === 'review' || mode === 'review-detail') composerInner = 1;
+  else if (mode === 'review' || mode === 'review-detail' || mode === 'ensembles') composerInner = 1;
   else if (mode === 'review-reject') composerInner = 2;
   const frame = frameLayout(rows, { composerInner });
   const bodyH = frame.body;
@@ -1086,6 +1123,12 @@ export function App({ client, port, agents, models = {} }) {
   const flatRows = flattenChatRows(buildChatRows(events, queued, query), expanded, chatInner);
   rowsRef.current = flatRows;
 
+  const screen = mode === 'ensembles' ? ensembleScreen(ensembles, ensembleView, { width: Math.max(8, columns - 4), height: Math.max(1, bodyH - 2) }) : null;
+  if (screen) {
+    pageRef.current = screen.page;
+    ensembleViewRef.current = { ...ensembleView, scroll: screen.scroll };
+  }
+
   const panels = mode === 'status'
     ? renderStatus(h, Box, Text, { height: bodyH, columns, board })
     : mode === 'help'
@@ -1094,7 +1137,7 @@ export function App({ client, port, agents, models = {} }) {
         ? renderReviewDetail(h, Box, Text, { height: bodyH, columns, lines: reviewDetail })
         : mode === 'review' || mode === 'review-reject'
           ? renderReviewInbox(h, Box, Text, { height: bodyH, columns, items: reviewItems, index: reviewIndex })
-          : h(
+          : screen ? renderEnsembles(h, Box, Text, { height: bodyH, lines: screen.lines }) : h(
         Box,
         { flexGrow: 1, height: bodyH, overflow: 'hidden' },
         listHidden ? null : renderSessionList(h, Box, Text, {
@@ -1154,7 +1197,8 @@ export function App({ client, port, agents, models = {} }) {
               reviewComposerLine(h, Text, mode, columns - 4),
               segLine(h, Text, [{ text: '› ', color: palette.edge, bold: true }, { text: clip(field, columns - 6), color: palette.ink }, { text: '█', color: palette.edge }], 'rv-reject'),
             )
-            : renderComposer(h, Box, Text, { mode, draft, field, wizard, agents, columns, selected, query, picker }),
+            : screen ? segLine(h, Text, [{ text: ensembleHint(ensembleView.open, columns - 4), color: palette.muted }], 'ens-hint')
+              : renderComposer(h, Box, Text, { mode, draft, field, wizard, agents, columns, selected, query, picker }),
     )
     : null;
   const bannerColor = (/** @type {Record<string, string>} */ ({ red: palette.bad, yellow: palette.run, green: palette.ok }))[(/** @type {string} */ (banner?.color))] || banner?.color;
@@ -1172,7 +1216,7 @@ export function App({ client, port, agents, models = {} }) {
         Text,
         mode === 'review' || mode === 'review-detail' || mode === 'review-reject'
           ? reviewFooterKeys(columns - 2)
-          : footerKeys(columns - 2),
+          : screen ? ensembleFooterKeys(ensembleView.open, columns - 2) : footerKeys(columns - 2),
         'foot',
       ),
     )

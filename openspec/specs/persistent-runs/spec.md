@@ -269,6 +269,10 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 - **WHEN** the operator runs `silka ensembles`, with `--html` or `serve` for the drawing
 - **THEN** it shows the coordinator, every worker, the tasks, the messages and the notes from the journal, marks a delivery as passed only after a verdict, escapes what others wrote, and changes nothing
 
+#### Scenario: A person looks at an ensemble inside the interface (tui-ensembles.test.mjs, ensemble-map.test.mjs)
+- **WHEN** the operator presses `ctrl+e` in `silka ui`, moves between the ensembles, the workers and the boards, and opens a worker
+- **THEN** it shows who waits for whom and who checks whom, the boards with the newest first, and the last delivery and verdict of that worker apart from its own words, within the width of the terminal, without control characters, and no key changes anything
+
 #### Scenario: The coordinator is another agent (ensemble-workers.test.mjs)
 - **WHEN** the grant names an agent for the coordinator
 - **THEN** its turns run with that agent, read-only, and the workers run with the agent of the grant, which may start while the account of the coordinator is out of usage
