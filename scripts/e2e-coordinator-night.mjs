@@ -1,4 +1,5 @@
-// Explicit opt-in. Three live read-only Codex wakes across eight hours.
+// Explicit opt-in. Three live read-only wakes across a window: eight hours by
+// default, or --minutes for a short run. The hub is killed once in between.
 // The operator independently runs a pinned Node test against each Git object.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,8 +11,16 @@ import { createProjectSessions } from '../src/silka/project-sessions.mjs';
 import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
 import { signalProcessTree } from '../src/silka/proc.mjs';
 import { writeDurableJson } from '../src/silka/lock.mjs';
+import { harnessFreeEnv } from '../src/silka/hub-config.mjs';
 
-if (process.argv[2] !== '--live' || !process.argv[3]) throw Error('Use --live <new isolated directory>');
+const usage = 'Use --live <new isolated directory> [--agent codex|claude] [--model <model>] [--minutes <1-480>]';
+if (process.argv[2] !== '--live' || !process.argv[3]) throw Error(usage);
+const options = new Map();
+for (let i = 4; i < process.argv.length; i += 2) options.set(process.argv[i], process.argv[i + 1]);
+const agent = options.get('--agent') ?? 'codex';
+const minutes = Number(options.get('--minutes') ?? 480);
+if (!['codex','claude'].includes(agent) || !(minutes >= 1 && minutes <= 480)
+  || [...options].some(([k, v]) => !['--agent','--model','--minutes'].includes(k) || !v)) throw Error(usage);
 const dir = path.resolve(process.argv[3]);
 fs.mkdirSync(dir);
 const root = path.resolve(import.meta.dirname, '..');
@@ -20,8 +29,8 @@ const config = path.join(dir, 'rack.json');
 const policy = path.join(dir, 'policy.json');
 const report = path.join(dir, 'report.json');
 const started = Date.now();
-const hour = 3600000;
-const log = { started: new Date(started).toISOString(), pid: process.pid, status: 'starting', checks: [] };
+const span = minutes * 60000;
+const log = { started: new Date(started).toISOString(), agent, windowMinutes: minutes, pid: process.pid, status: 'starting', restarts: 0, checks: [] };
 const save = () => writeDurableJson(report, { ...log, heartbeat: new Date().toISOString() });
 save();
 const git = (...args) => execFileSync('git', ['-c','core.hooksPath=' + path.join(dir, 'empty'), '-c','user.name=Silka Test',
@@ -54,19 +63,24 @@ try {
   const port = socket.address().port;
   await new Promise(resolve => socket.close(resolve));
   writeDurableJson(config, { port, transport: 'sse', allowedWorkspaces: [repo],
-    agents: { codex: { name: 'Codex', command: 'node', transport: 'codex_exec_json',
-      args: [path.join(root, 'shims/agent-shim.mjs'), 'codex','exec','--json','--skip-git-repo-check'] } },
+    agents: { [agent]: agent === 'codex' ? { name: 'Codex', command: 'node', transport: 'codex_exec_json',
+      args: [path.join(root, 'shims/agent-shim.mjs'), 'codex','exec','--json','--skip-git-repo-check'] }
+      : { name: 'Claude Code', command: 'claude', transport: 'claude_stream_json',
+        args: ['-p','--output-format','json','--strict-mcp-config', ...(options.has('--model') ? ['--model', options.get('--model')] : [])] } },
     security: { executionPolicy: 'read-only', sanitizeEnv: true, requireSseAuth: true, maxConcurrentSessions: 1 } });
-  writeDurableJson(policy, { grants: [{ id: row.id, project: row.projectSessionId, maxTurns: 4,
-    expiresAt: new Date(started + 8.5 * hour).toISOString(), mode: 'read-only', agent: 'codex',
+  writeDurableJson(policy, { grants: [{ id: row.id, project: row.projectSessionId, maxTurns: 5,
+    expiresAt: new Date(started + span + 1800000).toISOString(), mode: 'read-only', agent,
     coordinator: { maxAttempts: 2, timeoutMs: 300000 } }] });
-  const env = { ...process.env, SILKA_CONFIG: config, SILKA_CONFIG_DIR: dir, SILKA_DATA_DIR: path.join(dir, 'data'),
+  const env = { ...harnessFreeEnv(process.env), SILKA_CONFIG: config, SILKA_CONFIG_DIR: dir, SILKA_DATA_DIR: path.join(dir, 'data'),
     SILKA_AUTHORITY_POLICY: policy, SILKA_RUN_STORE: 'file' };
-  const fd = fs.openSync(path.join(dir,'hub.log'),'a');
-  hub = spawn(process.execPath, [path.join(root,'src/silka/cli.mjs'), 'hub'], { cwd: root, env, stdio: ['ignore',fd,fd],
-    windowsHide: true, detached: process.platform !== 'win32' });
-  fs.closeSync(fd);
-  log.hub = hub.pid;
+  const startHub = () => {
+    const fd = fs.openSync(path.join(dir,'hub.log'),'a');
+    hub = spawn(process.execPath, [path.join(root,'src/silka/cli.mjs'), 'hub'], { cwd: root, env, stdio: ['ignore',fd,fd],
+      windowsHide: true, detached: process.platform !== 'win32' });
+    fs.closeSync(fd);
+    log.hub = hub.pid;
+  };
+  startHub();
   const read = () => JSON.parse(fs.readFileSync(path.join(runsDir, 'runs.json'), 'utf8'));
   let expected = '';
   let last = Date.now();
@@ -77,8 +91,15 @@ try {
     save();
   };
   for (const [index, commit] of revisions.entries()) {
-    const due = started + index * 4 * hour;
+    const due = started + index * span / 2;
     while (Date.now() < due) { await delay(Math.min(30000, due - Date.now())); check(); }
+    if (index === 1) {
+      const gone = new Promise(resolve => hub.once('exit', resolve));
+      signalProcessTree(hub.pid, { force: true });
+      await gone;
+      startHub();
+      log.restarts++;
+    }
     log.status = 'checking ' + (index + 1);
     check();
     const source = git('show', commit + ':limit.mjs');
@@ -120,7 +141,8 @@ try {
   assert.equal(new Set(history.map(h => h.operation)).size, history.length);
   assert.equal(new Set(history.map(h => h.sessionId)).size, history.length);
   assert.equal(history.filter(h => h.result === 'completed').length, 3);
-  assert.ok(Date.now() - started >= 8 * hour);
+  assert.ok(Date.now() - started >= span);
+  assert.equal(log.restarts, 1);
   log.status = 'passed';
 } catch (e) {
   log.status = 'failed';

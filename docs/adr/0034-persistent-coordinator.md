@@ -1,6 +1,7 @@
 # ADR-0034: Persistent, receipt-backed coordinator wakes
 
-Status: experimental. The live overnight acceptance run is a separate gate.
+Status: experimental. Accepted on a two-minute live run with a hub crash
+(Claude Code, 2026-12-24). An eight-hour run has not been done.
 
 ## Decision
 
@@ -53,12 +54,15 @@ reason remain for operator review. Stale epoch writes are rejected.
   The test compares process epochs, receipts, budget charges and journal
   effects. It leaves the user's running hub alone.
 - `node scripts/e2e-coordinator-night.mjs --live <new-directory>` explicitly
-  authorizes up to four real read-only Codex attempts. It needs an awake,
-  signed-in machine for eight hours. Three candidate reviews are spaced
-  four hours apart. The operator checks every answer against an unchanged
-  Node test on an independent checkout of the exact commit, verifies context
-  continuity and writes report.json plus TAP files. Only a final passed
-  status counts. A missed heartbeat or unsupported verdict fails the gate.
+  authorizes up to five real read-only turns. Three candidate reviews are
+  spread over the window, eight hours by default. `--minutes 2` runs the same
+  checks in a short window and `--agent claude` uses Claude Code instead of
+  Codex. The hub is killed and restarted once before the second review. The
+  operator checks every answer against an unchanged Node test on an
+  independent checkout of the exact commit, verifies context continuity and
+  writes report.json plus TAP files. Only a final passed status counts, for
+  the windowMinutes it records: a short run says nothing about hours of
+  stability. A missed heartbeat or unsupported verdict fails the gate.
 
 The live test exercises a bounded review task. It provides no evidence for
 the separate phase-five child-ensemble experiment.
