@@ -30,8 +30,10 @@ only when a verdict passed for its current turn.
 - The three boards (`t`, `m`, `n`), newest first, and `w` for the tree. `tab` changes the ensemble.
 - `enter` on a worker shows its evidence: tasks, last delivery and last verdict, and apart from
   them what the worker says. The map has these two for every worker, so the page can use them too.
-- The activity of a worker comes from the transcripts that the interface already reads. Only an
-  agent that runs through the Silka shim has one. For any other one the view says that there is none.
+- The activity of a worker comes from the transcripts that the interface already reads. The shim
+  notes each turn under its own id and in the worktree, and that worktree belongs to one worker, so
+  its turns are the ones of that worker. Only an agent that runs through the shim has them. For any
+  other one the view says that there is none.
 
 It reads the journal every three seconds, only while it is open. It reads in the main thread, and
 not in one of its own like Git: a thread that is stopped during a read leaves the lock behind, and

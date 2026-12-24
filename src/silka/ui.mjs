@@ -415,9 +415,12 @@ export function App({ client, port, agents, models = {} }) {
   useEffect(() => {
     if (!watching) return undefined;
     let cancel = false;
-    const reader = import('./ensemble-page.mjs').then((page) => page.ensembleReader());
-    const read = () => reader.then((maps) => {
-      if (!cancel) setEnsembles({ maps: maps(), activity: watched ? readConversation(watched) : [], error: '' });
+    const reader = import('./ensemble-page.mjs').then((page) => ({ read: page.ensembleReader(), activity: page.workerActivity }));
+    const read = () => reader.then((from) => {
+      if (cancel) return;
+      const maps = from.read();
+      const project = maps.find((map) => map.agents.some((agent) => agent.sessionId === watched))?.projectSessionId;
+      setEnsembles({ maps, activity: watched && project ? from.activity(project, watched) : [], error: '' });
     }).catch((err) => {
       if (!cancel) setEnsembles((old) => ({ ...old, error: err instanceof Error ? err.message : String(err) }));
     });

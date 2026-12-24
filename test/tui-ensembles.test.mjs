@@ -4,6 +4,8 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { render } from 'ink';
 import React from 'react';
+import { beginTurn } from '../src/silka/state.mjs';
+import { createTurnLog } from '../src/silka/transcript.mjs';
 import { App } from '../src/silka/ui.mjs';
 import { FIRST_VIEW, ensembleFooterKeys, ensembleHint, ensembleKey, ensembleScreen } from '../src/silka/ui/ensembles.mjs';
 import { fixture } from './worker-fixture.mjs';
@@ -156,6 +158,10 @@ test('ctrl+e opens the view inside silka ui and esc goes back', async t => {
   await f.answer({ workers: [{ task: 'Write \u001b]0;owned\u0007limit' }] });
   await f.pass();
   t.mock.timers.reset();
+  // The shim notes a turn under its own id. Only the worktree says whose it is.
+  const { workspace } = f.running()[0].args;
+  const turnId = beginTurn({ workspace, agent: 'opencode', from: 'silka-ensemble', prompt: 'Write limit' }).id;
+  createTurnLog({ turnId, workspace, agent: 'opencode', author: 'silka-ensemble', prompt: 'Write limit', listSessions: async () => [] }).tool({ name: 'bash', target: 'npm test' });
   const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 30, isTTY: true });
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
   let written = '';
@@ -176,7 +182,7 @@ test('ctrl+e opens the view inside silka ui and esc goes back', async t => {
   stdin.write('\u0005');
   await until(/● Workers[^]*A {2}running +Write limit/);
   stdin.write('\r');
-  await until(/Worker A of Workers[^]*delivery +none recorded/);
+  await until(/Worker A of Workers[^]*delivery +none recorded[^]*→ npm test/);
   stdin.write('q');
   await until(/\[workers 1\]/);
   stdin.write('q');

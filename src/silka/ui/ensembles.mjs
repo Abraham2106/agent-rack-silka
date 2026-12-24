@@ -78,7 +78,7 @@ function team(map, at, width) {
   const lines = [
     [{ text: '  human', bold: true }, { text: '  ' + cut(map.request, width - 9), color: palette.muted }],
     [{ text: '  └─ ', color: palette.rule }, { text: 'coordinator', bold: true },
-      { text: '  ' + cut(`${map.coordinator.state} · ${map.coordinator.turns} turns`, width - 18), color: color(map.coordinator.state) }],
+      { text: '  ' + cut(`${map.coordinator.state} · ${map.coordinator.turns} turn${map.coordinator.turns === 1 ? '' : 's'}`, width - 18), color: color(map.coordinator.state) }],
     [{ text: `     ${rows.length ? '├' : '└'}─ `, color: palette.rule }, { text: 'verifier', bold: true },
       { text: '  ' + clip(`${passed} passed, ${other} not, ${pending} to check`, width - 18), color: COLORS[failing ? 'bad' : pending ? 'pending' : passed ? 'good' : 'quiet'] }],
   ];

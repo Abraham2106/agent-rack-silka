@@ -7,7 +7,9 @@ import { createPersistentRuns } from './persistent-runs.mjs';
 import { createRackDashboardServer } from './rack-dashboard.mjs';
 import { redactSecrets } from './redact.mjs';
 import { tone } from './runs/ensemble-map.mjs';
+import { readStore } from './state.mjs';
 import { escapeHtml } from './trace.mjs';
+import { readConversation } from './transcript.mjs';
 
 /**
  * @typedef {import('./runs/ensemble-map.mjs').EnsembleMap} EnsembleMap
@@ -68,7 +70,7 @@ ${list.length ? `<path class="line" d="M${middle} 180V${bus}M${Math.min(middle, 
 ${lines.map(d => `<path class="line" marker-end="url(#tip)" d="${d}"/>`).join('')}
 ${[...new Set(waits)].map(d => `<path class="line waits" marker-end="url(#tip)" d="${d}"/>`).join('')}
 ${plain(middle - 130, 14, 260, 60, 'person', 'Human', 'goals and approval')}
-${plain(middle - 130, 116, 260, 64, tone(map.coordinator.state), 'Coordinator', `${cut(map.coordinator.state, 24)} · ${map.coordinator.turns} turns`)}
+${plain(middle - 130, 116, 260, 64, tone(map.coordinator.state), 'Coordinator', `${cut(map.coordinator.state, 24)} · ${map.coordinator.turns} turn${map.coordinator.turns === 1 ? '' : 's'}`)}
 ${plain(middle + 250, 116, 230, 64, failing ? 'bad' : pending ? 'pending' : passed ? 'good' : 'quiet', 'Verifier', `${passed} passed · ${other} not · ${pending} to check`)}
 ${list.map(n => `<g class="node ${tone(n.state)}${n.label ? '' : ' empty'}"><title>${esc(n.title)}</title><rect x="${n.x}" y="${n.y}" width="${BOX.width}" height="${BOX.height}" rx="10"/>`
   + `<text class="name" x="${n.x + BOX.width / 2}" y="${n.y + 26}">${esc(n.label ? 'Agent ' + n.label : 'Not started')}</text>`
@@ -126,6 +128,18 @@ export function ensembleText(maps) {
     `coordinator  ${map.coordinator.state}  ${map.coordinator.turns} turns`,
     ...map.agents.map((a, i) => `${i === map.agents.length - 1 ? '└─' : '├─'} ${a.label}  ${a.state.padEnd(10)} ${cut(redactSecrets(a.title) || 'started by the operator', 90)}`),
     ...map.tasks.filter(t => !t.agent && t.state !== 'refused').map(t => ` ·  ${t.state}  ${cut(redactSecrets(t.title), 90)}`)].join('\n')).join('\n\n') || 'No ensemble is registered here.';
+}
+
+/**
+ * What a worker did, turn by turn. Its worktree is only its own, so every turn noted there belongs to it.
+ * @param {string} projectId @param {string} sessionId
+ */
+export function workerActivity(projectId, sessionId) {
+  const file = path.join(silkaConfigDir(), 'delegation', 'shared', projectId + '.json');
+  /** @type {{ sessionId?:string, worktreePath?:string }[]} */
+  const entries = fs.existsSync(file) ? Object.values(JSON.parse(fs.readFileSync(file, 'utf8')).entries) : [];
+  const cwd = entries.find(entry => entry.sessionId === sessionId)?.worktreePath;
+  return readConversation(sessionId, { tasks: cwd ? readStore(cwd).tasks.map(turn => ({ ...turn, sessionId })) : [] });
 }
 
 /** Reads every ensemble of this computer on each call. Looking must not create a store. */
