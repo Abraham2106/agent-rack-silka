@@ -40,12 +40,14 @@ test('an ensemble at work', async t => {
       assert.ok(said.includes(line), line + ' in ' + said);
     }
     assert.ok(map.messages.some(m => m.kind === 'verdict' && m.text === 'A passed ' + one.slice(0, 8)));
+    assert.ok(map.messages.some(m => m.kind === 'verdict' && m.text.startsWith(`B failed ${two.slice(0, 8)} · limit: `)), 'a failure says which test');
     assert.ok(map.messages.some(m => m.kind === 'worker-finished' && m.text.includes('says: done')), 'the words of a worker are shown as its words');
   });
 
   await t.test('keeps the last delivery and verdict of each worker, and none for one that has not delivered', () => {
     assert.deepEqual(map.agents[1].delivery, { turn: 1, status: 'completed', reason: null, commit: two, kept: null, files: ['feature.mjs'], fileCount: 1, said: 'done, "all" good' });
-    assert.deepEqual(map.agents.map(x => x.verdict), [{ turn: 1, outcome: 'passed', commit: one }, { turn: 1, outcome: 'failed', commit: two }, null]);
+    assert.deepEqual(map.agents.map(x => x.verdict), [{ turn: 1, outcome: 'passed', commit: one, why: null },
+      { turn: 1, outcome: 'failed', commit: two, why: 'limit: Expected values to be strictly equal: -1 !== 0' }, null]);
     assert.equal(map.agents[2].delivery, null);
   });
 

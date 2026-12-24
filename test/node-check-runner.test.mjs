@@ -52,6 +52,30 @@ test('a working directory reached through a junction does not hide the tests', t
   assert.deepEqual(brief(runNodeChecks(link, ['empty.mjs'])), { outcome: 'not_run', reason: 'no-tests' });
 });
 
+test('a failure names the test and what it printed, short and without paths, secrets or control characters', t => {
+  const { root } = fixture(t);
+  fs.writeFileSync(path.join(root, 'why.mjs'), `import assert from 'node:assert/strict'; import test, { suite, after } from 'node:test';
+    test('fine', () => {});
+    suite('orders', () => { test('counts them', () => assert.equal(1, 2, 'one\\u001b[31m is\\nnot two')); });
+    test('opens a file', () => { throw Error('cannot open ' + process.cwd() + ' ' + 'x'.repeat(5000)); });
+    test('throws text', () => { throw 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789'; });
+    test('is the fourth', () => { throw Error('not kept'); });`);
+  const { outcome, failures, outputHash } = runNodeChecks(root, ['why.mjs']);
+  assert.equal(outcome, 'failed');
+  assert.deepEqual(failures.map(f => [f.file, f.test]), [['why.mjs', 'counts them'], ['why.mjs', 'opens a file'], ['why.mjs', 'throws text']]);
+  assert.equal(failures[0].error, 'one is not two 1 !== 2');
+  assert.match(failures[1].error, /^cannot open \. x+$/);
+  assert.equal(failures[1].error.length, 200);
+  assert.doesNotMatch(failures[2].error, /abcdefghijklmnop/);
+  assert.equal(runNodeChecks(root, ['why.mjs']).outputHash, outputHash);
+  assert.equal(runNodeChecks(root, ['good.mjs']).failures, undefined);
+
+  fs.writeFileSync(path.join(root, 'hook.mjs'), "import test, { after } from 'node:test'; test('fine', () => {}); after(() => { throw Error('left a file behind'); });");
+  fs.writeFileSync(path.join(root, 'broken.mjs'), "import './missing.mjs';");
+  assert.match(JSON.stringify(runNodeChecks(root, ['hook.mjs']).failures), /left a file behind/, 'also when only a hook failed');
+  assert.equal(runNodeChecks(root, ['broken.mjs']).failures.length, 1, 'also when the file cannot start');
+});
+
 test('every named file needs a passing test of its own', t => {
   const { root } = fixture(t);
   assert.deepEqual(brief(runNodeChecks(root, ['good.mjs'])), { outcome: 'passed' });

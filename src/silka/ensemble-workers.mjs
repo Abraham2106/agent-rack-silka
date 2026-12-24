@@ -216,7 +216,7 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
   /** @param {string} sessionId @param {DelegationEntry} entry @param {import('./runs/worker-store.mjs').WorkerRow} known */
   function reportVerdict(sessionId, entry, known) {
     const record = readTrustedVerification(checks, sessionId);
-    const { ref, outcome, reason, commit, finishedAt } = /** @type {Record<string, unknown>} */ (record ?? {});
+    const { ref, outcome, reason, commit, finishedAt, failures } = /** @type {Record<string, unknown>} */ (record ?? {});
     // The verifier writes `not_run` before it starts: nothing to say until it ends.
     if (typeof ref !== 'string' || ref === known.ref || (outcome === 'not_run' && !reason && !finishedAt)) return;
     // It is about the commit it names, whatever happens to the worktree afterwards.
@@ -226,7 +226,7 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
       : refused ? 'not_run' : known.outcome === 'passed' ? 'withdrawn' : undefined;
     const judged = typeof commit === 'string' ? commit : known.commit ?? null;
     store.checked(row, sessionId, ref, verdict ? { outcome: verdict, commit: judged,
-      text: JSON.stringify({ session: sessionId, turn: known.turn, commit: judged, outcome: verdict, ...(refused ? { reason } : {}) }) } : undefined);
+      text: JSON.stringify({ session: sessionId, turn: known.turn, commit: judged, outcome: verdict, ...(refused ? { reason } : {}), ...(verdict === 'failed' && failures ? { failures } : {}) }) } : undefined);
   }
 }
 

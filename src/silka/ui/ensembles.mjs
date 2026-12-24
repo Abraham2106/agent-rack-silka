@@ -131,6 +131,7 @@ function evidence(map, agent, activity, width) {
     ] : field('delivery', 'none recorded')),
     ...(verdict ? field('verdict', `${verdict.outcome} · turn ${verdict.turn} · ${short(verdict.commit)}${delivery && delivery.turn > verdict.turn ? ' · before the last delivery' : ''}`, color(verdict.outcome))
       : agent.checks ? [] : field('verdict', 'none')),
+    ...(verdict?.why ? field('why', verdict.why) : []),
     ...(delivery?.said ? [...field('it says', `“${delivery.said}”`, palette.prompt), ...field('', 'These are its own words, not a check.', palette.muted)] : []),
     ...(recent.length ? recent.flatMap(({ at, kind, tool, author, text }, i) => [[{ text: (i ? '' : 'activity').padEnd(FIELD), color: palette.muted },
       { text: cut(`${clock(at)} ${kind === 'tool' ? '→ ' + (tool?.target || text || tool?.name) : `${author ?? kind}: ${text}`}`, width - FIELD), color: palette.steelDim }]])

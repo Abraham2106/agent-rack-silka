@@ -8,7 +8,7 @@
  *
  * @typedef {{ id:string, title:string, name:string|null, after:string[], waits:string[], state:string, agent:string|null, commit:string|null }} MapTask
  * @typedef {{ turn:number, status:string, reason:string|null, commit:string|null, kept:string|null, files:string[], fileCount:number, said:string|null }} MapDelivery
- * @typedef {{ turn:number, outcome:string, commit:string|null }} MapVerdict
+ * @typedef {{ turn:number, outcome:string, commit:string|null, why:string|null }} MapVerdict
  * @typedef {{ label:string, sessionId:string, state:string, turn:number, title:string, asked:boolean, checks:string|null, delivery:MapDelivery|null, verdict:MapVerdict|null }} MapAgent
  * @typedef {{ id:string, at:string, from:string, to:string, kind:string, text:string }} MapMessage
  * @typedef {{ id:string, name:string, projectSessionId:string, createdAt:string, request:string, coordinator:{ state:string, turns:number },
@@ -69,6 +69,9 @@ export function answeredBy(events, state) {
   return by;
 }
 
+/** The tests that failed, with what they printed. @param {{test:string, file:string, error:string}[]|undefined} failures */
+const whyOf = failures => failures?.length ? failures.map(f => `${f.test || f.file}: ${f.error}`).join(' · ') : null;
+
 /** The last report and the last verdict of every session. @param {import('../persistent-runs.mjs').PersistentEventRecord[]} events */
 function evidenceOf(events) {
   /** @type {Map<string, MapDelivery>} */
@@ -77,8 +80,8 @@ function evidenceOf(events) {
   const verdicts = new Map();
   for (const { view } of events) {
     if (view.kind !== 'worker-finished' && view.kind !== 'verdict') continue;
-    const { session, turn, commit = null, outcome, status, reason = null, kept = null, files = [], fileCount = files.length, claims } = parsed(view.text);
-    if (view.kind === 'verdict') verdicts.set(session, { turn, outcome, commit });
+    const { session, turn, commit = null, outcome, status, reason = null, kept = null, files = [], fileCount = files.length, claims, failures } = parsed(view.text);
+    if (view.kind === 'verdict') verdicts.set(session, { turn, outcome, commit, why: whyOf(failures) });
     else deliveries.set(session, { turn, status, reason, commit, kept, files, fileCount, said: claims?.summary ?? null });
   }
   return { deliveries, verdicts };
@@ -131,7 +134,7 @@ export function ensembleMap(core, db, row) {
     const [from, to] = source === 'worker' ? [worker, reader] : source === 'verifier' ? ['verifier', 'coordinator']
       : source !== 'coordinator' ? ['human', 'coordinator'] : kind === 'worker-request' ? ['coordinator', asked]
         : kind === 'verification-request' ? ['coordinator', 'verifier'] : ['coordinator', kind === 'decision' ? 'workers' : 'human'];
-    return { id, at, from, to, kind, text: kind === 'verdict' ? `${worker} ${data.outcome ?? ''} ${commit}`.trim()
+    return { id, at, from, to, kind, text: kind === 'verdict' ? [`${worker} ${data.outcome ?? ''} ${commit}`.trim(), whyOf(data.failures)].filter(Boolean).join(' · ')
       : kind === 'worker-finished' ? [data.status, data.reason, data.checkOf ? 'an opinion on ' + (labels.get(data.checkOf) ?? 'a worker') : commit, data.kept && 'unfinished work kept as ' + String(data.kept).slice(0, 8), data.claims?.summary && 'says: ' + data.claims.summary].filter(Boolean).join(' · ')
         : kind === 'verification-request' ? text.slice(0, 8) : text };
   });

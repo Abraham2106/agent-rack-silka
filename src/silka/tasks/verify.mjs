@@ -3,6 +3,8 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { silkaError } from '../codemode/errors.mjs';
 import { harnessFreeEnv } from '../hub-config.mjs';
+import { redactSecrets } from '../redact.mjs';
+import { escapeAgentText } from '../review/escape.mjs';
 import { writeTaskLog } from './log-store.mjs';
 import { expandCommand, shellInvocation } from './recipe.mjs';
 
@@ -138,10 +140,23 @@ const nodeCheckVerdicts = {
   2: { outcome: 'not_run', reason: 'no-tests' }, 3: { outcome: 'not_run', reason: 'incomplete-run' },
 };
 
+/** The delivery runs inside these tests, so what they print is data: one line, short and without secrets. @param {unknown} text @param {number} room */
+const said = (text, room) => redactSecrets(escapeAgentText(text)).replace(/[\p{Cc}\s]+/gu, ' ').trim().slice(0, room);
+
 /**
+ * The first tests that failed. Their words help to correct the delivery and never decide the outcome.
+ * @param {string} line @returns {CheckFailure[]}
+ */
+function failuresOf(line) {
+  if (!line) return [];
+  return /** @type {CheckFailure[]} */ (JSON.parse(line)).slice(0, 3).map(f => ({ file: f.file, test: said(f.test, 100), error: said(f.error, 200) }));
+}
+
+/**
+ * @typedef {{ file: string, test: string, error: string }} CheckFailure
  * @typedef {{ command: string[] | null, exitCode: number | null, testsRun: number, outputHash: string | null }} NodeCheckAudit
  * @param {string} cwd @param {string[]} files
- * @returns {{ outcome: string, reason?: string } & NodeCheckAudit}
+ * @returns {{ outcome: string, reason?: string, failures?: CheckFailure[] } & NodeCheckAudit}
  */
 export function runNodeChecks(cwd, files) {
   // Do not forward provider tokens, hub configuration or Node preload flags.
@@ -151,14 +166,16 @@ export function runNodeChecks(cwd, files) {
     cwd, env, windowsHide: true, encoding: 'utf8', timeout: 120_000,
   });
   const output = r.stdout ?? '';
+  const [report, failed = ''] = output.split('\n');
   const audit = { command: [process.execPath, nodeCheckRunner, ...files], exitCode: r.status,
-    testsRun: 0, outputHash: createHash('sha256').update(output).digest('hex') };
+    testsRun: 0, outputHash: createHash('sha256').update(failed ? report + '\n' : output).digest('hex') };
   try {
-    const report = /** @type {{ exitCode: number, files: { tests: number }[] }} */ (JSON.parse(output));
-    const verdict = nodeCheckVerdicts[report.exitCode];
+    const { exitCode, files: ran } = /** @type {{ exitCode: number, files: { tests: number }[] }} */ (JSON.parse(report ?? ''));
+    const verdict = nodeCheckVerdicts[exitCode];
     // The report and the exit code must agree; a runner cut short has neither.
-    if (!r.error && verdict && report.exitCode === r.status) {
-      return { ...verdict, ...audit, testsRun: report.files.reduce((sum, f) => sum + f.tests, 0) };
+    if (!r.error && verdict && exitCode === r.status) {
+      const failures = failuresOf(failed);
+      return { ...verdict, ...(failures.length ? { failures } : {}), ...audit, testsRun: ran.reduce((sum, f) => sum + f.tests, 0) };
     }
   } catch { /* no usable report */ }
   return { outcome: 'not_run', reason: 'runner-error', ...audit };

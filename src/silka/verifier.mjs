@@ -90,7 +90,7 @@ export async function verifySession(directory, args, status) {
   const lock = current + '.lock';
   withFileLock(lock, () => writeAtomic(current, JSON.stringify(pending)));
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-check-'));
-  /** @type {{ outcome: string, reason?: string }} */
+  /** @type {{ outcome: string, reason?: string, failures?: import('./tasks/verify.mjs').CheckFailure[] }} */
   let result;
   /** @type {string[]} */
   let unreviewed = [];
@@ -124,9 +124,9 @@ export async function verifySession(directory, args, status) {
         result = { outcome: 'not_run', reason: 'unsupported-protected' };
       }
       else {
-        const { outcome, reason, ...ran } = runNodeChecks(temp, files);
+        const { outcome, reason, failures, ...ran } = runNodeChecks(temp, files);
         audit = ran;
-        result = { outcome, ...(reason ? { reason } : {}) };
+        result = { outcome, ...(reason ? { reason } : {}), ...(failures ? { failures } : {}) };
       }
     }
     if (JSON.stringify(await snapshot()) !== JSON.stringify(initial)) result = { outcome: 'stale' };
@@ -141,9 +141,9 @@ export async function verifySession(directory, args, status) {
     const record = { ...binding, ...verdict, unreviewed, ...audit, finishedAt: new Date().toISOString() };
     writeAtomic(path.join(dir, 'attempts', ref + '.json'), JSON.stringify({ ...record, files, protect }));
     if (currentAttempt) {
-      // The gate reads a bounded file. A longer audit stays in the attempt.
-      const text = JSON.stringify(record);
-      writeAtomic(current, Buffer.byteLength(text) <= MAX_VERIFICATION_BYTES ? text : JSON.stringify({ ...binding, ...verdict }));
+      // The gate reads a bounded file. What does not fit stays in the attempt: first the audit, then the failures.
+      const texts = [record, { ...binding, ...verdict }, { ...binding, ...verdict, failures: undefined }].map(r => JSON.stringify(r));
+      writeAtomic(current, texts.find(text => Buffer.byteLength(text) <= MAX_VERIFICATION_BYTES) ?? texts.at(-1) ?? '');
     }
     return record;
   });

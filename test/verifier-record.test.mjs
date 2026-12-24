@@ -37,6 +37,19 @@ test('a check that never ran says so instead of naming a command', async t => {
   assert.ok(Date.parse(startedAt) <= Date.parse(finishedAt));
 });
 
+test('a failed check keeps which test failed, within what the gate can read', async t => {
+  const wide = '\u6f22'.repeat(500);
+  const s = deliveredSession(t, { access: 'workspace-write', base: { 'feature.mjs': '', 'wide.test.mjs': "import test from 'node:test'; for (const n of [1, 2, 3, 4]) test('part ' + n, () => import('./feature.mjs'));" },
+    delivery: { 'feature.mjs': `throw Error('${wide}');`, ...Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`test/support/generated-${i}.mjs`, ''])) } });
+  const record = await s.check('wide.test.mjs');
+  assert.equal(record.outcome, 'failed');
+  const stored = s.stored();
+  assert.ok(Buffer.byteLength(JSON.stringify(stored)) <= 4096);
+  assert.deepEqual([stored.outcome, stored.failures], ['failed', record.failures]);
+  assert.deepEqual(record.failures.map(f => f.test), ['part 1', 'part 2', 'part 3']);
+  assert.equal(s.verification(), 'failed');
+});
+
 test('a long audit and an older record both still open the gate', async t => {
   const generated = Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`test/support/generated-fixture-number-${i}.mjs`, '']));
   const s = deliveredSession(t, { access: 'workspace-write', delivery: generated });
