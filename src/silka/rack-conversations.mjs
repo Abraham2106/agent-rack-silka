@@ -32,6 +32,9 @@ const directory = manager => path.join(silkaConfigDir(), 'conversations',
 /** @param {SessionManager} manager @param {string} id */
 const fileOf = (manager, id) => path.join(directory(manager), id + '.json');
 
+/** @param {AgentSession} session @returns {unknown} absent until its CLI reported one */
+const conversationOf = session => Reflect.get(session.controller.adapter, ID_FIELD[session.agentConfig.transport] ?? '');
+
 /** @type {WeakMap<AgentSession, string>} what is already on disk */
 const written = new WeakMap();
 const pruned = new Set();
@@ -49,7 +52,7 @@ function prune(dir) {
 /** @param {SessionManager} manager @param {AgentSession} session */
 function remember(manager, session) {
   const { agentConfig, agentId: agent, baseRunOptions, controller } = session;
-  const conversation = Reflect.get(controller.adapter, ID_FIELD[agentConfig.transport] ?? '');
+  const conversation = conversationOf(session);
   // A review runs under a stricter policy than its record could restore.
   if (typeof conversation !== 'string' || !conversation || !baseRunOptions || session.kind !== 'task'
     || controller.adapter.capabilities.followUp !== 'resume' || session.status === 'cancelling' || session.status === 'cancelled') return;
@@ -105,7 +108,9 @@ export function followUp(manager, id) {
     return saved && { agentId: saved.agent, turnCount: saved.turn };
   }
   const { agentId, turnCount, followUpMode, status } = session.getInfo();
-  const ready = followUpMode === 'live' ? status === 'running' : followUpMode === 'resume' && (status === 'completed' || status === 'failed');
+  // Rack offers `resume` for every agent of the transport, also when its first turn died before it said an id.
+  const ready = followUpMode === 'live' ? status === 'running'
+    : followUpMode === 'resume' && (status === 'completed' || status === 'failed') && Boolean(conversationOf(session));
   return ready ? { agentId, turnCount } : undefined;
 }
 

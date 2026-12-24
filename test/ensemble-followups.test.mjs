@@ -127,3 +127,49 @@ test('a follow-up that cannot start waits or is told, and is never charged twice
   assert.deepEqual([f.delivery(report), report.replyTo], [{ session: null, status: 'not-started', reason: 'E_NOT_READY' }, f.events('worker-request')[1].eventId]);
   assert.equal(f.sends.length, 0);
 });
+
+test('a follow-up whose process never started is reported, and the next one still gets its own report', async t => {
+  const { f, id } = await rejected(t);
+  await f.settle({ workers: [{ session: id, task: 'fix it' }] });
+  await f.pass();
+  let killed = false;
+  f.beforeProcess = () => { killed = true; throw Error('killed'); };
+  await f.pass().catch(() => {});
+  assert.ok(killed);
+  f.beforeProcess = () => {};
+  f.restart();
+  t.mock.timers.tick(5000);
+  await f.pass();
+  const wake = await f.answer({ workers: [{ session: id, task: 'fix it now' }] });
+  assert.deepEqual([f.delivery(wake.messages[0]).status, wake.workers.canContinue, f.sends.length], ['interrupted', [id], 1]);
+  const commit = f.deliver(f.running()[0], good);
+  await f.pass();
+  await f.pass();
+  const reports = f.events('worker-finished').map(e => [f.delivery(e).turn, f.delivery(e).status, e.replyTo]);
+  const asked = f.events('worker-request').map(e => e.eventId);
+  assert.deepEqual(reports, [[1, 'completed', asked[0]], [2, 'interrupted', asked[1]], [2, 'completed', asked[2]]]);
+  assert.equal(f.delivery(f.events('worker-finished').at(-1)).commit, commit);
+  assert.equal((await f.verify(f.sessions.get(id), commit)).outcome, 'passed');
+  await f.pass();
+  assert.deepEqual(f.events('verdict').map(e => [f.delivery(e).commit, f.delivery(e).outcome]).at(-1), [commit, 'passed']);
+});
+
+test('a worker that died before it said its id is not offered, and a full hub charges nothing', async t => {
+  const f = fixture(t, { workers: { maxActive: 2 }, max: 2 });
+  f.post('work');
+  await f.answer({ workers: [{ task: 'a' }, { task: 'b' }] });
+  const [a, b] = f.running();
+  Object.assign(a, { status: 'failed', live: false });
+  delete a.controller.adapter.conversationId;
+  f.deliver(b, good);
+  await f.pass();
+  assert.deepEqual(f.state().active.workers.canContinue, [b.id]);
+  await f.answer({});
+  for (const id of ['x', 'y']) f.sessions.set(id, { id, status: 'running', controller: { isProcessLive: () => true } });
+  const turns = f.turns();
+  const send = () => f.auth.admit(f.grant, 'silka_internal_send', { operation: randomUUID(), sessionId: b.id, message: 'more' });
+  assert.equal(JSON.parse((await send()).content[0].text).code, 'E_NOT_READY');
+  assert.equal(f.turns(), turns);
+  f.sessions.delete('x');
+  assert.equal(JSON.parse((await send()).content[0].text).turn, 2);
+});

@@ -43,7 +43,10 @@ const isLive = status => status === 'running' || status === 'cancelling';
  * @param {unknown} text the last words of a turn that failed
  */
 export function outOfUsage(text) {
-  const [line = ''] = String(text ?? '').trim().split('\n', 1);
+  const said = String(text ?? '').trim();
+  // Without an answer, Rack quotes what the CLI wrote to stderr, and the reason comes last.
+  const lines = said.split('\n');
+  const line = (/^Execution completed with exit code \d+\./.test(said) ? lines.at(-1) : lines[0]) ?? '';
   return line.length < 400 && /\b(?:hit|reached|exceeded)\b.{0,40}\blimit\b|\b(?:usage|rate)[ -]limit|\bquota\b|\btoo many requests\b/i.test(line);
 }
 

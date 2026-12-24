@@ -94,7 +94,7 @@ export function createWorkerStore(core, update) {
       return update(row, s => {
         const workers = s.workers ??= {};
         const old = workers[sessionId];
-        if (old && !old.done && old.turn === turn) return false;
+        if (old && (old.turn > turn || (!old.done && old.turn === turn))) return false;
         if (old?.done && old.turn === turn && requestId && old.request === requestId) return false;
         const link = requestId ?? old?.request;
         workers[sessionId] = { turn, done: false, since: Date.parse(core.now()), ...(link ? { request: link } : {}) };

@@ -611,7 +611,7 @@ test('an account out of usage is a wait, not a failed attempt', async t => {
   assert.equal(h.runs.wakes.state(h.row), 'active');
   assert.deepEqual([h.state().active.attempt, h.state().active.messages], [1, messages]);
 
-  run('Error: 429 Too Many Requests');
+  run('Execution completed with exit code 1. Executed 0 tool calls.\n\nProcess stderr:\n> plan\nError: Too Many Requests');
   await h.pass();
   h.runs.wakes.unblock(h.row);
   await h.pass();

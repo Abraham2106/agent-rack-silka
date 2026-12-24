@@ -58,7 +58,8 @@ and its report answers it. The limits of ADR-0035 do not change.
 
 **Defaults.** The configuration that the hub generates sets 45 minutes per turn
 and 24 hours of retention when the user's file sets neither. A synchronous call
-through the bridge waits as long as the hub does. It used to give up after 15 minutes.
+through the bridge waits as long as the hub does, up to an hour. It used to give up
+after 15 minutes.
 
 ## What stays as it was
 
@@ -74,6 +75,10 @@ through the bridge waits as long as the hub does. It used to give up after 15 mi
   continued if the hub dies during its first turn. Codex says it at the start.
 - Continuing needs the CLI to still have the conversation.
 - The final answer of a forgotten session is not recovered.
+- A receipt comes before its process. If the hub dies between the two, that turn never
+  ran: it is charged and reported as `interrupted`, and the next one has the same number.
+- The receipt protects one operation. Two hubs that share a configuration directory, or
+  a person who sends the same text again, can still start two turns.
 
 ## Reproduction
 

@@ -49,13 +49,13 @@ export function fixture(t, { workers = {}, spec = {}, max = 5 } = {}) {
     expiresAt: new Date(Date.now() + 86400000).toISOString(),
     coordinator: { maxAttempts: 3, timeoutMs: 60000, ...(workers && { workers: { ...accept, ...workers } }) }, ...spec }] });
 
-  const f = { dir, shared, row, git, launches: [], sends: [], sessions: new Map(), rackError: null, afterReceipt: () => {} };
+  const f = { dir, shared, row, git, launches: [], sends: [], sessions: new Map(), rackError: null, afterReceipt: () => {}, beforeProcess: () => {} };
   const port = 1;
   const conversation = id => path.join(base, 'conversations', String(port), id + '.json');
   /** One process of an agent: its first turn, or a later one of the same conversation. */
   const start = (args, id, turnCount) => {
     const session = { id, agentId: args.agent, status: 'running', turnCount, live: true, args,
-      controller: { isProcessLive: () => session.live },
+      agentConfig: { transport: 'claude_stream_json' }, controller: { isProcessLive: () => session.live, adapter: { conversationId: 'c-' + id } },
       getInfo: () => ({ sessionId: id, agentId: session.agentId, status: session.status, turnCount: session.turnCount,
         summary: session.summary, exitCode: session.result?.exitCode, supportsFollowUp: true, followUpMode: 'resume' }) };
     write(conversation(id), { version: 1, agent: args.agent, transport: 'claude_stream_json', conversation: 'c-' + id, workspace: args.workspace, turn: turnCount });
@@ -86,6 +86,7 @@ export function fixture(t, { workers = {}, spec = {}, max = 5 } = {}) {
       if (f.rackError) throw f.rackError;
       const turn = JSON.parse(fs.readFileSync(conversation(sessionId), 'utf8')).turn + 1;
       write(file, { version: 1, binding: 'x', sessionId, turn });
+      f.beforeProcess();
       f.sends.push(args);
       start(f.launches.find(l => l.workspace === JSON.parse(fs.readFileSync(conversation(sessionId), 'utf8')).workspace), sessionId, turn);
       f.afterReceipt();

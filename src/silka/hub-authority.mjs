@@ -5,6 +5,7 @@ import { withFileLock, writeDurableJson } from './lock.mjs';
 import { silkaConfigDir, pathsEqual } from './paths.mjs';
 import { projectWorktreeExists } from './project-sessions.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
+import { hubIsFull } from './ensemble-workers.mjs';
 import { followUp } from './rack-conversations.mjs';
 import { continueTool, conversationTool, launchTool, nativePolicy } from './rack-launch-receipts.mjs';
 import { evaluateSafetyPolicy } from './safety-policy.mjs';
@@ -257,7 +258,7 @@ export function installAuthority(ctx, policy) {
       if (runs.wakes.halted(ensemble(g))) return reply(guard.deny(name, 'E_HALTED', g.id));
       // The launcher would refuse this too, but only after the turn was charged.
       if (!sending && nativePolicy(ctx, entry.agent, entry.access).refused) return reply(guard.deny(name, 'E_POLICY', g.id));
-      if (sending && !followUp(ctx.sessionManager, String(payload.sessionId))) return reply(guard.deny(name, 'E_NOT_READY', g.id));
+      if (sending && (!followUp(ctx.sessionManager, String(payload.sessionId)) || (!request && hubIsFull(ctx)))) return reply(guard.deny(name, 'E_NOT_READY', g.id));
     }
     const digest = createHash('sha256').update(JSON.stringify([name, g.project, payload.sessionId,
       payload.workspace, payload.agent, payload.mode, payload.model, stripSilkaMark(String(payload.prompt ?? payload.message))])).digest('hex');
