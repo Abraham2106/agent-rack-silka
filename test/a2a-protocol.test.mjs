@@ -263,6 +263,56 @@ test('T4 duplicate delivery: same id dedupes at send, stale-cursor replay dedupe
   assert.equal(fx.creates.length, 1);
 });
 
+test('T4b bounded poll: following the cursor delivers every addressed message, whatever the limit', (t) => {
+  const fx = fixture(t);
+  const aliceRuns = fx.makeRuns('alice');
+  const alice = fx.makeChannel(aliceRuns, 'alice');
+  const bob = fx.makeChannel(fx.makeRuns('bob'), 'bob');
+  const { runId } = aliceRuns.open({ projectSessionId });
+  const expected = [];
+  // Uneven runs, so a limit can land in the middle of a raw journal page.
+  for (let i = 0; i < 20; i += 1) {
+    const to = i % 5 < 2 ? 'carol' : 'bob';
+    const { messageId } = alice.send({ kind: 'question', to: { participantId: to }, runId, projectSessionId,
+      payload: { text: 'Question ' + i } });
+    if (to === 'bob') expected.push(messageId);
+  }
+  for (const limit of [1, 3, 5, 8, 100]) {
+    const got = [];
+    let cursor;
+    for (let guard = 0; guard < 40; guard += 1) {
+      const page = bob.inbox({ runId, limit, ...(cursor ? { cursor } : {}) });
+      assert.ok(page.messages.length <= limit);
+      got.push(...page.messages.map((m) => m.messageId));
+      cursor = page.nextCursor;
+      if (!page.hasMore) break;
+    }
+    assert.deepEqual(got, expected, 'limit ' + limit + ' must neither lose nor repeat a message');
+  }
+});
+
+test('T4c a reused message id with other content conflicts with zero writes; a true retry replays the stored message', (t) => {
+  const fx = fixture(t);
+  const aliceRuns = fx.makeRuns('alice');
+  const alice = fx.makeChannel(aliceRuns, 'alice');
+  const { runId } = aliceRuns.open({ projectSessionId });
+  const id = randomUUID();
+  const message = (text) => ({ id, kind: 'question', to: { participantId: 'bob' }, runId, projectSessionId,
+    payload: { text } });
+  const original = 'original token=' + SECRET;
+  const first = alice.send(message(original));
+  const before = fx.storeBytes();
+  assert.throws(() => alice.send(message('changed')), { code: 'E_CONFLICT' });
+  assert.throws(() => alice.send({ ...message(original), to: { broadcast: true } }), { code: 'E_CONFLICT' });
+  // Same content sent again later: only the filled-in sentAt differs.
+  fx.advance(5000);
+  const retry = alice.send(message(original));
+  assert.equal(retry.replayed, true);
+  assert.equal(retry.eventId, first.eventId);
+  assert.deepEqual(retry.envelope, alice.scan(runId)[0].envelope, 'the reply shows what the journal holds');
+  assert.deepEqual(fx.storeBytes(), before);
+});
+
 test('T5 version/kind refusal + result secrecy: typed errors with zero writes; secret-shaped text redacted, artifact bodies rejected', (t) => {
   const fx = fixture(t);
   const aliceRuns = fx.makeRuns('alice');

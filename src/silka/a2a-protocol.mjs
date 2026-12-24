@@ -352,6 +352,14 @@ function journalViews(runs, runId) {
   return views;
 }
 
+// Same message = same content. sentAt is left out: a retry that lets send()
+// fill it in stamps a new time on an otherwise identical message. Both sides
+// must come from decodeEnvelopeText, which fixes key order and redaction.
+/** @param {NormalizedEnvelope} a @param {NormalizedEnvelope} b @returns {boolean} */
+function sameMessage(a, b) {
+  return JSON.stringify({ ...a, sentAt: null }) === JSON.stringify({ ...b, sentAt: null });
+}
+
 /** @param {DecodedMessage} message @returns {string | null} */
 function messageKeyOf(message) {
   return message?.messageId ?? message?.envelope?.id ?? null;
@@ -398,17 +406,25 @@ export class A2AMailbox {
       if (!Array.isArray(result?.items)) throw fail('E_STATE', 'Run inbox is unavailable.');
       // A malformed/future A2A text fails the poll closed (typed) instead of
       // being silently skipped — the caller must upgrade consumers.
+      let consumed = 0;
       for (const view of result.items) {
+        if (messages.length >= limit) break;
         const decoded = decodeA2AView(view);
         if (decoded && isAddressedTo(decoded.envelope, this)) messages.push(decoded);
+        consumed += 1;
       }
-      nextCursor = result.nextCursor;
-      hasMore = Boolean(result.hasMore);
-      if (messages.length >= limit) break;
-      if (!result.hasMore) break;
-      after = result.nextCursor;
+      // The cursor promises that everything before it was handed over. When
+      // the limit lands inside a page, the page's own cursor would skip the
+      // rest of it for good, so ask the store (cursors are opaque, and the
+      // journal is append-only) for the one that ends at the last view read.
+      const read = consumed < result.items.length
+        ? pageViews(this.runs, this.runId, after, consumed) : result;
+      nextCursor = read.nextCursor;
+      hasMore = Boolean(read.hasMore);
+      if (messages.length >= limit || !hasMore) break;
+      after = nextCursor;
     }
-    return { messages: messages.slice(0, limit), nextCursor, hasMore };
+    return { messages, nextCursor, hasMore };
   }
 }
 
@@ -486,10 +502,18 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
       if (state?.projectSessionId && state.projectSessionId !== envelope.projectSessionId) throw input();
     }
     // Transport-level idempotency: same message id already in the journal ->
-    // replay result, no second write. (The store once() claim with
-    // operation-id = message id is the atomic backstop under concurrency.)
+    // replay the STORED message, no second write. The same id with other
+    // content is a conflict, never a success that echoes text nobody will
+    // read. (The store once() claim with operation-id = message id is the
+    // atomic backstop under concurrency.)
     const existing = findInJournal(runId, envelope.id);
-    if (existing) return { messageId: envelope.id, eventId: existing.eventId, envelope, replayed: true };
+    if (existing) {
+      const resent = /** @type {NormalizedEnvelope} */ (decodeEnvelopeText(encodeEnvelope(envelope)));
+      if (!sameMessage(existing.envelope, resent)) {
+        throw fail('E_CONFLICT', 'This A2A message id was already sent with different content; nothing was written.');
+      }
+      return { messageId: envelope.id, eventId: existing.eventId, envelope: existing.envelope, replayed: true };
+    }
     /** @type {string | undefined} */
     let journalReplyTo = opts.journalReplyTo;
     if (journalReplyTo === undefined) {

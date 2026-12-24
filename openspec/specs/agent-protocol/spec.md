@@ -99,3 +99,17 @@ and verification distinct.
 #### Scenario: Question queues to dot, decision references both events (a2a-protocol.test.mjs, T2b)
 - **WHEN** a question is sent and a decision is sent referencing the question and answer journal events
 - **THEN** a dot follow-up is queued for the question event and the worker mailbox receives the decision with both references intact
+
+### Requirement: FR-AP-08 A bounded poll loses nothing and a message id names one content
+A returned cursor SHALL NOT pass an addressed message the poll did not
+return, whatever the limit. Sending a message id again with the same
+content SHALL return the stored message; with other content it SHALL fail
+`E_CONFLICT` with zero writes.
+
+#### Scenario: A bounded poll loses nothing (a2a-protocol.test.mjs, T4b)
+- **WHEN** messages for two recipients are interleaved and one recipient follows the returned cursor with limits smaller and larger than a page
+- **THEN** every message addressed to it is delivered once and in order
+
+#### Scenario: Reused id with other content (a2a-protocol.test.mjs, T4c)
+- **WHEN** a message id already in the journal is sent with another text or recipient, and then again with its original content
+- **THEN** the changed sends fail `E_CONFLICT` with the store bytes unchanged, and the retry returns the stored envelope and event id
