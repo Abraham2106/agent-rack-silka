@@ -580,11 +580,13 @@ function stampArgs(name, args, depth, from) {
   return { ...args, prompt: stampPrompt(args.prompt, depth, from) };
 }
 
-/** Waits as long as the hub lets the agent work. @param {Record<string, unknown> | null | undefined} args @returns {number} */
+/** Waits as long as the hub lets the agent work, up to an hour. @param {Record<string, unknown> | null | undefined} args @returns {number} */
 function callTimeout(args) {
   const seconds = Number(args?.timeoutSeconds);
-  const base = Number.isFinite(seconds) && seconds > 0 ? seconds
-    : Number(effectiveAgentRackConfig(loadSilkaConfig().config).security?.defaultTimeoutSeconds);
+  let base = 2700;
+  if (Number.isFinite(seconds) && seconds > 0) base = seconds;
+  // Reading a status or cancelling must work while somebody edits the configuration.
+  else try { base = Number(effectiveAgentRackConfig(loadSilkaConfig().config).security?.defaultTimeoutSeconds) || base; } catch { /* the default */ }
   return Math.min(base + 30, 3600) * 1000;
 }
 

@@ -165,6 +165,9 @@ const config = {
     executionPolicy: flags.policy ?? prev.security?.executionPolicy ?? 'workspace-write',
     sanitizeEnv: true,
     maxConcurrentSessions: 5,
+    // With --no-bridge no hub fills these in, and Agent Rack would use 10 minutes and one hour.
+    defaultTimeoutSeconds: 2700,
+    sessionRetentionMinutes: 1440,
     requireSseAuth: true,
   },
 };
