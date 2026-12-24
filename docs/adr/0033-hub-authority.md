@@ -50,7 +50,9 @@ Expiry prevents new admissions. It does not terminate active processes. The
 existing run budgets can be stricter. This ledger does not estimate money or
 unreported tokens. Direct denials are recorded in authority/audit.jsonl.
 
-The shim drops common publishing tokens, askpass and SSH agent variables.
+The shim drops common publishing tokens, askpass and SSH agent variables from
+the agents it launches. The hub, task checks and workspace recipes are the
+operator's own processes and keep them.
 This is stage-zero isolation. A process running as the same OS user may still
 read credential files, use cached logins or edit state. Use separate accounts
 and filesystem ACLs before running untrusted code. The identity an MCP client

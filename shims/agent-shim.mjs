@@ -45,7 +45,7 @@ import { redactSecrets } from '../src/silka/redact.mjs';
 import { beginTurn, finishTurn, oneLine } from '../src/silka/state.mjs';
 import { createTurnLog } from '../src/silka/transcript.mjs';
 import { noteModelError } from '../src/silka/models.mjs';
-import { harnessFreeEnv } from '../src/silka/hub.mjs';
+import { agentEnv } from '../src/silka/hub-config.mjs';
 import { taskIdFromWorktree } from '../src/silka/containment.mjs';
 
 export { redactSecrets };
@@ -1180,7 +1180,7 @@ function runCodex(argv) {
   const child = spawn(l.cmd, [...l.pre, ...codexSubagentArgs(process.env, Number(silkaChildEnv('codex', rawPrompt).SILKA_DEPTH)), ...args], {
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
-    env: { ...harnessFreeEnv(process.env), ...silkaChildEnv('codex', rawPrompt) },
+    env: { ...agentEnv(process.env), ...silkaChildEnv('codex', rawPrompt) },
   });
   child.stdin?.on('error', () => {});
   child.stdin?.end(turned.prompt);
@@ -1508,7 +1508,7 @@ function runTranslated(spec) {
   const gate = createToolGate();
   const child = spawn(spec.cmd, spec.args, {
     cwd: process.cwd(),
-    env: { ...harnessFreeEnv(process.env), ...(spec.env || {}) },
+    env: { ...agentEnv(process.env), ...(spec.env || {}) },
     // Prompt hygiene: a spec with stdinText (opencode) gets a piped stdin
     // carrying the prompt; cursor stays argv (see cursorSpec residual).
     stdio: [spec.stdinText !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],

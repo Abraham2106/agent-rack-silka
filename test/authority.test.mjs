@@ -3,13 +3,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createAuthority } from '../src/silka/hub-authority.mjs';
-import { harnessFreeEnv } from '../src/silka/hub-config.mjs';
+import { harnessFreeEnv, agentEnv } from '../src/silka/hub-config.mjs';
+import { spawnShellCommand } from '../src/silka/tasks/verify.mjs';
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-authority-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   const grant = () => ({ id: randomUUID(), project: randomUUID(), agent: 'codex', mode: 'workspace-write',
     maxTurns: 3, expiresAt: new Date(Date.now() + 60000).toISOString() });
   const parent = grant();
@@ -43,12 +45,37 @@ test('reservations survive restarts, consume ancestor capacity and cannot be rep
   assert.ok(!fs.readFileSync(path.join(dir, 'audit.jsonl'), 'utf8').includes(key));
 });
 
-test('expired ancestors, invalid trees and publication environment', t => {
+test('expired ancestors and invalid trees', t => {
   const { dir, parent, child } = fixture(t);
   parent.expiresAt = new Date(0).toISOString();
   const guard = createAuthority(dir, [parent, child]);
   assert.equal(guard.reserve(child, randomUUID(), 'expired', true).code, 'E_BUDGET_EXHAUSTED');
   assert.throws(() => createAuthority(dir, [child]));
-  assert.deepEqual(harnessFreeEnv({ GH_TOKEN: 'x', GitHub_Token: 'x', NPM_TOKEN: 'x',
-    GITLAB_TOKEN: 'x', SSH_AUTH_SOCK: 'x', PATH: 'ok' }), { PATH: 'ok' });
+});
+
+test('publication credentials stay with the operator and never reach a launched agent', () => {
+  const publication = { GH_TOKEN: 'x', GitHub_Token: 'x', NPM_TOKEN: 'x', GITLAB_TOKEN: 'x', SSH_AUTH_SOCK: 'x', GIT_ASKPASS: 'x' };
+  const authority = { SILKA_ENSEMBLE_PROFILE: 'x', SILKA_AUTHORITY_POLICY: 'x', SILKA_ENSEMBLE_KEY: 'x' };
+  const env = { ...publication, ...authority, CI: '1', PATH: 'ok' };
+  assert.deepEqual(harnessFreeEnv(env), { ...publication, PATH: 'ok' });
+  assert.deepEqual(agentEnv(env), { PATH: 'ok' });
+});
+
+test('a task check sees the operator credential and the agent shim withholds it', t => {
+  const { dir } = fixture(t);
+  const probe = path.join(dir, 'probe.mjs');
+  const seen = path.join(dir, 'seen');
+  const name = 'NPM_TOKEN';
+  fs.writeFileSync(probe, 'import fs from "node:fs"; fs.writeFileSync(' + JSON.stringify(seen) + ', process.env.' + name + ' ?? "absent");');
+  const previous = process.env[name];
+  process.env[name] = 'fixture';
+  try {
+    spawnShellCommand(dir, `node "${probe}"`);
+    assert.equal(fs.readFileSync(seen, 'utf8'), 'fixture');
+    spawnSync(process.execPath, [path.resolve('shims/agent-shim.mjs'), 'codex', 'exec', '--json', 'Fixture'],
+      { cwd: dir, env: { ...process.env, CODEX_BIN: probe }, windowsHide: true, timeout: 30000 });
+    assert.equal(fs.readFileSync(seen, 'utf8'), 'absent');
+  } finally {
+    if (previous === undefined) delete process.env[name]; else process.env[name] = previous;
+  }
 });
