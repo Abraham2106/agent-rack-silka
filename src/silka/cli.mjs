@@ -54,6 +54,7 @@ function printHelp() {
   silka task run <plan-file> [--workspace dir] [--replace-discarded]
   silka plan status <planId> [workspace]
   silka task ls [workspace]
+  silka verify <projectId> <sessionId> <full-commit> <test-file>...
   silka task verify <id> [workspace]
   silka workspace run|stop|ls|archive <task> [name] [--workspace dir]   (recipe from silka.json)
   silka review ls [workspace]
@@ -268,6 +269,18 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` of ${cat.tota
       return;
     }
     throw new Error('Usage: silka plan status <planId> [workspace]');
+  }
+  if (cmd === 'verify') {
+    const { withClient } = await import('./hub.mjs');
+    const { silkaConfigDir } = await import('./paths.mjs');
+    const { join } = await import('node:path');
+    const { verifySession } = await import('./verifier.mjs');
+    await withClient(async client => {
+      const result = await verifySession(join(silkaConfigDir(), 'delegation', 'shared'), argv.slice(1), sessionId => client.getSessionStatus(sessionId));
+      console.log(JSON.stringify(result));
+      if (result.outcome !== 'passed') process.exitCode = 1;
+    });
+    return;
   }
   if (cmd === 'task') {
     const sub = argv[1];

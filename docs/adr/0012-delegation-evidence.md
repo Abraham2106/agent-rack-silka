@@ -20,3 +20,21 @@ Rejected: treating every `completed` as a pass, storing whole transcripts as
 evidence, and auto-running worker-supplied commands.
 
 Pointer: `src/silka/delegation.mjs`, `test/delegation-evidence.test.mjs`.
+
+## Operator verification for shared projects
+
+After the worker stops, run `silka verify <projectId> <sessionId> <full-commit> <test-file>...`
+against the running hub. Specify tracked Node test files relative to the repository
+root using forward slashes. Choose these files independently of the worker.
+For example, supply `test/acceptance.test.mjs` as the last argument.
+The first version supports self-contained Node tests. It installs no dependencies.
+A temporary clone separates checkout files only. Tests execute with the operator's
+OS permissions. Use a separate account or sandbox for untrusted code.
+
+Each named file must have a passing test. Review changes to these files manually.
+The operator must also review imported helpers and configuration, which are outside
+the automatic file check. The CLI records passed, failed, not_run or stale.
+Only passed exits zero. The existing reader treats unavailable or stale evidence
+as not_verified. The latest attempt replaces the previous result, with individual
+records under the project's verification/attempts directory. A new turn, different
+criterion or changed artifact invalidates a pass. No worker MCP tool writes it.

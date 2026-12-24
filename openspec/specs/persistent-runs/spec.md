@@ -123,3 +123,10 @@ Unless a mission supplies its own verifier, a checkpoint SHALL pass only on a tr
 #### Scenario: A hash the worker reports does not complete a mission view (rack-view.test.mjs, T1)
 - **WHEN** a completed receipt carries an artifact hash but no trusted verification
 - **THEN** the rack view shows `needs-correction`, and the same receipt with a passed trusted verification shows `complete`
+
+### Requirement: FR-PR-14 Operator verification of a committed delivery
+Silka SHALL run operator-selected Node tests in a clean copy of the exact commit of a completed shared-project turn. It SHALL withhold approval if a selected test changed from the project base, a file ran no tests, or the turn or artifact changed.
+
+#### Scenario: Only a current successful check opens the mission gate (verifier.test.mjs)
+- **WHEN** the operator verifies a clean delivery and later repeats verification with a missing test
+- **THEN** the first pass opens the default gate and the new attempt removes that approval while retaining its history

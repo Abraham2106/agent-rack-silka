@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { silkaError } from '../codemode/errors.mjs';
 import { harnessFreeEnv } from '../hub-config.mjs';
@@ -128,4 +129,19 @@ export function assertVerifyDeclared(commands, { allowNoVerify } = {}) {
   if (allowNoVerify) return commands || [];
   if (!Array.isArray(commands) || !commands.length) throw silkaError('E_TASK_INVALID', 'Verify has no commands.');
   return commands;
+}
+// Count real test events. Node also emits a passing file event for an empty script.
+const nodeCheckRunner = fileURLToPath(new URL('./node-check-runner.mjs', import.meta.url));
+
+/** @param {string} cwd @param {string[]} files */
+export function runNodeChecks(cwd, files) {
+  // Do not forward provider tokens, hub configuration or Node preload flags.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    /^(?:PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|TEMP|TMP|TMPDIR|LANG|LC_ALL)$/i.test(key)));
+  const r = spawnSync(process.execPath, [nodeCheckRunner, ...files], {
+    cwd, env, windowsHide: true, encoding: 'utf8', timeout: 120_000,
+  });
+  if (r.error || r.stdout?.trim() !== 'silka-check:' + r.status) return { outcome: 'not_run', reason: 'runner-error' };
+  if (r.status === 2) return { outcome: 'not_run', reason: 'no-tests' };
+  return { outcome: r.status === 0 ? 'passed' : 'failed' };
 }

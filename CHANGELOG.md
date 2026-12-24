@@ -5,6 +5,10 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
 
 ## 0.1.0-beta.1 (unreleased, proposed tag `v0.1.0-beta.1`)
 
+### Ensembles (opt-in)
+- `silka verify` runs operator-selected Node tests on a clean copy of the exact commit and records the trusted
+  verification that the default mission gate reads (ADR-0012).
+
 First beta. It promises only what has tests and a measured or demonstrated result; the rest is
 experimental (default-off flags) or postponed (`FUTURE.md`). Evidence: `docs/reports/`.
 
