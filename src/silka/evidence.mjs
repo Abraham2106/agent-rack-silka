@@ -61,8 +61,8 @@ export function trustedVerdict(verification) {
   return { passed: true };
 }
 
-/** @param {TrustedVerification | null | undefined} record @param {EvidenceEntry} entry @returns {record is TrustedVerification & { turn: number, artifact: string, source: string, ref: string }} */
-const belongs = (record, entry) => record?.version === 1 && record.sessionId === entry.sessionId
+/** Whether a record is a well-formed check of this delegation. @param {TrustedVerification | null | undefined} record @param {EvidenceEntry} entry @returns {record is TrustedVerification & { turn: number, artifact: string, source: string, ref: string }} */
+export const belongs = (record, entry) => record?.version === 1 && record.sessionId === entry.sessionId
   && Number.isSafeInteger(record.turn) && /** @type {number} */ (record.turn) > 0
   && sha256.test(entry.criterionDigest ?? '') && record.criterionDigest === entry.criterionDigest
   && typeof record.artifact === 'string' && sha256.test(record.artifact)

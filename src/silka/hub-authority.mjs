@@ -6,10 +6,12 @@ import { silkaConfigDir, pathsEqual } from './paths.mjs';
 import { projectWorktreeExists } from './project-sessions.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 import { launchTool, nativePolicy } from './rack-launch-receipts.mjs';
+import { evaluateSafetyPolicy } from './safety-policy.mjs';
 import { stripSilkaMark } from './mark.mjs';
 
 /**
- * @typedef {{ id:string, project:string, parentId?:string, maxTurns:number, expiresAt:string, agent:string, mode:string, coordinator?:{maxAttempts?:number,timeoutMs?:number} }} Grant
+ * @typedef {{ id:string, project:string, parentId?:string, maxTurns:number, expiresAt:string, agent:string, mode:string, coordinator?:{maxAttempts?:number,timeoutMs?:number,workers?:WorkerGrant} }} Grant
+ * @typedef {{ maxActive?:number, maxTotal?:number, timeoutMs?:number, acceptUnsandboxedAgentWorkspaceWriteRisk?:boolean }} WorkerGrant
  * @typedef {{ owner:string, digest:string, at:string, sessionId?:string }} Reservation
  * @typedef {{ version:1, reservations:Record<string,Reservation>, parents:Record<string,string|null> }} Ledger
  */
@@ -136,6 +138,17 @@ export function createAuthority(dir, grants, launched = () => false) {
   };
 }
 
+/** A typo must not leave a limit at its default. @param {WorkerGrant} workers */
+function assertWorkerLimits(workers) {
+  /** @type {Record<string, [number, number]>} */
+  const ranges = { maxActive: [1, 10], maxTotal: [1, 100], timeoutMs: [1000, 86400000] };
+  if (!workers || typeof workers !== 'object' || Array.isArray(workers) || Object.entries(workers).some(([key, value]) => {
+    const range = ranges[key];
+    return range ? typeof value !== 'number' || !Number.isInteger(value) || value < range[0] || value > range[1]
+      : key !== 'acceptUnsandboxedAgentWorkspaceWriteRisk' || typeof value !== 'boolean';
+  })) throw Error('Invalid coordinator worker limits.');
+}
+
 /** @param {import('agent-rack').AgentMCPServerContext} ctx @param {string} policy */
 export function installAuthority(ctx, policy) {
   const base = silkaConfigDir();
@@ -149,6 +162,9 @@ export function installAuthority(ctx, policy) {
     if (!row || row.id !== grant.id) throw Error('Grant does not match the registered ensemble.');
     return row;
   };
+  /** The hub's own configuration decides, as a connector's does. @param {Grant} grant */
+  const safetyProfile = grant => ({ template: ctx.config.agents[grant.agent], executionPolicy: ctx.config.security?.executionPolicy,
+    acceptUnsandboxedAgentWorkspaceWriteRisk: grant.coordinator?.workers?.acceptUnsandboxedAgentWorkspaceWriteRisk === true });
   for (const grant of grants) {
     if (grant.coordinator !== undefined) {
       const { maxAttempts = 3, timeoutMs = 300000 } = grant.coordinator;
@@ -157,6 +173,11 @@ export function installAuthority(ctx, policy) {
         throw Error('Invalid coordinator limits.');
       }
       if (nativePolicy(ctx, grant.agent, 'read-only').refused) throw Error('The coordinator agent cannot enforce read-only.');
+      if (grant.coordinator.workers !== undefined) assertWorkerLimits(grant.coordinator.workers);
+      if (grant.coordinator.workers !== undefined && (evaluateSafetyPolicy({ kind: 'delegate', agent: grant.agent, access: grant.mode }, safetyProfile(grant)).decision !== 'allow'
+        || (grant.mode === 'workspace-write' && ctx.config.security?.executionPolicy === 'read-only'))) {
+        throw Error('The hub cannot launch workers with this agent and access. See ADR-0035.');
+      }
     }
     ensemble(grant);
   }
@@ -209,38 +230,55 @@ export function installAuthority(ctx, policy) {
     if (allowed.has(name)) continue;
     ctx.toolMap.set(name, { ...tool, handler: async () => ({ ...reply(guard.deny(name)), isError: true }) });
   }
+  /**
+   * Everything a launch or a follow-up has to pass, whoever asks: a client with
+   * its credential or the hub for a coordinator.
+   * @param {Grant} g @param {string} name @param {Record<string, unknown>} args
+   * @param {number} [timeoutSeconds] Rack's limit for the session. Only the hub sets it.
+   * @returns {Promise<{content:{type:string,text:string}[]}>}
+   */
+  const admit = async (g, name, { operation, ...payload }, timeoutSeconds) => {
+    if (typeof operation !== 'string' || !uuid.test(operation)) return reply(guard.deny(name));
+    const ledger = read(path.join(shared, g.project + '.json'));
+    const sending = name === 'silka_internal_send';
+    const entry = Object.values(ledger.entries).find(e => sending
+      ? typeof payload.sessionId === 'string' && e.sessionId === payload.sessionId : e.launchOperation === operation);
+    const projectRow = read(path.join(shared, 'projects.json')).projects.find(/** @param {{id:string}} p */ p => p.id === g.project);
+    if (!entry || !projectRow || !projectWorktreeExists(projectRow, entry) || entry.agent !== g.agent
+      || (g.mode === 'read-only' && entry.access !== 'read-only')
+      || (!sending && (payload.agent !== entry.agent || payload.mode !== entry.access
+        || typeof payload.workspace !== 'string' || !pathsEqual(payload.workspace, entry.worktreePath)
+        || typeof payload.prompt !== 'string' || !payload.prompt))) return reply(guard.deny(name, 'E_POLICY', g.id));
+    // A replay may still recover a worker that already started.
+    if (!launched(operation)) {
+      if (runs.wakes.halted(ensemble(g))) return reply(guard.deny(name, 'E_HALTED', g.id));
+      // The launcher would refuse this too, but only after the turn was charged.
+      if (!sending && nativePolicy(ctx, entry.agent, entry.access).refused) return reply(guard.deny(name, 'E_POLICY', g.id));
+    }
+    const digest = createHash('sha256').update(JSON.stringify([name, g.project, payload.sessionId,
+      payload.workspace, payload.agent, payload.mode, payload.model, stripSilkaMark(String(payload.prompt ?? payload.message))])).digest('hex');
+    const denied = guard.reserve(g, operation, digest, !sending);
+    if (denied) return reply(denied);
+    if (!sending) return /** @type {Promise<{content:{type:string,text:string}[]}>} */ (launch.handler({ ...payload, project: g.project, operation, timeoutSeconds }));
+    const sent = /** @type {{content:{type:string,text:string}[]}} */ (await send.handler({ sessionId: payload.sessionId, message: payload.message }));
+    // A follow-up leaves no receipt. Without this, a hub that dies now would never tell the coordinator.
+    const id = String(payload.sessionId);
+    const session = ctx.sessionManager.getSession(id);
+    const { workers } = runs.wakes;
+    if (session?.status === 'running' && workers.view(ensemble(g)).workers?.[id]) workers.running(ensemble(g), id, session.turnCount);
+    return sent;
+  };
   for (const name of [launchTool, 'silka_internal_send', 'silka_internal_budget', cancelTool, resumeTool]) {
     ctx.toolMap.set(name, { ...launch, name, async handler(args) {
-      const { credential, project, operation, ...payload } = args;
+      const { credential, project, ...payload } = args;
       const g = guard.authenticate(credential, project);
       if (!g) return reply(guard.deny(name));
-      if (name === 'silka_internal_budget') return reply({ ...guard.budget(g), state: runs.wakes.state(ensemble(g)) });
+      if (name === 'silka_internal_budget') return reply({ ...guard.budget(g), state: runs.wakes.state(ensemble(g)),
+        workers: runs.wakes.workers.summary(ensemble(g)) });
       if (name === cancelTool) return reply(cancel(g, payload.sessionId));
       if (name === resumeTool) return reply(resume(g));
-      if (typeof operation !== 'string' || !uuid.test(operation)) return reply(guard.deny(name));
-      const ledger = read(path.join(shared, g.project + '.json'));
-      const sending = name === 'silka_internal_send';
-      const entry = Object.values(ledger.entries).find(e => sending
-        ? typeof payload.sessionId === 'string' && e.sessionId === payload.sessionId : e.launchOperation === operation);
-      const projectRow = read(path.join(shared, 'projects.json')).projects.find(/** @param {{id:string}} p */ p => p.id === g.project);
-      if (!entry || !projectRow || !projectWorktreeExists(projectRow, entry) || entry.agent !== g.agent
-        || (g.mode === 'read-only' && entry.access !== 'read-only')
-        || (!sending && (payload.agent !== entry.agent || payload.mode !== entry.access
-          || typeof payload.workspace !== 'string' || !pathsEqual(payload.workspace, entry.worktreePath)
-          || typeof payload.prompt !== 'string' || !payload.prompt))) return reply(guard.deny(name, 'E_POLICY', g.id));
-      // A replay may still recover a worker that already started.
-      if (!launched(operation)) {
-        if (runs.wakes.halted(ensemble(g))) return reply(guard.deny(name, 'E_HALTED', g.id));
-        // The launcher would refuse this too, but only after the turn was charged.
-        if (!sending && nativePolicy(ctx, entry.agent, entry.access).refused) return reply(guard.deny(name, 'E_POLICY', g.id));
-      }
-      const digest = createHash('sha256').update(JSON.stringify([name, project, payload.sessionId,
-        payload.workspace, payload.agent, payload.mode, payload.model, stripSilkaMark(String(payload.prompt ?? payload.message))])).digest('hex');
-      const denied = guard.reserve(g, operation, digest, !sending);
-      if (denied) return reply(denied);
-      return sending ? send.handler({ sessionId: payload.sessionId, message: payload.message })
-        : launch.handler({ ...payload, project, operation });
+      return admit(g, name, payload);
     } });
   }
-  return { runs, guard, grants, launch };
+  return { runs, guard, grants, launch, admit, ensemble, safetyProfile };
 }

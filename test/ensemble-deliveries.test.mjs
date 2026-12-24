@@ -1,0 +1,198 @@
+// What the coordinator learns when a worker ends or the operator checks it. Rack is simulated; see worker-fixture.mjs.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { recordedTurn } from '../src/silka/ensemble-workers.mjs';
+import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
+import { verifySession } from '../src/silka/verifier.mjs';
+import { bad, fixture, good, write } from './worker-fixture.mjs';
+
+test('a delivery can be checked after the hub forgot its session', async t => {
+  const f = fixture(t);
+  f.post('work');
+  await f.answer({ workers: [{ task: 'a' }, { task: 'b' }] });
+  const [a, b] = f.running();
+  const commit = f.deliver(a, good);
+  await f.pass();
+  f.restart();
+  const recorded = (session, sha) => recordedTurn(f.grant.project, session.id, sha);
+  assert.deepEqual(recorded(a, commit), { status: 'completed', turnCount: 1, exitCode: 0 });
+  assert.equal(recorded(a, '0'.repeat(40)), null, 'only the commit it delivered');
+  await f.pass();
+  assert.equal(recorded(b, f.git(b.args.workspace, 'rev-parse', 'HEAD')), null, 'an interrupted turn delivered nothing');
+  assert.equal((await verifySession(f.shared, [f.grant.project, a.id, commit, 'accept.mjs'], async () => recorded(a, commit))).outcome, 'passed');
+  await f.pass();
+  assert.deepEqual(f.events('verdict').map(e => [f.delivery(e).session, f.delivery(e).outcome]), [[a.id, 'passed']]);
+});
+
+test('a delivery that changes its own check is told, a wrong command of the operator is not', async t => {
+  const f = fixture(t);
+  f.post('work');
+  await f.answer({ workers: [{ task: 'a' }] });
+  const [a] = f.running();
+  const commit = f.deliver(a, { ...good, 'accept.mjs': 'export {};\n' });
+  await f.pass();
+  assert.equal((await verifySession(f.shared, [f.grant.project, a.id, commit, 'typo.mjs'], async () => a.getInfo())).reason, 'missing-test');
+  await f.pass();
+  assert.equal(f.events('verdict').length, 0);
+  assert.equal((await f.verify(a, commit)).reason, 'needs-human-review');
+  await f.pass();
+  assert.deepEqual(f.events('verdict').map(f.delivery), [{ session: a.id, turn: 1, commit, outcome: 'not_run', reason: 'needs-human-review' }]);
+});
+
+test('a turn Rack failed carries its error, never the words of the turn before', async t => {
+  const f = fixture(t);
+  f.post('work');
+  await f.answer({ workers: [{ task: 'a' }] });
+  const [a] = f.running();
+  f.deliver(a, good, 'first answer');
+  await f.pass();
+  Object.assign(a, { status: 'running', turnCount: 2 });
+  await f.pass();
+  Object.assign(a, { status: 'failed', error: 'Agent execution timed out after 600 seconds.' });
+  await f.pass();
+  const last = f.delivery(f.events('worker-finished').at(-1));
+  assert.deepEqual([last.turn, last.status, last.reason, last.claims], [2, 'failed', 'Agent execution timed out after 600 seconds.', undefined]);
+});
+
+test('a receipt a client recorded for a reported worker does not wake twice', async t => {
+  const f = fixture(t);
+  f.post('work');
+  await f.answer({ workers: [{ task: 'a' }] });
+  const [a] = f.running();
+  f.deliver(a, good);
+  await f.answer({});
+  const client = createPersistentRuns({ directory: path.join(process.env.SILKA_CONFIG_DIR, 'persistent-runs'), authorize: () => {}, actor: 'owner',
+    observe: async (_project, sessionId) => ({ sessionId, status: 'completed', turn: 1, evidence: { observed: { exitCode: 0 } } }) });
+  const receipt = sessionId => client.observe({ runId: f.row.rootRunId, projectSessionId: f.grant.project, sessionId, turn: 1 });
+  await receipt(a.id);
+  assert.equal(f.auth.runs.wakes.prepare(f.row).active, undefined);
+  await receipt(randomUUID());
+  assert.equal(f.auth.runs.wakes.prepare(f.row).active.messages.length, 1, 'a session the hub does not report still wakes');
+});
+
+test('uncommitted work and a failed exit are visible, and never look like a delivery', async t => {
+  const f = fixture(t);
+  f.post('work');
+  await f.answer({ workers: [{ task: 'a' }] });
+  const [a] = f.running();
+  write(path.join(a.args.workspace, 'half.txt'), 'half');
+  Object.assign(a, { status: 'completed', live: false, result: { exitCode: 7 }, summary: 'done' });
+  await f.pass();
+  const seen = f.delivery(f.events('worker-finished')[0]);
+  assert.deepEqual([seen.status, seen.reason, seen.commit, seen.uncommitted, seen.files], ['failed', 'exit code 7', null, true, ['half.txt']]);
+});
+
+test('a worker the operator started is reported on every turn it ends, and history stays silent', async t => {
+  const f = fixture(t, { workers: null });
+  const entry = extra => ({ workspace: 'shared-project', root: path.join(f.dir, 'repo'), agent: 'claude', access: 'read-only', status: 'running', ...extra });
+  const file = path.join(f.shared, f.grant.project + '.json');
+  write(file, { version: 1, entries: { old: entry({ sessionId: randomUUID() }) } });
+  await f.pass();
+  assert.equal(f.events('worker-finished').length, 0);
+  const session = { id: randomUUID(), status: 'running', turnCount: 1, args: { mode: 'read-only', prompt: '' }, controller: { isProcessLive: () => false },
+    getInfo: () => ({ sessionId: session.id, status: session.status, turnCount: session.turnCount, summary: 'text' }) };
+  f.sessions.set(session.id, session);
+  write(file, { version: 1, entries: { spawned: entry({ sessionId: session.id }) } });
+  await f.pass();
+  assert.equal(f.events('worker-finished').length, 0);
+  session.status = 'completed';
+  await f.pass();
+  await f.pass();
+  assert.deepEqual(f.events('worker-finished').map(e => [f.delivery(e).turn, e.replyTo]), [[1, undefined]]);
+  Object.assign(session, { status: 'running', turnCount: 2 });
+  await f.pass();
+  session.status = 'completed';
+  await f.pass();
+  assert.deepEqual(f.events('worker-finished').map(e => f.delivery(e).turn), [1, 2]);
+});
+
+test('a later attempt that removes a pass is told, one that never ran is not', async t => {
+  const f = fixture(t);
+  f.post('work');
+  await f.answer({ workers: [{ task: 'a' }] });
+  const [a] = f.running();
+  const commit = f.deliver(a, good);
+  await f.pass();
+  await f.verify(a, commit);
+  await f.pass();
+  const file = path.join(f.shared, f.grant.project, 'verification', a.id + '.json');
+  const passed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const { finishedAt: _finishedAt, ...pending } = { ...passed, ref: randomUUID(), outcome: 'not_run' };
+  write(file, pending);
+  await f.pass();
+  assert.equal(f.events('verdict').length, 1, 'a check in progress says nothing');
+  write(file, { ...pending, reason: 'missing-test', finishedAt: new Date().toISOString() });
+  await f.pass();
+  await f.pass();
+  write(file, { ...pending, ref: randomUUID(), reason: 'missing-test' });
+  await f.pass();
+  assert.deepEqual(f.events('verdict').map(e => f.delivery(e).outcome), ['passed', 'withdrawn']);
+});
+
+test('a check stays with the turn and the commit it names', async t => {
+  const f = fixture(t);
+  f.post('work');
+  await f.answer({ workers: [{ task: 'a' }] });
+  const [a] = f.running();
+  const first = f.deliver(a, { ...good, 'accept.mjs': 'export {};\n' });
+  await f.pass();
+  await f.verify(a, first);
+  await f.pass();
+  Object.assign(a, { status: 'running', turnCount: 2 });
+  await f.pass();
+  const second = f.deliver(a, bad);
+  await f.pass();
+  await f.answer({ submit: second });
+  assert.equal(f.events('verdict').length, 1, 'the old rejection says nothing about the second turn');
+  assert.deepEqual(f.auth.runs.wakes.workers.summary(f.row).unverified, [second]);
+});
+
+test('a pass counts for the commit it names, also when the worktree is already gone', async t => {
+  const f = fixture(t);
+  f.post('work');
+  await f.answer({ workers: [{ task: 'a' }] });
+  const [a] = f.running();
+  const cwd = a.args.workspace;
+  write(path.join(cwd, 'feature.mjs'), good['feature.mjs']);
+  f.deliver(a);
+  await f.pass();
+  // The worker left its work uncommitted and the operator commits it.
+  f.git(cwd, 'add', '.');
+  f.git(cwd, 'commit', '-qm', 'by the operator');
+  const commit = f.git(cwd, 'rev-parse', 'HEAD');
+  assert.equal((await f.verify(a, commit)).outcome, 'passed');
+  fs.rmSync(cwd, { recursive: true, force: true });
+  await f.answer({ submit: commit });
+  await f.pass();
+  assert.deepEqual(f.events('verdict').map(e => [f.delivery(e).commit, f.delivery(e).outcome]), [[commit, 'passed']]);
+  assert.deepEqual(f.auth.runs.wakes.workers.summary(f.row).unverified, []);
+});
+
+test('a turn the operator added is reported even when the hub dies at once', async t => {
+  const f = fixture(t);
+  f.post('work');
+  await f.answer({ workers: [{ task: 'a' }] });
+  const [a] = f.running();
+  f.deliver(a, good);
+  await f.pass();
+  f.onSend = () => Object.assign(a, { status: 'running', turnCount: 2 });
+  await f.auth.admit(f.grant, 'silka_internal_send', { operation: randomUUID(), sessionId: a.id, message: 'go on' });
+  f.restart();
+  await f.pass();
+  const [first, second] = f.events('worker-finished');
+  assert.deepEqual([f.delivery(second).turn, f.delivery(second).status, second.replyTo], [2, 'interrupted', first.replyTo]);
+});
+
+test('an unread receipt of a session older than the watch still wakes', async t => {
+  const f = fixture(t);
+  const old = randomUUID();
+  write(path.join(f.shared, f.grant.project + '.json'), { version: 1, entries: { old: { sessionId: old } } });
+  await createPersistentRuns({ directory: path.join(process.env.SILKA_CONFIG_DIR, 'persistent-runs'), authorize: () => {}, actor: 'owner',
+    observe: async (_project, sessionId) => ({ sessionId, status: 'completed', turn: 1 }) })
+    .observe({ runId: f.row.rootRunId, projectSessionId: f.grant.project, sessionId: old, turn: 1 });
+  await f.pass();
+  assert.equal(f.state().active.messages[0].source, 'runtime');
+});

@@ -289,8 +289,15 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` of ${cat.tota
     const { silkaConfigDir } = await import('./paths.mjs');
     const { join } = await import('node:path');
     const { verifySession } = await import('./verifier.mjs');
+    const { recordedTurn } = await import('./ensemble-workers.mjs');
     await withClient(async client => {
-      const result = await verifySession(join(silkaConfigDir(), 'delegation', 'shared'), argv.slice(1), sessionId => client.getSessionStatus(sessionId));
+      const [project = '', , commit = ''] = argv.slice(1);
+      const result = await verifySession(join(silkaConfigDir(), 'delegation', 'shared'), argv.slice(1), sessionId =>
+        client.getSessionStatus(sessionId).catch(e => {
+          const known = /not found/.test(String(e?.message)) ? recordedTurn(project, sessionId, commit) : null;
+          if (known) return known;
+          throw e;
+        }));
       console.log(JSON.stringify(result));
       if (result.outcome !== 'passed') process.exitCode = 1;
     });

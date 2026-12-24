@@ -80,7 +80,7 @@ function hub(t, { max = 2, maxAttempts = 3, timeoutMs = 5000, charter = {} } = {
     getSession: id => sessions.get(id),
     cancelSession: id => { cancelled.push(id); Object.assign(sessions.get(id), { status: 'cancelled', live: false }); },
   } };
-  const authority = { runs, guard, launch, grants: [grant] };
+  const authority = { runs, guard, launch, grants: [grant], ensemble: () => row };
   const state = () => runs.wakes.prepare(row);
   return { dir, row, runs, ctx, authority, sessions, cancelled, launches, rack, open, state,
     pass: () => wakeOnce(ctx, authority, grant, () => {}),

@@ -1,0 +1,238 @@
+// The hands of a persistent coordinator (ADR-0035): the hub launches the workers
+// it asked for, and tells the journal what every worker of the ensemble delivered.
+import fs from 'node:fs';
+import path from 'node:path';
+import { createDelegation, delegationKey } from './delegation.mjs';
+import { belongs, readTrustedVerification } from './evidence.mjs';
+import { stampPrompt } from './mark.mjs';
+import { createPersistentRuns } from './persistent-runs.mjs';
+import { silkaConfigDir } from './paths.mjs';
+import { prepareProjectWorktree, projectChanges, projectWorktreeExists } from './project-sessions.mjs';
+import { launchTool } from './rack-launch-receipts.mjs';
+import { redactSecrets } from './redact.mjs';
+import { clip } from './runs/wake-store.mjs';
+import { createSafetyAssertion } from './safety-policy.mjs';
+import { gitRun } from './tasks/git.mjs';
+
+/**
+ * @typedef {import('./ensemble-supervisor.mjs').Authority} Authority
+ * @typedef {import('./ensemble-supervisor.mjs').Rack} Rack
+ * @typedef {import('./hub-authority.mjs').Grant} Grant
+ * @typedef {import('./delegation.mjs').DelegationEntry} DelegationEntry
+ * @typedef {import('./project-sessions.mjs').ProjectRecord} ProjectRecord
+ */
+
+// About two and a half minutes of backoff before a request is reported as not started.
+export const MAX_LAUNCHES = 10;
+const WORKER_TIMEOUT = 3600000;
+// Asking again would get the same answer.
+const REFUSALS = new Set(['E_BUDGET_EXHAUSTED', 'E_POLICY', 'E_APPROVAL_REQUIRED', 'E_CONFLICT', 'E_SCOPE', 'E_INPUT']);
+
+// What a check that did not run says about the delivery itself. The rest are mistakes of the operator.
+const REJECTED_DELIVERIES = new Set(['no-delivery', 'needs-human-review']);
+
+/** Rack ends every session on its own, after ten minutes by default. The hub's limit has to come first. @param {number} timeoutMs */
+export const rackTimeout = timeoutMs => Math.ceil(timeoutMs / 1000) + 60;
+
+/** @param {string} status */
+const isLive = status => status === 'running' || status === 'cancelling';
+/** @param {string} id */
+const requestKey = id => 'coordinator:' + id;
+/** @param {string} code @param {string} message */
+const error = (code, message) => Object.assign(new Error(message), { code });
+
+/** Counts like Rack's own limit: a settled session holds its slot until the process exits. @param {Rack} ctx */
+export function hubIsFull(ctx) {
+  const live = ctx.sessionManager.listSessions().filter(s => isLive(s.status) || s.controller.isProcessLive());
+  return live.length >= ctx.config.security.maxConcurrentSessions;
+}
+
+/** @param {string} id @returns {ProjectRecord|undefined} */
+export function ensembleProject(id) {
+  const file = path.join(silkaConfigDir(), 'delegation', 'shared', 'projects.json');
+  const project = JSON.parse(fs.readFileSync(file, 'utf8')).projects.find(/** @param {ProjectRecord} p */ p => p.id === id);
+  return project?.origin === 'silka-ensemble' ? project : undefined;
+}
+
+/** @param {string} id @returns {[string, DelegationEntry][]} */
+function ledgerEntries(id) {
+  const file = path.join(silkaConfigDir(), 'delegation', 'shared', id + '.json');
+  return fs.existsSync(file) ? Object.entries(JSON.parse(fs.readFileSync(file, 'utf8')).entries) : [];
+}
+
+/**
+ * The same delegation a connector uses, over the same ledger, from inside the hub.
+ * @param {Rack} ctx @param {Authority} authority @param {Grant} grant @param {ProjectRecord} project
+ */
+function workerDelegation(ctx, authority, grant, project) {
+  const directory = path.join(silkaConfigDir(), 'delegation', 'shared');
+  return createDelegation({
+    file: path.join(directory, project.id + '.json'),
+    // Only this hub launches these keys, so there is nobody to wait for.
+    launchWaitMs: 0,
+    resolveWorkspace: () => project.root,
+    selectAgent: () => ({ agent: grant.agent }),
+    stamp: prompt => stampPrompt(prompt, Math.max(1, Number(process.env.SILKA_MAX_DEPTH) || 1), 'silka-ensemble'),
+    prepareTask: key => prepareProjectWorktree(project, key),
+    taskChanges: entry => projectChanges(project, entry),
+    validateTask: entry => projectWorktreeExists(project, entry),
+    assertSafetyAllowed: createSafetyAssertion({ projectSessionId: project.id, profile: authority.safetyProfile(grant) }),
+    async callHub(name, { sessionId }) {
+      const session = name === 'agent_session_status' ? ctx.sessionManager.getSession(String(sessionId)) : undefined;
+      if (!session) throw error('E_EXPIRED', 'The session is no longer in the hub.');
+      return { ...session.getInfo() };
+    },
+    async durableLaunch(operation, payload) {
+      const timeout = rackTimeout(grant.coordinator?.workers?.timeoutMs ?? WORKER_TIMEOUT);
+      const info = JSON.parse((await authority.admit(grant, launchTool, { ...payload, operation }, timeout)).content[0]?.text ?? '{}');
+      if (info.code) throw error(info.code, 'The hub did not admit this worker.');
+      return info;
+    },
+  });
+}
+
+/**
+ * What the hub can see in the worktree, whatever the worker says about it.
+ * @param {ProjectRecord} project @param {DelegationEntry} entry
+ */
+function observedDelivery(project, entry) {
+  const changes = projectChanges(project, entry);
+  if (!changes.available || typeof entry.worktreePath !== 'string') return { commit: null };
+  const head = gitRun(entry.worktreePath, ['rev-parse', 'HEAD']);
+  const status = gitRun(entry.worktreePath, ['status', '--porcelain', '--untracked-files=all']);
+  const commit = head.stdout.trim();
+  return { commit: head.ok && commit !== changes.baseCommit ? commit : null, uncommitted: !status.ok || status.stdout.trim() !== '',
+    files: changes.files.slice(0, 10), fileCount: changes.fileCount };
+}
+
+/**
+ * Journals every worker turn that ended and every verdict of the operator. Both wake the coordinator.
+ * @param {Rack} ctx @param {Authority} authority @param {Grant} grant @param {(point:string)=>void} boundary
+ */
+export async function reportWorkers(ctx, authority, grant, boundary) {
+  const row = authority.ensemble(grant);
+  const store = authority.runs.wakes.workers;
+  const entries = ledgerEntries(grant.project).filter(([, entry]) => entry.sessionId);
+  const session = /** @param {DelegationEntry} entry */ entry => ctx.sessionManager.getSession(/** @type {string} */ (entry.sessionId));
+  const checks = path.join(silkaConfigDir(), 'delegation', 'shared', grant.project, 'verification');
+  const state = store.watch(row, () => Object.fromEntries(entries.filter(([, entry]) => !session(entry)).map(([, { sessionId }]) =>
+    [sessionId, readTrustedVerification(checks, /** @type {string} */ (sessionId))?.ref])));
+  const links = new Map((state.requests ?? []).map(r => [delegationKey(requestKey(r.id)), r.id]));
+  const project = entries.length ? ensembleProject(grant.project) : undefined;
+  if (!project) return;
+  const delegation = workerDelegation(ctx, authority, grant, project);
+  const { timeoutMs = WORKER_TIMEOUT } = grant.coordinator?.workers ?? {};
+  for (const [key, entry] of entries) {
+    const sessionId = /** @type {string} */ (entry.sessionId);
+    const known = state.workers?.[sessionId];
+    const request = links.get(key);
+    /** @type {{status:string, turnCount?:number, exitCode?:number}|undefined} rack-receipt-preload adds the exit code */
+    const info = session(entry)?.getInfo();
+    const turn = info?.turnCount ?? known?.turn ?? 1;
+    if (info && isLive(info.status)) {
+      if (!known || known.done || known.turn !== turn) store.running(row, sessionId, turn, request);
+      // The operator's own workers keep whatever time the operator gives them.
+      else if (request && !known.late && info.status === 'running' && Date.now() - known.since >= timeoutMs) {
+        store.late(row, sessionId);
+        ctx.sessionManager.cancelSession(sessionId);
+      }
+      continue;
+    }
+    if (!known?.done || known.turn !== turn) {
+      const { status, result } = await delegation.status({ sessionId });
+      const delivery = observedDelivery(project, entry);
+      // Rack failed the turn itself, so what it still holds are the words of an earlier one.
+      const broken = info?.status === 'failed';
+      const reason = known?.late ? 'timeout' : broken ? redactSecrets(session(entry)?.error ?? 'unknown').slice(0, 200)
+        : info?.exitCode ? 'exit code ' + info.exitCode : undefined;
+      store.finished(row, sessionId, { turn, request, status, commit: delivery.commit, text: JSON.stringify({ session: sessionId, status, turn,
+        reason, ...delivery,
+        ...(result && !broken ? { claims: { summary: result.summary, tests: result.tests.slice(0, 4), blockers: result.blockers.slice(0, 4) } } : {}) }) });
+      boundary('worker-reported');
+      continue;
+    }
+    reportVerdict(sessionId, entry, known);
+  }
+
+  /** @param {string} sessionId @param {DelegationEntry} entry @param {import('./runs/worker-store.mjs').WorkerRow} known */
+  function reportVerdict(sessionId, entry, known) {
+    const record = readTrustedVerification(checks, sessionId);
+    const { ref, outcome, reason, commit, finishedAt } = /** @type {Record<string, unknown>} */ (record ?? {});
+    // The verifier writes `not_run` before it starts: nothing to say until it ends.
+    if (typeof ref !== 'string' || ref === known.ref || (outcome === 'not_run' && !reason && !finishedAt)) return;
+    // It is about the commit it names, whatever happens to the worktree afterwards.
+    const current = belongs(record, entry) && record.turn === known.turn;
+    const refused = current && outcome === 'not_run' && REJECTED_DELIVERIES.has(String(reason));
+    const verdict = current && (outcome === 'passed' || outcome === 'failed') ? outcome
+      : refused ? 'not_run' : known.outcome === 'passed' ? 'withdrawn' : undefined;
+    const judged = typeof commit === 'string' ? commit : known.commit ?? null;
+    store.checked(row, sessionId, ref, verdict ? { outcome: verdict, commit: judged,
+      text: JSON.stringify({ session: sessionId, turn: known.turn, commit: judged, outcome: verdict, ...(refused ? { reason } : {}) }) } : undefined);
+  }
+}
+
+/**
+ * The turn of a delivery the hub already forgot. Rack keeps a session for an
+ * hour or two and none across a restart, and an operator checks when they can.
+ * @param {string} project @param {string} sessionId @param {string} commit
+ */
+export function recordedTurn(project, sessionId, commit) {
+  const runs = createPersistentRuns({ directory: path.join(silkaConfigDir(), 'persistent-runs'), authorize: () => {} });
+  const row = runs.findEnsemble(project);
+  const known = row && runs.wakes.workers.summary(row).sessions.find(s => s.sessionId === sessionId);
+  return known?.status === 'completed' && known.commit === commit ? { status: known.status, turnCount: known.turn, exitCode: 0 } : null;
+}
+
+/**
+ * What the coordinator writes is only its own task, so the hub adds what the operator asked and forbade.
+ * @param {import('./runs/ensemble-methods.mjs').Ensemble} row @param {string} task @param {string} mode
+ */
+function workerTask({ charter }, task, mode) {
+  return ['Your task, one part of a larger work:', task,
+    'The operator asked for the whole work: ' + clip(charter.originalRequest, 1000, 'do only your task'),
+    'The limits of the operator apply to you: ' + clip(charter.limits, 1500, 'full text in the stored charter'),
+    ...(mode === 'read-only' ? [] : ['Commit the finished work in this worktree: only a commit can be checked.'])];
+}
+
+/**
+ * Launches what the coordinator asked for, within the limits of its grant.
+ * @param {Rack} ctx @param {Authority} authority @param {Grant} grant @param {(point:string)=>void} boundary
+ */
+export async function startWorkers(ctx, authority, grant, boundary) {
+  const limits = grant.coordinator?.workers;
+  const row = authority.ensemble(grant);
+  const { wakes, ensembleBoard } = authority.runs;
+  if (!limits || wakes.halted(row)) return;
+  const { requests = [], workers = {} } = wakes.workers.view(row);
+  const due = requests.filter(r => (r.state === 'waiting' || r.state === 'launching') && (r.retryAt ?? 0) <= Date.now());
+  if (!due.length) return;
+  const project = ensembleProject(grant.project);
+  if (!project) return;
+  const delegation = workerDelegation(ctx, authority, grant, project);
+  let active = Object.values(workers).filter(w => !w.done).length;
+  for (const request of due) {
+    if (active >= (limits.maxActive ?? 2) || hubIsFull(ctx)) return;
+    const budget = authority.guard.budget(grant);
+    if (request.state === 'waiting' && budget.remaining < 2) {
+      // Nobody could read what it delivers.
+      wakes.workers.refused(row, request.id, 'E_BUDGET_EXHAUSTED');
+      continue;
+    }
+    const task = wakes.workers.launching(row, request.id,
+      [String(ensembleBoard(row, ['budget'], budget).prefix), ...workerTask(row, request.task, grant.mode)].join('\n'));
+    boundary('worker-prepared');
+    try {
+      await delegation.delegate({ workspace: 'shared-project', role: 'implement', access: grant.mode, idempotencyKey: requestKey(request.id),
+        task, acceptance: request.doneWhen ?? row.charter.doneWhen });
+      active++;
+    } catch (e) {
+      const { code = '', message = '' } = /** @type {{code?:string,message?:string}} */ (e);
+      if (code === 'E_HALTED') return;
+      console.error('Worker launch failed', grant.id, code, message.slice(0, 160));
+      if (REFUSALS.has(code) || (request.launches ?? 0) + 1 >= MAX_LAUNCHES) wakes.workers.refused(row, request.id, code || 'launch-failed');
+      else wakes.workers.retry(row, request.id);
+      continue;
+    }
+    boundary('worker-launched');
+  }
+}

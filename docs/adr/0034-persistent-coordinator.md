@@ -31,7 +31,8 @@ epoch and updated context. Optional note, submit and wakeAt fields request
 a board note, independent commit verification or an ISO time alarm. The
 minimum alarm delay is one minute. The coordinator cannot declare a
 verification passed. A submission still needs the operator verifier.
-This scope does not authorize autonomous worker or child launches.
+This scope does not authorize autonomous worker or child launches. ADR-0035
+adds workers that the hub launches on request, for grants that opt in.
 
 ## Failure semantics
 

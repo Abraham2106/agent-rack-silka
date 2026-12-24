@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { ensembleProject, hubIsFull, MAX_LAUNCHES, rackTimeout, reportWorkers, startWorkers } from './ensemble-workers.mjs';
 import { createStoreWatchWake } from './watch-wake.mjs';
 import { claimHubOwnership, releaseHubOwnership } from './hub-owner.mjs';
 import { parseDecision, wakePrompt } from './runs/wake-store.mjs';
@@ -12,26 +13,17 @@ import { silkaConfigDir } from './paths.mjs';
  * @typedef {import('agent-rack').AgentMCPServerContext} Rack
  */
 
-// About two and a half minutes of backoff before a launch counts as an attempt.
-const MAX_LAUNCHES = 10;
 // Hub ownership is per port. This record covers the whole configuration directory.
 const LEASE = 'coordinator';
-
-/** Counts like Rack's own limit: a settled session holds its slot until the process exits. @param {Rack} ctx */
-function full(ctx) {
-  const live = ctx.sessionManager.listSessions().filter(s =>
-    s.status === 'running' || s.status === 'cancelling' || s.controller.isProcessLive());
-  return live.length >= ctx.config.security.maxConcurrentSessions;
-}
 
 /** @param {Rack} ctx @param {Authority} authority @param {Grant} grant @param {(point:string)=>void} boundary */
 export async function wakeOnce(ctx, authority, grant, boundary) {
   const { runs, launch, guard } = authority;
   const row = runs.findEnsemble(grant.project);
   if (!row || row.id !== grant.id || !grant.coordinator) throw Error('Invalid coordinator registration.');
-  const { maxAttempts = 3, timeoutMs = 300000 } = grant.coordinator;
+  const { maxAttempts = 3, timeoutMs = 300000, workers } = grant.coordinator;
   const store = runs.wakes;
-  const state = store.prepare(row);
+  const state = store.prepare(row, workers && { maxTotal: workers.maxTotal ?? 10, turns: () => guard.budget(grant).remaining });
   const b = state.active;
   if (!b || (state.retryAt ?? 0) > Date.now()) return;
   const receipts = path.join(silkaConfigDir(), 'launch-receipts', 'authority');
@@ -62,10 +54,9 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
   if (!b.sessionId) {
     boundary('prepared');
     // Wait for a slot before reserving, so that a busy hub costs nothing.
-    if (!fs.existsSync(file) && full(ctx)) return;
-    const project = JSON.parse(fs.readFileSync(path.join(silkaConfigDir(), 'delegation/shared/projects.json'), 'utf8'))
-      .projects.find(/** @param {{id:string}} p */ p => p.id === row.projectSessionId);
-    if (!project || project.origin !== 'silka-ensemble') { fail('E_PROJECT'); return; }
+    if (!fs.existsSync(file) && hubIsFull(ctx)) return;
+    const project = ensembleProject(row.projectSessionId);
+    if (!project) { fail('E_PROJECT'); return; }
     const prompt = wakePrompt(row, state, b);
     const payload = { agent: grant.agent, mode: 'read-only', project: grant.project, workspace: project.root, prompt, operation: b.operation };
     const digest = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
@@ -74,7 +65,7 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
     boundary('reserved');
     if (!fs.existsSync(file)) {
       let code = 'no-receipt';
-      try { await launch.handler(payload); }
+      try { await launch.handler({ ...payload, timeoutSeconds: rackTimeout(timeoutMs) }); }
       catch (e) {
         code = 'launch-failed';
         console.error('Coordinator launch failed', grant.id, e instanceof Error ? e.message.slice(0, 120) : 'error');
@@ -107,7 +98,7 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
   }
   if (info.status !== 'completed' || session.result?.exitCode !== 0) { fail('failed'); return; }
   let reason = '';
-  const decision = parseDecision(info.summary, b.epoch, b.messages.length, why => { reason = why; });
+  const decision = parseDecision(info.summary, b.epoch, b.messages.length, why => { reason = why; }, b.workers?.available);
   if (!decision) { fail('invalid-decision', reason); return; }
   store.step(row, b, { decision }, maxAttempts);
   boundary('settled');
@@ -128,8 +119,12 @@ export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
     while (!stop.signal.aborted) {
       for (const g of grants) {
         if (stop.signal.aborted) break;
-        try { await wakeOnce(ctx, authority, g, boundary); }
-        catch (e) { console.error('Coordinator pass failed', g.id, e instanceof Error ? e.name + ': ' + e.message.slice(0, 120) : 'error'); }
+        // Deliveries first, so that this wake reads them, and new workers last:
+        // the coordinator has first call on a free session.
+        for (const step of [reportWorkers, wakeOnce, startWorkers]) {
+          try { await step(ctx, authority, g, boundary); }
+          catch (e) { console.error('Coordinator pass failed', step.name, g.id, e instanceof Error ? e.name + ': ' + e.message.slice(0, 120) : 'error'); }
+        }
       }
       await watch.wake.wait({ timeoutMs: 1000, signal: stop.signal });
     }

@@ -64,13 +64,13 @@ export function installLaunchReceipts(ctx, directory) {
     name: launchTool, description: 'Recover a locally authorized Silka project launch.',
     inputSchema: { type: 'object', properties: {} },
     async handler(args) {
-      const { operation, project, agent, workspace, mode, model, prompt } = args;
+      const { operation, project, agent, workspace, mode, model, prompt, timeoutSeconds } = args;
       if (![operation, project].every((id) => typeof id === 'string' && uuid.test(id))
         || !['read-only', 'workspace-write'].includes(/** @type {string} */ (mode))
         || ![agent, workspace, prompt].every((value) => typeof value === 'string' && value)
         || (model !== undefined && typeof model !== 'string')) return reply({ code: 'E_INPUT' });
       const policy = nativePolicy(ctx, /** @type {string} */ (agent), /** @type {'read-only'|'workspace-write'} */ (mode));
-      const payload = { agent, workspace, mode: policy.mode, model, prompt };
+      const payload = { agent, workspace, mode: policy.mode, model, prompt, ...(timeoutSeconds ? { timeoutSeconds } : {}) };
       // Bound to the Silka access, not its translation: older receipts still match.
       const binding = digest([project, agent, pathKey(workspace), mode, model, stripSilkaMark(prompt)]);
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 });

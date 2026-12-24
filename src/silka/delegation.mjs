@@ -37,6 +37,8 @@ const terminal = new Set(['completed', 'failed', 'cancelled']);
 const fail = (code, message) => Object.assign(new Error(message), { code });
 /** @type {(value: unknown) => string} */
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+/** Where the ledger keeps the entry of an idempotency key. @param {string} idempotencyKey */
+export const delegationKey = (idempotencyKey) => digest(idempotencyKey);
 /** @type {(value: unknown, size: number) => string} */
 const safeText = (value, size) => typeof value === 'string' ? redactSecrets(value).replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, size) : '';
 
@@ -582,7 +584,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
   return {
     confirmedSession(key, followupId) {
       if (typeof key !== 'string' || !keyPattern.test(key)) return null;
-      const entry = /** @type {DelegationEntry | undefined} */ (ledger((entries) => ({ value: entries[digest(key)] })));
+      const entry = /** @type {DelegationEntry | undefined} */ (ledger((entries) => ({ value: entries[delegationKey(key)] })));
       return entry?.sessionId && !entry.launchUnverified && entry.followupId === followupId ? entry.sessionId : null;
     },
     async listTasks() {
@@ -611,7 +613,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         if (signal?.aborted) throw fail('E_NOT_SENT', 'Delegation was cancelled before launch.');
       }
       const followupId = beforeLaunch?.()?.followupId;
-      const key = digest(spec.idempotencyKey);
+      const key = delegationKey(spec.idempotencyKey);
       const signature = digest(spec);
       const current = inflight.get(key);
       if (current) {

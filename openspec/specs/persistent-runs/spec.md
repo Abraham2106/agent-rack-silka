@@ -225,3 +225,29 @@ The operator SHALL be able to cancel one session, or pause an ensemble with its 
 #### Scenario: Something else touches a paused family (hub-authority-tools.test.mjs, ensemble-connector.test.mjs)
 - **WHEN** a run has roles, an agent clears the halt of the run, a child was also stopped on its own, or `silka stop` arrives without an argument
 - **THEN** the pause applies anyway, the hub still launches nothing, resuming the parent leaves that child stopped, and the bare command is refused
+
+### Requirement: FR-PR-21 A coordinator asks for workers
+Only for a grant that opts in, a coordinator decision MAY request workers. The hub SHALL record each request with the decision and launch it once through the delegation ledger, within the active and total limits of the grant and its shared budget, and SHALL cancel a worker past its time. It SHALL refuse to start with an agent whose writes nothing contains unless the operator accepted that risk. The coordinator SHALL launch nothing itself.
+
+#### Scenario: The hub dies while a request launches or runs (ensemble-workers.test.mjs, scripts/e2e-workers.mjs)
+- **WHEN** the hub stops before the launch, after its receipt, before the ledger names the session, or while the worker runs
+- **THEN** the request has one operation, one charge and at most one process, and a lost worker is reported as interrupted
+
+#### Scenario: A request cannot launch (ensemble-workers.test.mjs)
+- **WHEN** the ensemble is paused, the hub is full, a launch leaves no receipt, or the budget no longer covers the worker and a wake to read it
+- **THEN** it waits without a charge, or is retried under one reservation, or is reported to the coordinator as not started
+
+#### Scenario: An answer asks for too much (ensemble-workers.test.mjs)
+- **WHEN** a decision asks for more workers than the prompt offered, or its grant did not opt in
+- **THEN** the whole answer is rejected with the reason and nothing launches
+
+### Requirement: FR-PR-22 Deliveries and verdicts wake the coordinator
+The hub SHALL journal each finished worker turn once, with the commit and files it observed and the claims of the worker apart, and each finished operator check of that delivery once. Both SHALL wake the coordinator. A request for a check SHALL NOT count as one. The last budget turn SHALL wait until every open worker has ended.
+
+#### Scenario: Deliver, submit and verify (ensemble-workers.test.mjs, scripts/e2e-workers.mjs)
+- **WHEN** two workers deliver commits, the coordinator submits them and the operator verifies both, one with a wrong result
+- **THEN** the coordinator receives one report per worker and one verdict per check, and knows which commit passed
+
+#### Scenario: A late or changed check (ensemble-deliveries.test.mjs)
+- **WHEN** the operator checks a delivery whose session the hub forgot, repeats a check, or the delivery changed its own test
+- **THEN** the recorded turn is accepted only for its recorded commit, a removed pass is reported as withdrawn, and the coordinator learns that the check could not run

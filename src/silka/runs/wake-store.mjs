@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { redactSecrets } from '../redact.mjs';
 import { validRoutes } from './shadow.mjs';
 import { queueDotMessage } from './store-core.mjs';
+import { awaitsWorkers, createWorkerStore, workerAskProblem, workerFacts } from './worker-store.mjs';
 import { assertWriter } from './writer-lineage.mjs';
 
 /**
- * @typedef {{ epoch:number, context:string, routes?:import('./shadow.mjs').Route[], note?:string, submit?:string, wakeAt?:string }} Decision
- * @typedef {{ epoch:number, operation:string, from:number, end:number, attempt:number, messages:import('../persistent-runs.mjs').PersistentEventView[], started:number, alarm?:number, launches?:number, sessionId?:string, decision?:Decision }} Batch
- * @typedef {{ epoch:number, cursor:number, context:string, retryAt?:number, wakeAt?:number, active?:Batch, blocked?:string, paused?:string[], rejected?:string, history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
+ * @typedef {{ epoch:number, context:string, routes?:import('./shadow.mjs').Route[], workers?:import('./worker-store.mjs').WorkerAsk[], note?:string, submit?:string|string[], wakeAt?:string }} Decision
+ * @typedef {{ epoch:number, operation:string, from:number, end:number, attempt:number, messages:import('../persistent-runs.mjs').PersistentEventView[], started:number, alarm?:number, workers?:import('./worker-store.mjs').WorkerFacts, launches?:number, sessionId?:string, decision?:Decision }} Batch
+ * @typedef {{ epoch:number, cursor:number, context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, paused?:string[], rejected?:string, history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
  */
 
@@ -27,6 +28,8 @@ const INSTRUCTIONS = [
   'For work items you may include routes: [{message:1,request:false,reason:"brief rationale"}]. Message numbers are one-based in this batch. Decide independently whether a child ensemble would help. A separate repository, narrower permissions, longer lifecycle or independent review may justify one. Same-scope work can stay local. Requests are recorded and denied in shadow mode. Continue locally. Never assume a child ran.',
   'When present: rejected says why your previous answer was discarded, firedAlarm is the alarm that caused this turn, and pendingAlarm is still set unless you return a new wakeAt.',
 ];
+// Only for a grant that lets its coordinator ask for workers.
+const WORKER_INSTRUCTIONS = 'You may ask the hub for workers with optional workers: [{task:"complete instructions",doneWhen:"acceptance, or omit it to use the charter\'s"}], at most workers.available. Each one starts from the base commit in its own copy and sees only its task, not this conversation or other workers\' files. workers.open is already requested. A worker-finished message tells you what the hub observed: commit, files and status. Its claims are the worker\'s own words, not facts. Only a verdict message says that a commit was checked. Read a commit with git show. With several commits, submit may be a list. If nothing is left to ask or decide, just update the context: the next message wakes you.';
 
 /**
  * Escaping covers every quote and backslash, so this is never less than what
@@ -36,7 +39,7 @@ const INSTRUCTIONS = [
 const size = text => JSON.stringify(text).length;
 
 /** @param {string} text @param {number} keep @param {string} where */
-function clip(text, keep, where) {
+export function clip(text, keep, where) {
   if (text.length <= keep) return text;
   const end = /[\ud800-\udbff]/.test(text.charAt(keep - 1)) ? keep - 1 : keep; // Keep surrogate pairs whole.
   return text.slice(0, end) + ` [truncated: ${end} of ${text.length} characters shown; ${where}]`;
@@ -69,11 +72,11 @@ function shrink(keep, make, fits) {
  * Long copies give way in order: charter fields, messages and only then the
  * context. Stored records stay whole. The text depends on stored state alone,
  * so relaunching an operation keeps the digest it was reserved with.
- * @param {Ensemble} row @param {WakeState} state @param {Pick<Batch,'epoch'|'messages'|'alarm'>} batch
+ * @param {Ensemble} row @param {WakeState} state @param {Pick<Batch,'epoch'|'messages'|'alarm'|'workers'>} batch
  */
-export function wakePrompt(row, state, { epoch, messages, alarm }) {
+export function wakePrompt(row, state, { epoch, messages, alarm, workers }) {
   /** @param {Ensemble['charter']} charter @param {string} context @param {Batch['messages']} sent */
-  const render = (charter, context, sent) => [...INSTRUCTIONS, JSON.stringify({ epoch, charter, context,
+  const render = (charter, context, sent) => [...INSTRUCTIONS, ...(workers ? [WORKER_INSTRUCTIONS] : []), JSON.stringify({ epoch, charter, context, workers,
     rejected: state.rejected,
     firedAlarm: alarm && new Date(alarm).toISOString(),
     pendingAlarm: state.wakeAt && new Date(state.wakeAt).toISOString(),
@@ -91,9 +94,11 @@ export function wakePrompt(row, state, { epoch, messages, alarm }) {
 /**
  * Explains a rejection in fixed words: the reason reaches the next prompt and
  * the journal, so it never quotes the answer beyond a plain field name.
- * @param {unknown} text @param {number} epoch @param {number} [count] @param {(reason:string)=>void} [explain] @returns {Decision|null}
+ * @param {unknown} text @param {number} epoch @param {number} [count] @param {(reason:string)=>void} [explain]
+ * @param {number} [available] workers it may ask for; absent when its grant allows none at all
+ * @returns {Decision|null}
  */
-export function parseDecision(text, epoch, count = 0, explain = () => {}) {
+export function parseDecision(text, epoch, count = 0, explain = () => {}, available = undefined) {
   /** @param {string} reason */
   const reject = reason => { explain(reason); return null; };
   if (typeof text !== 'string' || !text.trim()) return reject('the answer is empty');
@@ -103,16 +108,19 @@ export function parseDecision(text, epoch, count = 0, explain = () => {}) {
   // One fence around the whole answer is formatting. Anything else around it is prose.
   try { d = JSON.parse(/^```(?:json)?([\s\S]*)```$/i.exec(text.trim())?.[1] ?? text); } catch { d = null; }
   if (!d || typeof d !== 'object' || Array.isArray(d)) return reject('the answer is not a single JSON object');
-  const unknown = Object.keys(d).find(key => !['epoch','context','note','submit','wakeAt','routes'].includes(key));
+  const unknown = Object.keys(d).find(key => !['epoch','context','note','submit','wakeAt','routes', ...(available === undefined ? [] : ['workers'])].includes(key));
   if (unknown !== undefined) return reject('unknown field' + (/^\w{1,40}$/.test(unknown) ? ` "${unknown}"` : ''));
-  for (const key of ['note','submit','wakeAt','routes']) if (d[key] === null) delete d[key];
+  for (const key of ['note','submit','wakeAt','routes','workers']) if (d[key] === null) delete d[key];
   if (d.epoch !== epoch) return reject('epoch is not the number in the prompt');
   if (typeof d.context !== 'string' || !d.context.trim() || d.context.length > 5000) return reject('context must be nonempty text of at most 5000 characters');
   if (!validRoutes(d.routes, count)) return reject('routes must name distinct messages of this batch with message, request and reason');
   if (d.note !== undefined && (typeof d.note !== 'string' || !d.note.trim() || d.note.length > 3000)) return reject('note must be nonempty text of at most 3000 characters');
-  if (d.submit !== undefined && (typeof d.submit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(d.submit))) return reject('submit must be a full commit hash');
+  // Several workers can deliver before one wake.
+  const submitted = available !== undefined && Array.isArray(d.submit) && d.submit.length <= 12 ? d.submit : [d.submit];
+  if (d.submit !== undefined && !submitted.every(/** @param {unknown} v */ v => typeof v === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v))) return reject('submit must be a full commit hash');
   if (d.wakeAt !== undefined && (typeof d.wakeAt !== 'string' || !Number.isFinite(Date.parse(d.wakeAt)))) return reject('wakeAt must be an ISO time');
-  return d;
+  const problem = d.workers === undefined ? undefined : workerAskProblem(d.workers, available ?? 0);
+  return problem ? reject(problem) : d;
 }
 
 /**
@@ -136,13 +144,18 @@ export function createWakeStore(core, completionTarget) {
     });
   }
   return {
-    /** @param {Ensemble} row */
-    prepare(row) {
+    workers: createWorkerStore(core, update),
+    /** @param {Ensemble} row @param {import('./worker-store.mjs').WorkerLimits} [limits] present when it may ask for workers */
+    prepare(row, limits) {
       return update(row, (s, run, db) => {
         const now = Date.parse(core.now());
         if (isStopped(s, run) || s.active || s.blocked || (s.retryAt ?? 0) > now) return false;
+        // The last turn reads what every open worker delivers, not only the first one.
+        if (limits && limits.turns() < 2 && awaitsWorkers(s)) return false;
         const alarm = s.wakeAt && s.wakeAt <= now ? s.wakeAt : undefined;
         const epoch = s.epoch + 1;
+        // Frozen with the batch: a relaunch has to repeat the same prompt.
+        const workers = limits && workerFacts(s, limits);
         /** @type {Batch['messages']} */
         const messages = [];
         let end = s.cursor;
@@ -152,7 +165,11 @@ export function createWakeStore(core, completionTarget) {
           if (!event) throw Error('Missing wake event.');
           const v = event.view;
           if (v.source === 'coordinator' || v.kind === 'project-ready' || v.kind === 'wake-request') continue;
-          if (!messages.length) room = PROMPT_LIMIT - RETRY_ROOM - size(wakePrompt(row, s, { epoch, messages, alarm }));
+          // A receipt a client recorded for a worker the hub reports itself. It reports
+          // nothing about the sessions of its baseline, which have no status.
+          const worker = v.source === 'runtime' ? s.workers?.[event.receipt?.binding?.sessionId ?? ''] : undefined;
+          if (worker && (worker.status || !worker.done)) continue;
+          if (!messages.length) room = PROMPT_LIMIT - RETRY_ROOM - size(wakePrompt(row, s, { epoch, messages, alarm, workers }));
           const needs = size(JSON.stringify(v));
           // What does not fit waits for the next wake. A first message always
           // travels, cut if necessary, or one long message would stop the queue.
@@ -162,7 +179,7 @@ export function createWakeStore(core, completionTarget) {
         }
         if (!messages.length && !alarm) return false;
         s.epoch = epoch;
-        s.active = { epoch, operation: randomUUID(), from: s.cursor, end, messages, attempt: 1, started: now, alarm };
+        s.active = { epoch, operation: randomUUID(), from: s.cursor, end, messages, attempt: 1, started: now, alarm, workers };
         if (alarm) delete s.wakeAt;
         return true;
       });
@@ -202,7 +219,11 @@ export function createWakeStore(core, completionTarget) {
                 ...(r.request ? { allowed: false, denial: 'shadow-mode', next: 'continue-locally' } : {}) }) });
           }
           if (d.note) core.append(db, run, { source: 'coordinator', kind: 'note', text: d.note });
-          if (d.submit) core.append(db, run, { source: 'coordinator', kind: 'verification-request', text: d.submit });
+          for (const commit of new Set([d.submit ?? []].flat())) core.append(db, run, { source: 'coordinator', kind: 'verification-request', text: commit });
+          for (const ask of d.workers ?? []) {
+            const id = core.append(db, run, { source: 'coordinator', kind: 'worker-request', text: ask.task });
+            (s.requests ??= []).push({ id, task: ask.task, ...(ask.doneWhen ? { doneWhen: ask.doneWhen } : {}), state: 'waiting' });
+          }
           if (d.wakeAt) s.wakeAt = Math.max(now + 60000, Date.parse(d.wakeAt));
           s.context = d.context;
           s.cursor = b.end;

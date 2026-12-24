@@ -1,0 +1,112 @@
+# ADR-0035: The coordinator asks for workers and reads what they deliver
+
+Status: experimental, opt-in.
+
+## Decision
+
+ADR-0034 left a coordinator that wakes, remembers and answers, but cannot get
+work done. It now asks and the hub launches. A coordinator session still starts
+nothing itself: its request is data in its decision, and the hub admits it
+against the grant (ADR-0033), like `silka spawn`.
+
+Opt in per grant. Without `workers` the prompt and the accepted decision stay as
+they were:
+
+```json
+"coordinator": { "maxAttempts": 3, "timeoutMs": 300000,
+  "workers": { "maxActive": 2, "maxTotal": 10, "timeoutMs": 3600000 } }
+```
+
+- `maxActive`: workers of this ensemble running at once (1 to 10, default 2).
+- `maxTotal`: workers the coordinator may create in its whole life (1 to 100,
+  default 10). It stops a loop that creates them one by one.
+- `timeoutMs`: how long one worker turn may run before the hub cancels it
+  (default one hour). It also replaces Rack's own limit, ten minutes by default.
+- `acceptUnsandboxedAgentWorkspaceWriteRisk: true` is required when the grant
+  writes with an agent that has no sandbox of its own, such as Claude Code. The
+  hub refuses to start without it, by the same safety policy as a connector.
+
+Workers use the agent and the access of the grant, one prepared worktree each
+from the pinned base, and one turn of the shared budget. The hub adds the original
+request and the limits of the charter to each task, so that no summary of the
+coordinator can drop them.
+
+## Asking
+
+The prompt gains `workers`: `available`, how many may be asked for now, and
+`open`, the requests that are waiting or running. `available` keeps one turn back
+for the wake that reads the results. When only one turn is left, the hub starts no
+worker and no wake until every open worker has ended. A decision may include:
+
+```json
+"workers": [{ "task": "complete instructions", "doneWhen": "optional acceptance" }]
+```
+
+`doneWhen` defaults to the one of the charter. `submit` may also be a list, because
+several workers can deliver before one wake. More than `available`, an empty
+task or another field rejects the answer with the reason, as for any other field.
+
+## Launching
+
+1. The decision commits in one transaction: context, cursor and one
+   `worker-request` event with its pending request.
+2. While the ensemble is not paused, `maxActive` allows it and the hub has a free
+   session, the hub freezes the worker prompt and launches the request through
+   the delegation ledger, with the event as its idempotency key.
+3. A crash at any point resumes the same request: one ledger entry, one operation,
+   one receipt, one turn.
+
+A launch that leaves no receipt is retried with backoff, up to ten times. A
+request the hub will never admit (budget, policy, expiry) is reported at once.
+
+## Reading
+
+The hub reports to the journal, and those events wake the coordinator:
+
+- `worker-finished` (source `worker`), once per finished turn of any worker of
+  the ensemble, also one started with `silka spawn` or continued by the operator.
+  Its text is JSON: `session`, `status` (`completed`, `failed`, `cancelled`,
+  `interrupted` or `not-started`), `turn`, `reason`, `commit`, `uncommitted`,
+  `files` and `claims`. Git facts are observed by the hub. `claims` is what the
+  worker says and proves nothing.
+- `verdict` (source `verifier`), when the operator's check (ADR-0012) of that
+  delivery ends: `session`, `turn`, `commit` and `outcome`: `passed`, `failed`,
+  `not_run` when the delivery itself prevents the check (it changed the named test,
+  or it is empty), or `withdrawn` when a later attempt removed a pass.
+
+`replyTo` names the request when the coordinator made it. The event and the mark
+that it was reported commit together, so a restart neither repeats nor loses one.
+A session the hub forgot is `interrupted`: its worktree may hold partial work, so
+the hub does not repeat it and the coordinator decides.
+
+The first time the hub looks at a ledger, the sessions it no longer knows are
+history, not news.
+
+`silka budget` lists the workers with their commit and verdict, and the submitted
+commits that still wait for `silka verify`. Rack forgets a session after an hour or
+two, and at every restart. `silka verify` then relies on what the hub recorded when
+that turn completed, and only for the commit it recorded.
+
+## Limits
+
+- The coordinator cannot send a follow-up to a worker, only the operator can. A
+  send has no durable receipt, so it could be charged twice. The coordinator asks
+  for a new worker instead.
+- The agent of a worker needs permission to commit. Claude Code asks for it even
+  with write access: allow `Bash(git add *)` and `Bash(git commit *)` in its template.
+- A worker cannot see another worker's files, only commits it is told about.
+- Merging and advancing the base stay with the operator.
+- Preparing a worktree blocks the hub while Git copies files.
+- Child ensembles stay in shadow mode.
+
+## Reproduction
+
+- `node --test --import ./test/setup-env.mjs test/ensemble-workers.test.mjs test/ensemble-deliveries.test.mjs`
+  simulates a dead hub at every step of a launch and of a report.
+- `npm run e2e:workers` kills a real hub while a worker runs. Its coordinator and
+  workers are deterministic processes, not models.
+- `node scripts/e2e-workers-live.mjs --live <new-directory> [--model <model>]`
+  runs the whole path with Claude Code, and spends real usage. It passed on 24 December
+  2026 with Claude Opus 5.6: two workers, one hub crash between the deliveries and
+  the checks, five coordinator turns, 317 seconds. The two modules were trivial, so
+  it shows that the parts fit together, not how well a coordinator divides work.

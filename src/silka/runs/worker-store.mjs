@@ -1,0 +1,186 @@
+/**
+ * What the coordinator asked for and what the hub saw of every worker. A request
+ * is waiting until its prompt is frozen, launching until the delegation ledger
+ * names its session, and then launched. Both tables live in the coordinator
+ * state, so each change commits with its journal event.
+ *
+ * @typedef {{ task:string, doneWhen?:string }} WorkerAsk
+ * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', prompt?:string, launches?:number, retryAt?:number }} WorkerRequest
+ * @typedef {{ turn:number, done:boolean, since:number, request?:string, late?:boolean, status?:string, commit?:string|null, ref?:string, outcome?:string, judged?:string|null }} WorkerRow
+ * @typedef {{ maxTotal:number, turns:()=>number }} WorkerLimits
+ * @typedef {{ available:number, open:{request:string,task:string}[], more?:number }} WorkerFacts
+ * @typedef {import('./wake-store.mjs').WakeState} WakeState
+ * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
+ */
+
+// Enough to recognize a request. The prompt has other things to carry.
+const TITLE = 80;
+const LISTED = 20;
+
+/** @param {WorkerRequest} r */
+const unstarted = r => r.state === 'waiting' || r.state === 'launching';
+
+/** @param {WakeState} state */
+export const awaitsWorkers = state => Boolean(state.requests?.some(unstarted)) || Object.values(state.workers ?? {}).some(w => !w.done);
+
+/** @param {WakeState} state @param {WorkerLimits} limits @returns {WorkerFacts} */
+export function workerFacts(state, limits) {
+  const requests = state.requests ?? [];
+  const running = new Set(Object.values(state.workers ?? {}).filter(w => !w.done).map(w => w.request));
+  const open = requests.filter(r => unstarted(r) || running.has(r.id));
+  // One turn is about to be charged for this wake and one is kept to read the results.
+  const turns = limits.turns() - 2 - requests.filter(unstarted).length;
+  return { available: Math.max(0, Math.min(limits.maxTotal - requests.length, turns)),
+    open: open.slice(0, LISTED).map(r => ({ request: r.id, task: r.task.slice(0, TITLE) })),
+    ...(open.length > LISTED ? { more: open.length - LISTED } : {}) };
+}
+
+/** @param {unknown} asks @param {number} available @returns {string|undefined} why the list is not valid */
+export function workerAskProblem(asks, available) {
+  if (!Array.isArray(asks)) return 'workers must be a list';
+  if (asks.length > available) return `workers asks for ${asks.length} and only ${available} can be asked for now`;
+  /** @param {unknown} text @param {number} max */
+  const valid = (text, max) => typeof text === 'string' && text.trim() !== '' && !text.includes('\0') && text.length <= max;
+  return asks.every(ask => ask && typeof ask === 'object' && Object.keys(ask).every(key => ['task', 'doneWhen'].includes(key))
+    && valid(ask.task, 8000) && (ask.doneWhen === undefined || valid(ask.doneWhen, 3000)))
+    ? undefined : 'each worker needs a task of at most 8000 characters and may have doneWhen of at most 3000, nothing else';
+}
+
+/**
+ * @param {import('../persistent-runs.mjs').PersistentCore} core
+ * @param {(row:Ensemble, change:(state:WakeState,run:import('../persistent-runs.mjs').PersistentRun,db:import('../persistent-runs.mjs').PersistentDb)=>boolean)=>WakeState} update
+ */
+export function createWorkerStore(core, update) {
+  /** @param {WakeState} s @param {string} id */
+  const request = (s, id) => {
+    const found = s.requests?.find(r => r.id === id);
+    if (!found) throw Error('Unknown worker request.');
+    return found;
+  };
+  /** @param {WakeState} s @param {string|undefined} id */
+  const launched = (s, id) => {
+    if (!id) return;
+    const r = request(s, id);
+    r.state = 'launched';
+    delete r.prompt;
+    delete r.retryAt;
+  };
+  return {
+    /** @param {Ensemble} row */
+    view(row) { return update(row, () => false); },
+    /**
+     * The first look at a ledger is a baseline: a session that ended before
+     * anybody watched is history, not news.
+     * @param {Ensemble} row
+     * @param {()=>Record<string,string|undefined>} gone sessions the hub no longer knows, with the ref of their last check
+     */
+    watch(row, gone) {
+      return update(row, s => {
+        if (s.workers) return false;
+        s.workers = Object.fromEntries(Object.entries(gone()).map(([id, ref]) => [id,
+          { turn: 1, done: true, since: Date.parse(core.now()), ...(ref ? { ref } : {}) }]));
+        return true;
+      });
+    },
+    /** @param {Ensemble} row @param {string} sessionId @param {number} turn @param {string} [requestId] */
+    running(row, sessionId, turn, requestId) {
+      return update(row, s => {
+        const workers = s.workers ??= {};
+        const old = workers[sessionId];
+        if (old && !old.done && old.turn === turn) return false;
+        const link = requestId ?? old?.request;
+        workers[sessionId] = { turn, done: false, since: Date.parse(core.now()), ...(link ? { request: link } : {}) };
+        launched(s, requestId);
+        return true;
+      });
+    },
+    /** The hub is about to cancel this turn: the report has to say why. @param {Ensemble} row @param {string} sessionId */
+    late(row, sessionId) {
+      return update(row, s => {
+        const worker = s.workers?.[sessionId];
+        if (!worker || worker.done || worker.late) return false;
+        return worker.late = true;
+      });
+    },
+    /**
+     * The event and the mark commit together: a restart neither repeats nor loses a delivery.
+     * @param {Ensemble} row @param {string} sessionId @param {{turn:number, request?:string, status:string, commit:string|null, text:string}} delivery
+     */
+    finished(row, sessionId, { turn, request: requestId, status, commit, text }) {
+      return update(row, (s, run, db) => {
+        const workers = s.workers ??= {};
+        const old = workers[sessionId];
+        if (old?.done && old.turn === turn) return false;
+        core.append(db, run, { source: 'worker', kind: 'worker-finished', text, ...(requestId ? { replyTo: requestId } : {}) });
+        workers[sessionId] = { turn, done: true, since: Date.parse(core.now()), status, commit, ...(requestId ? { request: requestId } : {}) };
+        launched(s, requestId);
+        return true;
+      });
+    },
+    /**
+     * @param {Ensemble} row @param {string} sessionId @param {string} ref the check already looked at
+     * @param {{outcome:string, commit:string|null, text:string}} [verdict] absent when that check says nothing new
+     */
+    checked(row, sessionId, ref, verdict) {
+      return update(row, (s, run, db) => {
+        const worker = s.workers?.[sessionId];
+        if (!worker || worker.ref === ref) return false;
+        worker.ref = ref;
+        if (!verdict) return true;
+        worker.outcome = verdict.outcome;
+        worker.judged = verdict.commit;
+        core.append(db, run, { source: 'verifier', kind: 'verdict', text: verdict.text, ...(worker.request ? { replyTo: worker.request } : {}) });
+        return true;
+      });
+    },
+    /**
+     * Freezes the text a retry has to repeat to be the same launch.
+     * @param {Ensemble} row @param {string} id @param {string} prompt @returns {string}
+     */
+    launching(row, id, prompt) {
+      const state = update(row, s => {
+        const r = request(s, id);
+        if (r.state !== 'waiting') return false;
+        Object.assign(r, { state: 'launching', prompt });
+        return true;
+      });
+      return request(state, id).prompt ?? prompt;
+    },
+    /** @param {Ensemble} row @param {string} id */
+    retry(row, id) {
+      return update(row, s => {
+        const r = request(s, id);
+        r.launches = (r.launches ?? 0) + 1;
+        r.retryAt = Date.parse(core.now()) + Math.min(30000, 1000 * 2 ** (r.launches - 1));
+        return true;
+      });
+    },
+    /** @param {Ensemble} row @param {string} id @param {string} reason */
+    refused(row, id, reason) {
+      return update(row, (s, run, db) => {
+        const r = request(s, id);
+        if (!unstarted(r)) return false;
+        r.state = 'refused';
+        delete r.prompt;
+        delete r.retryAt;
+        core.append(db, run, { source: 'worker', kind: 'worker-finished', replyTo: id,
+          text: JSON.stringify({ session: null, status: 'not-started', reason }) });
+        return true;
+      });
+    },
+    /** For the operator: who works, what was delivered and what still needs `silka verify`. @param {Ensemble} row */
+    summary(row) {
+      return core.tx(/** @returns {{value:{waiting:number, sessions:{sessionId:string,turn:number,status:string,commit?:string|null,verdict?:string}[], unverified:string[]}}} */ db => {
+        const { requests = [], workers = {} } = db.coordinators?.[row.id] ?? {};
+        const rows = Object.entries(workers);
+        const judged = new Set(rows.map(([, w]) => w.judged));
+        const submitted = core.runOf(db, row.rootRunId).events.map(id => db.events[id]?.view)
+          .filter(v => v?.kind === 'verification-request').map(v => v?.text ?? '');
+        return { value: { waiting: requests.filter(unstarted).length,
+          sessions: rows.map(([sessionId, w]) => ({ sessionId, turn: w.turn, status: w.done ? w.status ?? 'finished' : 'running',
+            ...(w.commit ? { commit: w.commit } : {}), ...(w.outcome ? { verdict: w.outcome } : {}) })),
+          unverified: [...new Set(submitted)].filter(commit => !judged.has(commit)) } };
+      });
+    },
+  };
+}
