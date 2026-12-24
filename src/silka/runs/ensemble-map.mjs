@@ -25,7 +25,7 @@ const SILENT = new Set(['project-ready', 'kept-local', 'child-denied', 'wake-req
 /** @param {number} i A to Z, then A2 to Z2 */
 const label = i => String.fromCharCode(65 + i % 26) + (i < 26 ? '' : String(Math.floor(i / 26) + 1));
 /** @param {string|undefined} text */
-const firstLine = text => (text ?? '').trim().split('\n')[0]?.slice(0, 120) ?? '';
+const firstLine = text => { const line = (text ?? '').trim().split('\n')[0] ?? ''; return line.length > 300 ? line.slice(0, 299) + '…' : line; };
 /** @param {string|undefined} text @returns {Record<string, any>} */
 function parsed(text) {
   try {
