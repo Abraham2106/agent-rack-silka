@@ -109,3 +109,22 @@ that turn completed, and only for the commit it recorded.
   2026 with Claude Opus 5.6: two workers, one hub crash between the deliveries and
   the checks, five coordinator turns, 317 seconds. The two modules were trivial, so
   it shows that the parts fit together, not how well a coordinator divides work.
+- `node scripts/e2e-ensemble-night.mjs --live <new-directory> [--agent claude|codex|opencode] [--model <model>] [--minutes <1-480>] [--load-of <1-480>]`
+  spends real usage, with the same agent and model for the coordinator and the
+  workers. The default is Claude Code for eight hours. `--load-of 480` puts the
+  requests and kills of eight hours into a shorter window. The script posts requests
+  across the window, runs `silka verify`, and kills the hub during a worker turn,
+  between turns and during a coordinator turn. `report.json` says `passed` only when
+  one successful wake read each request, delivery and verdict; processes, receipts,
+  reservations and charges agree turn by turn; and every module called done passed
+  its pinned test on that exact commit. It covers the recorded window and small
+  modules only. A machine that was suspended does not pass.
+  It passed on 24 December 2026 with `--agent codex --model gpt-6.3-astra --minutes 4`:
+  three modules, one of them built on another, with four hub crashes, 13 coordinator
+  turns and 5 worker turns.
+- The Codex workers of that script get two permissions that Silka does not give. On
+  Windows its sandbox runs as another user, so Git refuses the worktree without
+  `safe.directory`. And a linked worktree commits into the `.git` folder of the
+  repository, which is outside the worktree: Codex keeps that folder read-only even
+  as a writable root, but accepts the folders inside it (its own `worktrees/<name>`,
+  `objects`, `refs` and `logs`).
