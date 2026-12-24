@@ -312,7 +312,8 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       const entry = { fingerprint, workspace: spec.workspace, root, agent: selected.agent, model: selected.model,
         access: spec.access,
         status: 'launch-unknown', criterionDigest: criterionDigest(spec.acceptance),
-        ...(durableLaunch && followupId ? { launchOperation: randomUUID() } : {}),
+        // A strict hub denies agent_session_create, with or without a run.
+        ...(durableLaunch ? { launchOperation: randomUUID() } : {}),
         ...(followupId ? { followupId } : {}) };
       entries[key] = entry;
       return { value: { entry, created: true }, write: true };
@@ -393,6 +394,39 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       }
     };
 
+    /**
+     * Prepares and records the worktree of one reservation, one process at a
+     * time: a retry can find the first attempt alive and still preparing.
+     * Null means the reservation was cleared or replaced meanwhile.
+     */
+    /** @type {(ownEntry: DelegationEntry, prepare: (key: string) => Record<string, unknown>, timeoutMs?: number) => Record<string, unknown> | null} */
+    const prepareWorktree = (ownEntry, prepare, timeoutMs = 20_000) => {
+      let held = false;
+      try {
+        return withFileLock(file + '.' + key.slice(0, 24) + '.worktree.lock', () => {
+          held = true;
+          const current = readLedger(file).entries[key];
+          if (!current || current.launchOperation !== ownEntry.launchOperation) return null;
+          const metadata = current.worktreePath ? current : prepare(key);
+          if (validateTask && !validateTask(/** @type {DelegationEntry} */ (metadata))) throw new Error('Invalid worktree');
+          if (metadata !== current) {
+            ledger((entries) => { entries[key] = /** @type {DelegationEntry} */ ({ ...ownEntry, ...metadata }); return { write: true }; });
+          }
+          return metadata;
+        }, { timeoutMs });
+      } catch (err) {
+        // Whoever holds the lock also owns this launch: leave its reservation alone.
+        if (!held) throw launchUnknown();
+        throw err;
+      }
+    };
+    /** @type {(err: unknown) => DelegationError} */
+    const worktreeFailure = (err) => {
+      const errObj = /** @type {{ message?: unknown } | null | undefined} */ (err);
+      const cause = safeText(String(errObj?.message ?? err), 200);
+      return fail('E_WORKTREE', `Could not prepare the worktree. No task was sent to the agent.${cause ? ` Cause: ${cause}` : ''}`);
+    };
+
     /** @type {(entry: DelegationEntry, metadata: Record<string, unknown>) => Promise<HubInfo>} */
     const dispatch = async (entry, metadata) => {
       // Budget guard first: an exhausted run-scoped delegation never reaches
@@ -429,17 +463,16 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       let metadata = {};
       if (prepareTask) {
         try {
-          metadata = prepareTask(key);
-          if (validateTask && !validateTask(/** @type {DelegationEntry} */ (metadata))) throw new Error('Invalid worktree');
-          ledger((entries) => { entries[key] = /** @type {DelegationEntry} */ ({ ...ownEntry, ...metadata }); return { write: true }; });
+          const prepared = prepareWorktree(ownEntry, prepareTask);
+          if (!prepared) throw launchUnknown();
+          metadata = prepared;
           if (sharedLedger) {
             sharedLedger((entries) => { entries[sharedKey] = /** @type {DelegationEntry} */ ({ ...sharedEntry, ...metadata }); return { write: true }; });
           }
         } catch (err) {
+          if (/** @type {{ code?: unknown } | null | undefined} */ (err)?.code === 'E_LAUNCH_UNKNOWN') throw err;
           clearReservations();
-          const errObj = /** @type {{ message?: unknown } | null | undefined} */ (err);
-          const cause = safeText(String(errObj?.message ?? err), 200);
-          throw fail('E_WORKTREE', `Could not prepare the worktree. No task was sent to the agent.${cause ? ` Cause: ${cause}` : ''}`);
+          throw worktreeFailure(err);
         }
       }
       /** @type {HubInfo} */
@@ -509,22 +542,37 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       if (!ownReserved.created) {
         // Only the new Rack tool can prove absence of a prior launch. A
         // prepared worktree is required; legacy reservations remain untouched.
-        if (ownEntry.launchOperation && durableLaunch && ownEntry.worktreePath && validateTask?.(ownEntry)) {
-          const info = await dispatch(ownEntry, ownEntry);
-          if (!idPattern.test(info?.sessionId ?? '') || info.agentId !== ownEntry.agent) throw launchUnknown();
-          ledger((entries) => {
-            const current = entries[key];
-            if (current?.launchOperation !== ownEntry.launchOperation || (current?.sessionId && current.sessionId !== info.sessionId)) throw conflict();
-            entries[key] = { .../** @type {DelegationEntry} */ (current), sessionId: info.sessionId, status: info.status };
-            return { write: true };
-          });
-          return { sessionId: /** @type {string} */ (info.sessionId), agent: /** @type {string} */ (info.agentId), status: /** @type {string} */ (info.status),
-            ...(ownEntry.model ? { model: ownEntry.model } : {}), reused: info.reused === true };
+        const durable = Boolean(ownEntry.launchOperation && durableLaunch);
+        /** @type {Record<string, unknown>} */
+        let prepared = ownEntry;
+        if (!durable || !ownEntry.worktreePath || !validateTask?.(ownEntry)) {
+          const waited = await waitForLaunch(file, key, fingerprint);
+          if (waited.kind === 'session') return adoptEntry(waited.entry);
+          if (waited.kind === 'gone') continue;
+          if (!durable || ownEntry.worktreePath || !prepareTask) {
+            throw fail('E_LAUNCH_UNKNOWN', 'The previous launch was not confirmed and was not retried.');
+          }
+          // The worktree is recorded before any dispatch, so its owner died (or
+          // is still busy) preparing it and the operation can continue here.
+          /** @type {Record<string, unknown> | null} */
+          let recovered;
+          try { recovered = prepareWorktree(ownEntry, prepareTask, 2_000); } catch (err) {
+            if (/** @type {{ code?: unknown } | null | undefined} */ (err)?.code === 'E_LAUNCH_UNKNOWN') throw err;
+            throw worktreeFailure(err);
+          }
+          if (!recovered) continue;
+          prepared = recovered;
         }
-        const waited = await waitForLaunch(file, key, fingerprint);
-        if (waited.kind === 'session') return adoptEntry(waited.entry);
-        if (waited.kind === 'gone') continue;
-        throw fail('E_LAUNCH_UNKNOWN', 'The previous launch was not confirmed and was not retried.');
+        const info = await dispatch(ownEntry, prepared);
+        if (!idPattern.test(info?.sessionId ?? '') || info.agentId !== ownEntry.agent) throw launchUnknown();
+        ledger((entries) => {
+          const current = entries[key];
+          if (current?.launchOperation !== ownEntry.launchOperation || (current?.sessionId && current.sessionId !== info.sessionId)) throw conflict();
+          entries[key] = { .../** @type {DelegationEntry} */ (current), sessionId: info.sessionId, status: info.status };
+          return { write: true };
+        });
+        return { sessionId: /** @type {string} */ (info.sessionId), agent: /** @type {string} */ (info.agentId), status: /** @type {string} */ (info.status),
+          ...(ownEntry.model ? { model: ownEntry.model } : {}), reused: info.reused === true };
       }
       return launch({ ownEntry, sharedEntry: null });
     }

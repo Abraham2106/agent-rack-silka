@@ -7,6 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createDelegation } from '../src/silka/delegation.mjs';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   acceptedTurn,
   isDefinitiveNotSentCreateError,
@@ -673,6 +674,103 @@ test('an accepted ensemble turn is plain text from Rack; only a JSON code is a d
   assert.doesNotThrow(() => acceptedTurn(`Successfully sent message to session '${sessionId}'.`));
   assert.throws(() => acceptedTurn('{"code":"E_BUDGET_EXHAUSTED"}'), { code: 'E_BUDGET_EXHAUSTED' });
   assert.throws(() => acceptedTurn({ code: 'E_POLICY' }), { code: 'E_POLICY' });
+});
+
+test('a durable host gives every launch an operation, also without a run', async (t) => {
+  const f = fixture(t);
+  const operations = [];
+  const options = { ...f.options, prepareTask: () => ({ worktreePath: path.dirname(f.file) }), validateTask: () => true,
+    async durableLaunch(operation) {
+      operations.push(operation);
+      if (operations.length === 1) throw Error('client lost connection');
+      return { sessionId, agentId: 'codex', status: 'running', reused: true };
+    } };
+  await assert.rejects(createDelegation(options).delegate(args), { code: 'E_LAUNCH_UNKNOWN' });
+  assert.equal((await createDelegation(options).delegate(args)).sessionId, sessionId);
+  assert.match(operations[0], /^[0-9a-f-]{36}$/);
+  assert.equal(operations[1], operations[0]);
+  assert.equal(f.calls.length, 0, 'the denied agent_session_create is never used');
+});
+
+// A separate process owns the first attempt. `exit` dies inside prepareTask;
+// `slow` stays alive there longer than the retry waits for it.
+const firstAttempt = [
+  "import fs from 'node:fs';",
+  "import path from 'node:path';",
+  "import { createDelegation } from './src/silka/delegation.mjs';",
+  "const [file, root, phase, args] = process.argv.slice(1);",
+  "const api = createDelegation({ file, resolveWorkspace: () => root, selectAgent: () => ({ agent: 'codex' }), stamp: p => p,",
+  "  validateTask: () => true, callHub: async () => { throw Error('unused'); },",
+  "  prepareTask() {",
+  "    fs.appendFileSync(path.join(path.dirname(file), 'prepared'), 'first\\n');",
+  "    if (phase === 'exit') process.exit(42);",
+  "    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1200);",
+  "    return { worktreePath: path.join(root, 'worktree') };",
+  "  },",
+  "  async durableLaunch(operation) { return { sessionId: 'session-123456', agentId: 'codex', status: 'running', operation }; } });",
+  "await api.delegate(JSON.parse(args));",
+].join('\n');
+
+function interruptedPreparation(t) {
+  const f = fixture(t);
+  const dir = path.dirname(f.file);
+  const root = path.join(dir, 'fixture');
+  const launches = [];
+  const prepared = () => fs.readFileSync(path.join(dir, 'prepared'), 'utf8').trim().split('\n');
+  const options = { ...f.options, validateTask: () => true,
+    prepareTask() {
+      fs.appendFileSync(path.join(dir, 'prepared'), 'retry\n');
+      return { worktreePath: path.join(root, 'worktree') };
+    },
+    async durableLaunch(operation, payload) {
+      launches.push({ operation, workspace: payload.workspace });
+      return { sessionId, agentId: 'codex', status: 'running' };
+    } };
+  const command = phase => [process.execPath, ['--input-type=module', '-e', firstAttempt, f.file, root, phase, JSON.stringify(args)],
+    { cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8', windowsHide: true }];
+  const entry = () => Object.values(JSON.parse(fs.readFileSync(f.file, 'utf8')).entries)[0];
+  return { dir, options, launches, prepared, command, entry, root };
+}
+
+test('a retry prepares the worktree its dead first attempt never recorded and keeps the operation', async (t) => {
+  const f = interruptedPreparation(t);
+  const crashed = spawnSync(...f.command('exit'));
+  assert.equal(crashed.status, 42, crashed.stderr);
+  const { launchOperation, worktreePath } = f.entry();
+  assert.ok(launchOperation);
+  assert.equal(worktreePath, undefined);
+  // In production the wait for the owner outlives a dead owner's lock.
+  for (const name of fs.readdirSync(f.dir).filter(n => n.endsWith('.lock'))) {
+    fs.utimesSync(path.join(f.dir, name), new Date(0), new Date(0));
+  }
+  assert.equal((await createDelegation(f.options).delegate(args)).sessionId, sessionId);
+  assert.deepEqual(f.launches, [{ operation: launchOperation, workspace: path.join(f.root, 'worktree') }]);
+  assert.deepEqual(f.prepared(), ['first', 'retry']);
+});
+
+test('a retry never creates a second worktree while the first attempt is still preparing', async (t) => {
+  const f = interruptedPreparation(t);
+  const child = spawn(...f.command('slow'));
+  const exited = new Promise(resolve => child.once('exit', resolve));
+  while (!fs.existsSync(path.join(f.dir, 'prepared'))) await new Promise(resolve => setTimeout(resolve, 10));
+  const { launchOperation } = f.entry();
+  assert.equal((await createDelegation(f.options).delegate(args)).sessionId, sessionId);
+  assert.equal(await exited, 0);
+  assert.deepEqual(f.prepared(), ['first']);
+  assert.ok(f.launches.every(({ operation }) => operation === launchOperation));
+});
+
+test('a failed preparation on retry reports the worktree, starts nothing and keeps the operation', async (t) => {
+  const f = interruptedPreparation(t);
+  spawnSync(...f.command('exit'));
+  for (const name of fs.readdirSync(f.dir).filter(n => n.endsWith('.lock'))) {
+    fs.utimesSync(path.join(f.dir, name), new Date(0), new Date(0));
+  }
+  const { launchOperation } = f.entry();
+  const broken = { ...f.options, prepareTask() { throw Error('worktree already exists'); } };
+  await assert.rejects(createDelegation(broken).delegate(args), { code: 'E_WORKTREE' });
+  assert.equal(f.launches.length, 0);
+  assert.equal(f.entry().launchOperation, launchOperation);
 });
 
 // --- Structured-result extraction: prose preamble / trailing prose ---
