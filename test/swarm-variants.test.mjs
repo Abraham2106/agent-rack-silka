@@ -278,6 +278,51 @@ test('T3 selection: lowest passing variant wins, recorded once, losers intact + 
   assert.ok(!JSON.stringify(sink.events).includes('SECRET-TEXT'), 'telemetry must not carry task text');
 });
 
+test('T3b default verifier: variants wait for the operator until one passes or all fail', async (t) => {
+  const outcomes = new Map();
+  const readStatusEvidence = async ({ sessionId }) => ({ turn: 1, status: 'completed',
+    evidence: { verification: { outcome: outcomes.get(sessionId) ?? 'not_verified', artifact: sha('artifact') } } });
+  const ready = async () => {
+    const h = harness(t, { count: 2 });
+    const sup = h.makeSup({ verify: undefined, readStatusEvidence });
+    await h.launchAll(sup);
+    h.completeSession(0); h.completeSession(1);
+    return { h, sup };
+  };
+  const waiting = async (sup) => {
+    const pass = await sup.pass();
+    assert.equal(pass.state, 'waiting-verification');
+    assert.equal(pass.action, 'noop');
+    assert.match(pass.reason, /no trusted verification/);
+    const peek = await sup.peek();
+    assert.deepEqual([peek.state, peek.ready, peek.active, peek.terminal], ['waiting-verification', false, true, false]);
+  };
+
+  const { h, sup } = await ready();
+  const [a, b] = h.hub.created;
+  await waiting(sup);
+  outcomes.set(a, 'failed');
+  await waiting(sup); // B can still pass
+  outcomes.set(b, 'passed');
+  assert.equal((await sup.peek()).action, 'select-variant');
+  const selected = await sup.pass();
+  assert.equal(selected.state, 'selected');
+  assert.equal(selected.winnerIndex, 1);
+  assert.equal((await sup.pass()).state, 'complete');
+  // The recorded winner already passed. A hub that forgot it does not reopen it.
+  outcomes.clear();
+  assert.equal((await sup.pass()).state, 'complete');
+  const peek = await sup.peek();
+  assert.deepEqual([peek.state, peek.terminal], ['complete', true]);
+
+  outcomes.clear();
+  const all = await ready();
+  for (const sessionId of all.h.hub.created) outcomes.set(sessionId, 'failed');
+  const failed = await all.sup.pass();
+  assert.deepEqual([failed.state, failed.reason], ['needs-correction', 'no-variant-passed']);
+  assert.equal((await all.sup.peek()).state, 'needs-correction');
+});
+
 test('T4 concurrent supervisor passes spawn exactly N variants', async (t) => {
   const h = harness(t, { count: 3 });
   for (let round = 0; round < 8 && h.hub.creates < 3; round += 1) {

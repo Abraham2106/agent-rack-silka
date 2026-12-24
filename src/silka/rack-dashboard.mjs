@@ -81,7 +81,7 @@ const DASHBOARD_CSS = [
   'th{background:#f0efe9;font-weight:600;white-space:nowrap}',
   '.detail td{color:#444;background:#f7f6f1;word-break:break-all}',
   '.chip{display:inline-block;padding:1px 6px;border-radius:8px;background:#e8e6df;white-space:nowrap}',
-  '.state-waiting-decision{background:#fde68a}.state-paused-budget{background:#fecaca}',
+  '.state-waiting-decision,.state-waiting-verification{background:#fde68a}.state-paused-budget{background:#fecaca}',
   '.state-complete{background:#bbf7d0}.state-halted{background:#e9d5ff}',
   '.state-waiting-worker{background:#bfdbfe}.state-ready{background:#d9f99d}',
   '.state-held{background:#fed7aa}.state-needs-correction{background:#fecaca}',

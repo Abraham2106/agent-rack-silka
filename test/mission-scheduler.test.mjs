@@ -352,6 +352,32 @@ test('T3 backpressure: maxConcurrent=1 blocks the second mission until the slot 
   assert.equal(passes, 0);
 });
 
+test('T3b a mission waiting for its check keeps its slot but never takes the turn of a running worker', async () => {
+  const clock = makeClock();
+  const fixedC = '00000000-0000-4000-8000-0000000000a3';
+  const passes = [];
+  const supervisor = (runId, state, ready = false) => ({
+    peek: async () => ({ state, action: ready ? 'delegate' : 'noop', runId, checkpointIndex: 0, ready, active: !ready, terminal: false }),
+    pass: async () => { passes.push(runId); return { state, action: 'noop', runId, checkpointIndex: 0 }; },
+  });
+  // A waits for the operator with the highest priority; B has a running worker.
+  const sups = { [fixedA]: supervisor(fixedA, 'waiting-verification'), [fixedB]: supervisor(fixedB, 'waiting-worker'),
+    [fixedC]: supervisor(fixedC, 'waiting-worker', true) };
+  const schedulerFor = (ids, options = {}) => createMissionScheduler({
+    projectSessionId, store: fakeStore({ [fixedA]: { priority: 9 }, [fixedB]: {}, [fixedC]: {} }), now: () => clock.nowISO(),
+    missions: ids.map((runId) => ({ runId })), makeSupervisor: (mission) => sups[mission.runId], ...options,
+  });
+
+  const discovery = await schedulerFor([fixedA, fixedB]).tick();
+  assert.equal(discovery.runId, fixedB, 'only the running worker has a completion to discover');
+  assert.equal(discovery.activeCount, 2);
+  const blocked = await schedulerFor([fixedA, fixedB, fixedC], { maxConcurrent: 2 }).tick();
+  assert.deepEqual([blocked.reason, blocked.holderRunId], ['max-concurrent', fixedB]);
+  const alone = await schedulerFor([fixedA]).tick();
+  assert.deepEqual([alone.state, alone.pass.state, alone.allTerminal], ['waiting', 'waiting-verification', false]);
+  assert.deepEqual(passes, [fixedB, fixedB, fixedA]);
+});
+
 test('T4 cron trigger: pure next-fire/matching, fires exactly at the minute in the integration mission, invalid cron rejected by name', async (t) => {
   // Pure helpers (no timers involved anywhere in this file).
   assert.equal(nextCronFire('5 12 * * *', Date.parse('2026-01-01T12:04:59.000Z')),

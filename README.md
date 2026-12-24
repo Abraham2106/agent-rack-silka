@@ -198,7 +198,7 @@ The dashboard is read-only, and loopback is its trust boundary: any local proces
 | Delegated, worker still running | Nothing | `waiting-worker` (noop) |
 | Worker done, receipt not yet published | Publish via the run follow-up path, exactly once | `published` |
 | Published, no coordinator decision yet | Nothing; the supervisor never fabricates or polls for a decision | `waiting-decision` (noop) |
-| Final checkpoint published | Verify (completed receipt + recorded artifact hash by default) | `complete`, or `needs-correction` on failure (no silent retry) |
+| Final checkpoint published | Read the recorded verification of that exact artifact (`silka verify` by default) | `complete`, `needs-correction` on failure (no silent retry), or `waiting-verification` while nobody has checked it |
 
 ### Let your agent set up Silka + Persistent Runs + Dot
 

@@ -259,8 +259,11 @@ test('final verification failure is a named terminal stop, never a silent retry'
 for (const [name, record, state, reason] of [
   ['passed', {}, 'complete'],
   ['failed', { outcome: 'failed' }, 'needs-correction', /verification failed/],
-  ['passed for another artifact', { artifact: sha('older artifact') }, 'needs-correction', /no trusted verification/],
-  ['absent', null, 'needs-correction', /no trusted verification/],
+  ['passed for another artifact', { artifact: sha('older artifact') }, 'waiting-verification', /no trusted verification/],
+  ['failed on an older turn', { outcome: 'failed', turn: 7 }, 'waiting-verification', /no trusted verification/],
+  ['not_run', { outcome: 'not_run' }, 'waiting-verification', /no trusted verification/],
+  ['stale', { outcome: 'stale' }, 'waiting-verification', /no trusted verification/],
+  ['absent', null, 'waiting-verification', /no trusted verification/],
 ]) {
   test('default verifier over the real status: trusted check ' + name + ' ends ' + state, async (t) => {
     const h = harness(t, { checkpointCount: 1, verification: record });
@@ -280,7 +283,113 @@ test('default verifier fails closed without status evidence', async (t) => {
   await sup.pass();
   h.completeCheckpoint(0);
   assert.equal((await sup.pass()).state, 'published');
-  assert.equal((await sup.pass()).state, 'needs-correction', 'a receipt alone must not complete by default');
+  assert.equal((await sup.pass()).state, 'waiting-verification', 'a receipt alone must not complete by default');
+});
+
+const byStatus = (h) => ({ verify: undefined, readStatusEvidence: ({ sessionId }) => h.api.status({ sessionId }) });
+
+test('an unverified delivery waits for the operator; only an explicit failure uses a retry', async (t) => {
+  const verification = { outcome: 'not_run' };
+  const h = harness(t, { checkpointCount: 1, verification });
+  h.checkpoints[0].retries = 1;
+  const sup = h.makeSup(byStatus(h));
+  await sup.pass();
+  h.completeCheckpoint(0);
+  assert.equal((await sup.pass()).state, 'published');
+  for (let i = 0; i < 3; i += 1) {
+    const { state, action, ready, active, terminal, reason, verified } = await sup.peek();
+    assert.deepEqual({ state, action, ready, active, terminal, verified },
+      { state: 'waiting-verification', action: 'noop', ready: false, active: true, terminal: false, verified: false });
+    assert.match(reason, /no trusted verification/);
+    const pass = await sup.pass();
+    assert.equal(pass.state, 'waiting-verification');
+    assert.equal(pass.action, 'noop');
+    assert.equal(pass.sessionId, h.hub.created[0], 'the operator needs the session to verify');
+  }
+  assert.equal(h.hub.creates, 1, 'waiting for the operator must not launch another worker');
+
+  verification.outcome = 'failed';
+  assert.equal((await sup.peek()).action, 'delegate');
+  assert.equal((await sup.pass()).action, 'delegate');
+  assert.equal(h.hub.creates, 2);
+  verification.outcome = 'not_run';
+  h.completeCheckpoint(1);
+  assert.equal((await sup.pass()).state, 'published');
+  assert.equal((await sup.pass()).state, 'waiting-verification', 'the retry waits for its own check');
+  verification.outcome = 'failed';
+  assert.equal((await sup.peek()).terminal, true);
+  assert.equal((await sup.pass()).state, 'needs-correction');
+  assert.equal(h.hub.creates, 2);
+});
+
+test('a worker that failed is a failure without waiting for a check', async (t) => {
+  const h = harness(t, { checkpointCount: 1 });
+  const sup = h.makeSup(byStatus(h));
+  await sup.pass();
+  h.completeCheckpoint(0);
+  h.hub.sessions.get(h.hub.created[0]).exitCode = 3;
+  assert.equal((await sup.pass()).state, 'published');
+  assert.equal((await sup.peek()).state, 'needs-correction');
+  assert.equal((await sup.pass()).state, 'needs-correction');
+});
+
+test('an injected verifier cannot put a mission in waiting-verification', async (t) => {
+  const h = harness(t, { checkpointCount: 1 });
+  const sup = h.makeSup({ verify: async () => ({ passed: false, pending: true, reason: 'custom' }) });
+  await sup.pass();
+  h.completeCheckpoint(0);
+  assert.equal((await sup.pass()).state, 'published');
+  assert.equal((await sup.peek()).state, 'needs-correction');
+  assert.equal((await sup.pass()).state, 'needs-correction');
+});
+
+// `silka verify` writes its own file, so the run store never wakes the watch.
+test('both watch loops keep waiting for a check and find it on the fallback poll', async (t) => {
+  const verification = { outcome: 'not_run' };
+  const h = harness(t, { checkpointCount: 1, verification });
+  const seen = [];
+  const react = ({ state }) => {
+    if (seen.at(-1) !== state) seen.push(state);
+    if (state === 'waiting-worker') h.completeCheckpoint(0);
+    else if (state === 'waiting-verification') verification.outcome = 'passed';
+  };
+  const expected = ['waiting-worker', 'published', 'waiting-verification', 'complete'];
+  const local = await h.makeSup(byStatus(h)).watch({ fallbackMs: 5, onPass: react, maxPasses: 20 });
+  assert.equal(local.state, 'complete');
+  assert.deepEqual(seen, expected);
+
+  const w = harness(t, { checkpointCount: 1, verification });
+  verification.outcome = 'not_run';
+  const profile = path.join(w.directory, 'profile.json');
+  fs.writeFileSync(profile, JSON.stringify({
+    persistentRuns: true, runCompletion: target, mission: { runId: w.runId, checkpoints: w.checkpoints },
+  }));
+  const methods = { silka_run_followups: 'followups', silka_run_observe: 'observe',
+    silka_run_inbox: 'inbox', silka_run_evidence: 'evidence' };
+  const connection = {
+    async call(name, args) {
+      if (name === 'silka_delegate') {
+        const { projectSessionId: pid, runId, ...rest } = args;
+        return w.api.delegate(rest, () => w.makeRuns().reserveDelegation(runId, pid, rest.idempotencyKey));
+      }
+      if (name === 'silka_delegation_status') return w.api.status({ sessionId: args.sessionId });
+      if (!methods[name]) throw new Error('unexpected ' + name);
+      return w.makeRuns()[methods[name]](args);
+    },
+    close: async () => {},
+  };
+  const states = [], pickedUp = [];
+  const remote = await watchMission(profile, { directory: w.deliveryDirectory, connect: async () => connection,
+    publisher: w.publisher, quiet: true, fallbackMs: 50, runsDirectory: path.join(w.directory, 'runs'),
+    onFallbackPickup: ({ state }) => pickedUp.push(state),
+    onPass: ({ state }) => {
+      states.push(state);
+      if (state === 'waiting-worker' && states.length === 1) w.completeCheckpoint(0);
+      else if (state === 'waiting-verification') verification.outcome = 'passed';
+    } });
+  assert.equal(remote.state, 'complete');
+  assert.deepEqual(states.filter((s, i) => s !== states[i - 1]), expected);
+  assert.equal(pickedUp.at(-1), 'complete', 'the store watch cannot see this change');
 });
 
 test('watch loop uses injected sleep, stops at complete, and once mode never sleeps', async (t) => {

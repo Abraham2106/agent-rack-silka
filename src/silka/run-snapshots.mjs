@@ -14,7 +14,7 @@ import { trustedVerdict } from './evidence.mjs';
  * @typedef {{ runSnapshot: (args: { runId: string, eventId?: string }) => SnapshotObject, forkRun?: (args: { sourceRunId: string, atEventId: string, projectSessionId?: string, participantId?: string, priority?: number, wake?: unknown }) => { runId: string, [key: string]: unknown }, [key: string]: unknown }} SnapshotStore
  * @typedef {[string, string | null, string | null, number | null, string, unknown, unknown]} CanonicalEntry
  * @typedef {{ checkpointIndex: number, receiptEventId: string, eventId: string, evidence: { execution: unknown } | null, receipt: SnapshotReceipt | null, view: SnapshotView, sessionId: string | null }} VerifyContext
- * @typedef {(ctx: VerifyContext) => boolean | { passed?: boolean, reason?: string } | null | undefined} VerifyFn
+ * @typedef {(ctx: VerifyContext) => boolean | { passed?: boolean, pending?: boolean, reason?: string } | null | undefined} VerifyFn
  * @typedef {{ index: number, eventId: string, journalIndex: number, status: string | null, exitCode: number | null, execution: unknown, sessionId: string | null, tokensReported: number | null }} DerivedReceipt
  * @typedef {{ eventId: string, replyToEventId: string | null, journalIndex: number, receiptIndex: number | null, commentId: number | null, draftSha256: string | null, criterionHash: string }} DerivedDecision
  * @typedef {{ index: number, receiptEventId: string | null, decisionEventId: string | null, status: string }} DerivedCheckpoint
@@ -110,7 +110,7 @@ export function stateHashForEvents(events, projectSessionId = null) {
 
 /**
  * @param {{ verify?: VerifyFn, index: number, view: SnapshotView, full: SnapshotReceipt | null }} args
- * @returns {{ passed: boolean, reason?: string }}
+ * @returns {{ passed: boolean, pending?: boolean, reason?: string }}
  */
 function verifyReceipt({ verify, index, view, full }) {
   const receiptEventId = view.eventId;
@@ -121,20 +121,23 @@ function verifyReceipt({ verify, index, view, full }) {
     /** @type {unknown} */
     const raw = verify({ checkpointIndex: index, receiptEventId, eventId: receiptEventId,
       evidence, receipt: full, view, sessionId });
-    const rawResult = /** @type {{ passed?: boolean, reason?: string, then?: unknown } | null | undefined} */ (raw);
+    const rawResult = /** @type {{ passed?: boolean, pending?: boolean, reason?: string, then?: unknown } | null | undefined} */ (raw);
     if (rawResult && typeof rawResult.then === 'function') {
       throw input(); // replay verify must be a pure synchronous function
     }
     if (typeof raw === 'boolean') return { passed: raw, reason: raw ? undefined : 'verification failed' };
-    return { passed: rawResult?.passed === true, reason: rawResult?.passed === true ? undefined : rawResult?.reason };
+    if (rawResult?.passed === true) return { passed: true };
+    return { passed: false, pending: rawResult?.pending === true, reason: rawResult?.reason };
   }
   // Default mirror of mission-supervisor defaultMissionVerify over the
-  // receipt carried in the snapshot record.
+  // receipt carried in the snapshot record. The journal never holds a
+  // trusted check, so this answer cannot say that one is still to come.
   if (!full || full.status !== 'completed') return { passed: false, reason: 'final receipt is not completed' };
   if (full.exitCode !== null && full.exitCode !== undefined && full.exitCode !== 0) {
     return { passed: false, reason: 'final receipt exit code is not zero' };
   }
-  return trustedVerdict(full.verification);
+  const { passed, reason } = trustedVerdict(full.verification);
+  return { passed, reason };
 }
 
 // Pure re-derivation of run state from journal prefix events. `verify`, when
@@ -194,6 +197,8 @@ export function deriveRunState(events, { runId = null, projectSessionId = null, 
   const planLength = checkpointCount ?? receipts.length;
   /** @type {DerivedCheckpoint[]} */
   const checkpoints = [];
+  /** @type {string | undefined} */
+  let pendingReason;
   for (let index = 0; index < planLength; index += 1) {
     const receipt = receipts[index] ?? null;
     const decision = receipt ? decisions.find((d) => d.replyToEventId === receipt.eventId) ?? null : null;
@@ -202,8 +207,9 @@ export function deriveRunState(events, { runId = null, projectSessionId = null, 
     if (!receipt) status = 'waiting-worker';
     else if (checkpointCount !== undefined && index === /** @type {number} */ (checkpointCount) - 1) {
       const full = fullReceiptOf(events[receipt.journalIndex]);
-      status = verifyReceipt({ verify, index, view: /** @type {SnapshotView} */ (views[receipt.journalIndex]), full }).passed
-        ? 'complete' : 'needs-correction';
+      const verdict = verifyReceipt({ verify, index, view: /** @type {SnapshotView} */ (views[receipt.journalIndex]), full });
+      status = verdict.passed ? 'complete' : verdict.pending ? 'waiting-verification' : 'needs-correction';
+      if (verdict.pending) pendingReason = verdict.reason;
     } else {
       status = decision ? 'settled' : 'waiting-decision';
     }
@@ -237,6 +243,9 @@ export function deriveRunState(events, { runId = null, projectSessionId = null, 
     } else if (cp.status === 'waiting-decision') {
       nextAction = { action: 'noop', state: 'waiting-decision', checkpointIndex: firstOpen,
         reason: 'decision-pending' };
+    } else if (cp.status === 'waiting-verification') {
+      nextAction = { action: 'noop', state: 'waiting-verification', checkpointIndex: firstOpen,
+        ...(pendingReason ? { reason: pendingReason } : {}) };
     } else if (cp.status === 'needs-correction') {
       nextAction = { action: 'noop', state: 'needs-correction', checkpointIndex: firstOpen,
         reason: 'verification failed' };

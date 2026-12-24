@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { callFromRuns } from './mission-supervisor.mjs';
+import {
+  callFromRuns, defaultMissionVerify, expectedFollowupId, missionIdempotencyKey, missionRetryKey,
+} from './mission-supervisor.mjs';
 import { computeEffectivePriority } from './mission-scheduler-config.mjs';
 import { PRESENCE_TTL_MS } from './persistent-runs.mjs';
 import { deriveSpend, evaluateBudget, normalizeBudget, tokensReportedOf } from './budget.mjs';
@@ -20,9 +22,10 @@ import { createRackDashboardServer, rackDashboardHtml } from './rack-dashboard.m
 /**
  * @typedef {Error & { code: string }} RackError
  * @typedef {{ [key: string]: unknown }} LooseObject
+ * @typedef {import('./mission-supervisor.mjs').VerifyResult} VerifyResult
  * @typedef {{ eventId: string, source: string, at?: unknown, text?: string, receipt?: LooseObject | null, decision?: LooseObject | null, replyTo?: string, [key: string]: unknown }} JournalView
  * @typedef {{ at: unknown, view: JournalView, receipt: LooseObject | null }} JournalRecord
- * @typedef {{ runId?: string, id?: string, projectSessionId?: string | null, projectId?: string | null, checkpointCount?: number, checkpoints?: unknown, events?: unknown, journal?: unknown, receipts?: unknown, decisions?: unknown, followups?: unknown, grants?: unknown, participants?: unknown, presence?: unknown, budgetState?: LooseObject | null, budget?: LooseObject | null, spend?: LooseObject | null, createdAt?: unknown, lastActivityAt?: unknown, haltState?: LooseObject | null, halt?: LooseObject | null, halted?: boolean, holder?: LooseObject | null, holderId?: string | null, holderSince?: unknown, schedulerState?: LooseObject | null, state?: unknown, derivedState?: unknown, pendingFollowups?: number, priority?: number, schedulerConfig?: LooseObject | null, [key: string]: unknown }} RunDescriptor
+ * @typedef {{ runId?: string, id?: string, projectSessionId?: string | null, projectId?: string | null, checkpointCount?: number, checkpoints?: unknown, events?: unknown, journal?: unknown, receipts?: unknown, decisions?: unknown, followups?: unknown, grants?: unknown, participants?: unknown, presence?: unknown, budgetState?: LooseObject | null, budget?: LooseObject | null, spend?: LooseObject | null, createdAt?: unknown, lastActivityAt?: unknown, haltState?: LooseObject | null, halt?: LooseObject | null, halted?: boolean, holder?: LooseObject | null, holderId?: string | null, holderSince?: unknown, schedulerState?: LooseObject | null, state?: unknown, derivedState?: unknown, pendingFollowups?: number, priority?: number, schedulerConfig?: LooseObject | null, lastVerdict?: VerifyResult | null, [key: string]: unknown }} RunDescriptor
  * @typedef {(name: string, args: LooseObject) => Promise<unknown>} RpcCall
  * @typedef {(projectId: string) => (boolean | Promise<boolean>)} AuthorizeFn
  * @typedef {{ nowMs: number, presenceTtlMs: number, checkpointCounts?: unknown, verify?: unknown }} MissionCtx
@@ -48,9 +51,14 @@ const input = (message = 'Invalid rack view arguments.') => fail('E_INPUT', mess
 const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
 
 const KNOWN_STATES = new Set([
-  'waiting-worker', 'waiting-decision', 'ready', 'paused-budget', 'held',
+  'waiting-worker', 'waiting-decision', 'waiting-verification', 'ready', 'paused-budget', 'held',
   'complete', 'needs-correction', 'unknown', 'halted', 'advanced',
 ]);
+
+// The supervisor's reason for a launched worker that has not finished.
+const WORKER_RUNNING = 'worker-running';
+// The most retries normalizeCheckpoints accepts.
+const MAX_RETRIES = 8;
 
 /** @param {unknown} now @returns {number} */
 function nowMsOf(now) {
@@ -203,6 +211,13 @@ function checkpointCountOf(descriptor, runId, counts) {
   return null;
 }
 
+/** @param {string} runId @param {unknown} counts @returns {unknown} */
+function checkpointPlanOf(runId, counts) {
+  const countsObj = /** @type {Record<string, unknown> | Map<string, unknown> | null | undefined} */ (counts);
+  const entry = countsObj instanceof Map ? countsObj.get(runId) : countsObj?.[runId];
+  return Array.isArray(entry) ? entry : /** @type {LooseObject | null | undefined} */ (entry)?.checkpoints;
+}
+
 /** @param {RunDescriptor} descriptor @returns {LooseObject[] | null} */
 function followupRowsOf(descriptor) {
   const raw = descriptor.followups;
@@ -333,7 +348,7 @@ function buildBudget(descriptor, records, nowMs) {
 }
 
 /**
- * @typedef {{ nextAction?: { state?: string, action?: string, checkpointIndex?: number } | null, settledCount: number, pendingParticipantEvents: Array<{ to?: string | null, [key: string]: unknown }> }} DerivedRunState
+ * @typedef {{ nextAction?: { state?: string, action?: string, checkpointIndex?: number, reason?: string } | null, settledCount: number, pendingParticipantEvents: Array<{ to?: string | null, [key: string]: unknown }> }} DerivedRunState
  * @param {DerivedRunState | null | undefined} derived
  * @param {LooseObject[] | null} followupRows
  * @returns {string}
@@ -344,6 +359,7 @@ function mapDerivedState(derived, followupRows) {
   if (next.state === 'complete') return 'complete';
   if (next.state === 'needs-correction') return 'needs-correction';
   if (next.state === 'waiting-decision') return 'waiting-decision';
+  if (next.state === 'waiting-verification') return next.reason === WORKER_RUNNING ? 'waiting-worker' : next.state;
   if (next.action === 'delegate') {
     const launched = followupRows ? followupRows.filter((r) => !r?.eventId).length : 0;
     if (followupRows && launched > (next.checkpointIndex ?? 0)) return 'waiting-worker';
@@ -360,8 +376,16 @@ function buildMission(descriptor, ctx) {
   const records = synthesizeRecords(descriptor);
   const receipts = buildReceipts(records);
   const checkpointCount = checkpointCountOf(descriptor, runId, ctx.checkpointCounts);
+  // A run read from a store carries the verdict loadRunData took from the hub.
+  // A descriptor the caller built has only the check it put in the receipt.
+  /** @type {import('./run-snapshots.mjs').VerifyFn} */
+  const verify = /** @type {import('./run-snapshots.mjs').VerifyFn | undefined} */ (ctx.verify)
+    ?? (({ receipt }) => descriptor.lastVerdict ?? defaultMissionVerify({
+      evidence: { execution: /** @type {import('./mission-supervisor.mjs').ReceiptExecution | null} */ (receipt) },
+      statusEvidence: { evidence: { verification: receipt?.verification } },
+    }));
   const derived = (records.length || checkpointCount !== null)
-    ? deriveRunState(records, { runId, projectSessionId, checkpointCount: /** @type {number | undefined} */ (checkpointCount), verify: /** @type {import('./run-snapshots.mjs').VerifyFn | undefined} */ (ctx.verify) })
+    ? deriveRunState(records, { runId, projectSessionId, checkpointCount: /** @type {number | undefined} */ (checkpointCount), verify })
     : null;
   const followupRows = followupRowsOf(descriptor);
   const { spend, budget } = buildBudget(descriptor, records, ctx.nowMs);
@@ -452,11 +476,76 @@ function buildMission(descriptor, ctx) {
   };
 }
 
+/** @param {JournalRecord} record @returns {unknown} */
+const sessionOf = (record) => /** @type {LooseObject | null | undefined} */ (record.receipt?.binding)?.sessionId;
+
+/**
+ * @typedef {{ runId: string, projectId: string, count: number, plan: unknown, records: JournalRecord[], followRows: LooseObject[] | null }} LastCheckpointArgs
+ */
+
+// The session of the newest attempt at the last checkpoint. A follow-up id
+// derives from the delegation key, so it names the attempt exactly. The
+// position of a receipt does not, once a mission has variants, retries or
+// second turns.
+/** @param {LastCheckpointArgs} args @returns {unknown} */
+function lastAttemptSession({ runId, projectId, count, plan, records, followRows }) {
+  const launched = new Map((followRows ?? []).filter((r) => r?.runId === runId && !r.eventId).map((r) => [r.id, r]));
+  if (!launched.size) {
+    // Receipts observed without a launch: only one session per checkpoint
+    // tells which one is last.
+    const sessions = [...new Set(records.map(sessionOf).filter(Boolean))];
+    return sessions.length === count ? sessions.at(-1) : null;
+  }
+  const checkpoint = /** @type {LooseObject | undefined} */ (Array.isArray(plan) ? plan[count - 1] : undefined);
+  const key = typeof checkpoint?.idempotencyKey === 'string'
+    ? checkpoint.idempotencyKey : missionIdempotencyKey(runId, count - 1);
+  const attempts = [key, ...Array.from({ length: MAX_RETRIES }, (_, i) => missionRetryKey(key, i + 1))];
+  return attempts.map((k) => launched.get(expectedFollowupId(projectId, k))).filter(Boolean).at(-1)?.sessionId;
+}
+
+// The verdict a supervisor pass would reach, from the same trusted evidence.
+// The view must render without it, so a status that cannot be read counts as
+// not verified yet.
+/** @param {RpcCall} rpc @param {LastCheckpointArgs} args @returns {Promise<VerifyResult>} */
+async function loadLastVerdict(rpc, args) {
+  /** @param {unknown} sessionId @returns {Promise<VerifyResult>} */
+  const verdictOf = async (sessionId) => {
+    const receipt = sessionId
+      ? args.records.find((r) => r.view.source === 'runtime' && sessionOf(r) === sessionId)?.receipt : null;
+    if (!receipt) return { passed: false, pending: true, reason: WORKER_RUNNING };
+    /** @type {unknown} */
+    let statusEvidence;
+    try {
+      statusEvidence = await rpc('silka_delegation_status', { projectSessionId: args.projectId, sessionId });
+    } catch { statusEvidence = undefined; }
+    return defaultMissionVerify({ evidence: { execution: receipt }, statusEvidence });
+  };
+  const listing = /** @type {{ variants?: unknown, selection?: { winnerIndex?: unknown } | null } | null} */ (await optionalRpc(
+    rpc, 'silka_run_variants', { runId: args.runId, checkpointIndex: args.count - 1 }));
+  const variants = /** @type {LooseObject[]} */ (Array.isArray(listing?.variants) ? listing.variants : []);
+  if (!variants.length) {
+    const sessionId = lastAttemptSession(args);
+    return sessionId ? verdictOf(sessionId)
+      : { passed: false, pending: true, reason: 'no session is known for the last checkpoint' };
+  }
+  const winner = variants.find((v) => v.index === listing?.selection?.winnerIndex);
+  if (winner) {
+    // It passed when it was selected, so evidence that is gone now does not
+    // reopen it. The supervisor reads it the same way.
+    const verdict = await verdictOf(winner.sessionId);
+    return verdict.pending && verdict.reason !== WORKER_RUNNING ? { passed: true } : verdict;
+  }
+  const verdicts = await Promise.all(variants.filter((v) => !v.exhausted).map((v) => verdictOf(v.sessionId)));
+  return verdicts.find((v) => v.reason === WORKER_RUNNING) ?? verdicts.find((v) => v.passed)
+    ?? verdicts.find((v) => v.pending) ?? { passed: false, reason: 'no-variant-passed' };
+}
+
 /**
  * @param {RpcCall} rpc @param {RunDescriptor} row @param {string | null} projectId
- * @param {LooseObject[] | null} followRows @returns {Promise<RunDescriptor | null>}
+ * @param {LooseObject[] | null} followRows @param {{ checkpointCounts?: unknown, verify?: unknown }} plans
+ * @returns {Promise<RunDescriptor | null>}
  */
-async function loadRunData(rpc, row, projectId, followRows) {
+async function loadRunData(rpc, row, projectId, followRows, { checkpointCounts, verify }) {
   const runId = row.runId;
   /** @type {JournalRecord[] | null} */
   let records = null;
@@ -521,6 +610,13 @@ async function loadRunData(rpc, row, projectId, followRows) {
   }
   const grantsResult = /** @type {LooseObject | null} */ (await optionalRpc(rpc, 'silka_run_list_grants', { runId }));
   const haltResult = /** @type {LooseObject | null} */ (await optionalRpc(rpc, 'silka_run_halt_state', { runId }));
+  // Nothing to verify until the last checkpoint can have a receipt.
+  const count = checkpointCountOf(row, /** @type {string} */ (runId), checkpointCounts);
+  const lastVerdict = !verify && resolvedProject && count !== null
+      && records.filter((r) => r.view.source === 'runtime').length >= count
+    ? await loadLastVerdict(rpc, { runId: /** @type {string} */ (runId), projectId: resolvedProject, count,
+      plan: checkpointPlanOf(/** @type {string} */ (runId), checkpointCounts), records, followRows })
+    : null;
   return /** @type {RunDescriptor} */ ({
     // Row-carried fields (checkpointCount, createdAt, explicit state, spend,
     // budget config) survive the merge; loaded reads override when present.
@@ -537,22 +633,24 @@ async function loadRunData(rpc, row, projectId, followRows) {
     halted: haltResult ? haltResult.halted === true : row.halted === true,
     halt: /** @type {LooseObject | null} */ (haltResult?.halt ?? row.halt ?? null),
     followups: followRows === null ? (row.followups ?? null) : followRows.filter((r) => r?.runId === runId),
+    lastVerdict,
   });
 }
 
 /**
  * @param {unknown} runs @param {unknown} callOpt
- * @param {{ projectSessionId?: string | null, projectIds?: string[], runIds?: string[], authorize?: AuthorizeFn }} opts
+ * @param {{ projectSessionId?: string | null, projectIds?: string[], runIds?: string[], authorize?: AuthorizeFn, checkpointCounts?: unknown, verify?: unknown }} opts
  * @returns {Promise<RunDescriptor[]>}
  */
-async function loadDescriptors(runs, callOpt, { projectSessionId, projectIds, runIds, authorize }) {
+async function loadDescriptors(runs, callOpt, { projectSessionId, projectIds, runIds, authorize, checkpointCounts, verify }) {
+  const plans = { checkpointCounts, verify };
   if (Array.isArray(runs)) {
     if (runs.length && runs.every((r) => typeof r === 'string')) {
       const rpc = rpcForSource(null, callOpt);
       /** @type {RunDescriptor[]} */
       const descriptors = [];
       for (const runId of runs) {
-        const loaded = await loadRunData(rpc, { runId: /** @type {string} */ (runId) }, null, null);
+        const loaded = await loadRunData(rpc, { runId: /** @type {string} */ (runId) }, null, null, plans);
         if (loaded) descriptors.push(loaded);
       }
       return descriptors;
@@ -590,13 +688,13 @@ async function loadDescriptors(runs, callOpt, { projectSessionId, projectIds, ru
     for (const row of rows) {
       if (runIds?.length && !runIds.includes(/** @type {string} */ (row.runId))) continue;
       if (authorize && row.projectSessionId && !(await authorized(row.projectSessionId, authorize))) continue;
-      const loaded = await loadRunData(rpc, row, pid, followRows);
+      const loaded = await loadRunData(rpc, row, pid, followRows, plans);
       if (loaded) descriptors.push(loaded);
     }
   }
   for (const runId of runIds ?? []) {
     if (descriptors.some((d) => d.runId === runId)) continue;
-    const loaded = await loadRunData(rpc, { runId }, null, followRows);
+    const loaded = await loadRunData(rpc, { runId }, null, followRows, plans);
     if (loaded) descriptors.push(loaded);
   }
   return descriptors;
@@ -625,7 +723,7 @@ export async function rackSnapshot(options = {}) {
   if (!Number.isFinite(presenceTtlMs) || presenceTtlMs < 0) throw input();
 
   const descriptors = await loadDescriptors(runs, call, {
-    projectSessionId, projectIds, runIds, authorize,
+    projectSessionId, projectIds, runIds, authorize, checkpointCounts, verify,
   });
   const projectFilter = new Set(/** @type {string[]} */ ([...(projectIds ?? []), projectSessionId].filter(Boolean)));
   const runFilter = runIds?.length ? new Set(runIds) : null;
@@ -845,13 +943,14 @@ function callSource(source, name, args) {
   return /** @type {(n: string, a: LooseObject) => Promise<unknown>} */ (callFromRuns(/** @type {Parameters<typeof callFromRuns>[0]} */ (source)))(name, args);
 }
 
-/** @param {LooseObject | null | undefined} config @returns {Record<string, number>} */
+// The whole plan, not only its length: a checkpoint may name its own key.
+/** @param {LooseObject | null | undefined} config @returns {Record<string, unknown[]>} */
 function checkpointCountsFromConfig(config) {
-  /** @type {Record<string, number>} */
+  /** @type {Record<string, unknown[]>} */
   const counts = {};
   /** @param {unknown} runId @param {unknown} checkpoints @returns {void} */
   const put = (runId, checkpoints) => {
-    if (typeof runId === 'string' && Array.isArray(checkpoints)) counts[runId] = checkpoints.length;
+    if (typeof runId === 'string' && Array.isArray(checkpoints)) counts[runId] = checkpoints;
   };
   const mission = /** @type {LooseObject | null | undefined} */ (config?.mission);
   if (mission) put(mission.runId, mission.checkpoints);

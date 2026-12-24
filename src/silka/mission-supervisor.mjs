@@ -34,7 +34,7 @@ import { trustedVerdict } from './evidence.mjs';
  * @typedef {{ status?: string, exitCode?: number | null, artifactHash?: unknown, artifact?: unknown, binding?: LooseObject | null, [key: string]: unknown }} ReceiptExecution
  * @typedef {{ execution?: ReceiptExecution | null, verification?: LooseObject | null, artifactHash?: unknown, [key: string]: unknown }} EvidenceLike
  * @typedef {{ projectSessionId: string, runId: string, checkpointIndex: number, checkpoint: NormalizedCheckpoint, receiptEventId: string, evidence: EvidenceLike, sessionId?: string | null, followupId?: string, variantIndex?: number, statusEvidence?: unknown }} VerifyCtx
- * @typedef {{ passed: boolean, reason?: string }} VerifyResult
+ * @typedef {{ passed: boolean, pending?: boolean, reason?: string }} VerifyResult
  * @typedef {(ctx: VerifyCtx) => (Promise<VerifyResult | boolean> | VerifyResult | boolean)} VerifyFn
  * @typedef {{ summarizeRun?: (args: { runId: string, projectSessionId: string }) => Promise<{ factId?: unknown, eventId?: unknown, [key: string]: unknown } | null | undefined>, memoryState?: (args: { runId: string, projectSessionId: string }) => Promise<{ factsCount: number, lastSummaryEventId?: unknown, summaryFactId?: unknown, [key: string]: unknown } | null | undefined> }} MemoryDep
  * @typedef {{ sessionId?: string, reused?: boolean, agent?: string, model?: unknown, [key: string]: unknown }} DelegateResult
@@ -158,7 +158,8 @@ function normalizeCheckpoints(runId, checkpoints) {
 
 // statusEvidence is what silka_delegation_status returns; the trusted check
 // lives under its `evidence`. The run journal never carries a verification
-// (ADR-0012), so a completed receipt alone does not pass.
+// (ADR-0012), so a completed receipt alone does not pass: it is pending until
+// the operator checks it. A worker that did not finish well failed already.
 /** @param {{ evidence?: EvidenceLike | null, statusEvidence?: unknown }} ctx @returns {VerifyResult} */
 export function defaultMissionVerify({ evidence, statusEvidence }) {
   const status = /** @type {{ evidence?: { verification?: unknown } | null } | null | undefined} */ (statusEvidence);
@@ -331,6 +332,7 @@ export function createMissionSupervisor(depsIn = {}) {
       try { ctx.statusEvidence = await readStatusEvidence(ctx); } catch { ctx.statusEvidence = undefined; }
     }
     if (!verify) return defaultMissionVerify(ctx);
+    // Only the default verifier can be pending. An injected one answers now.
     const raw = await verify(ctx);
     if (typeof raw === 'boolean') return { passed: raw, reason: raw ? undefined : 'verification failed' };
     return { passed: raw?.passed === true, reason: raw?.passed === true ? undefined : raw?.reason };
@@ -595,6 +597,10 @@ export function createMissionSupervisor(depsIn = {}) {
         return { result: vbase('waiting-worker', 'noop', {
           reason: 'worker-running', ...summary({ pendingVariants: pending.map((v) => v.index) }) }) };
       }
+      /** @type {number[]} */
+      const unverified = [];
+      /** @type {string | undefined} */
+      let unverifiedReason;
       for (const v of variants) {
         if (v.exhausted || !v._receipt) continue;
         const verdict = await runVerify({
@@ -625,6 +631,15 @@ export function createMissionSupervisor(depsIn = {}) {
             winnerIndex: v.index, followupId: v.followupId, sessionId: v.sessionId,
             receiptEventId: v._receipt.eventId, ...summary() }) };
         }
+        if (verdict.pending) {
+          unverified.push(v.index);
+          unverifiedReason ??= verdict.reason;
+        }
+      }
+      // One of these may still pass, so the checkpoint has not failed yet.
+      if (unverified.length) {
+        return { result: vbase('waiting-verification', 'noop', {
+          verified: false, reason: unverifiedReason, ...summary({ pendingVariants: unverified }) }) };
       }
       return { result: vbase('needs-correction', 'noop', {
         reason: 'no-variant-passed', ...summary() }) };
@@ -737,6 +752,11 @@ export function createMissionSupervisor(depsIn = {}) {
           await cacheStore(d.cp, d.receipt.eventId, d.receipt.evidence);
         }
         return base(d, 'complete', 'noop', { verified: true });
+      }
+      // Nobody has checked this delivery yet. It is not a failure, so it
+      // neither uses a retry nor stops the mission.
+      if (verdict.pending) {
+        return base(d, 'waiting-verification', 'noop', { verified: false, reason: verdict.reason });
       }
       // Verify failure: with cp.retries left, delegate the next attempt
       // (escalated routing attempt) instead of stopping. Budget exhaustion
@@ -863,11 +883,16 @@ export function createMissionSupervisor(depsIn = {}) {
             receiptEventId: receipt.eventId, evidence: receipt.evidence,
             sessionId: winnerRow.sessionId ?? receipt.sessionId, followupId: winnerRow.followupId,
           });
-          return out(index, verdict.passed ? 'complete' : 'needs-correction', 'noop', { verified: verdict.passed });
+          // The winner passed when it was selected and pass() reports it as
+          // complete, so evidence that is gone now does not reopen it.
+          const settled = verdict.passed || verdict.pending === true;
+          return out(index, settled ? 'complete' : 'needs-correction', 'noop', { verified: settled });
         }
         const pending = variants.filter((v) => !v.exhausted
           && !snap.receipts.find((r) => r.sessionId === v.sessionId));
         if (pending.length) return out(index, 'waiting-worker', 'noop', { reason: 'worker-running' });
+        /** @type {VerifyResult | undefined} */
+        let unverified;
         for (const v of variants) {
           if (v.exhausted) continue;
           const receipt = /** @type {ReceiptInfo} */ (snap.receipts.find((r) => r.sessionId === v.sessionId));
@@ -877,6 +902,10 @@ export function createMissionSupervisor(depsIn = {}) {
             sessionId: v.sessionId ?? receipt.sessionId, followupId: v.followupId,
           });
           if (verdict.passed) return out(index, 'selected', 'select-variant', { winnerIndex: v.index, active: true });
+          if (verdict.pending) unverified ??= verdict;
+        }
+        if (unverified) {
+          return out(index, 'waiting-verification', 'noop', { verified: false, reason: unverified.reason });
         }
         return out(index, 'needs-correction', 'noop', { reason: 'no-variant-passed' });
       }
@@ -901,6 +930,10 @@ export function createMissionSupervisor(depsIn = {}) {
         continue; // settled: next checkpoint decides
       }
       const verdict = await verifyLast(d);
+      if (verdict.pending) {
+        return out(index, 'waiting-verification', 'noop', {
+          verified: false, reason: verdict.reason, followupId: d.followupId });
+      }
       if (!verdict.passed && (d.cp.retries ?? 0) > 0 && d.attemptsUsed <= (d.cp.retries ?? 0)) {
         const nextAttempt = d.attemptsUsed;
         if (budgetExhausted(budget)) {

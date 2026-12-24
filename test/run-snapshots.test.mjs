@@ -404,6 +404,22 @@ test('T5 corrective fork: fork at receipt + corrective participant events settle
   assert.equal(h.sessionFor(runId, 1), undefined, 'original checkpoint 1 never delegated');
 });
 
+test('T5b a pending verify leaves the last checkpoint waiting; a replay without evidence stays as it was', async (t) => {
+  const h = harness(t);
+  const runs = h.makeRuns();
+  const { runId } = runs.open({ projectSessionId });
+  await h.driveToReceipt0(runId);
+  const waiting = await replayRun({ runs, runId }, { checkpointCount: 1,
+    verify: () => ({ passed: false, pending: true, reason: 'nobody has checked it' }) });
+  assert.equal(waiting.final.checkpoints[0].status, 'waiting-verification');
+  assert.equal(waiting.final.settledCount, 0);
+  assert.deepEqual(waiting.final.nextAction, { action: 'noop', state: 'waiting-verification',
+    checkpointIndex: 0, reason: 'nobody has checked it' });
+  // silka_run_replay has no evidence to read, and its output schema lists the statuses.
+  const plain = await replayRun({ runs, runId }, { checkpointCount: 1 });
+  assert.equal(plain.final.checkpoints[0].status, 'needs-correction');
+});
+
 test('T6 fork authorization: coordinator tier, grants carried to the fork, foreign project unavailable with zero writes', async (t) => {
   const h = harness(t);
   const alice = h.makeRuns('alice');

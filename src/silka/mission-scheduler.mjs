@@ -441,7 +441,13 @@ export function createMissionScheduler(deps = {}) {
     const byRank = /** @type {(a: MissionEval, b: MissionEval) => number} */ ((a, b) => (b.effectivePriority - a.effectivePriority)
       || ((a.lastAdvancedMs ?? -Infinity) - (b.lastAdvancedMs ?? -Infinity))
       || a.mission.runId.localeCompare(b.mission.runId));
-    const byPriorityThenProgress = /** @type {(a: MissionEval, b: MissionEval) => number} */ ((a, b) => (b.mission.priority - a.mission.priority)
+    // Only the operator can move a mission that waits for verification, and
+    // peek already reads the check. A pass there finds nothing new, so it
+    // goes last instead of taking the turn of a running worker every tick.
+    /** @type {(ev: MissionEval) => number} */
+    const waitsForOperator = (ev) => (ev.peek.state === 'waiting-verification' ? 1 : 0);
+    const byPriorityThenProgress = /** @type {(a: MissionEval, b: MissionEval) => number} */ ((a, b) => (waitsForOperator(a) - waitsForOperator(b))
+      || (b.mission.priority - a.mission.priority)
       || ((a.lastAdvancedMs ?? -Infinity) - (b.lastAdvancedMs ?? -Infinity))
       || a.mission.runId.localeCompare(b.mission.runId));
 

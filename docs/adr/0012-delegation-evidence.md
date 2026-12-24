@@ -43,3 +43,6 @@ Only passed exits zero. The existing reader treats unavailable or stale evidence
 as not_verified. The latest attempt replaces the previous result, with individual
 records under the project's verification/attempts directory. A new turn, different
 criterion or changed artifact invalidates a pass. No worker MCP tool writes it.
+
+A mission without a verification waits in `waiting-verification`. Only a failed
+check uses a retry or ends in `needs-correction`.

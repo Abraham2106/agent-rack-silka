@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
+import { createPersistentRuns, variantIdempotencyKey } from '../src/silka/persistent-runs.mjs';
 import { callFromRuns, createMissionSupervisor } from '../src/silka/mission-supervisor.mjs';
 import {
   formatRackSnapshot, parseRackArgs, rackSnapshot, runRackCommand, watchRack,
@@ -143,7 +143,8 @@ test('T1 snapshot shape: ordering, waiting-decision, paused-budget, complete, to
   // A hash the worker reports is not a verification (ADR-0012): same receipt, no completion.
   const claimed = await rackSnapshot({ authorize, now: () => nowMs, runs: [{ ...complete,
     events: [runtimeRecord(ev(21), at(30_000), { artifactHash: sha('artifact-complete') })] }] });
-  assert.equal(claimed.missions[0].state, 'needs-correction');
+  assert.equal(claimed.missions[0].state, 'waiting-verification');
+  assert.equal(claimed.totals.errors, 0);
 
   // traces: summaries only for authorized missions, in mission order
   assert.deepEqual(snapshot.traces.map((t) => t.runId), [runWaiting, runComplete]);
@@ -239,6 +240,133 @@ test('T1d explicit reported spend passes through; tokens are never estimated whe
   assert.equal(mission.spend.tokensReported, 123);
   assert.equal(mission.budget.dimensions.tokens.state, 'exhausted');
   assert.equal(mission.state, 'paused-budget');
+});
+
+// --- T1e/T1f trusted evidence: a real store, and the status a hub would give.
+function evidenceWorld(t, checkpoints) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-rack-evidence-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const sessions = new Map(); // delegation key -> session
+  const exits = new Map();
+  const checks = new Map(); // session -> outcome the operator recorded
+  const runs = createPersistentRuns({
+    directory, completionTarget: { projectSessionId: projectA, repo: 'fixture/repo', pr: 11 },
+    authorize: (id) => assert.equal(id, projectA),
+    findRackSession: (_id, key) => sessions.get(key) ?? null,
+    observe: async (_pid, sessionId) => ({ sessionId, turn: 1, status: 'completed',
+      evidence: { observed: { exitCode: exits.get(sessionId) ?? 0 } } }),
+  });
+  const { runId } = runs.open({ projectSessionId: projectA });
+  const launch = (key) => {
+    const sessionId = `rack-session-${sessions.size + 1}`;
+    sessions.set(key, sessionId);
+    runs.reserveDelegation(runId, projectA, key);
+    return sessionId;
+  };
+  const finish = async (sessionId, exitCode = 0) => {
+    exits.set(sessionId, exitCode);
+    return (await runs.observe({ runId, projectSessionId: projectA, sessionId, turn: 1 })).eventId;
+  };
+  const status = async ({ projectSessionId, sessionId }) => {
+    assert.equal(projectSessionId, projectA);
+    const outcome = checks.get(sessionId);
+    return { sessionId, turn: 1, status: 'completed', evidence: {
+      verification: outcome ? { outcome, artifact: sha(sessionId) } : { outcome: 'not_verified' } } };
+  };
+  const view = async (readStatus = status) => {
+    const store = callFromRuns(runs);
+    const snapshot = await rackSnapshot({ projectSessionId: projectA, checkpointCounts: { [runId]: checkpoints },
+      call: (name, args) => (name === 'silka_delegation_status' && readStatus ? readStatus(args) : store(name, args)) });
+    return { ...snapshot.missions[0], errors: snapshot.totals.errors };
+  };
+  return { runs, runId, checks, launch, finish, view, key: (index) => `mission:${runId}:cp:${index}` };
+}
+
+test('T1e the view reads the same trusted check as the pass; without one the mission waits', async (t) => {
+  const w = evidenceWorld(t, 1);
+  const sessionId = w.launch(w.key(0));
+  await w.finish(sessionId);
+
+  for (const readStatus of [undefined, null, async () => { throw new Error('hub is down'); }, async () => null]) {
+    const waiting = await w.view(readStatus);
+    assert.deepEqual([waiting.state, waiting.errors, waiting.checkpoints.settled], ['waiting-verification', 0, 0]);
+  }
+  w.checks.set(sessionId, 'failed');
+  const failed = await w.view();
+  assert.deepEqual([failed.state, failed.errors], ['needs-correction', 1]);
+  w.checks.set(sessionId, 'passed');
+  const done = await w.view();
+  assert.deepEqual([done.state, done.errors, done.checkpoints], ['complete', 0, { settled: 1, total: 1 }]);
+
+  // A worker that exited with an error failed, whatever the check says.
+  const broken = evidenceWorld(t, 1);
+  const brokenSession = broken.launch(broken.key(0));
+  await broken.finish(brokenSession, 1);
+  broken.checks.set(brokenSession, 'passed');
+  assert.equal((await broken.view()).state, 'needs-correction');
+
+  // A receipt observed without a launch by the mission still names its session.
+  const observed = evidenceWorld(t, 1);
+  await observed.finish('rack-session-direct');
+  observed.checks.set('rack-session-direct', 'passed');
+  assert.equal((await observed.view()).state, 'complete');
+});
+
+test('T1f the check must belong to the last checkpoint: retries, variants and custom keys', async (t) => {
+  const retried = evidenceWorld(t, 1);
+  const first = retried.launch(retried.key(0));
+  await retried.finish(first);
+  retried.checks.set(first, 'failed');
+  const second = retried.launch(retried.key(0) + ':retry1');
+  assert.equal((await retried.view()).state, 'waiting-worker', 'the retry is still running');
+  await retried.finish(second);
+  assert.equal((await retried.view()).state, 'waiting-verification');
+  retried.checks.set(second, 'passed');
+  assert.equal((await retried.view()).state, 'complete');
+
+  const spawn = (w, budget = {}) => {
+    w.runs.spawnVariants({ runId: w.runId, projectSessionId: projectA, checkpointIndex: 0, count: 2, budget, baseKey: w.key(0) });
+    return [0, 1].map((i) => w.launch(variantIdempotencyKey(w.key(0), i)));
+  };
+  const variants = evidenceWorld(t, 1);
+  const [a, b] = spawn(variants);
+  await variants.finish(a);
+  assert.equal((await variants.view()).state, 'waiting-worker', 'the other variant is still running');
+  await variants.finish(b);
+  variants.checks.set(b, 'failed');
+  assert.equal((await variants.view()).state, 'waiting-verification', 'the other variant can still pass');
+  variants.checks.set(a, 'passed');
+  assert.equal((await variants.view()).state, 'complete');
+  // Like the pass, the view keeps a recorded winner when its evidence is gone.
+  variants.runs.selectVariant({ runId: variants.runId, projectSessionId: projectA, checkpointIndex: 0, winnerIndex: 0 });
+  variants.checks.clear();
+  assert.equal((await variants.view()).state, 'complete');
+
+  // A variant that ran out of budget is not waited for.
+  const spent = evidenceWorld(t, 1);
+  const [kept] = spawn(spent, { maxTurns: 1 });
+  spent.runs.markVariantExhausted({ runId: spent.runId, projectSessionId: projectA, checkpointIndex: 0, index: 1, turnCount: 2 });
+  await spent.finish(kept);
+  spent.checks.set(kept, 'passed');
+  assert.equal((await spent.view()).state, 'complete');
+  spent.checks.set(kept, 'failed');
+  assert.equal((await spent.view()).state, 'needs-correction');
+
+  // Two checked variants of checkpoint 0 leave as many receipts as the plan
+  // has checkpoints. They say nothing about checkpoint 1.
+  const early = evidenceWorld(t, 2);
+  const [v0, v1] = spawn(early);
+  const winner = await early.finish(v0);
+  await early.finish(v1);
+  early.runs.acceptDecision({ runId: early.runId, eventId: winner, commentId: 1, draftSha256: sha('draft'), criterion: 'Accept.' });
+  early.checks.set(v0, 'passed').set(v1, 'passed');
+  assert.notEqual((await early.view()).state, 'complete');
+
+  const custom = evidenceWorld(t, [{ idempotencyKey: 'custom-key', task: 'x', acceptance: 'y' }]);
+  const customSession = custom.launch('custom-key');
+  await custom.finish(customSession);
+  custom.checks.set(customSession, 'passed');
+  assert.equal((await custom.view()).state, 'complete');
 });
 
 // --- T2 halt/resume ---------------------------------------------------------
