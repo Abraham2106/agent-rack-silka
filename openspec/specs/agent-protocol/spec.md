@@ -113,3 +113,12 @@ content SHALL return the stored message; with other content it SHALL fail
 #### Scenario: Reused id with other content (a2a-protocol.test.mjs, T4c)
 - **WHEN** a message id already in the journal is sent with another text or recipient, and then again with its original content
 - **THEN** the changed sends fail `E_CONFLICT` with the store bytes unchanged, and the retry returns the stored envelope and event id
+
+### Requirement: FR-AP-09 An accept recorded without a launch can be resumed
+An accept recorded without a launched session SHALL be resumable by the
+participant that recorded it, also after the offer expires, launching at
+most once. For anyone else it SHALL only be reported.
+
+#### Scenario: Crash between accept and launch (a2a-protocol.test.mjs, T4d)
+- **WHEN** the launch fails after the accept is journaled, another participant accepts the same broadcast offer, and the accepter retries once the offer has expired
+- **THEN** the other participant launches nothing, the retry launches exactly one worker, later retries return its session, and the journal holds one accept

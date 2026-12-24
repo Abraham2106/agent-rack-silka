@@ -30,7 +30,7 @@ import { redactSecrets } from './redact.mjs';
  * @typedef {{ operation?: string, journalReplyTo?: string }} SendOpts
  * @typedef {{ participantId: string, claimedParticipantId: string | null, actor: string | null, selfAsserted: boolean, nodeId: string | null, role: string | null, capabilities: string[], capabilitySource: string, lastSeenAt: string | null, ageMs: number | null, fresh: boolean }} DiscoveredParticipant
  * @typedef {{ state: string, projectSessionId: string, runId: string | null, participants: DiscoveredParticipant[] }} DiscoverResult
- * @typedef {{ offerId: string, messageId: string, eventId: string, followupId: string | null, sessionId: string | null, alreadyAccepted: boolean, reused?: boolean, offer: NormalizedEnvelope }} AcceptOfferResult
+ * @typedef {{ offerId: string, messageId: string, eventId: string, followupId: string | null, sessionId: string | null, alreadyAccepted: boolean, resumed?: boolean, reused?: boolean, offer: NormalizedEnvelope }} AcceptOfferResult
  * @typedef {{ offerId: string, messageId: string, eventId: string, alreadyRejected: boolean }} RejectOfferResult
  * @typedef {{ participantId: string, nodeId: string | null, actor: string | null, send: (inputEnvelope: A2AEnvelopeInput, opts?: SendOpts) => SendResult, inbox: (args?: { runId?: string, cursor?: string, limit?: number }) => PollResult, discover: (args?: { projectSessionId?: string, runId?: string }) => DiscoverResult, acceptOffer: (args?: { runId?: string, offerId?: string, note?: string }) => Promise<AcceptOfferResult>, rejectOffer: (args?: { runId?: string, offerId?: string, reason?: string }) => RejectOfferResult, scan: (runId: string) => DecodedMessage[], evidenceForResult: (envelopeOrMessage: unknown) => { receiptEventId: string, evidence: unknown }, mailbox: (runId: string) => A2AMailbox }} A2AChannel
  */
@@ -664,6 +664,10 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
   // path. One-time claim keyed by offer id (mirror acceptDecision): a prior
   // accept replays its recorded result without dispatching again; a prior
   // reject conflicts. Expired offers refuse E_EXPIRED with zero dispatch.
+  // The accept is journaled before the launch, so a crash in between leaves a
+  // commitment with no worker: the participant that accepted resumes it here.
+  // That cannot double-launch, because the delegation ledger admits at most
+  // one session per idempotency key. Someone else's accept is only reported.
   // The answer send additionally pins operation-id `a2a-answer-<offerId>` so
   // the store-level once() claim itself refuses a conflicting same-actor
   // answer atomically; the journal scan covers cross-actor/cross-node
@@ -685,22 +689,28 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
     const idempotencyKey = offer.envelope.payload.idempotencyKey ?? `a2a:${offerId}`;
     if (priorAccept) {
       const existing = followupForKey(targetRunId, offer.envelope.projectSessionId, idempotencyKey);
-      return {
-        offerId, messageId: priorAccept.messageId, eventId: priorAccept.eventId,
-        followupId: existing.followupId, sessionId: existing.sessionId,
-        alreadyAccepted: true, offer: offer.envelope,
-      };
+      const acceptedBy = priorAccept.envelope.from;
+      const mine = acceptedBy.participantId === participantId && acceptedBy.nodeId === nodeId;
+      if (existing.sessionId || !mine) {
+        return {
+          offerId, messageId: priorAccept.messageId, eventId: priorAccept.eventId,
+          followupId: existing.followupId, sessionId: existing.sessionId,
+          alreadyAccepted: true, offer: offer.envelope,
+        };
+      }
     }
     if (priorReject) throw fail('E_CONFLICT', 'This delegate offer was already rejected.');
+    // Expiry bounds the answer, not the commitment: an offer accepted in time
+    // can still be resumed later.
     const expiresAt = offer.envelope.expiresAt;
-    if (expiresAt && nowMs() > Date.parse(expiresAt)) {
+    if (!priorAccept && expiresAt && nowMs() > Date.parse(expiresAt)) {
       throw fail('E_EXPIRED', 'This delegate offer has expired; no work was dispatched.');
     }
     if (typeof runs.budgetState === 'function') {
       const budget = runs.budgetState({ runId: targetRunId });
       if (budget?.exhausted) throw fail('E_BUDGET_EXHAUSTED', 'The run budget is exhausted; the offer was not dispatched.');
     }
-    const sent = send({
+    const answer = priorAccept ?? send({
       kind: 'accept',
       from: { ...identity },
       to: offer.envelope.from.participantId
@@ -730,10 +740,11 @@ export function createA2AChannel({ runs, participantId, actor = null, nodeId = n
     };
     const launched = await delegate(fields, beforeLaunch);
     return {
-      offerId, messageId: sent.messageId, eventId: sent.eventId,
+      offerId, messageId: answer.messageId, eventId: answer.eventId,
       followupId: launched?.followupId ?? /** @type {{ followupId: string } | null} */ (reservation)?.followupId ?? null,
       sessionId: launched?.sessionId ?? null,
-      alreadyAccepted: false,
+      alreadyAccepted: Boolean(priorAccept),
+      ...(priorAccept ? { resumed: true } : {}),
       reused: Boolean(launched?.reused),
       offer: offer.envelope,
     };

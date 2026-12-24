@@ -313,6 +313,39 @@ test('T4c a reused message id with other content conflicts with zero writes; a t
   assert.deepEqual(fx.storeBytes(), before);
 });
 
+test('T4d a launch lost after the accept was recorded is resumed by its accepter, exactly once', async (t) => {
+  const fx = fixture(t);
+  const aliceRuns = fx.makeRuns('alice');
+  const bobRuns = fx.makeRuns('bob');
+  const alice = fx.makeChannel(aliceRuns, 'alice');
+  const { runId } = aliceRuns.open({ projectSessionId });
+  const offer = alice.send({ kind: 'delegate', to: { broadcast: true }, runId, projectSessionId,
+    payload: offerPayload(), expiresAt: new Date(fx.nowMs() + 1000).toISOString() });
+  const crashing = fx.makeChannel(bobRuns, 'bob', { delegate: async () => { throw new Error('crash before launch'); } });
+  await assert.rejects(() => crashing.acceptOffer({ runId, offerId: offer.messageId }), /crash before launch/);
+  assert.equal(fx.creates.length, 0);
+
+  // Another reader of the broadcast sees the accept but may not take it over.
+  const carol = fx.makeChannel(fx.makeRuns('carol'), 'carol');
+  const seen = await carol.acceptOffer({ runId, offerId: offer.messageId });
+  assert.equal(seen.alreadyAccepted, true);
+  assert.equal(seen.sessionId, null);
+  assert.equal(fx.creates.length, 0, 'only the accepter resumes its own commitment');
+
+  // The offer has expired by now; the commitment made in time has not.
+  fx.advance(2000);
+  const bob = fx.makeChannel(bobRuns, 'bob');
+  const resumed = await bob.acceptOffer({ runId, offerId: offer.messageId });
+  assert.equal(resumed.alreadyAccepted, true);
+  assert.equal(resumed.resumed, true);
+  assert.ok(resumed.sessionId);
+  const again = await bob.acceptOffer({ runId, offerId: offer.messageId });
+  assert.equal(again.sessionId, resumed.sessionId);
+  assert.equal(again.resumed, undefined);
+  assert.equal(fx.creates.length, 1);
+  assert.equal(alice.scan(runId).filter((m) => m.kind === 'accept').length, 1, 'the accept is journaled once');
+});
+
 test('T5 version/kind refusal + result secrecy: typed errors with zero writes; secret-shaped text redacted, artifact bodies rejected', (t) => {
   const fx = fixture(t);
   const aliceRuns = fx.makeRuns('alice');
