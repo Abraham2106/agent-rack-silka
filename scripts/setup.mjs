@@ -165,8 +165,6 @@ const config = {
     executionPolicy: flags.policy ?? prev.security?.executionPolicy ?? 'workspace-write',
     sanitizeEnv: true,
     maxConcurrentSessions: 5,
-    defaultTimeoutSeconds: 900,
-    sessionRetentionMinutes: 120,
     requireSseAuth: true,
   },
 };

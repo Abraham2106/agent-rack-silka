@@ -63,6 +63,9 @@ tarballs, microVM sandbox, an exercised real LLM judge.
 - A session can be continued after the hub restarts or forgets it: the hub keeps what resumes the conversation, never
   its text. A follow-up through the ensemble hub leaves a receipt, so it is sent and charged once (ADR-0036).
 - A second turn that runs or fails no longer shows the answer of the first one as its own.
+- When the configuration sets neither, a turn may take 45 minutes and a finished session is kept 24 hours. Agent Rack
+  gives 10 minutes and one hour, and `npm run setup` used to write 15 minutes and two hours. A synchronous call waits
+  as long as the hub allows, not 15 minutes.
 - CI no longer hangs: on POSIX the benchmark runner kills the whole process group on timeout (a leaked
   grandchild kept the test process alive for hours); `npm test` forces exit and the Linux job has a 25 min timeout.
 - `silka review approve|discard --version N` now parses `--version` (it never did).

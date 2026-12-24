@@ -19,7 +19,13 @@ test('AW-01 the effective config adds only worktrees folder from Silka', () => {
 
 test('AW-02 if the folder is already covered by an allowed path, nothing is added', () => {
   const covered = { ...user, allowedWorkspaces: [path.dirname(silkaWorktreesRoot())] };
-  assert.equal(effectiveAgentRackConfig(covered), covered);
+  assert.deepEqual(effectiveAgentRackConfig(covered).allowedWorkspaces, covered.allowedWorkspaces);
+});
+
+test('AW-05 the short defaults of agent-rack are replaced, and what the user wrote wins', () => {
+  assert.deepEqual(effectiveAgentRackConfig(user).security, { defaultTimeoutSeconds: 2700, sessionRetentionMinutes: 1440 });
+  const own = { ...user, security: { defaultTimeoutSeconds: 60, requireSseAuth: true } };
+  assert.deepEqual(effectiveAgentRackConfig(own).security, { defaultTimeoutSeconds: 60, sessionRetentionMinutes: 1440, requireSseAuth: true });
 });
 
 test('AW-03 the worktree of any task is within an allowed path of the effective config', () => {

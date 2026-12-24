@@ -7,7 +7,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { sseTransportInit } from 'agent-rack/dist/security/auth.js';
 import { validateWorkspacePath } from 'agent-rack/dist/security/workspace.js';
 import { isBusy } from './format.mjs';
-import { ensureHub, loadSilkaConfig } from './hub.mjs';
+import { effectiveAgentRackConfig, ensureHub, loadSilkaConfig } from './hub.mjs';
 import { createHubLink } from './hub-link.mjs';
 import { stampPrompt } from './mark.mjs';
 import { managerNotes, notesSummary } from './notes.mjs';
@@ -580,10 +580,11 @@ function stampArgs(name, args, depth, from) {
   return { ...args, prompt: stampPrompt(args.prompt, depth, from) };
 }
 
-/** @param {Record<string, unknown> | null | undefined} args @returns {number} */
+/** Waits as long as the hub lets the agent work. @param {Record<string, unknown> | null | undefined} args @returns {number} */
 function callTimeout(args) {
   const seconds = Number(args?.timeoutSeconds);
-  const base = Number.isFinite(seconds) && seconds > 0 ? seconds : 900;
+  const base = Number.isFinite(seconds) && seconds > 0 ? seconds
+    : Number(effectiveAgentRackConfig(loadSilkaConfig().config).security?.defaultTimeoutSeconds);
   return Math.min(base + 30, 3600) * 1000;
 }
 

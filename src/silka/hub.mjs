@@ -217,13 +217,18 @@ export function silkaWorktreesRoot() {
  * Silka in allowedWorkspaces. Without this agent-rack refuses to create the agent session in the
  * worktree ("is not within allowedWorkspaces") and no isolated task can start.
  * Only that folder is added; nothing else is opened. If it was already allowed, nothing changes.
+ *
+ * It also replaces two defaults of Rack that are too short for real work: a turn ended
+ * after 10 minutes, and a finished session was forgotten after an hour. What the user
+ * wrote always wins.
  * @param {AgentRackConfig} config @returns {AgentRackConfig}
  */
 export function effectiveAgentRackConfig(config) {
   const allowed = Array.isArray(config?.allowedWorkspaces) ? config.allowedWorkspaces : [];
   const wt = silkaWorktreesRoot();
   const covered = allowed.some((w) => normPath(wt) === normPath(w) || normPath(wt).startsWith(`${normPath(w)}/`));
-  return covered ? config : { ...config, allowedWorkspaces: [...allowed, wt] };
+  return { ...config, allowedWorkspaces: covered ? allowed : [...allowed, wt],
+    security: { defaultTimeoutSeconds: 2700, sessionRetentionMinutes: 1440, ...config?.security } };
 }
 
 /**
