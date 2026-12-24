@@ -23,6 +23,10 @@ for (const file of process.argv.slice(2)) {
     seen.push({ file, test: whole ? '' : event.name, vague: whole || error.failureType === 'subtestsFailed',
       error: String((typeof cause === 'object' ? cause?.message : cause) || error.message).replaceAll(pathToFileURL(process.cwd()).href, '.').replaceAll(process.cwd(), '.') });
   });
+  // A check that runs out of time prints no report. This says what it was doing.
+  stream.on('test:dequeue', event => {
+    process.stderr.write(JSON.stringify({ file, test: path.resolve(event.name) === path.resolve(file) ? '' : event.name }) + '\n');
+  });
   // Node also emits a passing event for the file itself when it has no tests.
   // This only words the reason: a pass needs the summary below.
   stream.on('test:pass', event => { if (path.resolve(event.name) !== path.resolve(file)) started = true; });

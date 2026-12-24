@@ -42,6 +42,25 @@ test('a delivery that changes its own check is told, a wrong command of the oper
   assert.deepEqual(f.events('verdict').map(f.delivery), [{ session: a.id, turn: 1, commit, outcome: 'not_run', reason: 'needs-human-review' }]);
 });
 
+test('a check that ran out of time wakes the coordinator with the test that did not end, and a later one replaces it', async t => {
+  const f = fixture(t);
+  f.post('work');
+  await f.answer({ workers: [{ task: 'a' }] });
+  const [a] = f.running();
+  const commit = f.deliver(a, good);
+  await f.pass();
+  const passed = await f.verify(a, commit);
+  const failures = [{ file: 'accept.mjs', test: 'limit', error: 'did not end before the time of the check did' }];
+  const record = path.join(f.shared, f.grant.project, 'verification', a.id + '.json');
+  write(record, { ...passed, ref: randomUUID(), outcome: 'not_run', reason: 'timeout', failures });
+  await f.pass();
+  assert.deepEqual(f.events('verdict').map(f.delivery), [{ session: a.id, turn: 1, commit, outcome: 'not_run', reason: 'timeout', failures }]);
+  assert.ok(f.state().active, 'it wakes');
+  write(record, passed);
+  await f.pass();
+  assert.equal(f.delivery(f.events('verdict').at(-1)).outcome, 'passed');
+});
+
 test('a turn Rack failed carries its error, never the words of the turn before', async t => {
   const f = fixture(t);
   f.post('work');

@@ -92,7 +92,7 @@ export async function verifySession(directory, args, status) {
   const lock = current + '.lock';
   withFileLock(lock, () => writeAtomic(current, JSON.stringify(pending)));
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-check-'));
-  /** @type {{ outcome: string, reason?: string, failures?: import('./tasks/verify.mjs').CheckFailure[] }} */
+  /** @type {{ outcome: string, reason?: string, failures?: import('./tasks/verify.mjs').CheckFailure[], moreFailures?: number }} */
   let result;
   /** @type {string[]} */
   let unreviewed = [];
@@ -126,9 +126,9 @@ export async function verifySession(directory, args, status) {
         result = { outcome: 'not_run', reason: 'unsupported-protected' };
       }
       else {
-        const { outcome, reason, failures, ...ran } = runNodeChecks(temp, files, minutes * 60000);
+        const { outcome, reason, failures, moreFailures, ...ran } = runNodeChecks(temp, files, minutes * 60000);
         audit = ran;
-        result = { outcome, ...(reason ? { reason } : {}), ...(failures ? { failures } : {}) };
+        result = { outcome, ...(reason ? { reason } : {}), ...(failures ? { failures } : {}), ...(moreFailures ? { moreFailures } : {}) };
       }
     }
     if (JSON.stringify(await snapshot()) !== JSON.stringify(initial)) result = { outcome: 'stale' };

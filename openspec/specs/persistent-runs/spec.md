@@ -308,6 +308,10 @@ The hub SHALL journal each finished worker turn once, with the commit and files 
 - **WHEN** two workers deliver commits, the coordinator submits them and the operator verifies both, one with a wrong result
 - **THEN** the coordinator receives one report per worker and one verdict per check, and knows which commit passed
 
+#### Scenario: A check runs out of time (ensemble-deliveries.test.mjs, node-check-runner.test.mjs)
+- **WHEN** the check of the operator ends at its limit because one test does not end
+- **THEN** the coordinator is woken by a verdict `not_run` with the reason `timeout` and the name of that test, and a later check of the same delivery replaces it
+
 #### Scenario: One verdict comes before another (ensemble-deliveries.test.mjs)
 - **WHEN** the coordinator submitted two commits, only one has a verdict, and its answer asks for nothing
 - **THEN** the prompt lists the commit that waits, the answer is accepted, and after the last verdict an answer that asks for nothing is discarded again

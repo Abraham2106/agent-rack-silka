@@ -42,7 +42,9 @@ test('a file that ends the process before its tests finish is never a pass', t =
 test('a check that ran out of time says so instead of blaming the delivery', t => {
   const { root } = fixture(t);
   fs.writeFileSync(path.join(root, 'slow.mjs'), "import test from 'node:test'; test('slow', () => new Promise(done => setTimeout(done, 6000)));");
-  assert.deepEqual(brief(runNodeChecks(root, ['slow.mjs'], 1500)), { outcome: 'not_run', reason: 'timeout' });
+  const late = runNodeChecks(root, ['good.mjs', 'slow.mjs'], 2500);
+  assert.deepEqual(brief(late), { outcome: 'not_run', reason: 'timeout' });
+  assert.deepEqual(late.failures, [{ file: 'slow.mjs', test: 'slow', error: 'did not end before the time of the check did' }]);
 });
 
 test('tests registered by an imported helper count for the named file', t => {
@@ -66,8 +68,9 @@ test('a failure names the test and what it printed, short and without paths, sec
     test('opens a file', () => { throw Error('cannot open ' + process.cwd() + ' ' + 'x'.repeat(5000)); });
     test('throws text', () => { throw 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789'; });
     test('is the fourth', () => { throw Error('not kept'); });`);
-  const { outcome, failures, outputHash } = runNodeChecks(root, ['why.mjs']);
+  const { outcome, failures, moreFailures, outputHash } = runNodeChecks(root, ['why.mjs']);
   assert.equal(outcome, 'failed');
+  assert.equal(moreFailures, 1, 'the fourth is counted');
   assert.deepEqual(failures.map(f => [f.file, f.test]), [['why.mjs', 'counts them'], ['why.mjs', 'opens a file'], ['why.mjs', 'throws text']]);
   assert.equal(failures[0].error, 'one is not two 1 !== 2');
   assert.match(failures[1].error, /^cannot open \. x+$/);

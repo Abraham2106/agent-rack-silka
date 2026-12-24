@@ -11,6 +11,7 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   that committed nothing, is never a pass. `--protect <path>` holds a changed helper or configuration file for
   review, and the record keeps the command, exit code, tests run, times and output hash. `--minutes <1-60>` gives slow
   tests more than the two minutes of a check, and running out of them is now called `timeout`.
+  A coordinator is told of it, with the test that did not end, and a failed check says how many failures it does not show.
 - A mission waits in `waiting-verification` until the operator's check exists. Only a failed check uses a retry or
   ends in `needs-correction`. A missing one used to launch a second worker or end the mission.
 - Named ensembles keep one identity, root run and immutable charter per project. Moving the base commit is an

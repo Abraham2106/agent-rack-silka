@@ -152,11 +152,17 @@ function failuresOf(line) {
   return /** @type {CheckFailure[]} */ (JSON.parse(line)).slice(0, 3).map(f => ({ file: f.file, test: said(f.test, 100), error: said(f.error, 200) }));
 }
 
+/** What was running when the time ended. @param {string} started one line for each test that began @returns {CheckFailure[]} */
+function unfinished(started) {
+  const last = started.trimEnd().split('\n').filter(line => line.startsWith('{"file":')).at(-1);
+  return last ? failuresOf(JSON.stringify([{ ...JSON.parse(last), error: 'did not end before the time of the check did' }])) : [];
+}
+
 /**
  * @typedef {{ file: string, test: string, error: string }} CheckFailure
  * @typedef {{ command: string[] | null, exitCode: number | null, testsRun: number, outputHash: string | null }} NodeCheckAudit
  * @param {string} cwd @param {string[]} files @param {number} [timeoutMs]
- * @returns {{ outcome: string, reason?: string, failures?: CheckFailure[] } & NodeCheckAudit}
+ * @returns {{ outcome: string, reason?: string, failures?: CheckFailure[], moreFailures?: number } & NodeCheckAudit}
  */
 export function runNodeChecks(cwd, files, timeoutMs = 120_000) {
   // Do not forward provider tokens, hub configuration or Node preload flags.
@@ -172,13 +178,16 @@ export function runNodeChecks(cwd, files, timeoutMs = 120_000) {
   const audit = { command: [process.execPath, nodeCheckRunner, ...files], exitCode: r.status,
     testsRun: 0, outputHash: createHash('sha256').update(failed ? report + '\n' : output).digest('hex') };
   try {
-    const { exitCode, files: ran } = /** @type {{ exitCode: number, files: { tests: number }[] }} */ (JSON.parse(report ?? ''));
+    const { exitCode, files: ran } = /** @type {{ exitCode: number, files: { tests: number, passed: number }[] }} */ (JSON.parse(report ?? ''));
     const verdict = nodeCheckVerdicts[exitCode];
     // The report and the exit code must agree; a runner cut short has neither.
     if (!r.error && verdict && exitCode === r.status) {
       const failures = failuresOf(failed);
-      return { ...verdict, ...(failures.length ? { failures } : {}), ...audit, testsRun: ran.reduce((sum, f) => sum + f.tests, 0) };
+      // Whoever corrects has to know that these are not all.
+      const more = failures.length ? ran.reduce((sum, f) => sum + Math.max(0, f.tests - f.passed), 0) - failures.length : 0;
+      return { ...verdict, ...(failures.length ? { failures } : {}), ...(more > 0 ? { moreFailures: more } : {}), ...audit, testsRun: ran.reduce((sum, f) => sum + f.tests, 0) };
     }
   } catch { /* no usable report */ }
-  return { outcome: 'not_run', reason: late ? 'timeout' : 'runner-error', ...audit };
+  const hung = late ? unfinished(r.stderr ?? '') : [];
+  return { outcome: 'not_run', reason: late ? 'timeout' : 'runner-error', ...(hung.length ? { failures: hung } : {}), ...audit };
 }

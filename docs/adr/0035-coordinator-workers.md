@@ -83,12 +83,16 @@ The hub reports to the journal, and those events wake the coordinator:
 - `verdict` (source `verifier`), when the operator's check (ADR-0012) of that
   delivery ends: `session`, `turn`, `commit` and `outcome`: `passed`, `failed`,
   `not_run` when the delivery itself prevents the check (it changed the named test,
-  or it is empty), or `withdrawn` when a later attempt removed a pass. A failure
+  or it is empty) or the check ran out of time, or `withdrawn` when a later attempt removed a pass. A failure
   also has `failures`: the first three tests that failed, each with its file, name
   and message. In the first real run with a coordinator, `failed` alone cost it a
   turn of four minutes to guess the cause. The delivery runs inside those tests, so
   the message is data: one line of up to 200 characters, without secrets or the path
   of the checkout. It never decides the outcome, and the output hash leaves it out.
+  `moreFailures` counts the ones that are not shown: a worker that corrected three of
+  six took them for all. With the reason `timeout`, `failures` has the test that had not
+  ended. Before, nobody was told, and an ensemble waited five minutes for a verdict that
+  could not come. A longer check by the operator replaces it.
 
 `replyTo` names the request when the coordinator made it. The event and the mark
 that it was reported commit together, so a restart neither repeats nor loses one.
