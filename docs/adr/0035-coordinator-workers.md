@@ -26,6 +26,10 @@ they were:
   writes with an agent that has no sandbox of its own, such as Claude Code. The
   hub refuses to start without it, by the same safety policy as a connector.
 
+`coordinator.agent` names another agent of the hub for the coordinator, for example a
+stronger one to divide and review the work. Without it both use the agent of the grant.
+Each agent has its own model in the configuration of the hub.
+
 Workers use the agent and the access of the grant, one prepared worktree each
 from the pinned base, and one turn of the shared budget. The hub adds the original
 request and the limits of the charter to each task, so that no summary of the

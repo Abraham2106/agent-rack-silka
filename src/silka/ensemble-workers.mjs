@@ -35,6 +35,9 @@ const REJECTED_DELIVERIES = new Set(['no-delivery', 'needs-human-review']);
 /** Rack ends every session on its own, after ten minutes by default. The hub's limit has to come first. @param {number} timeoutMs */
 export const rackTimeout = timeoutMs => Math.ceil(timeoutMs / 1000) + 60;
 
+/** Who thinks can be another agent than who writes. @param {Grant} grant */
+export const coordinatorAgent = grant => grant.coordinator?.agent ?? grant.agent;
+
 /** @param {string} status */
 const isLive = status => status === 'running' || status === 'cancelling';
 /**
@@ -235,8 +238,8 @@ export async function startWorkers(ctx, authority, grant, boundary) {
   const { wakes, ensembleBoard } = authority.runs;
   if (!limits || wakes.halted(row)) return;
   const { requests = [], workers = {}, active: turn, retryAt = 0 } = wakes.workers.view(row);
-  // They use the account that the coordinator waits for.
-  if (turn?.waits && retryAt > Date.now()) return;
+  // The same agent uses the account that the coordinator waits for.
+  if (coordinatorAgent(grant) === grant.agent && turn?.waits && retryAt > Date.now()) return;
   const due = requests.filter(r => (r.state === 'waiting' || r.state === 'launching') && (r.retryAt ?? 0) <= Date.now());
   if (!due.length) return;
   const project = ensembleProject(grant.project);

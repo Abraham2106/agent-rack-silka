@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { ensembleProject, hubIsFull, MAX_LAUNCHES, outOfUsage, rackTimeout, reportWorkers, startWorkers } from './ensemble-workers.mjs';
+import { coordinatorAgent, ensembleProject, hubIsFull, MAX_LAUNCHES, outOfUsage, rackTimeout, reportWorkers, startWorkers } from './ensemble-workers.mjs';
 import { createStoreWatchWake } from './watch-wake.mjs';
 import { claimHubOwnership, releaseHubOwnership } from './hub-owner.mjs';
 import { OUT_OF_USAGE, parseDecision, wakePrompt } from './runs/wake-store.mjs';
@@ -60,7 +60,7 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
     const project = ensembleProject(row.projectSessionId);
     if (!project) { fail('E_PROJECT'); return; }
     const prompt = wakePrompt(row, state, b);
-    const payload = { agent: grant.agent, mode: 'read-only', project: grant.project, workspace: project.root, prompt, operation: b.operation };
+    const payload = { agent: coordinatorAgent(grant), mode: 'read-only', project: grant.project, workspace: project.root, prompt, operation: b.operation };
     const digest = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
     const denied = guard.reserve(grant, b.operation, digest);
     if (denied) { fail(denied.code); return; }

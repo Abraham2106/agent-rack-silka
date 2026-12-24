@@ -278,3 +278,21 @@ test('the hub refuses limits with a mistake and an unsandboxed writer nobody acc
   t.mock.timers.reset();
   assert.ok(fixture(t, { workers: { acceptUnsandboxedAgentWorkspaceWriteRisk: false }, spec: { mode: 'read-only' } }));
 });
+
+test('the coordinator can be another agent, whose account does not hold back the workers', async t => {
+  const f = fixture(t, { spec: { agent: 'codex' }, coordinator: { agent: 'claude' }, workers: { maxActive: 1 } });
+  f.post('work');
+  await f.answer({ workers: [{ task: 'a' }, { task: 'b' }] });
+  const [a] = f.running();
+  assert.deepEqual(f.launches.map(l => [l.mode, l.agent]), [['read-only', 'claude'], ['workspace-write', 'codex']]);
+  f.post('more');
+  await f.pass();
+  Object.assign(f.sessions.get(f.state().active.sessionId), { status: 'completed', live: false, result: { exitCode: 1 }, summary: "You've hit your usage limit." });
+  await f.pass();
+  f.deliver(a, { 'a.txt': 'done' });
+  await f.pass();
+  assert.deepEqual(f.running().map(s => [s.agentId, /\nb\n/.test(s.args.prompt)]), [['codex', true]]);
+  assert.ok(f.state().active.waits);
+  t.mock.timers.reset();
+  assert.throws(() => fixture(t, { coordinator: { agent: 'nobody' } }), /no such coordinator agent/);
+});

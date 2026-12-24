@@ -20,7 +20,7 @@ const agents = { claude: { transport: 'claude_stream_json' },
 const accept = { acceptUnsandboxedAgentWorkspaceWriteRisk: true };
 
 /** @param {import('node:test').TestContext} t */
-export function fixture(t, { workers = {}, spec = {}, max = 5, before = () => {} } = {}) {
+export function fixture(t, { workers = {}, spec = {}, coordinator = {}, max = 5, before = () => {} } = {}) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-workers-'));
   const previous = { SILKA_CONFIG_DIR: process.env.SILKA_CONFIG_DIR, SILKA_DATA_DIR: process.env.SILKA_DATA_DIR };
@@ -51,7 +51,7 @@ export function fixture(t, { workers = {}, spec = {}, max = 5, before = () => {}
   const policy = path.join(dir, 'policy.json');
   write(policy, { grants: [{ id: row.id, project: projectSessionId, agent: 'claude', mode: 'workspace-write', maxTurns: 20,
     expiresAt: new Date(Date.now() + 86400000).toISOString(),
-    coordinator: { maxAttempts: 3, timeoutMs: 60000, ...(workers && { workers: { ...accept, ...workers } }) }, ...spec }] });
+    coordinator: { maxAttempts: 3, timeoutMs: 60000, ...coordinator, ...(workers && { workers: { ...accept, ...workers } }) }, ...spec }] });
   before({ root, git });
 
   const f = { dir, shared, row, git, launches: [], sends: [], sessions: new Map(), rackError: null, afterReceipt: () => {}, beforeProcess: () => {} };

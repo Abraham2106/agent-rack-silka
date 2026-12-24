@@ -245,6 +245,10 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 - **WHEN** a decision asks for more workers than the prompt offered, or its grant did not opt in
 - **THEN** the whole answer is rejected with the reason and nothing launches
 
+#### Scenario: The coordinator is another agent (ensemble-workers.test.mjs)
+- **WHEN** the grant names an agent for the coordinator
+- **THEN** its turns run with that agent, read-only, and the workers run with the agent of the grant, which may start while the account of the coordinator is out of usage
+
 #### Scenario: A Codex worker commits (codex-commits.test.mjs, scripts/e2e-ensemble-night.mjs --agent codex)
 - **WHEN** the grant sets `allowCodexCommits`
 - **THEN** each writing turn of its workers may write only its own worktree entry, the objects and the `silka/` branches of the repository, and the hub refuses to start where a worker could make its Git run a program

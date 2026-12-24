@@ -6,14 +6,14 @@ import { silkaConfigDir, pathsEqual } from './paths.mjs';
 import { projectWorktreeExists } from './project-sessions.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 import { commitAccess, hasWorktreeConfig, installCommitAccess } from './codex-commits.mjs';
-import { ensembleProject, hubIsFull } from './ensemble-workers.mjs';
+import { coordinatorAgent, ensembleProject, hubIsFull } from './ensemble-workers.mjs';
 import { followUp } from './rack-conversations.mjs';
 import { continueTool, conversationTool, launchTool, nativePolicy } from './rack-launch-receipts.mjs';
 import { evaluateSafetyPolicy } from './safety-policy.mjs';
 import { stripSilkaMark } from './mark.mjs';
 
 /**
- * @typedef {{ id:string, project:string, parentId?:string, maxTurns:number, expiresAt:string, agent:string, mode:string, allowCodexCommits?:boolean, coordinator?:{maxAttempts?:number,timeoutMs?:number,workers?:WorkerGrant} }} Grant
+ * @typedef {{ id:string, project:string, parentId?:string, maxTurns:number, expiresAt:string, agent:string, mode:string, allowCodexCommits?:boolean, coordinator?:{agent?:string,maxAttempts?:number,timeoutMs?:number,workers?:WorkerGrant} }} Grant
  * @typedef {{ maxActive?:number, maxTotal?:number, timeoutMs?:number, acceptUnsandboxedAgentWorkspaceWriteRisk?:boolean }} WorkerGrant
  * @typedef {{ owner:string, digest:string, at:string, sessionId?:string }} Reservation
  * @typedef {{ version:1, reservations:Record<string,Reservation>, parents:Record<string,string|null> }} Ledger
@@ -185,7 +185,8 @@ export function installAuthority(ctx, policy) {
         || maxAttempts < 1 || maxAttempts > 10 || !Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 3600000) {
         throw Error('Invalid coordinator limits.');
       }
-      if (nativePolicy(ctx, grant.agent, 'read-only').refused) throw Error('The coordinator agent cannot enforce read-only.');
+      if (!Object.hasOwn(ctx.config.agents, coordinatorAgent(grant))) throw Error('The hub has no such coordinator agent.');
+      if (nativePolicy(ctx, coordinatorAgent(grant), 'read-only').refused) throw Error('The coordinator agent cannot enforce read-only.');
       if (grant.coordinator.workers !== undefined) assertWorkerLimits(grant.coordinator.workers);
       if (grant.coordinator.workers !== undefined && (evaluateSafetyPolicy({ kind: 'delegate', agent: grant.agent, access: grant.mode }, safetyProfile(grant)).decision !== 'allow'
         || (grant.mode === 'workspace-write' && ctx.config.security?.executionPolicy === 'read-only'))) {
