@@ -10,7 +10,7 @@ export const help = [
   'submit <key> <full-commit>', 'budget',
 ];
 const bad = () => Object.assign(new Error('Invalid ensemble command. See silka help.'), { code: 'E_INPUT' });
-/** @typedef {{tree:{id:string,turns:number,own:number,children:number,maxTurns:number,expiresAt:string}[],remaining:number}} Budget */
+/** @typedef {{tree:{id:string,turns:number,own:number,children:number,maxTurns:number,expiresAt:string}[],remaining:number,mode:string}} Budget */
 /** @typedef {import('./runs/ensemble-methods.mjs').Ensemble} Ensemble */
 
 /** @param {Ensemble} row @param {Budget} budget @param {number} count @param {number} claims */

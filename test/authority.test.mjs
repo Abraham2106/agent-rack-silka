@@ -53,6 +53,38 @@ test('expired ancestors and invalid trees', t => {
   assert.throws(() => createAuthority(dir, [child]));
 });
 
+test('a reserved operation cannot start after expiry, but a started one stays recoverable', t => {
+  const { dir, parent, child } = fixture(t);
+  const started = new Set();
+  const open = () => createAuthority(dir, [parent, child], operation => started.has(operation));
+  const guard = open();
+  const [never, launched] = [randomUUID(), randomUUID()];
+  assert.equal(guard.reserve(child, never, 'one', true), null);
+  assert.equal(guard.reserve(child, launched, 'two', true), null);
+  started.add(launched);
+  parent.expiresAt = new Date(0).toISOString();
+  const later = open();
+  assert.equal(later.reserve(child, never, 'one', true)?.code, 'E_BUDGET_EXHAUSTED');
+  assert.equal(later.reserve(child, launched, 'two', true), null);
+  assert.equal(later.reserve(child, launched, 'other', true).code, 'E_CONFLICT');
+  assert.equal(later.budget(parent).tree[0].turns, 2);
+});
+
+test('a budget names the access its grant allows', t => {
+  const { dir, parent, child } = fixture(t);
+  child.mode = 'read-only';
+  const guard = createAuthority(dir, [parent, child]);
+  assert.equal(guard.budget(parent).mode, 'workspace-write');
+  assert.equal(guard.budget(child).mode, 'read-only');
+});
+
+test('only one generation of children is admitted', t => {
+  const { dir, parent, child, sibling } = fixture(t);
+  assert.ok(createAuthority(dir, [parent, child, sibling]));
+  assert.throws(() => createAuthority(dir, [parent, child, { ...sibling, id: randomUUID(), parentId: child.id }]),
+    /one generation/);
+});
+
 test('publication credentials stay with the operator and never reach a launched agent', () => {
   const publication = { GH_TOKEN: 'x', GitHub_Token: 'x', NPM_TOKEN: 'x', GITLAB_TOKEN: 'x', SSH_AUTH_SOCK: 'x', GIT_ASKPASS: 'x' };
   const authority = { SILKA_ENSEMBLE_PROFILE: 'x', SILKA_AUTHORITY_POLICY: 'x', SILKA_ENSEMBLE_KEY: 'x' };

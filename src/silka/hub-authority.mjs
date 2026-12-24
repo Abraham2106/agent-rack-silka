@@ -19,8 +19,11 @@ const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 /** @param {unknown} data */
 const reply = data => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
 
-/** @param {string} dir @param {Grant[]} grants */
-export function createAuthority(dir, grants) {
+/**
+ * @param {string} dir @param {Grant[]} grants
+ * @param {(operation:string)=>boolean} [launched] whether an operation already left a launch receipt
+ */
+export function createAuthority(dir, grants, launched = () => false) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, 'ledger.json');
   const byId = new Map(grants.map(g => [g.id, g]));
@@ -56,7 +59,9 @@ export function createAuthority(dir, grants) {
         || !g.agent || (Object.hasOwn(db.parents, g.id) && db.parents[g.id] !== (g.parentId ?? null))) {
         throw Error('Invalid or reparented authority grant.');
       }
-      if (ancestors(g).some(parent => parent.mode === 'read-only' && g.mode !== 'read-only')) throw Error('Child access exceeds parent.');
+      const chain = ancestors(g);
+      if (chain.length > 2) throw Error('Ensembles allow one generation of children.');
+      if (chain.some(parent => parent.mode === 'read-only' && g.mode !== 'read-only')) throw Error('Child access exceeds parent.');
       db.parents[g.id] = g.parentId ?? null;
       const key = path.join(dir, g.id + '.key');
       if (!fs.existsSync(key)) fs.writeFileSync(key, randomBytes(32).toString('hex'), { mode: 0o600, flag: 'wx' });
@@ -98,7 +103,7 @@ export function createAuthority(dir, grants) {
     budget(g) {
       const db = load();
       const chain = ancestors(g).map(a => usage(db, a));
-      return { tree: chain, remaining: Math.max(0, Math.min(...chain.map(a =>
+      return { tree: chain, mode: g.mode, remaining: Math.max(0, Math.min(...chain.map(a =>
         Date.parse(a.expiresAt) <= Date.now() ? 0 : a.maxTurns - a.turns))) };
     },
     /** @param {Grant} g @param {string} operation @param {string} digest @param {boolean} replay */
@@ -107,10 +112,14 @@ export function createAuthority(dir, grants) {
         const db = load();
         if (!uuid.test(operation)) return deny('reserve', 'E_INPUT', g.id);
         const old = db.reservations[operation];
-        if (old) return old.owner === g.id && old.digest === digest && replay ? null : deny('reserve', 'E_CONFLICT', g.id);
-        if (ancestors(g).some(a => usage(db, a).turns >= a.maxTurns || Date.parse(a.expiresAt) <= Date.now())) {
-          return deny('reserve', 'E_BUDGET_EXHAUSTED', g.id);
+        const chain = ancestors(g);
+        const expired = chain.some(a => Date.parse(a.expiresAt) <= Date.now());
+        if (old) {
+          if (old.owner !== g.id || old.digest !== digest || !replay) return deny('reserve', 'E_CONFLICT', g.id);
+          // Already charged. After expiry a replay may recover a worker, not start one.
+          return expired && !launched(operation) ? deny('reserve', 'E_BUDGET_EXHAUSTED', g.id) : null;
         }
+        if (expired || chain.some(a => usage(db, a).turns >= a.maxTurns)) return deny('reserve', 'E_BUDGET_EXHAUSTED', g.id);
         db.reservations[operation] = { owner: g.id, digest, at: new Date().toISOString() };
         writeDurableJson(file, db);
         return null;
@@ -137,7 +146,11 @@ export function installAuthority(ctx, policy) {
     const row = runs.findEnsemble(grant.project);
     if (!row || row.id !== grant.id) throw Error('Grant does not match the registered ensemble.');
   }
-  const guard = createAuthority(path.join(base, 'authority'), grants);
+  /** @param {string} operation */
+  const receipt = operation => path.join(base, 'launch-receipts', 'authority', operation + '.json');
+  /** @param {string} operation */
+  const launched = operation => fs.existsSync(receipt(operation));
+  const guard = createAuthority(path.join(base, 'authority'), grants, launched);
   const launch = ctx.toolMap.get(launchTool);
   const send = ctx.toolMap.get('agent_session_send');
   if (!launch || !send) throw Error('Missing durable launcher.');

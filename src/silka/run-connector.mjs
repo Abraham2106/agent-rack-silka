@@ -414,7 +414,7 @@ export function createRunTools({ ensembleBudget, settings, projects, ensureReady
         return dispatchEnsemble(args.argv, { row, budget, board: runs.ensembleBoard,
           spawn: async (key, task) => {
             const idempotencyKey = 'ensemble:' + key;
-            const { sessionId } = await group.delegateProject({ role: 'implement', access: 'workspace-write', idempotencyKey, task,
+            const { sessionId } = await group.delegateProject({ role: 'implement', access: budget.mode, idempotencyKey, task,
               acceptance: row.charter.doneWhen }, () => runs.reserveDelegation(row.rootRunId, projectSessionId, idempotencyKey));
             return { sessionId };
           },

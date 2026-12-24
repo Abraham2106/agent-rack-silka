@@ -13,7 +13,8 @@ before switching modes. Do not replace a shared hub in place.
 1. Register a named ensemble using ADR-0032. Record its id and projectSessionId.
 2. In an operator-owned file outside the workspace, configure the grants below.
    Each grant uses that ensemble id and projectSessionId. An optional parentId
-   must refer to another grant. Each parent limits every descendant.
+   must refer to another grant. Each parent limits every descendant. Only one
+   generation of children is accepted.
 3. Start the dedicated hub with SILKA_AUTHORITY_POLICY set to the absolute
    policy file path. Reuse the same SILKA_CONFIG_DIR on restart. A hub with a
    ledger refuses to start without the policy. Changes take effect at restart.
@@ -46,7 +47,8 @@ worktree. A locked durable reservation precedes native dispatch. Every admitted
 launch and follow-up consumes a turn immediately. Accounting spans runs and
 restarts. Retrying an identical durable create uses the same receipt. Uncertain
 or failed dispatch after admission retains the charge to prevent double spend.
-Expiry prevents new admissions. It does not terminate active processes. The
+Expiry prevents new admissions, including an operation that was reserved but
+never launched. It does not terminate active processes. The
 existing run budgets can be stricter. This ledger does not estimate money or
 unreported tokens. Direct denials are recorded in authority/audit.jsonl.
 
