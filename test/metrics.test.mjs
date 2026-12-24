@@ -8,6 +8,7 @@ import { readMetrics } from '../src/silka/metrics/read.mjs';
 import { } from '../src/silka/metrics/stats.mjs';
 import { estimateTokensFromText, tokensFromAgentReport } from '../src/silka/metrics/tokens.mjs';
 import { baselineComparisonTable } from '../src/silka/metrics/baseline.mjs';
+import { metricsCommand } from '../src/silka/metrics/cli.mjs';
 import { createApiDispatcher } from '../src/silka/codemode/api-dispatch.mjs';
 import { NO_DATA } from '../src/silka/metrics/fields.mjs';
 import { createTaskManager } from '../src/silka/tasks/manager.mjs';
@@ -69,6 +70,24 @@ test('T-ME-02 comparable baseline table for 5 PRs', () => {
   assert.equal(table.rows.length, 5);
   assert.ok(table.rows.every((r) => r.tokenDelta > 0));
   assert.ok(table.nfrTok01.meetsNfrTok01Batch);
+});
+
+test('silka metrics baseline prints recorded tasks only, and nothing when there are none (ADR-0010)', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-me-baseline-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const printed = [];
+  t.mock.method(console, 'log', (line) => printed.push(line));
+  metricsCommand(['baseline', '5'], root);
+  assert.deepEqual(printed, ['No metrics in .silka/metrics.jsonl']);
+
+  appendMetric(root, { id: 'first', agent: 'codex', verify: true, tokensIn: 900 });
+  appendMetric(root, { id: 'second', agent: 'codex', verify: false });
+  appendMetric(root, { id: 'first', agent: 'codex', verify: true, mergeBroke: false });
+  metricsCommand(['baseline', '5'], root);
+  const table = JSON.parse(printed[1]);
+  assert.deepEqual(table.rows.map((r) => [r.pr, r.runTokens, r.verifyRun]), [['first', 900, 1], ['second', null, 0]]);
+  assert.ok(table.rows.every((r) => r.legacyTokens === null && r.tokenDelta === null && r.verifyOk === null));
+  assert.equal(table.avgTokenReduction, null, 'no saving is claimed without a measured other side');
 });
 
 test('agents.stats via Code Mode', async () => {

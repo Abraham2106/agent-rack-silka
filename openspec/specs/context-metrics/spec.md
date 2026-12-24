@@ -86,11 +86,15 @@ The system SHALL expose `silka.agents.stats(agent?, model?)` and the TUI `m` vie
 - **THEN** returns unimplemented aggregates without error
 
 ### Requirement: FR-ME-04 Base line
-The system SHALL offer base line procedure: N PRs real with and without Code Mode and context package, comparing tokens and check rate.
+The system SHALL offer base line procedure: N PRs real with and without Code Mode and context package, comparing tokens and check rate. The command SHALL use recorded metrics only: a side that was not measured is `null`, and without metrics it prints no table (ADR-0010).
 
 #### Scenario: Tabla comparable (T-ME-02)
 - **WHEN** runs the procedure on 5 PRs
 - **THEN** produces comparable tokens table and check rate
+
+#### Scenario: No invented numbers (metrics.test.mjs)
+- **WHEN** `silka metrics baseline` runs without metrics, and again with deliveries recorded only with context
+- **THEN** it first says there are none, and then lists those deliveries with the other side and the savings as `null`
 
 ### Requirement: NFR-TOK-02 Prefix cache
 The system SHALL record when the provider reports the correct cache of the stable prefix as the FR-CX-02 tracking metric.
