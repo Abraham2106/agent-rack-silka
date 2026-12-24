@@ -67,7 +67,7 @@ test('one session gets the access, again on its next turn, and its configuration
   manager.trackRun(session(), 'outside');
   for (const { args, env } of started.slice(0, 2)) {
     assert.deepEqual(args, ['shim', 'codex', 'exec', '-c', 'sandbox_workspace_write.writable_roots=["C:/repo/.git/objects","C:/repo/.git/ñ \\"x\\""]', '--json']);
-    assert.deepEqual(env, { ...before.env, GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_1: 'safe.directory', GIT_CONFIG_VALUE_1: 'C:/work tree' });
+    assert.deepEqual(env, { SILKA_CODEX_ESCALATION: '0', ...before.env, GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_1: 'safe.directory', GIT_CONFIG_VALUE_1: 'C:/work tree' });
   }
   for (const { args, env } of started.slice(2)) assert.deepEqual({ args, env }, before);
   assert.deepEqual(agentConfig, before);
@@ -80,8 +80,9 @@ test('the hub gives it to the workers of a grant that asks, on both turns, and n
   await f.answer({ workers: [{ task: 'write feature.mjs' }] });
   const [worker] = f.running();
   const given = session => roots(session.controller.adapter.defaultArgs ?? []);
-  assert.equal(given(worker).length, 4);
+  assert.equal(given(worker).length, 5, 'four for the commit and its mailbox');
   assert.match(given(worker)[0], /\/\.git\/worktrees\/shared-/);
+  assert.match(given(worker)[4], /\/worker-mail\/shared-/);
   const coordinator = [...f.sessions.values()].filter(s => s.args.mode === 'read-only');
   assert.ok(coordinator.length && coordinator.every(s => !given(s)));
   f.deliver(worker, { 'feature.mjs': 'export const limit = n => n;\n' });

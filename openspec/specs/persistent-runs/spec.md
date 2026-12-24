@@ -285,8 +285,12 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 - **WHEN** the grant sets `allowCodexCommits`
 - **THEN** each writing turn of its workers may write only its own worktree entry, the objects and the `silka/` branches of the repository, and the hub refuses to start where a worker could make its Git run a program
 
-#### Scenario: A Codex turn may not leave its sandbox (shim.test.mjs)
-- **WHEN** a Codex turn is read-only, or it writes and the `env` of its agent sets `SILKA_CODEX_ESCALATION=0`
+#### Scenario: A Codex worker finds what its sandbox takes away (worker-environment.test.mjs)
+- **WHEN** the grant sets `allowCodexCommits`, and a worker posts, reads its inbox or starts the browser that `CHROME_PATH` names
+- **THEN** the hub takes each message once from a folder that only that worker can write, under its own name and with the same limits, and on Windows the browser answers inside the sandbox of Codex and ends with the program that started it
+
+#### Scenario: A Codex turn may not leave its sandbox (shim.test.mjs, worker-environment.test.mjs)
+- **WHEN** a Codex turn is read-only, or it writes and the `env` of its agent sets `SILKA_CODEX_ESCALATION=0`, which the hub does for a grant with `allowCodexCommits` unless the operator set another value
 - **THEN** it starts, and continues, with `approval_policy="never"`, whatever the Codex configuration of the user approves
 
 #### Scenario: An answer leaves nobody working (ensemble-workers.test.mjs)

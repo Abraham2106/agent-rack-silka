@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { coordinatorAgent, ensembleProject, hubIsFull, MAX_LAUNCHES, outOfUsage, rackTimeout, reportWorkers, startWorkers } from './ensemble-workers.mjs';
+import { answerWorkers, coordinatorAgent, ensembleProject, hubIsFull, MAX_LAUNCHES, outOfUsage, rackTimeout, reportWorkers, startWorkers } from './ensemble-workers.mjs';
 import { createStoreWatchWake } from './watch-wake.mjs';
 import { claimHubOwnership, releaseHubOwnership } from './hub-owner.mjs';
 import { OUT_OF_USAGE, parseDecision, wakePrompt } from './runs/wake-store.mjs';
@@ -122,9 +122,9 @@ export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
     while (!stop.signal.aborted) {
       for (const g of grants) {
         if (stop.signal.aborted) break;
-        // Deliveries first, so that this wake reads them, and new workers last:
+        // Somebody waits for an answer to a message. Deliveries come next, so that this wake reads them, and new workers last:
         // the coordinator has first call on a free session.
-        for (const step of [reportWorkers, wakeOnce, startWorkers]) {
+        for (const step of [answerWorkers, reportWorkers, wakeOnce, startWorkers]) {
           try { await step(ctx, authority, g, boundary); }
           catch (e) { console.error('Coordinator pass failed', step.name, g.id, e instanceof Error ? e.name + ': ' + e.message.slice(0, 120) : 'error'); }
         }

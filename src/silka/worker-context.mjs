@@ -7,6 +7,7 @@ import { silkaConfigDir, pathsEqual } from './paths.mjs';
 import { projectWorktreeExists } from './project-sessions.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 import { WAIT_MS, requestKey } from './runs/worker-messages.mjs';
+import { askHub, MAILBOX } from './worker-mail.mjs';
 
 /**
  * The lock of the journal retries a denied write for twenty seconds, which is longer than an
@@ -19,11 +20,13 @@ function withJournal(directory, use) {
     fs.writeFileSync(probe, '', { flag: 'wx' });
     fs.rmSync(probe, { force: true });
     return use();
-  } catch (e) {
-    const { code = '', message = '' } = /** @type {{code?:string,message?:string}} */ (e);
-    if (code === 'E_INPUT') throw e;
-    throw Error(`The journal cannot be used from here (${code || message}). Put what you wanted to say in your final answer.`);
-  }
+  } catch (e) { throw useAnswer(e); }
+}
+
+/** @param {unknown} e @returns {unknown} */
+function useAnswer(e) {
+  const { code = '', message = '' } = /** @type {{code?:string,message?:string}} */ (e);
+  return code === 'E_INPUT' ? e : Error(`The journal cannot be used from here (${code || message}). Put what you wanted to say in your final answer.`);
 }
 
 /**
@@ -43,12 +46,62 @@ function waitForNews(journal, ms, read) {
   }
 }
 
-/** @param {string[]} argv @param {{waitMs?:number}} [options] */
-export function workerContext(argv, { waitMs = WAIT_MS } = {}) {
-  const [cmd, key, since] = argv;
+/** @param {string[]} argv */
+function commandOf(argv) {
+  const [cmd, key] = argv;
   const waits = cmd === 'inbox' && key === '--wait' && argv.length <= 3;
   const talks = cmd === 'post' || (cmd === 'inbox' && argv.length === 1) || waits;
-  if (!talks && (argv.length > 2 || !['open', 'search'].includes(cmd ?? ''))) throw Error('Worker context is read-only, except for post and inbox.');
+  if (!talks && (argv.length > 2 || !['open', 'search'].includes(cmd ?? ''))) throw Object.assign(Error('Worker context is read-only, except for post and inbox.'), { code: 'E_INPUT' });
+  return { waits, talks };
+}
+
+/**
+ * What a worker may ask, once its worktree or its mailbox said who it is.
+ * @param {ReturnType<typeof createPersistentRuns>} runs @param {string} project
+ * @param {[string, import('./delegation.mjs').DelegationEntry]} found its key and its entry in the ledger @param {string[]} argv
+ * @returns {any}
+ */
+export function answerWorker(runs, project, [ledgerKey, entry], argv) {
+  const { talks } = commandOf(argv);
+  const [cmd, key, since] = argv;
+  const row = runs.findEnsemble(project);
+  if (!row) throw Error('No matching ensemble context for this worktree.');
+  if (talks) {
+    const { requests = [] } = runs.wakes.workers.view(row);
+    const worker = { task: String(entry.taskId), session: entry.sessionId, started: requests.find(r => delegationKey(requestKey(r.id)) === ledgerKey)?.id };
+    return cmd === 'post' ? runs.wakes.messages.post(row, worker, argv.slice(1)) : runs.wakes.messages.inbox(row, worker, since);
+  }
+  if (cmd === 'open' && key === 'charter') return row;
+  const items = [];
+  let after;
+  do {
+    const page = runs.inbox({ runId: row.rootRunId, after, limit: 100 });
+    for (const view of page.items) {
+      // A task that was cut in its prompt is read by its id. Those of others are not listed.
+      if (view.source !== 'ensemble' && !(cmd === 'open' && view.kind === 'worker-request')) continue;
+      if (cmd === 'open' && view.eventId === key) return { view };
+      if (cmd === 'search' && [view.eventId, view.kind, view.text].some(v => v?.toLowerCase().includes(key?.toLowerCase() ?? ''))) {
+        items.push({ id: view.eventId, title: (view.kind ?? '') + ' ' + (view.text ?? '').split('\n')[0]?.slice(0, 80) });
+      }
+    }
+    after = page.hasMore ? page.nextCursor : undefined;
+  } while (after);
+  if (cmd === 'search') return { items };
+  throw Error('No matching ensemble context for this worktree.');
+}
+
+/** @param {string[]} argv @param {{waitMs?:number}} [options] */
+export function workerContext(argv, { waitMs = WAIT_MS } = {}) {
+  const { waits, talks } = commandOf(argv);
+  const journal = path.join(silkaConfigDir(), 'persistent-runs');
+  // In the Codex sandbox even Git refuses to say whose worktree this is. The hub knows whose mailbox it is.
+  const box = process.env[MAILBOX];
+  if (box) {
+    try {
+      const ask = () => askHub(box, argv);
+      return waits ? waitForNews(journal, waitMs, ask) : ask();
+    } catch (e) { throw useAnswer(e); }
+  }
   const directory = path.join(silkaConfigDir(), 'delegation', 'shared');
   const projects = JSON.parse(fs.readFileSync(path.join(directory, 'projects.json'), 'utf8')).projects;
   // An agent changes folder while it works. The outer ones say whose worktree this is.
@@ -59,40 +112,12 @@ export function workerContext(argv, { waitMs = WAIT_MS } = {}) {
       || !folders.some(dir => path.basename(dir).startsWith('shared-' + project.id.replaceAll('-', '').slice(0, 12) + '-'))) continue;
     const ledger = JSON.parse(fs.readFileSync(path.join(directory, project.id + '.json'), 'utf8'));
     const [ledgerKey, entry] = Object.entries(ledger.entries).find(([, e]) => e.worktreePath && folders.some(dir => pathsEqual(e.worktreePath, dir))) ?? [];
-    if (!entry || (process.env.SILKA_TASK_ID && entry.taskId !== process.env.SILKA_TASK_ID)
+    if (!ledgerKey || !entry || (process.env.SILKA_TASK_ID && entry.taskId !== process.env.SILKA_TASK_ID)
       || !projectWorktreeExists(project, entry)) continue;
-    const journal = path.join(silkaConfigDir(), 'persistent-runs');
     const runs = createPersistentRuns({ directory: journal,
       authorize: id => { if (id !== project.id) throw Error('Wrong project.'); } });
-    if (talks) {
-      return withJournal(journal, () => {
-        const row = runs.findEnsemble(project.id);
-        if (!row) throw Error('no ensemble');
-        const { requests = [] } = runs.wakes.workers.view(row);
-        const worker = { task: entry.taskId, session: entry.sessionId, started: requests.find(r => delegationKey(requestKey(r.id)) === ledgerKey)?.id };
-        if (cmd === 'post') return runs.wakes.messages.post(row, worker, argv.slice(1));
-        return waits ? waitForNews(journal, waitMs, () => runs.wakes.messages.inbox(row, worker, since)) : runs.wakes.messages.inbox(row, worker);
-      });
-    }
-    const row = runs.findEnsemble(project.id);
-    if (!row) break;
-    if (cmd === 'open' && key === 'charter') return row;
-    const items = [];
-    let after;
-    do {
-      const page = runs.inbox({ runId: row.rootRunId, after, limit: 100 });
-      for (const view of page.items) {
-        // A task that was cut in its prompt is read by its id. Those of others are not listed.
-        if (view.source !== 'ensemble' && !(cmd === 'open' && view.kind === 'worker-request')) continue;
-        if (cmd === 'open' && view.eventId === key) return { view };
-        if (cmd === 'search' && [view.eventId, view.kind, view.text].some(v => v?.toLowerCase().includes(key?.toLowerCase() ?? ''))) {
-          items.push({ id: view.eventId, title: (view.kind ?? '') + ' ' + (view.text ?? '').split('\n')[0]?.slice(0, 80) });
-        }
-      }
-      after = page.hasMore ? page.nextCursor : undefined;
-    } while (after);
-    if (cmd === 'search') return { items };
-    break;
+    const answer = () => answerWorker(runs, project.id, [ledgerKey, entry], argv);
+    return talks ? withJournal(journal, () => waits ? waitForNews(journal, waitMs, answer) : answer()) : answer();
   }
   throw Error('No matching ensemble context for this worktree.');
 }

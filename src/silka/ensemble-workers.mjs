@@ -17,6 +17,9 @@ import { CLI, requestKey } from './runs/worker-messages.mjs';
 import { named, waitsFor } from './runs/worker-store.mjs';
 import { createSafetyAssertion } from './safety-policy.mjs';
 import { gitRun } from './tasks/git.mjs';
+import { answerWorker } from './worker-context.mjs';
+import { workerBrowser } from './worker-environment.mjs';
+import { answerMail, mailbox } from './worker-mail.mjs';
 
 /**
  * @typedef {import('./ensemble-supervisor.mjs').Authority} Authority
@@ -119,6 +122,17 @@ function workerDelegation(ctx, authority, grant, project, request, agent = grant
       return info;
     },
   });
+}
+
+/**
+ * Workers that cannot touch the journal from their sandbox write to a folder of theirs (ADR-0035).
+ * @param {Rack} _ctx @param {Authority} authority @param {Grant} grant
+ */
+export async function answerWorkers(_ctx, authority, grant) {
+  if (!grant.allowCodexCommits) return;
+  for (const found of ledgerEntries(grant.project)) {
+    answerMail(mailbox(String(found[1].taskId)), argv => answerWorker(authority.runs, grant.project, found, argv));
+  }
 }
 
 /**
@@ -247,13 +261,14 @@ export function recordedTurn(project, sessionId, commit) {
 
 /**
  * What the coordinator writes is only its own task, so the hub adds what the operator asked and forbade.
- * @param {import('./runs/ensemble-methods.mjs').Ensemble} row @param {string} task @param {string} mode
+ * @param {import('./runs/ensemble-methods.mjs').Ensemble} row @param {string} task @param {string} mode @param {boolean} browser the hub gave it one
  */
-function workerTask({ charter }, task, mode) {
+function workerTask({ charter }, task, mode, browser) {
   return ['Your task, one part of a larger work:', task,
     'The operator asked for the whole work: ' + clip(charter.originalRequest, 1000, 'do only your task'),
     'The limits of the operator apply to you: ' + clip(charter.limits, 1500, 'full text in the stored charter'),
-    ...(mode === 'read-only' ? [] : ['Commit the finished work in this worktree: only a commit can be checked.'])];
+    ...(mode === 'read-only' ? [] : ['Commit the finished work in this worktree: only a commit can be checked.']),
+    ...(browser ? ['To test with a browser, start the one that the variable CHROME_PATH names: in your sandbox no other one answers.'] : [])];
 }
 
 /** The conversation already holds the work, the request and the limits. @param {import('./runs/worker-store.mjs').WorkerRequest} request @param {string} mode */
@@ -343,7 +358,7 @@ export async function startWorkers(ctx, authority, grant, boundary) {
     const prefix = String(ensembleBoard(row, ['budget'], budget).prefix);
     // Whoever checks gets nothing of what the others say, so that its opinion is its own.
     const { prompt, given } = request.check ? { prompt: [prefix, ...checkTask(row, state, request)].join('\n'), given: [] }
-      : wakes.messages.brief(row, request, [...(request.session ? [nextMessage(request, grant.mode)] : [prefix, ...workerTask(row, request.task, grant.mode)]),
+      : wakes.messages.brief(row, request, [...(request.session ? [nextMessage(request, grant.mode)] : [prefix, ...workerTask(row, request.task, grant.mode, grant.allowCodexCommits === true && workerBrowser() !== undefined)]),
         ...passedParts(state, request)].join('\n'));
     const task = wakes.workers.launching(row, request.id, prompt, given);
     boundary('worker-prepared');

@@ -1093,7 +1093,7 @@ function cursorSpec() {
 /**
  * A read-only turn may not ask to leave its sandbox. The configuration of the user can name an
  * automatic reviewer of approvals, and that one would let it write. A turn that writes may still
- * ask, because its messages to the ensemble need it, unless SILKA_CODEX_ESCALATION=0.
+ * ask, unless SILKA_CODEX_ESCALATION=0. The hub sets that for the workers whose environment it prepares.
  * @param {string[]} args
  * @param {Record<string, string | undefined>} env
  * @returns {string[]}

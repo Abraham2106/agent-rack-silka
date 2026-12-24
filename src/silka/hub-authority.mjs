@@ -6,6 +6,7 @@ import { silkaConfigDir, pathsEqual } from './paths.mjs';
 import { projectWorktreeExists } from './project-sessions.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 import { commitAccess, hasWorktreeConfig, installCommitAccess } from './codex-commits.mjs';
+import { prepareEnvironment } from './worker-environment.mjs';
 import { coordinatorAgent, ensembleProject, hubIsFull } from './ensemble-workers.mjs';
 import { followUp } from './rack-conversations.mjs';
 import { continueTool, conversationTool, launchTool, nativePolicy } from './rack-launch-receipts.mjs';
@@ -285,6 +286,7 @@ export function installAuthority(ctx, policy) {
       if (g.allowCodexCommits && entry.access === 'workspace-write') {
         commits = commitAccess(projectRow.root, String(entry.worktreePath), String(entry.branch));
         if (!commits) return reply(guard.deny(name, 'E_POLICY', g.id));
+        commits = prepareEnvironment(commits, String(entry.taskId));
       }
       if (sending && (!followUp(ctx.sessionManager, String(payload.sessionId)) || (!request && hubIsFull(ctx)))) return reply(guard.deny(name, 'E_NOT_READY', g.id));
     }

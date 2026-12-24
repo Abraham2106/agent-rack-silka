@@ -133,21 +133,17 @@ silka inbox [--wait [<eventId>]]
 
 The first prompt gives the command as `node "<path of cli.mjs>"`, because `silka` may not be
 on the PATH. The agent needs permission to run it: in Claude Code, allow it in the template.
-The Codex sandbox cannot write to the journal, and reading needs its lock too. Both commands
-then fail at once and tell the worker to use its final answer.
+The Codex sandbox cannot write to the journal, and reading needs its lock too. A grant with
+`allowCodexCommits` gives its workers another way, described below in "The environment of a
+Codex worker". Without it both commands fail at once and tell the worker to use its final answer.
 
-That is not always the end of it. When the Codex configuration of the user has an automatic
-reviewer of approvals (`approvals_reviewer = "auto_review"`), a worker can ask to run one
-command outside the sandbox, and in a real run the reviewer allowed `post` and `inbox`. So
-with that setting messages work, and the sandbox is a limit that a reviewer can lift, not a
-wall. Silka does not change it for a worker that writes. It does for a read-only turn, such
-as the ones of a coordinator or a checker: the shim starts it with `approval_policy="never"`.
-
-A worker used that exit for something else in a real run. It took a browser process of the
-day before for its own and got leave, twice, to close it outside the sandbox. An operator
-who prefers a wall to messages sets `SILKA_CODEX_ESCALATION=0` in the `env` of the agent:
-its turns that write then start with `approval_policy="never"` too, and `post` and `inbox`
-fail in the sandbox as described above. The exit stays open by default, so that messages work.
+When the Codex configuration of the user has an automatic reviewer of approvals
+(`approvals_reviewer = "auto_review"`), a worker can also ask to run one command outside the
+sandbox. In a real run the reviewer allowed `post` and `inbox`. In another one a worker took a
+browser process of the day before for its own and got leave, twice, to close it. So the sandbox
+is then a limit that a reviewer can lift, not a wall. `SILKA_CODEX_ESCALATION=0` in the `env` of
+an agent starts its turns with `approval_policy="never"`. Read-only turns, such as the ones of a
+coordinator or a checker, always start that way.
 
 ## Commits from the Codex sandbox
 
@@ -180,6 +176,34 @@ What the operator accepts with it:
 The hub refuses to start with the option for another agent, for read-only access, or in
 a repository with `extensions.worktreeConfig`, where that check would not be enough. A
 child cannot have it when its parent does not.
+
+## The environment of a Codex worker
+
+In a real run on Windows, 14 of 25 minutes went to the sandbox and not to the work. No page
+answered in the browser, so four corrections were written blind, and with the way out closed the
+workers could not tell each other anything. Telling them to avoid the browser made it worse. The
+hub now prepares what the sandbox takes away, for the same workers and on the same turns as the
+access above, and nobody has to ask for it:
+
+- **A mailbox.** A folder of its own under `worker-mail` in the configuration of Silka, writable
+  for that worker only and named in `SILKA_MAILBOX`. `silka post`, `inbox`, `open` and `search`
+  leave their request there and the hub answers in about a second. The folder says who writes, as
+  the worktree does elsewhere. The hub reads the request as data, with the same limits, and takes
+  each one once. Nothing in the sandbox needs Git for it, which refuses the worktree there.
+- **A browser that answers.** Chrome starts a sandbox of its own, which cannot start inside the one
+  of Codex on Windows: it opens, and no page ever loads. A small launcher starts the installed
+  Chrome or Edge with `--no-sandbox` and ends it when it ends. The page is still inside the sandbox
+  of Codex. The launcher is built once with the C# compiler of Windows, from a source in `shims/`.
+  `CHROME_PATH`, `CHROME_BIN` and `PUPPETEER_EXECUTABLE_PATH` name it, unless the operator set
+  them. For a variable of the project, write `"MY_BROWSER": "silka:browser"` in the `env` of the
+  agent. So the code that is delivered never needs that option. The task says so in one line.
+- **No way out.** With messages inside, nothing of Silka needs the automatic reviewer, so these turns
+  start with `SILKA_CODEX_ESCALATION=0`. Set it to `1` in the `env` of the agent to open it again.
+
+In the real sandbox `post` and `inbox` worked, and six browser tests passed that had hung before.
+What stays is the price of the sandbox itself: about seven seconds for each command on Windows,
+whatever it does. The `unelevated` mode of Codex takes one second, but there Node cannot start
+another process, so no test runs.
 
 ## Work that was not committed
 

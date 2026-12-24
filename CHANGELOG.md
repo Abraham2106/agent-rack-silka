@@ -38,7 +38,9 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   checks named the line and the input of every defect, and only "one defect found" arrived.
 - A read-only Codex turn cannot ask to leave its sandbox, also when the Codex configuration of the user approves such
   requests by itself (ADR-0035). `SILKA_CODEX_ESCALATION=0` in the `env` of an agent does the same for turns that write.
-  They then lose the messages of the ensemble, so it is off by default.
+- A Codex worker that may commit finds the rest of its environment ready: it can talk to its team from inside its
+  sandbox, and on Windows `CHROME_PATH` names a browser that answers there. In a real run, 14 of 25 minutes went to
+  correcting code against a browser that never loaded a page. Such a worker no longer asks to leave its sandbox (ADR-0035).
 - An answer of the coordinator is never rejected for its length. On its first real task the model wrote a good plan of
   26000 characters, the limit was 10000, and a turn of four minutes was lost. A task that does not fit in the prompt of
   its worker stays whole in the journal, and the worker is told how to read it. An answer that cannot be used for
