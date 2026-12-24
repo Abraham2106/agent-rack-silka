@@ -144,7 +144,7 @@ When persistent runs and ensembles are enabled, two clients opening the same nor
 - **AND** a conflicting charter and a stale base update are rejected
 
 ### Requirement: FR-PR-16 Strict hub admission and shared turn budgets
-An authority-enabled hub SHALL authenticate ensemble launches independently of client names, enforce the permitted project and worktree, reserve before dispatch against the entire ancestry, and audit rejected direct launches.
+An authority-enabled hub SHALL authenticate ensemble launches independently of client names, enforce the permitted project and worktree, reserve before dispatch against the entire ancestry, and audit rejected direct launches. This credential gives attribution and prevents accidents. It is not a security boundary against a process of the same operating system user, which can read the credential or edit the ledger.
 
 #### Scenario: Competing requests and restart (scripts/e2e-ensemble.mjs, authority.test.mjs)
 - **WHEN** two launches compete for one turn and the admitted worker attempts a direct launch

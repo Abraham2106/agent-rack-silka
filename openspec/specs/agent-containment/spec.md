@@ -17,6 +17,10 @@ By default, the system SHALL prevent a Silka task session from creating other ag
 - **WHEN** the configuration allows depth 2
 - **THEN** a task agent can create one level of child sessions, but those sessions cannot create another level
 
+#### Scenario: A hub with ensemble authority (scripts/e2e-ensemble.mjs)
+- **WHEN** a client or a launched worker calls `agent_session_create` directly on a hub started with an authority policy (FR-PR-16)
+- **THEN** the hub denies and audits it whatever name or depth the caller declares, and only a credentialed request charged to a grant starts a worker
+
 ### Requirement: SEC-16 Each task can see only its own state
 The system SHALL limit each agent to its own task state. An agent MUST NOT read or write other tasks' state, review cards, or logs. Only the hub writes task state (I-6).
 
