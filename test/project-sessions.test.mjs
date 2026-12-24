@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { createDelegation } from '../src/silka/delegation.mjs';
 import { createProjectSessions, prepareProjectWorktree, projectChanges, projectWorktreeExists } from '../src/silka/project-sessions.mjs';
-import { removeTaskWorktree } from '../src/silka/tasks/worktree.mjs';
+import { branchName, removeTaskWorktree, worktreePath } from '../src/silka/tasks/worktree.mjs';
 import { pathsEqual } from '../src/silka/paths.mjs';
 
 function git(cwd, ...args) {
@@ -222,4 +222,119 @@ test('prepareProjectWorktree does not reuse a worktree whose HEAD moved off base
   } finally {
     try { removeTaskWorktree(project.root, first.taskId, first.worktreePath); } catch { /* temp cleanup handles it */ }
   }
+});
+
+/** A project with a tracked secret, and the plain `git worktree add` its first launch would run. */
+function interruptedProject(t, key) {
+  const { repo } = makeRepo(t, 'RepoH');
+  fs.writeFileSync(path.join(repo, '.env'), 'TOKEN=fixture');
+  git(repo, 'add', '.env');
+  commitFile(repo, 'second.txt', 'second file, whole');
+  const project = { root: repo, id: '66666666-7777-4888-8999-aaaaaaaaaaaa', baseCommit: git(repo, 'rev-parse', 'HEAD') };
+  const taskId = `shared-666666667777-${key}`;
+  const wt = worktreePath(repo, taskId);
+  const branch = branchName(taskId);
+  t.after(() => fs.rmSync(wt, { recursive: true, force: true }));
+  return { project, repo, wt, branch, add: () => {
+    fs.mkdirSync(path.dirname(wt), { recursive: true });
+    git(repo, 'worktree', 'add', '-q', '-b', branch, wt, project.baseCommit);
+    return git(wt, 'rev-parse', '--absolute-git-dir');
+  } };
+}
+
+/** What killing a real `git worktree add` mid-checkout leaves: no index, only its lock, and Git's own worktree lock. */
+function killMidCheckout(gitDir) {
+  fs.rmSync(path.join(gitDir, 'index'));
+  fs.writeFileSync(path.join(gitDir, 'index.lock'), '');
+  fs.writeFileSync(path.join(gitDir, 'locked'), 'initializing\n');
+}
+
+function assertComplete({ project, repo, wt, branch }, prepared) {
+  assert.equal(prepared.worktreePath, wt);
+  assert.equal(projectWorktreeExists(project, prepared), true);
+  assert.equal(git(wt, 'rev-parse', 'HEAD'), project.baseCommit);
+  assert.equal(git(wt, 'symbolic-ref', '--short', 'HEAD'), branch);
+  assert.equal(fs.readFileSync(path.join(wt, 'base.txt'), 'utf8'), 'pinned-base');
+  assert.equal(fs.readFileSync(path.join(wt, 'second.txt'), 'utf8'), 'second file, whole');
+  assert.equal(fs.existsSync(path.join(wt, '.env')), false, 'the tracked secret is hidden');
+  assert.equal(git(wt, 'ls-files', '-v', '.env'), 'S .env');
+  assert.equal(git(wt, 'status', '--porcelain'), '');
+  assert.equal(fs.existsSync(path.join(git(wt, 'rev-parse', '--absolute-git-dir'), 'index.lock')), false);
+  assert.doesNotMatch(git(repo, 'worktree', 'list', '--porcelain'), /^locked/m);
+}
+
+test('interrupted add: a partial checkout is completed', (t) => {
+  const fixture = interruptedProject(t, 'partialkey1');
+  killMidCheckout(fixture.add());
+  fs.rmSync(path.join(fixture.wt, 'second.txt'));
+  assertComplete(fixture, prepareProjectWorktree(fixture.project, 'partialkey1'));
+});
+
+test('interrupted add: a half-written file is restored, with or without index.lock', (t) => {
+  const fixture = interruptedProject(t, 'halfkey1');
+  killMidCheckout(fixture.add());
+  fs.writeFileSync(path.join(fixture.wt, 'second.txt'), 'second f');
+  assertComplete(fixture, prepareProjectWorktree(fixture.project, 'halfkey1'));
+  fs.writeFileSync(path.join(fixture.wt, 'second.txt'), 'second f');
+  assertComplete(fixture, prepareProjectWorktree(fixture.project, 'halfkey1'));
+});
+
+test('interrupted add: a tracked secret is hidden when the kill landed before the hiding', (t) => {
+  const fixture = interruptedProject(t, 'secretkey1');
+  fixture.add();
+  assert.equal(fs.existsSync(path.join(fixture.wt, '.env')), true);
+  assertComplete(fixture, prepareProjectWorktree(fixture.project, 'secretkey1'));
+});
+
+test('interrupted add: a leftover branch on the base does not block the retry', (t) => {
+  const fixture = interruptedProject(t, 'branchonly1');
+  git(fixture.repo, 'branch', fixture.branch, fixture.project.baseCommit);
+  assertComplete(fixture, prepareProjectWorktree(fixture.project, 'branchonly1'));
+});
+
+test('interrupted add: a registration locked as initializing does not block the retry', (t) => {
+  // The directory can be missing, empty or hold only Git's link file.
+  for (const [key, leave] of [
+    ['lockednodir', () => {}],
+    ['lockedempty', (wt) => fs.mkdirSync(wt)],
+    ['lockedlink', (wt, gitDir) => { fs.mkdirSync(wt); fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${gitDir}\n`); fs.rmSync(path.join(gitDir, 'HEAD')); }],
+  ]) {
+    const fixture = interruptedProject(t, key);
+    const gitDir = fixture.add();
+    killMidCheckout(gitDir);
+    fs.rmSync(fixture.wt, { recursive: true, force: true });
+    leave(fixture.wt, gitDir);
+    assertComplete(fixture, prepareProjectWorktree(fixture.project, key));
+  }
+});
+
+test('a leftover branch with a commit beyond the base is never recreated', (t) => {
+  const fixture = interruptedProject(t, 'workkey1');
+  const gitDir = fixture.add();
+  commitFile(fixture.wt, 'work.txt', 'work');
+  const work = git(fixture.wt, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(gitDir, 'locked'), 'initializing\n');
+  assert.throws(() => prepareProjectWorktree(fixture.project, 'workkey1'), /ya existe/);
+  assert.equal(fs.readFileSync(path.join(fixture.wt, 'work.txt'), 'utf8'), 'work');
+  fs.rmSync(fixture.wt, { recursive: true, force: true });
+  assert.throws(() => prepareProjectWorktree(fixture.project, 'workkey1'), /already exists/);
+  assert.equal(git(fixture.repo, 'rev-parse', fixture.branch), work);
+});
+
+test('a healthy worktree with untracked files is reused untouched', (t) => {
+  const fixture = interruptedProject(t, 'healthykey1');
+  const first = prepareProjectWorktree(fixture.project, 'healthykey1');
+  fs.mkdirSync(path.join(first.worktreePath, '.silka'));
+  fs.writeFileSync(path.join(first.worktreePath, '.silka', 'state.json'), '{}');
+  fs.writeFileSync(path.join(first.worktreePath, 'draft.txt'), 'untracked');
+  git(fixture.repo, 'worktree', 'lock', '--reason', 'kept by a person', first.worktreePath);
+  const before = fs.statSync(path.join(first.worktreePath, 'base.txt'), { bigint: true });
+  const second = prepareProjectWorktree(fixture.project, 'healthykey1');
+  assert.equal(second.worktreePath, first.worktreePath);
+  const after = fs.statSync(path.join(first.worktreePath, 'base.txt'), { bigint: true });
+  assert.deepEqual([after.ino, after.mtimeNs], [before.ino, before.mtimeNs]);
+  assert.equal(fs.readFileSync(path.join(first.worktreePath, '.silka', 'state.json'), 'utf8'), '{}');
+  assert.equal(fs.readFileSync(path.join(first.worktreePath, 'draft.txt'), 'utf8'), 'untracked');
+  assert.equal(fs.existsSync(path.join(first.worktreePath, '.env')), false);
+  assert.match(git(fixture.repo, 'worktree', 'list', '--porcelain'), /^locked kept by a person$/m);
 });

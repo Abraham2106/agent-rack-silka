@@ -23,6 +23,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
 - A persistent coordinator wakes from the journal with receipt-backed launches, durable context and rejection of
   stale epochs (ADR-0034). Child ensembles are only requested, never created. A pause, a full hub or an answer
   wrapped in a code block no longer blocks it for good, and only one hub can coordinate a configuration directory.
+- A worktree that was left half created by a killed hub is completed before a worker uses it. It used to be reused
+  with files missing and tracked secrets in place, or to fail on every retry.
 - `npm run e2e:ensemble`, `e2e:coordinator` and `e2e:mission` run these paths on a real hub with a deterministic
   worker. `scripts/e2e-coordinator-night.mjs --live <dir> --minutes 2` runs the coordinator with a real model,
   Claude or Codex.

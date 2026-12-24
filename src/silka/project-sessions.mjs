@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { withFileLock, writeAtomic } from './lock.mjs';
 import { currentCommit, findGitRoot, gitRun } from './tasks/git.mjs';
-import { branchName, createTaskWorktree, isValidWorktree, worktreePath } from './tasks/worktree.mjs';
+import { branchName, createTaskWorktree, hideDeniedFiles, isValidWorktree, worktreePath } from './tasks/worktree.mjs';
 import { redactSecrets } from './redact.mjs';
 import { pathsEqual } from './paths.mjs';
 import { observedDiff, worktreeArtifactIdentity } from './project-evidence.mjs';
@@ -166,19 +166,55 @@ export function prepareProjectWorktree(project, key) {
   // sit exactly on the pinned baseCommit — a branch that gained commits
   // inside the worktree must not silently become a new task's base. (HEAD
   // only, not a clean tree: the worktree's own .silka/ state may dirty it.)
-  // An existing-but-invalid path still falls through to createTaskWorktree's
-  // error — nothing is deleted here.
+  // An existing-but-invalid path with files in it still falls through to
+  // createTaskWorktree's error — nothing is deleted there.
   const expectedPath = worktreePath(project.root, taskId);
   const branch = branchName(taskId);
+  const exists = fs.existsSync(expectedPath);
   let headMatchesBase = false;
-  if (fs.existsSync(expectedPath)) {
+  if (exists) {
     try { headMatchesBase = currentCommit(expectedPath) === project.baseCommit; } catch { headMatchesBase = false; }
   }
   if (headMatchesBase
     && projectWorktreeExists(project, { taskId, worktreePath: expectedPath, branch })) {
+    finishWorktree(project, expectedPath);
     return { taskId, worktreePath: expectedPath, branch, baseCommit: project.baseCommit };
   }
+  // Killed before HEAD was written, `git worktree add` leaves the branch, maybe
+  // registered and locked, and at most a directory holding only `.git`. Those
+  // block every retry. A branch that moved off the base is somebody's work.
+  const tip = gitRun(project.root, ['rev-parse', '--verify', '--quiet', 'refs/heads/' + branch], { repoRoot: project.root });
+  if (tip.stdout.trim() === project.baseCommit
+    && (!exists || fs.readdirSync(expectedPath).every((name) => name === '.git'))) {
+    // Not recursive on purpose: it can only remove Git's link file and an empty directory.
+    fs.rmSync(path.join(expectedPath, '.git'), { force: true });
+    if (exists) fs.rmdirSync(expectedPath);
+    // Forced twice because of the lock; the directory is gone, so this only drops the registration.
+    gitRun(project.root, ['worktree', 'remove', '--force', '--force', expectedPath], { repoRoot: project.root });
+    gitRun(project.root, ['branch', '-D', branch], { repoRoot: project.root });
+  }
   return { taskId, ...createTaskWorktree(project.root, taskId, project.baseCommit, { excludeState: false }) };
+}
+
+/**
+ * Completes a `git worktree add` killed during or after its checkout. No worker has run here yet,
+ * so tracked files that differ from the base are Git's unfinished ones. Repairing in place deletes
+ * no directory, and changes nothing in a worktree that was complete.
+ * @param {ProjectRecord} project @param {string} wt @returns {void}
+ */
+function finishWorktree(project, wt) {
+  const gitDir = gitRun(wt, ['rev-parse', '--absolute-git-dir'], { repoRoot: project.root });
+  if (!gitDir.ok) throw new Error(gitDir.stderr || 'git rev-parse failed');
+  const inGitDir = (/** @type {string} */ name) => path.join(gitDir.stdout.trim(), name);
+  fs.rmSync(inGitDir('index.lock'), { force: true });
+  // The command `git worktree add` itself runs here.
+  const reset = gitRun(wt, ['reset', '--hard', '--no-recurse-submodules', project.baseCommit], { repoRoot: project.root });
+  if (!reset.ok) throw new Error(reset.stderr || 'git reset failed');
+  // Git's own lock would stop a later removal; one placed by a person stays.
+  if (fs.existsSync(inGitDir('locked')) && fs.readFileSync(inGitDir('locked'), 'utf8').trim() === 'initializing') {
+    gitRun(project.root, ['worktree', 'unlock', wt], { repoRoot: project.root });
+  }
+  hideDeniedFiles(wt);
 }
 
 /** @param {ProjectRecord} project @param {ProjectTaskInput} task @returns {boolean} */
