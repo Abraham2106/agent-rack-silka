@@ -7,14 +7,25 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
 
 ### Ensembles (opt-in)
 - `silka verify` runs operator-selected Node tests on a clean copy of the exact commit and records the trusted
-  verification that the default mission gate reads (ADR-0012).
+  verification that the default mission gate reads (ADR-0012). A file that stops before its end, or a writing turn
+  that committed nothing, is never a pass. `--protect <path>` holds a changed helper or configuration file for
+  review, and the record keeps the command, exit code, tests run, times and output hash.
+- A mission waits in `waiting-verification` until the operator's check exists. Only a failed check uses a retry or
+  ends in `needs-correction`. A missing one used to launch a second worker or end the mission.
 - Named ensembles keep one identity, root run and immutable charter per project. Moving the base commit is an
   explicit, audited fast-forward (ADR-0032).
 - A dedicated hub can admit every launch itself: one credential per ensemble, turns reserved before dispatch and
-  charged to all ancestors, and direct launches denied and audited (ADR-0033).
+  charged to all ancestors, and direct launches denied and audited (ADR-0033). It accepts one generation of
+  children, starts nothing after expiry, and refuses a read-only launch the agent cannot enforce.
+- `silka stop` cancels one session, or pauses the ensemble with its children and cancels all of them. `silka resume`
+  undoes the pause and retries a blocked coordinator, and `silka budget` shows the state. Operator only.
 - Eight ensemble commands share one grammar across the CLI and a single MCP tool (ADR-0033).
 - A persistent coordinator wakes from the journal with receipt-backed launches, durable context and rejection of
-  stale epochs (ADR-0034). Child ensembles are only requested, never created.
+  stale epochs (ADR-0034). Child ensembles are only requested, never created. A pause, a full hub or an answer
+  wrapped in a code block no longer blocks it for good, and only one hub can coordinate a configuration directory.
+- `npm run e2e:ensemble`, `e2e:coordinator` and `e2e:mission` run these paths on a real hub with a deterministic
+  worker. `scripts/e2e-coordinator-night.mjs --live <dir> --minutes 2` runs the coordinator with a real model,
+  Claude or Codex.
 - `scripts/shadow-report.mjs` compares graded outcomes of denied child requests with work kept local. The
   difference is descriptive only.
 
@@ -51,7 +62,12 @@ tarballs, microVM sandbox, an exercised real LLM judge.
   text while the journal kept the old one.
 - A2A accept: a launch lost after the accept was recorded can be resumed by its accepter, exactly once.
 - Missions: the default verifier reads the trusted verification where `silka_delegation_status` returns it, and
-  requires its outcome to be `passed`. Without one the mission ends `needs-correction`.
+  requires its outcome to be `passed`.
+- Launches: `read-only` reaches each agent in the mode it understands (`plan` for Claude Code, OpenCode and Cursor).
+  Rack ignores a mode it does not know, so those workers used to run without any restriction.
+- Durable launches: a retry recovers a launch whose process died while preparing the worktree, and a launch
+  without a run also works on a dedicated hub.
+- Publication credentials are withheld from launched agents only, not from the hub, task checks or recipes.
 - `silka metrics baseline` prints recorded metrics only; it used to print invented numbers without saying so.
 - Hub: an older hub that is still running is recognised by its command line, so a second one does not adopt its runtime.
 
