@@ -185,7 +185,7 @@ An enabled strict hub SHALL retain a frozen journal range and a unique epoch per
 - **THEN** the reason is recorded and included in the next attempt, while one surrounding code fence or a `null` optional field is accepted
 
 ### Requirement: FR-PR-19 Coordinator shadow decisions
-The hub SHALL bind a coordinator's shadow decisions to distinct messages within its current wake and persist them with the cursor. A child request SHALL be denied without dispatch. Missing scores SHALL remain unknown.
+The hub SHALL bind a coordinator's shadow decisions to distinct messages within its current wake and persist them with the cursor. A child request SHALL be denied without dispatch. Missing scores SHALL remain unknown. Child boards requested by command SHALL be counted apart from graded decisions.
 
 #### Scenario: Shadow requests survive replay (ensemble-supervisor.test.mjs)
 - **WHEN** a turn requests independent help for one task and retains another, then restarts before commit

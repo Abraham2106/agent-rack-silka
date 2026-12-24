@@ -19,7 +19,11 @@ export function validRoutes(routes, count) {
   return true;
 }
 
+/** A child board asked for with `silka spawn --board new`, outside any coordinator turn. @param {View} e */
+export const isCommandRequest = e => e.source === 'ensemble' && e.kind === 'child-denied';
+
 /** Only operator-supplied grades count. Missing results remain unknown.
+ * Command requests belong to no graded task, so they never enter the rates.
  * @param {View[]} events @param {Grade[]} grades
  */
 export function shadowMetrics(events, grades) {
@@ -47,5 +51,5 @@ export function shadowMetrics(events, grades) {
   const denied = group('child-denied');
   const local = group('kept-local');
   return { decisions: decisions.size, requestRate: decisions.size ? denied.tasks / decisions.size : null,
-    denied, local, difference: denied.passRate === null || local.passRate === null ? null : denied.passRate - local.passRate };
+    commandRequests: events.filter(isCommandRequest).length, denied, local, difference: denied.passRate === null || local.passRate === null ? null : denied.passRate - local.passRate };
 }

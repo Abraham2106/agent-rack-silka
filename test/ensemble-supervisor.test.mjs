@@ -567,3 +567,24 @@ test('one configuration directory has one coordinator and a dead owner is replac
   for (let i = 0; i < 50 && fs.existsSync(lease); i++) await delay(20);
   assert.equal(fs.existsSync(lease), false);
 });
+
+test('child boards requested by command are counted apart from graded decisions', t => {
+  const { directory, project, row, runs, post } = fixture(t, 'file');
+  post('task');
+  const b = runs.wakes.prepare(row).active;
+  runs.wakes.step(row, b, { sessionId: 'coordinator' }, 1);
+  runs.wakes.step(row, b, { decision: { epoch: b.epoch, context: 'ready',
+    routes: [{ message: 1, request: false, reason: 'Same scope' }] } }, 1);
+  runs.wakes.step(row, b, { commit: true }, 1);
+  const views = () => runs.inbox({ runId: row.rootRunId }).items;
+  const before = shadowMetrics(views(), []);
+  runs.ensembleBoard(row, ['spawn', 'audit', 'Audit the release', '--board', 'new'], { tree: [{ id: row.id }], remaining: 1 });
+  assert.deepEqual(shadowMetrics(views(), []), { ...before, commandRequests: 1 });
+  assert.equal(before.commandRequests, 0);
+  const report = spawnSync(process.execPath, ['scripts/shadow-report.mjs', directory, project.projectSessionId], { encoding: 'utf8' });
+  assert.equal(report.status, 0, report.stderr);
+  const { metrics, decisions, commandRequests } = JSON.parse(report.stdout);
+  assert.equal(metrics.commandRequests, 1);
+  assert.equal(decisions.length, 1);
+  assert.match(commandRequests[0].text, /^Audit the release/);
+});
