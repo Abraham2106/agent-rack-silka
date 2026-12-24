@@ -62,6 +62,8 @@ time-travel edits, webhook listener, email/calendar, real chat/voice clients, ho
 tarballs, microVM sandbox, an exercised real LLM judge.
 
 ### Reliability
+- OpenCode works in the folder of its task. It obeys the `PWD` variable, so with a hub started from Git Bash, macOS or
+  Linux it read and edited the folder where that shell was.
 - A session can be continued after the hub restarts or forgets it: the hub keeps what resumes the conversation, never
   its text. A follow-up through the ensemble hub leaves a receipt, so it is sent and charged once (ADR-0036).
 - A second turn that runs or fails no longer shows the answer of the first one as its own.

@@ -141,8 +141,9 @@ function silkaChildEnv(agent, rawPrompt) {
   const mark = readSilkaMark(rawPrompt);
   const base = mark.depth == null ? Number(process.env.SILKA_DEPTH || 0) : mark.depth;
   const depth = Number.isFinite(base) ? base + 1 : 1;
+  // OpenCode works in PWD, not in its real folder. A hub started from a shell passes on the shell's.
   // SEC-16: The agent bridge knows what task it is for the work folder (empty = not task).
-  return { SILKA_DEPTH: String(depth), SILKA_AGENT: agent, SILKA_TASK_ID: taskIdFromWorktree(process.cwd()) };
+  return { PWD: process.cwd(), SILKA_DEPTH: String(depth), SILKA_AGENT: agent, SILKA_TASK_ID: taskIdFromWorktree(process.cwd()) };
 }
 
 /**

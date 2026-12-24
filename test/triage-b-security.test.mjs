@@ -1125,7 +1125,7 @@ if (process.argv.includes('--help')) { process.stdout.write('fake help (no stand
 let stdin = '';
 process.stdin.on('data', (c) => { stdin += c; });
 process.stdin.on('end', () => {
-  if (capture) fs.writeFileSync(capture, JSON.stringify({ argv: process.argv.slice(2), stdin }));
+  if (capture) fs.writeFileSync(capture, JSON.stringify({ argv: process.argv.slice(2), stdin, cwd: process.cwd(), pwd: process.env.PWD }));
   const kind = process.env.FAKE_KIND;
   if (kind === 'codex') {
     process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 't1' }) + '\\n');
@@ -1157,6 +1157,7 @@ async function runShimWithFake(t, { target, envBin, kind, prompt }) {
       FAKE_CAPTURE: capture,
       FAKE_KIND: kind,
       AGENT_SHIM_NO_LOG: '1',
+      PWD: root,
     },
   });
   let stdout = '';
@@ -1187,6 +1188,14 @@ test('argv hygiene: shim opencode prompt travels on stdin, not argv', async (t) 
   const { capture } = await runShimWithFake(t, { target: 'opencode', envBin: 'OPENCODE_BIN', kind: 'opencode', prompt });
   assert.equal(capture.argv.join(' ').includes(prompt), false, 'prompt must not be in opencode argv');
   assert.ok(capture.stdin.includes(prompt), 'prompt arrives on opencode stdin');
+});
+
+test('an agent sees its own folder in PWD, not the one of the shell that started the hub', async (t) => {
+  for (const [target, envBin] of [['opencode', 'OPENCODE_BIN'], ['codex', 'CODEX_BIN'], ['cursor', 'CURSOR_AGENT_BIN']]) {
+    const { capture } = await runShimWithFake(t, { target, envBin, kind: target, prompt: 'x' });
+    assert.equal(path.basename(capture.cwd), 'work');
+    assert.equal(capture.pwd, capture.cwd, target);
+  }
 });
 
 // Residual, by design: cursor-agent's CLI takes the prompt as a positional
