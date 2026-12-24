@@ -9,12 +9,14 @@ This partially supersedes ADR-0018. Silka now owns a small scheduling loop
 inside the authenticated Rack host. Agent Rack still owns model execution.
 There is no second agent runtime, conversation database or publication path.
 
-Opt in by adding `"coordinator": {"maxAttempts": 3, "timeoutMs": 300000}`
+Opt in by adding `"coordinator": {"maxAttempts": 3, "timeoutMs": 900000}`
 to an existing ADR-0033 grant on a dedicated hub. The policy, matching
 registered ensemble, authenticated transport and durable launcher are
 mandatory. An ordinary hub starts no coordinator. The coordinator uses the
 grant's agent in read-only mode and the same ancestor turn limits. Every
-attempt is a fresh session. Waiting holds no model session.
+attempt is a fresh session. Waiting holds no model session. Without `timeoutMs` a turn
+has 15 minutes. It used to have five, and real turns took four and a half: the bound is
+there for a process that hangs, not to stop one that works.
 
 The hub refuses to start a coordinator whose agent cannot enforce read-only.
 

@@ -13,7 +13,7 @@ Opt in per grant. Without `workers` the prompt and the accepted decision stay as
 they were:
 
 ```json
-"coordinator": { "maxAttempts": 3, "timeoutMs": 300000,
+"coordinator": { "maxAttempts": 3, "timeoutMs": 900000,
   "workers": { "maxActive": 2, "maxTotal": 10, "timeoutMs": 3600000 } }
 ```
 

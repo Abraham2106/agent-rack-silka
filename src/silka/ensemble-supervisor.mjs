@@ -23,7 +23,7 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
   const { runs, launch, guard } = authority;
   const row = runs.findEnsemble(grant.project);
   if (!row || row.id !== grant.id || !grant.coordinator) throw Error('Invalid coordinator registration.');
-  const { maxAttempts = 3, timeoutMs = 300000, workers } = grant.coordinator;
+  const { maxAttempts = 3, timeoutMs = 900000, workers } = grant.coordinator;
   const store = runs.wakes;
   const state = store.prepare(row, workers && { maxTotal: workers.maxTotal ?? 10, checker: Boolean(workers.checker), turns: () => guard.budget(grant).remaining,
     canContinue: id => Boolean(followUp(ctx.sessionManager, id)) });

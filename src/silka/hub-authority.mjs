@@ -181,7 +181,7 @@ export function installAuthority(ctx, policy) {
       }
     }
     if (grant.coordinator !== undefined) {
-      const { maxAttempts = 3, timeoutMs = 300000 } = grant.coordinator;
+      const { maxAttempts = 3, timeoutMs = 900000 } = grant.coordinator;
       if (typeof grant.coordinator !== 'object' || Array.isArray(grant.coordinator) || !Number.isInteger(maxAttempts)
         || maxAttempts < 1 || maxAttempts > 10 || !Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 3600000) {
         throw Error('Invalid coordinator limits.');

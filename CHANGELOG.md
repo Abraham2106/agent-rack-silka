@@ -36,6 +36,7 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   26000 characters, the limit was 10000, and a turn of four minutes was lost. A task that does not fit in the prompt of
   its worker stays whole in the journal, and the worker is told how to read it. An answer that cannot be used for
   another reason goes back to the coordinator to be corrected instead of being written again (ADR-0034).
+- A turn of the coordinator has 15 minutes instead of 5 when its grant sets no `timeoutMs` (ADR-0034).
 - What a worker left without committing is kept as a commit and reported, so that another worker goes on from it instead
   of writing it again (ADR-0035).
 - The coordinator can name its tasks and make one wait for others with `after`. It starts by itself when they passed
