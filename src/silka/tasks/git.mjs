@@ -17,10 +17,10 @@ export function emptyHooksDir() {
 
 /**
  * Run git in `cwd` always with off-site hooks (SEC-06).
- * @param {string} cwd @param {readonly string[]} args @param {{ timeoutMs?: number, repoRoot?: string }} [options]
+ * @param {string} cwd @param {readonly string[]} args @param {{ timeoutMs?: number, repoRoot?: string, env?: Record<string, string> }} [options]
  * @returns {{ ok: boolean, status: number, stdout: string, stderr: string, signal: string | null }}
  */
-export function gitRun(cwd, args, { timeoutMs, repoRoot: _repoRoot } = {}) {
+export function gitRun(cwd, args, { timeoutMs, repoRoot: _repoRoot, env } = {}) {
   const hooks = emptyHooksDir();
   const gitArgs = ['-c', `core.hooksPath=${hooks}`, ...args];
   const r = spawnSync('git', gitArgs, {
@@ -29,6 +29,7 @@ export function gitRun(cwd, args, { timeoutMs, repoRoot: _repoRoot } = {}) {
     timeout: timeoutMs ?? 120_000,
     windowsHide: true,
     maxBuffer: 16 * 1024 * 1024,
+    ...(env ? { env: { ...process.env, ...env } } : {}),
   });
   const stdout = String(r.stdout || '');
   const stderr = String(r.stderr || '');

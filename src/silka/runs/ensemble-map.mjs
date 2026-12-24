@@ -101,7 +101,7 @@ export function ensembleMap(core, db, row) {
       : source !== 'coordinator' ? ['human', 'coordinator'] : kind === 'worker-request' ? ['coordinator', asked]
         : kind === 'verification-request' ? ['coordinator', 'verifier'] : ['coordinator', kind === 'decision' ? 'workers' : 'human'];
     return { id, at, from, to, kind, text: kind === 'verdict' ? `${worker} ${data.outcome ?? ''} ${commit}`.trim()
-      : kind === 'worker-finished' ? [data.status, data.reason, data.checkOf ? 'an opinion on ' + (labels.get(data.checkOf) ?? 'a worker') : commit, data.claims?.summary && 'says: ' + data.claims.summary].filter(Boolean).join(' · ')
+      : kind === 'worker-finished' ? [data.status, data.reason, data.checkOf ? 'an opinion on ' + (labels.get(data.checkOf) ?? 'a worker') : commit, data.kept && 'unfinished work kept as ' + String(data.kept).slice(0, 8), data.claims?.summary && 'says: ' + data.claims.summary].filter(Boolean).join(' · ')
         : kind === 'verification-request' ? text.slice(0, 8) : text };
   });
   const verdicts = events.filter(({ view }) => view.kind === 'verdict').map(({ view }) => parsed(view.text));

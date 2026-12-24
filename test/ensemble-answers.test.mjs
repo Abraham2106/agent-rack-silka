@@ -1,8 +1,10 @@
 // No turn of the coordinator is lost to a limit. Git and the journal are real; only Rack is simulated. See worker-fixture.mjs.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
-import { fixture } from './worker-fixture.mjs';
+import { fixture, write } from './worker-fixture.mjs';
 
 const long = (word, n) => (word + ' ').repeat(Math.ceil(n / (word.length + 1))).trim();
 const data = launch => JSON.parse(launch.prompt.split('\n').at(-1));
@@ -63,4 +65,32 @@ test('a returned answer leaves the prompt within its bound', async t => {
   assert.ok(JSON.stringify(launch.prompt).length < 24000, 'escaped prompt has ' + JSON.stringify(launch.prompt).length);
   assert.match(data(launch).previousAnswer, /truncated: \d+ of 4\d{4} characters shown/);
   assert.equal(JSON.parse(f.state().answer).context.length, 20000, 'and it is stored whole');
+});
+
+test('the work of a stopped worker is kept, and another worker goes on from it', async t => {
+  const f = fixture(t, { workers: { timeoutMs: 1000 } });
+  f.post('work');
+  await f.answer({ workers: [{ task: 'write the module' }] });
+  const [a] = f.running();
+  await f.pass();
+  const cwd = a.args.workspace;
+  write(path.join(cwd, 'src/new.mjs'), 'export const half = 1;\n');
+  fs.appendFileSync(path.join(cwd, 'accept.mjs'), '// changed\n');
+  f.git(cwd, 'add', 'accept.mjs');
+  const before = [f.git(cwd, 'status', '--porcelain', '-uall'), f.git(cwd, 'rev-parse', 'HEAD')];
+  t.mock.timers.tick(1001);
+  await f.pass();
+  await f.pass();
+  const report = f.delivery(f.events('worker-finished')[0]);
+  assert.deepEqual([report.reason, report.commit, report.uncommitted], ['timeout', null, true], 'it is still not a delivery');
+  assert.deepEqual([f.git(cwd, 'status', '--porcelain', '-uall'), f.git(cwd, 'rev-parse', 'HEAD')], before, 'its copy is as it left it');
+
+  await f.answer({ workers: [{ task: 'git merge ' + report.kept + ' and finish it' }] });
+  const [b] = f.running();
+  f.git(b.args.workspace, 'merge', '-q', report.kept);
+  assert.equal(fs.readFileSync(path.join(b.args.workspace, 'src/new.mjs'), 'utf8').trim(), 'export const half = 1;');
+  assert.match(fs.readFileSync(path.join(b.args.workspace, 'accept.mjs'), 'utf8'), /\/\/ changed/);
+  f.deliver(b, { 'src/rest.mjs': 'export const rest = 1;\n' });
+  await f.pass();
+  assert.equal(f.delivery(f.events('worker-finished')[1]).kept, undefined, 'nothing to keep when everything is committed');
 });

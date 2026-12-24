@@ -253,6 +253,10 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 - **WHEN** an answer breaks the format, and attempts are left
 - **THEN** the next attempt receives the reason and that answer, without secrets, to correct it
 
+#### Scenario: A worker stops without committing (ensemble-answers.test.mjs)
+- **WHEN** a worker ends for any reason and its worktree has changes that are not committed
+- **THEN** the hub keeps them as an unchecked commit, names it in the report and leaves the worktree as it was, so that another worker can go on from there
+
 #### Scenario: A task waits for others (ensemble-dependencies.test.mjs)
 - **WHEN** the coordinator names tasks and lists some of them in `after`
 - **THEN** the hub starts the waiting task only after every named one passed a check for its current commit, tells it those commits, and lets the coordinator drop a task whose work will never pass

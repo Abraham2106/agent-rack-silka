@@ -1,6 +1,7 @@
 // The hands of a persistent coordinator (ADR-0035): the hub launches the workers
 // it asked for, and tells the journal what every worker of the ensemble delivered.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createDelegation, delegationKey } from './delegation.mjs';
 import { belongs, readTrustedVerification } from './evidence.mjs';
@@ -119,6 +120,33 @@ function workerDelegation(ctx, authority, grant, project, request, agent = grant
 }
 
 /**
+ * Keeps what a worker left without committing, so that another one can go on from it. Its files,
+ * its index and its branch stay as they are, because the worker itself may be continued.
+ * @param {string} cwd @param {string} session @returns {string|undefined} a commit that nobody has checked
+ */
+function keepWork(cwd, session) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-index-'));
+  const env = { GIT_INDEX_FILE: path.join(dir, 'index') };
+  /** @param {string[]} args */
+  const git = (...args) => {
+    const done = gitRun(cwd, args, { env, timeoutMs: 30000 });
+    if (!done.ok) throw Error(done.stderr.slice(0, 160) || 'git ' + args[0]);
+    return done.stdout.trim();
+  };
+  try {
+    git('read-tree', 'HEAD');
+    git('add', '-A');
+    const commit = git('-c', 'user.name=Silka', '-c', 'user.email=silka@localhost', 'commit-tree', git('write-tree'), '-p', 'HEAD', '-m', 'Unfinished work of a worker, kept by Silka');
+    git('update-ref', 'refs/silka/kept/' + session, commit);
+    return commit;
+  } catch (e) {
+    // The files are still in the worktree, and the report says that they are not committed.
+    console.error('Unfinished work not kept', session, e instanceof Error ? e.message : 'error');
+    return undefined;
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+/**
  * What the hub can see in the worktree, whatever the worker says about it.
  * @param {ProjectRecord} project @param {DelegationEntry} entry
  */
@@ -128,7 +156,8 @@ function observedDelivery(project, entry) {
   const head = gitRun(entry.worktreePath, ['rev-parse', 'HEAD']);
   const status = gitRun(entry.worktreePath, ['status', '--porcelain', '--untracked-files=all']);
   const commit = head.stdout.trim();
-  return { commit: head.ok && commit !== changes.baseCommit ? commit : null, uncommitted: !status.ok || status.stdout.trim() !== '',
+  const kept = status.ok && status.stdout.trim() && entry.sessionId ? keepWork(entry.worktreePath, entry.sessionId) : undefined;
+  return { commit: head.ok && commit !== changes.baseCommit ? commit : null, uncommitted: !status.ok || status.stdout.trim() !== '', ...(kept ? { kept } : {}),
     files: changes.files.slice(0, 10), fileCount: changes.fileCount };
 }
 
@@ -170,7 +199,7 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
     }
     if (!known?.done || known.turn !== turn) {
       const { status, result } = await delegation.status({ sessionId });
-      const delivery = observedDelivery(project, entry);
+      const delivery = looked ? { commit: null } : observedDelivery(project, entry);
       // Rack failed the turn itself, so what it still holds are the words of an earlier one.
       const broken = info?.status === 'failed';
       const reason = known?.late ? 'timeout' : broken ? redactSecrets(session(entry)?.error ?? 'unknown').slice(0, 200)

@@ -159,6 +159,21 @@ The hub refuses to start with the option for another agent, for read-only access
 a repository with `extensions.worktreeConfig`, where that check would not be enough. A
 child cannot have it when its parent does not.
 
+## Work that was not committed
+
+A worker can stop in the middle: its time is over, its account is out of usage or its hub
+died. The hub then saves what is in the worktree as a commit on top of its `HEAD`, and the
+report names it as `kept`. The files, the index and the branch of the worktree do not
+change. Nobody has checked that commit, so it is not a delivery and `submit` does not
+accept it. Another worker can merge it and go on.
+
+It is needed because the coordinator only reads commits. In the first real task two
+workers were stopped after ten minutes with five parts written and none committed. The
+coordinator would have asked for all of them again, and they passed every test.
+
+The commits stay under `refs/silka/kept/<session>` until somebody deletes them. A normal
+push does not send them. They respect `.gitignore` and hold everything else.
+
 ## Tasks that wait for others
 
 A task may have a `name` and list in `after` the names it builds on. The hub starts it
