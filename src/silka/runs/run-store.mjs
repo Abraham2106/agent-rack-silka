@@ -87,7 +87,7 @@ const FRAME_HEADER_BYTES = 4 + 32;
  * @typedef {{ id: string, runId: string, projectSessionId: string, repo: unknown, pr: unknown, eventId: string } & Record<string, unknown>} RunStoreFollowup
  * @typedef {{ runId: string, eventId: string } & Record<string, unknown>} RunStoreSetup
  * @typedef {{ fingerprint: string, value: unknown } & Record<string, unknown>} RunStoreOperation
- * @typedef {{ version: number, runs: Record<string, RunStoreRun>, events: Record<string, RunStoreEvent>, attempts: Record<string, unknown>, operations: Record<string, RunStoreOperation>, followups: Record<string, RunStoreFollowup>, ensembles: Record<string, import('./ensemble-methods.mjs').Ensemble>, setups: Record<string, RunStoreSetup>, variants: Record<string, unknown>, memory: Record<string, unknown>, presence: Record<string, unknown>, grants: Record<string, unknown>, selfEdits: Record<string, unknown>, selfEditConfig: Record<string, unknown>, approvals: Record<string, unknown>, semanticCache: Record<string, unknown> } & Record<string, unknown>} RunStoreState
+ * @typedef {{ version: number, runs: Record<string, RunStoreRun>, events: Record<string, RunStoreEvent>, attempts: Record<string, unknown>, operations: Record<string, RunStoreOperation>, followups: Record<string, RunStoreFollowup>, coordinators: Record<string, import('./wake-store.mjs').WakeState>, ensembles: Record<string, import('./ensemble-methods.mjs').Ensemble>, setups: Record<string, RunStoreSetup>, variants: Record<string, unknown>, memory: Record<string, unknown>, presence: Record<string, unknown>, grants: Record<string, unknown>, selfEdits: Record<string, unknown>, selfEditConfig: Record<string, unknown>, approvals: Record<string, unknown>, semanticCache: Record<string, unknown> } & Record<string, unknown>} RunStoreState
  * @typedef {Record<string, unknown>} NormalizeRunsStateInput
  * @typedef {{ op: string, path: Array<string|number>, value?: unknown }} LogOp
  * @typedef {{ seq: number, kind: string, ops?: unknown, state?: unknown } & Record<string, unknown>} LogRecordPayload
@@ -125,6 +125,7 @@ function normalizeRunsState(db) {
   /** @type {Array<[string, string]>} */
   const tables = [
     ['followups', 'Invalid run follow-up state.'],
+    ['coordinators', 'Invalid coordinator state.'],
     ['ensembles', 'Invalid ensemble state.'],
     ['setups', 'Invalid project setup state.'],
     ['variants', 'Invalid run variant state.'],

@@ -1,0 +1,64 @@
+# ADR-0034: Persistent, receipt-backed coordinator wakes
+
+Status: experimental. The live overnight acceptance run is a separate gate.
+
+## Decision
+
+This partially supersedes ADR-0018. Silka now owns a small scheduling loop
+inside the authenticated Rack host. Agent Rack still owns model execution.
+There is no second agent runtime, conversation database or publication path.
+
+Opt in by adding `"coordinator": {"maxAttempts": 3, "timeoutMs": 300000}`
+to an existing ADR-0033 grant on a dedicated hub. The policy, matching
+registered ensemble, authenticated transport and durable launcher are
+mandatory. An ordinary hub starts no coordinator. The coordinator uses the
+grant's agent in read-only mode and the same ancestor turn limits. Every
+attempt is a fresh session. Waiting holds no model session.
+
+The hub watches the persistent run store and polls as a fallback. It freezes
+up to twelve external events from the setup journal per wake. A timer can
+also wake an idle coordinator. The assignment, saved context, range and
+epoch are supplied as data. The coordinator returns a JSON object with
+epoch and updated context. Optional note, submit and wakeAt fields request
+a board note, independent commit verification or an ISO time alarm. The
+minimum alarm delay is one minute. The coordinator cannot declare a
+verification passed. A submission still needs the operator verifier.
+This scope does not authorize autonomous worker or child launches.
+
+## Failure semantics
+
+The run store persists the range, operation UUID, epoch and attempt before
+admission. The authority ledger charges once per operation. The native Rack
+launcher persists a session receipt before starting a process. On recovery
+an existing receipt is never dispatched again. A lost session can consume
+a turn even if the process had not started. The same range is retried with
+a fresh operation and epoch. This gives at-most-once dispatch per operation,
+with possible re-execution of read-only work after interruption.
+
+Only a zero-exit completed session with a valid current-epoch decision can
+settle. The hub saves the decision before applying it. Output events, cursor
+and context commit in one locked run-store transaction. A crash after
+settlement replays the decision without invoking the model. Coordinator
+events do not trigger another wake. The cursor stays put on failure.
+After exhaustion or a policy rejection a needs-human event and blocked
+reason remain for operator review. Stale epoch writes are rejected.
+
+## Reproduction
+
+- `node --test test/ensemble-supervisor.test.mjs` checks both store backends,
+  fencing, concurrent arrivals, alarm waits and retry exhaustion.
+- `node scripts/e2e-coordinator.mjs` kills isolated authenticated Rack hosts
+  after preparation, reservation, receipt, dispatch, session binding, actual
+  worker start, settlement and commit. The worker is a deterministic CLI.
+  The test compares process epochs, receipts, budget charges and journal
+  effects. It leaves the user's running hub alone.
+- `node scripts/e2e-coordinator-night.mjs --live <new-directory>` explicitly
+  authorizes up to four real read-only Codex attempts. It needs an awake,
+  signed-in machine for eight hours. Three candidate reviews are spaced
+  four hours apart. The operator checks every answer against an unchanged
+  Node test on an independent checkout of the exact commit, verifies context
+  continuity and writes report.json plus TAP files. Only a final passed
+  status counts. A missed heartbeat or unsupported verdict fails the gate.
+
+The live test exercises a bounded review task. It provides no evidence for
+the separate phase-five child-ensemble experiment.

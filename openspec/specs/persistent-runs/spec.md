@@ -152,3 +152,14 @@ The coordinator CLI and MCP SHALL use one grammar for post, search, open, claim,
 #### Scenario: Command parity and shadow children (scripts/e2e-ensemble.mjs)
 - **WHEN** the coordinator invokes each command over both transports and asks for a child board
 - **THEN** equivalent operations agree, the child request is denied with a durable reason, and submit returns only a verification request identifier
+
+### Requirement: FR-PR-18 Persistent coordinator wakes
+An enabled strict hub SHALL retain a frozen journal range and a unique epoch per attempt, reserve before dispatch, require durable launch receipts and commit context, output and cursor together only after a successful current turn. An idle coordinator SHALL release its model session and ignore its own posts.
+
+#### Scenario: The host crashes between wake transitions (scripts/e2e-coordinator.mjs)
+- **WHEN** the authenticated host is killed at each wake boundary, including during worker execution and after settlement
+- **THEN** each range eventually commits once, no launch operation is dispatched twice and a settled decision is recoverable without another model invocation
+
+#### Scenario: A previous epoch reports late or retries run out (ensemble-supervisor.test.mjs)
+- **WHEN** an interrupted turn reports after replacement or a range exhausts its attempts
+- **THEN** stale results are rejected, unhandled messages stay pending and exhaustion leaves a single needs-human event

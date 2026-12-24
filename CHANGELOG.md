@@ -13,6 +13,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
 - A dedicated hub can admit every launch itself: one credential per ensemble, turns reserved before dispatch and
   charged to all ancestors, and direct launches denied and audited (ADR-0033).
 - Eight ensemble commands share one grammar across the CLI and a single MCP tool (ADR-0033).
+- A persistent coordinator wakes from the journal with receipt-backed launches, durable context and rejection of
+  stale epochs (ADR-0034). Child ensembles are only requested, never created.
 
 First beta. It promises only what has tests and a measured or demonstrated result; the rest is
 experimental (default-off flags) or postponed (`FUTURE.md`). Evidence: `docs/reports/`.
