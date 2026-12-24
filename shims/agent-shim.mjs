@@ -75,7 +75,7 @@ export const INCOMPLETE_NO_FINAL_RESULT = 'Worker ended without a final answer a
  * @typedef {{type?: string, item?: CodexItem, thread_id?: string, message?: string, [key: string]: unknown}} CodexEvent
  * @typedef {{keep: boolean, step: string, final?: boolean}} CodexClassification
  * @typedef {{seq: number, lastToolSeq: number, lastTextSeq: number, seenToolIds: Set<string>, toolCalls: number, heldSeq: number, heldText: string}} CodexSequenceState
- * @typedef {{calls: Set<string> | string[], seenCallIds: Set<string>, toolCallCount: number, texts: string[], errors: string[], session_id: string | undefined, result: string | undefined, is_error: boolean, acc: string, at: number, last: string, seq: number, lastTextSeq: number, lastToolSeq: number, finalTextFrom?: number, finalAccFrom?: number, model?: string}} ShimState
+ * @typedef {{calls: Set<string> | string[], seenCallIds: Set<string>, toolCallCount: number, texts: string[], errors: string[], session_id: string | undefined, result: string | undefined, is_error: boolean, acc: string, at: number, last: string, seq: number, lastTextSeq: number, lastToolSeq: number, finalTextFrom?: number, finalAccFrom?: number, refused?: string, model?: string}} ShimState
  * @typedef {{cmd: string, pre: string[]}} Launcher
  * @typedef {{prompt: string, turnId: string, author: string, userText: string}} TurnAttachment
  * @typedef {{turnId?: string, author?: string, userText?: string}} TurnLike
@@ -83,7 +83,7 @@ export const INCOMPLETE_NO_FINAL_RESULT = 'Worker ended without a final answer a
  * @typedef {{kind?: string, cmd: string, args?: string[], promptText?: string}} LogSpec
  * @typedef {{is_error: boolean, result: string, session_id: string | undefined}} FinishOutcome
  * @typedef {{incomplete: boolean, isError: boolean, toolCalls: number, text: string}} CodexFinalOutcomeResult
- * @typedef {{type?: string, text?: string, id?: string, callID?: string, callId?: string, tool?: string, name?: string, state?: {status?: string, input?: unknown}, input?: unknown, [key: string]: unknown}} OpencodePart
+ * @typedef {{type?: string, text?: string, id?: string, callID?: string, callId?: string, tool?: string, name?: string, state?: {status?: string, input?: unknown, error?: unknown}, input?: unknown, [key: string]: unknown}} OpencodePart
  * @typedef {{type?: string, sessionID?: string, session_id?: string, chatId?: string, part?: OpencodePart, result?: string, text?: string, is_error?: boolean, subtype?: string, call_id?: string, callId?: string, tool_call_id?: string, tool_call?: unknown, name?: string, input?: unknown, args?: unknown, message?: {content?: unknown, [key: string]: unknown}, content?: unknown, delta?: unknown, error?: unknown, data?: {message?: unknown, [key: string]: unknown}, [key: string]: unknown}} StreamEvent
  * @typedef {ReturnType<typeof createToolGate>} ToolGate
  * @typedef {ReturnType<typeof trackDescendants>} DescendantTracker
@@ -653,10 +653,12 @@ function textSplit(state) {
  * Marker line plus the preserved progress text, verbatim (outer trim as on success paths).
  * @param {number} toolCalls
  * @param {unknown} progress
+ * @param {string} [refused] the call that ended the turn because nobody could allow it
  * @returns {string}
  */
-function incompleteResult(toolCalls, progress) {
-  const head = `${INCOMPLETE_NO_FINAL_RESULT} Tool calls run: ${toolCalls}.`;
+function incompleteResult(toolCalls, progress, refused = '') {
+  const head = `${INCOMPLETE_NO_FINAL_RESULT} Tool calls run: ${toolCalls}.`
+    + (refused ? ` The last one was refused, because it needs a permission that nobody can give here: ${refused.replace(/^→ /, '')}` : '');
   const body = String(progress ?? '').trim();
   return body ? `${head}\n${body}` : head;
 }
@@ -806,6 +808,8 @@ export function onOpencodeEvent(ev, state) {
     }
     const args = part.state?.input || part.input || {};
     const line = stepFromTool(part.tool || part.name || 'tool', args);
+    // Without a person to ask, OpenCode refuses and ends the turn there, with exit code 0.
+    state.refused = status === 'error' && /rejected permission/i.test(String(part.state?.error ?? '')) ? line : '';
     return rememberCall(state, id, line);
   }
   if (ev.type === 'error') {
@@ -961,7 +965,7 @@ export function finishOpencode(state, model = '') {
     const toolCalls = toolCallCountOf(state);
     return {
       is_error: toolCalls === 0,
-      result: incompleteResult(toolCalls, pre.join('')),
+      result: incompleteResult(toolCalls, pre.join(''), state.refused),
       session_id: state.session_id,
     };
   }

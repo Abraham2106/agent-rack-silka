@@ -391,6 +391,19 @@ test('MCP-FIX2 opencode sequence (text, tools): incomplete preserves progress ve
   assert.equal(out.session_id, 'oc-session-1');
 });
 
+test('an opencode turn that ends in a refused permission says which call it was', () => {
+  const refused = { type: 'tool_use', part: { id: 'c2', tool: 'bash', state: { status: 'error', input: { command: 'cat /elsewhere/notes.txt' }, error: 'The user rejected permission to use this specific tool call.' } } };
+  const state = shimState();
+  onOpencodeEvent(ocText('let me look'), state);
+  onOpencodeEvent(ocTool('c1'), state);
+  onOpencodeEvent(refused, state);
+  const { result } = finishOpencode(state, '');
+  assert.ok(result.startsWith(`${INCOMPLETE_NO_FINAL_RESULT} Tool calls run: 2. The last one was refused`), result);
+  assert.match(result, /cat \/elsewhere\/notes\.txt\nlet me look$/);
+  onOpencodeEvent(ocTool('c3'), state);
+  assert.doesNotMatch(finishOpencode(state, '').result, /refused/, 'it went on after that one');
+});
+
 test('MCP-FIX2 opencode sequence (tools, no text at all): incomplete with count and no fabricated prose', () => {
   const state = shimState();
   onOpencodeEvent(ocTool('c1'), state);
