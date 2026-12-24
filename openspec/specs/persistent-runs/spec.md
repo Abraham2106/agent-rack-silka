@@ -285,6 +285,10 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 - **WHEN** the grant sets `allowCodexCommits`
 - **THEN** each writing turn of its workers may write only its own worktree entry, the objects and the `silka/` branches of the repository, and the hub refuses to start where a worker could make its Git run a program
 
+#### Scenario: A Codex turn may not leave its sandbox (shim.test.mjs)
+- **WHEN** a Codex turn is read-only, or it writes and the `env` of its agent sets `SILKA_CODEX_ESCALATION=0`
+- **THEN** it starts, and continues, with `approval_policy="never"`, whatever the Codex configuration of the user approves
+
 #### Scenario: An answer leaves nobody working (ensemble-workers.test.mjs)
 - **WHEN** no worker is open and no alarm is set, and the decision has no worker request, submission, note or alarm
 - **THEN** it is rejected with the reason, and the same messages are delivered again

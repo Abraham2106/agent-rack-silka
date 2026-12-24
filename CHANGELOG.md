@@ -37,7 +37,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   a delivery. Its answer is an opinion and never a verdict (ADR-0035). The coordinator reads all of it: the first real
   checks named the line and the input of every defect, and only "one defect found" arrived.
 - A read-only Codex turn cannot ask to leave its sandbox, also when the Codex configuration of the user approves such
-  requests by itself (ADR-0035).
+  requests by itself (ADR-0035). `SILKA_CODEX_ESCALATION=0` in the `env` of an agent does the same for turns that write.
+  They then lose the messages of the ensemble, so it is off by default.
 - An answer of the coordinator is never rejected for its length. On its first real task the model wrote a good plan of
   26000 characters, the limit was 10000, and a turn of four minutes was lost. A task that does not fit in the prompt of
   its worker stays whole in the journal, and the worker is told how to read it. An answer that cannot be used for

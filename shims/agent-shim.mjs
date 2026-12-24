@@ -21,7 +21,7 @@
 //    returns raw text with terminal noise.
 //
 // Variables opcionales: CODEX_BIN, OPENCODE_BIN, CURSOR_AGENT_BIN (ruta al binario/JS),
-// OPENCODE_DEFAULT_MODEL, AGENT_SHIM_NO_LOG=1.
+// OPENCODE_DEFAULT_MODEL, AGENT_SHIM_NO_LOG=1, SILKA_CODEX_ESCALATION=0 (no Codex turn may ask to leave its sandbox).
 
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -1092,24 +1092,27 @@ function cursorSpec() {
 // when the first arg configured is this script).
 /**
  * A read-only turn may not ask to leave its sandbox. The configuration of the user can name an
- * automatic reviewer of approvals, and that one would let it write.
+ * automatic reviewer of approvals, and that one would let it write. A turn that writes may still
+ * ask, because its messages to the ensemble need it, unless SILKA_CODEX_ESCALATION=0.
  * @param {string[]} args
+ * @param {Record<string, string | undefined>} env
  * @returns {string[]}
  */
-function strictReadOnly(args) {
+function keepInSandbox(args, env) {
   const at = args[1] === 'resume' ? 2 : 1;
   const readOnly = args.some((arg, i) => (arg === '--sandbox' && args[i + 1] === 'read-only') || arg === '--sandbox=read-only' || arg === 'sandbox_mode="read-only"');
-  return args[0] === 'exec' && readOnly ? [...args.slice(0, at), '-c', 'approval_policy="never"', ...args.slice(at)] : args;
+  return args[0] === 'exec' && (readOnly || env.SILKA_CODEX_ESCALATION === '0') ? [...args.slice(0, at), '-c', 'approval_policy="never"', ...args.slice(at)] : args;
 }
 
 /**
  * `exec resume` of this Codex does not accept `--sandbox`; the thread already has its own.
  * @param {string[]} argv
+ * @param {Record<string, string | undefined>} [env]
  * @returns {string[]}
  */
-export function normalizeCodexArgs(argv) {
+export function normalizeCodexArgs(argv, env = process.env) {
   const args = argv[0] === 'resume' && argv[1] === 'exec' ? ['exec', 'resume', ...argv.slice(2)] : [...argv];
-  if (args[0] !== 'exec' || args[1] !== 'resume') return strictReadOnly(args);
+  if (args[0] !== 'exec' || args[1] !== 'resume') return keepInSandbox(args, env);
   // `exec resume` rejects --sandbox, but accepts -c. We translated it so that the turn
   // resumed keep the same sandbox and do not run with the user's config.toml.
   /** @type {string[]} */
@@ -1124,7 +1127,7 @@ export function normalizeCodexArgs(argv) {
     if (mode !== undefined) { if (mode) next.push('-c', `sandbox_mode="${mode}"`); continue; }
     next.push(currentArg);
   }
-  return strictReadOnly(next);
+  return keepInSandbox(next, env);
 }
 
 /**

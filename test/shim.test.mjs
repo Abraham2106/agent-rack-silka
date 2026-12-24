@@ -27,7 +27,15 @@ test('a read-only codex turn cannot ask to leave its sandbox, and one that write
   assert.deepEqual(normalizeCodexArgs(['exec', '--json', '--sandbox', 'read-only', 'look']), ['exec', ...never, '--json', '--sandbox', 'read-only', 'look']);
   assert.deepEqual(normalizeCodexArgs(['resume', 'exec', '--json', '--sandbox', 'read-only', 'thread', 'go on']),
     ['exec', 'resume', ...never, '--json', '-c', 'sandbox_mode="read-only"', 'thread', 'go on']);
-  assert.ok(!normalizeCodexArgs(['exec', '--json', '--sandbox', 'workspace-write', 'write']).includes(never[1]));
+  assert.ok(!normalizeCodexArgs(['exec', '--json', '--sandbox', 'workspace-write', 'write'], {}).includes(never[1]));
+});
+
+test('SILKA_CODEX_ESCALATION=0 keeps a codex turn that writes inside its sandbox too, also when it goes on', () => {
+  const never = ['-c', 'approval_policy="never"'];
+  const closed = { SILKA_CODEX_ESCALATION: '0' };
+  assert.deepEqual(normalizeCodexArgs(['exec', '--json', '--sandbox', 'workspace-write', 'write'], closed), ['exec', ...never, '--json', '--sandbox', 'workspace-write', 'write']);
+  assert.deepEqual(normalizeCodexArgs(['resume', 'exec', '--json', '--sandbox', 'workspace-write', 'thread', 'go on'], closed),
+    ['exec', 'resume', ...never, '--json', '-c', 'sandbox_mode="workspace-write"', 'thread', 'go on']);
 });
 
 test('parseShimArgs reads model and permission-mode', () => {

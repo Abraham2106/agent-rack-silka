@@ -143,6 +143,12 @@ with that setting messages work, and the sandbox is a limit that a reviewer can 
 wall. Silka does not change it for a worker that writes. It does for a read-only turn, such
 as the ones of a coordinator or a checker: the shim starts it with `approval_policy="never"`.
 
+A worker used that exit for something else in a real run. It took a browser process of the
+day before for its own and got leave, twice, to close it outside the sandbox. An operator
+who prefers a wall to messages sets `SILKA_CODEX_ESCALATION=0` in the `env` of the agent:
+its turns that write then start with `approval_policy="never"` too, and `post` and `inbox`
+fail in the sandbox as described above. The exit stays open by default, so that messages work.
+
 ## Commits from the Codex sandbox
 
 Only a commit can be checked, and a Codex worker cannot make one. A linked worktree
