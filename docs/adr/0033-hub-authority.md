@@ -42,6 +42,9 @@ Example policy with placeholders:
 }
 ```
 
+`"allowCodexCommits": true` also lets the Codex workers of that ensemble commit
+(ADR-0035). It is off by default.
+
 The hub checks the credential, project, launcher, mode, operation and prepared
 worktree. A locked durable reservation precedes native dispatch. Every admitted
 launch and follow-up consumes a turn immediately. Accounting spans runs and

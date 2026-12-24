@@ -92,7 +92,7 @@ async function steady(work) {
  * The body goes to a file with toString(), so it may use only its argument, globals
  * and the imports added there.
  */
-function recordedAgent({ agent: name, shim, processes, gitDir, ledger, receiptDir: receiptsPath }, finish) {
+function recordedAgent({ agent: name, shim, processes, ledger, receiptDir: receiptsPath }, finish) {
   const args = process.argv.slice(2);
   const codex = name === 'codex';
   const mode = args[args.indexOf(codex ? '--sandbox' : '--permission-mode') + 1];
@@ -112,18 +112,8 @@ function recordedAgent({ agent: name, shim, processes, gitDir, ledger, receiptDi
   const record = fields => fs.appendFileSync(processes, JSON.stringify({ id, at: Date.now(), ...fields }) + '\n');
   const batch = wake ? JSON.parse(args.at(-1).split('\n').find(line => line.startsWith('{"epoch":'))) : undefined;
   record({ role: wake ? 'coordinator' : 'worker', epoch: batch?.epoch, messages: batch?.messages.map(m => m.eventId), cwd, turn, resumed, mode });
-  if (codex) {
-    delete process.env.NODE_OPTIONS;
-    // Rack puts resume before codex. The shipped shim normalizes both forms.
-    // On Windows the sandbox is another user, and Git refuses the folder of a stranger.
-    Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: cwd.replaceAll('\\', '/') });
-    if (mode === 'workspace-write') {
-      // Codex keeps a .git folder read-only even when it is listed, but not the folders inside.
-      const own = fs.readFileSync(path.join(cwd, '.git'), 'utf8').replace('gitdir:', '').trim();
-      const writable = [own, ...['objects', 'refs', 'logs'].map(folder => path.join(gitDir, folder))];
-      args.splice(args.indexOf('exec') + 1, 0, '-c', 'sandbox_workspace_write.writable_roots=' + JSON.stringify(writable));
-    }
-  }
+  // Rack puts resume before codex. The shipped shim normalizes both forms.
+  if (codex) delete process.env.NODE_OPTIONS;
   const child = spawn(name === 'claude' ? 'claude' : process.execPath, name === 'claude' ? args : [shim, ...args],
     { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
   const chunks = [];
@@ -340,7 +330,7 @@ async function prepare() {
   runtime = path.join(dir, '.config/agent-rack/runtime', `sse-${port}.json`);
   const home = Object.fromEntries(['HOME', 'USERPROFILE', 'XDG_DATA_HOME'].filter(key => process.env[key]).map(key => [key, process.env[key]]));
   const shim = path.join(root, 'shims/agent-shim.mjs');
-  const settings = { agent, shim, processes: files.processes, gitDir: git('rev-parse', '--absolute-git-dir'), receiptDir,
+  const settings = { agent, shim, processes: files.processes, receiptDir,
     ledger: path.join(dir, 'delegation/shared', row.projectSessionId + '.json') };
   const codex = agent === 'codex';
   // Silka requires the exact Codex template. Preload the recorder in that Node process
@@ -355,7 +345,7 @@ async function prepare() {
     agents: { [agent]: { name: agent, command: 'node', transport: codex ? 'codex_exec_json' : 'claude_stream_json', args, model: options.get('--model'),
       env: codex ? { ...home, NODE_OPTIONS: '--import=' + pathToFileURL(files.agent).href } : home } },
     security: { executionPolicy: 'workspace-write', sanitizeEnv: true, requireSseAuth: true, maxConcurrentSessions: 3 } });
-  writeDurableJson(files.policy, { grants: [{ id: row.id, project: row.projectSessionId, maxTurns, agent, mode: 'workspace-write',
+  writeDurableJson(files.policy, { grants: [{ id: row.id, project: row.projectSessionId, maxTurns, agent, mode: 'workspace-write', allowCodexCommits: codex,
     expiresAt: new Date(deadline + 600000).toISOString(), coordinator: { maxAttempts: 3, timeoutMs: 300000,
       workers: { maxActive: 2, maxTotal: Math.min(100, 3 * count + 2), timeoutMs: 600000, acceptUnsandboxedAgentWorkspaceWriteRisk: !codex } } }] });
   env = { ...Object.fromEntries(Object.entries(harnessFreeEnv(process.env)).filter(([key]) => !/^SILKA_/i.test(key))),

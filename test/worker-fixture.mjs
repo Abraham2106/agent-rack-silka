@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { reportWorkers, startWorkers } from '../src/silka/ensemble-workers.mjs';
 import { wakeOnce } from '../src/silka/ensemble-supervisor.mjs';
 import { installAuthority } from '../src/silka/hub-authority.mjs';
@@ -13,10 +14,13 @@ import { verifySession } from '../src/silka/verifier.mjs';
 
 export const write = (file, data) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, typeof data === 'string' ? data : JSON.stringify(data)); };
 const text = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
+const shim = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../shims/agent-shim.mjs');
+const agents = { claude: { transport: 'claude_stream_json' },
+  codex: { transport: 'codex_exec_json', command: 'node', args: [shim, 'codex', 'exec', '--json', '--skip-git-repo-check'] } };
 const accept = { acceptUnsandboxedAgentWorkspaceWriteRisk: true };
 
 /** @param {import('node:test').TestContext} t */
-export function fixture(t, { workers = {}, spec = {}, max = 5 } = {}) {
+export function fixture(t, { workers = {}, spec = {}, max = 5, before = () => {} } = {}) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-workers-'));
   const previous = { SILKA_CONFIG_DIR: process.env.SILKA_CONFIG_DIR, SILKA_DATA_DIR: process.env.SILKA_DATA_DIR };
@@ -48,6 +52,7 @@ export function fixture(t, { workers = {}, spec = {}, max = 5 } = {}) {
   write(policy, { grants: [{ id: row.id, project: projectSessionId, agent: 'claude', mode: 'workspace-write', maxTurns: 20,
     expiresAt: new Date(Date.now() + 86400000).toISOString(),
     coordinator: { maxAttempts: 3, timeoutMs: 60000, ...(workers && { workers: { ...accept, ...workers } }) }, ...spec }] });
+  before({ root, git });
 
   const f = { dir, shared, row, git, launches: [], sends: [], sessions: new Map(), rackError: null, afterReceipt: () => {}, beforeProcess: () => {} };
   const port = 1;
@@ -55,11 +60,12 @@ export function fixture(t, { workers = {}, spec = {}, max = 5 } = {}) {
   /** One process of an agent: its first turn, or a later one of the same conversation. */
   const start = (args, id, turnCount) => {
     const session = { id, agentId: args.agent, status: 'running', turnCount, live: true, args,
-      agentConfig: { transport: 'claude_stream_json' }, controller: { isProcessLive: () => session.live, adapter: { conversationId: 'c-' + id } },
+      agentConfig: agents[args.agent], controller: { isProcessLive: () => session.live, adapter: { conversationId: 'c-' + id, threadId: 'c-' + id } },
       getInfo: () => ({ sessionId: id, agentId: session.agentId, status: session.status, turnCount: session.turnCount,
         summary: session.summary, exitCode: session.result?.exitCode, supportsFollowUp: true, followUpMode: 'resume' }) };
-    write(conversation(id), { version: 1, agent: args.agent, transport: 'claude_stream_json', conversation: 'c-' + id, workspace: args.workspace, turn: turnCount });
+    write(conversation(id), { version: 1, agent: args.agent, transport: agents[args.agent].transport, conversation: 'c-' + id, workspace: args.workspace, turn: turnCount });
     f.sessions.set(id, session);
+    f.ctx.sessionManager.trackRun(session);
     return session;
   };
   /** A new hub process over the same disk. Sessions only survive when the test says so. */
@@ -94,9 +100,10 @@ export function fixture(t, { workers = {}, spec = {}, max = 5 } = {}) {
     };
     const tool = (name, run) => [name, { name, description: '', inputSchema: {}, handler: run }];
     f.ctx = {
-      config: { agents: { claude: { transport: 'claude_stream_json' }, codex: { transport: 'codex_exec_json' } }, security: { maxConcurrentSessions: max } },
+      config: { agents, security: { maxConcurrentSessions: max } },
       sessionManager: {
-        config: { port, agents: { claude: { transport: 'claude_stream_json' } } },
+        config: { port, agents },
+        trackRun() {},
         listSessions: () => [...f.sessions.values()],
         getSession: id => f.sessions.get(id),
         cancelSession(id) {

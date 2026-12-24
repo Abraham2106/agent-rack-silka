@@ -94,12 +94,45 @@ commits that still wait for `silka verify`. Rack forgets a session after an hour
 two, and at every restart. `silka verify` then relies on what the hub recorded when
 that turn completed, and only for the commit it recorded.
 
+## Commits from the Codex sandbox
+
+Only a commit can be checked, and a Codex worker cannot make one. A linked worktree
+commits into the `.git` folder of its repository, which Codex keeps read-only. On
+Windows its sandbox is also another user, and Git refuses the folder of a stranger.
+
+`"allowCodexCommits": true` in a grant opens what a commit needs, for the workers of
+that ensemble that may write, on every turn. It is off by default. The hub adds it to
+the session it starts, not to the configuration:
+
+- `writable_roots` with `worktrees/<name>`, `objects`, `refs/heads/silka` and
+  `logs/refs/heads/silka`, all inside `.git`. It replaces a list of the user's own
+  Codex configuration. Listing `.git` itself does not work.
+- `safe.directory` for that worktree, in the environment of the worker.
+
+In the real sandbox on Windows, a commit with this access succeeded. Moving `master`,
+creating a tag, and writing to the configuration, the hooks or another worktree were denied.
+Codex leaves entries in the permissions of those folders, but a later run without the
+option was denied in all of them.
+
+What the operator accepts with it:
+
+- A worker can delete or damage stored objects, which is the history that no other
+  copy has, and can move the branches of other workers under `silka/`.
+- A worker can point its worktree at settings of its own, and a setting can name a
+  program. Silka checks that link before it runs Git there, and then the delivery has
+  no commit. A person or an editor that runs Git in that worktree has no such check.
+
+The hub refuses to start with the option for another agent, for read-only access, or in
+a repository with `extensions.worktreeConfig`, where that check would not be enough. A
+child cannot have it when its parent does not.
+
 ## Limits
 
 - The coordinator continues only workers it asked for, and only when they are idle
   (ADR-0036). A worker that ran out of time was cancelled, so it asks for another one.
 - The agent of a worker needs permission to commit. Claude Code asks for it even
   with write access: allow `Bash(git add *)` and `Bash(git commit *)` in its template.
+  Codex needs `allowCodexCommits`, described above.
 - A worker cannot see another worker's files, only commits it is told about.
 - Merging and advancing the base stay with the operator.
 - Preparing a worktree blocks the hub while Git copies files.
@@ -134,9 +167,8 @@ that turn completed, and only for the commit it recorded.
   rule to say that nothing was left. The audit failed it because the coordinator had
   built one module before its request arrived. The commit was checked again by hand,
   and the audit now accepts that order.
-- The Codex workers of that script get two permissions that Silka does not give. On
-  Windows its sandbox runs as another user, so Git refuses the worktree without
-  `safe.directory`. And a linked worktree commits into the `.git` folder of the
-  repository, which is outside the worktree: Codex keeps that folder read-only even
-  as a writable root, but accepts the folders inside it (its own `worktrees/<name>`,
-  `objects`, `refs` and `logs`).
+  With Codex the script uses `allowCodexCommits`. Its directory must be outside the
+  temporary folder of the system, where Codex may always write. The first Codex window
+  above ran inside it, with permissions that the script gave. On the same day a window of
+  `--minutes 2` passed outside it with the option alone: three modules, three hub crashes,
+  12 coordinator turns and 5 worker turns in 431 seconds.

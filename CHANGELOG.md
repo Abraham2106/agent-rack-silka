@@ -30,6 +30,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   worker keeps its conversation and its copy (ADR-0036).
 - A coordinator cannot drop a request in silence. When no worker is open, it has to ask for one, submit a commit, set
   an alarm or say in a note that nothing is left. Any other answer is discarded and the messages come again (ADR-0035).
+- `allowCodexCommits` in a grant lets its Codex workers commit, which their sandbox forbids and `silka verify` needs.
+  It is off by default, and it opens only what a commit on a `silka/` branch writes in the repository (ADR-0035).
 - A coordinator whose account runs out of usage waits and tries again. It used to spend its three attempts in less than
   a minute and stop until a person came (ADR-0034).
 - `silka verify` also works after the hub forgot the session, for the exact commit it recorded.

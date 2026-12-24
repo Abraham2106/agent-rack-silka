@@ -5,14 +5,15 @@ import { withFileLock, writeDurableJson } from './lock.mjs';
 import { silkaConfigDir, pathsEqual } from './paths.mjs';
 import { projectWorktreeExists } from './project-sessions.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
-import { hubIsFull } from './ensemble-workers.mjs';
+import { commitAccess, hasWorktreeConfig, installCommitAccess } from './codex-commits.mjs';
+import { ensembleProject, hubIsFull } from './ensemble-workers.mjs';
 import { followUp } from './rack-conversations.mjs';
 import { continueTool, conversationTool, launchTool, nativePolicy } from './rack-launch-receipts.mjs';
 import { evaluateSafetyPolicy } from './safety-policy.mjs';
 import { stripSilkaMark } from './mark.mjs';
 
 /**
- * @typedef {{ id:string, project:string, parentId?:string, maxTurns:number, expiresAt:string, agent:string, mode:string, coordinator?:{maxAttempts?:number,timeoutMs?:number,workers?:WorkerGrant} }} Grant
+ * @typedef {{ id:string, project:string, parentId?:string, maxTurns:number, expiresAt:string, agent:string, mode:string, allowCodexCommits?:boolean, coordinator?:{maxAttempts?:number,timeoutMs?:number,workers?:WorkerGrant} }} Grant
  * @typedef {{ maxActive?:number, maxTotal?:number, timeoutMs?:number, acceptUnsandboxedAgentWorkspaceWriteRisk?:boolean }} WorkerGrant
  * @typedef {{ owner:string, digest:string, at:string, sessionId?:string }} Reservation
  * @typedef {{ version:1, reservations:Record<string,Reservation>, parents:Record<string,string|null> }} Ledger
@@ -62,12 +63,12 @@ export function createAuthority(dir, grants, launched = () => false) {
     for (const g of grants) {
       if (!uuid.test(g.id) || !uuid.test(g.project) || !Number.isSafeInteger(g.maxTurns) || g.maxTurns < 0
         || !Number.isFinite(Date.parse(g.expiresAt)) || !['workspace-write', 'read-only'].includes(g.mode)
-        || !g.agent || (Object.hasOwn(db.parents, g.id) && db.parents[g.id] !== (g.parentId ?? null))) {
+        || !g.agent || ![undefined, true, false].includes(g.allowCodexCommits) || (Object.hasOwn(db.parents, g.id) && db.parents[g.id] !== (g.parentId ?? null))) {
         throw Error('Invalid or reparented authority grant.');
       }
       const chain = ancestors(g);
       if (chain.length > 2) throw Error('Ensembles allow one generation of children.');
-      if (chain.some(parent => parent.mode === 'read-only' && g.mode !== 'read-only')) throw Error('Child access exceeds parent.');
+      if (chain.some(parent => (parent.mode === 'read-only' && g.mode !== 'read-only') || (g.allowCodexCommits && !parent.allowCodexCommits))) throw Error('Child access exceeds parent.');
       db.parents[g.id] = g.parentId ?? null;
       const key = path.join(dir, g.id + '.key');
       if (!fs.existsSync(key)) fs.writeFileSync(key, randomBytes(32).toString('hex'), { mode: 0o600, flag: 'wx' });
@@ -168,6 +169,16 @@ export function installAuthority(ctx, policy) {
   const safetyProfile = grant => ({ template: ctx.config.agents[grant.agent], executionPolicy: ctx.config.security?.executionPolicy,
     acceptUnsandboxedAgentWorkspaceWriteRisk: grant.coordinator?.workers?.acceptUnsandboxedAgentWorkspaceWriteRisk === true });
   for (const grant of grants) {
+    if (grant.allowCodexCommits) {
+      const { decision, backend } = evaluateSafetyPolicy({ kind: 'delegate', agent: grant.agent, access: grant.mode }, safetyProfile(grant));
+      if (grant.mode !== 'workspace-write' || decision !== 'allow' || backend !== 'codex-sandbox') {
+        throw Error('allowCodexCommits is only for Codex workers that write in its sandbox. See ADR-0035.');
+      }
+      const project = ensembleProject(grant.project);
+      if (!project || hasWorktreeConfig(project.root)) {
+        throw Error('allowCodexCommits is not safe in a repository with extensions.worktreeConfig. See ADR-0035.');
+      }
+    }
     if (grant.coordinator !== undefined) {
       const { maxAttempts = 3, timeoutMs = 300000 } = grant.coordinator;
       if (typeof grant.coordinator !== 'object' || Array.isArray(grant.coordinator) || !Number.isInteger(maxAttempts)
@@ -228,6 +239,8 @@ export function installAuthority(ctx, policy) {
   const send = ctx.toolMap.get(continueTool);
   const conversation = ctx.toolMap.get(conversationTool);
   if (!launch || !send || !conversation) throw Error('Missing durable launcher.');
+  /** @type {ReturnType<typeof installCommitAccess>} */
+  const withCommits = grants.some(grant => grant.allowCodexCommits) ? installCommitAccess(ctx.sessionManager) : (_access, start) => start();
   const allowed = new Set(['agent_server_identity', 'agent_session_status', 'agent_session_list', 'agent_session_logs']);
   for (const [name, tool] of ctx.toolMap) {
     if (allowed.has(name)) continue;
@@ -253,19 +266,25 @@ export function installAuthority(ctx, policy) {
       || (!sending && (payload.agent !== entry.agent || payload.mode !== entry.access
         || typeof payload.workspace !== 'string' || !pathsEqual(payload.workspace, entry.worktreePath)
         || typeof payload.prompt !== 'string' || !payload.prompt))) return reply(guard.deny(name, 'E_POLICY', g.id));
+    /** @type {import('./codex-commits.mjs').CommitAccess|undefined} */
+    let commits;
     // A replay may still recover a worker that already started.
     if (!launched(operation)) {
       if (runs.wakes.halted(ensemble(g))) return reply(guard.deny(name, 'E_HALTED', g.id));
       // The launcher would refuse this too, but only after the turn was charged.
       if (!sending && nativePolicy(ctx, entry.agent, entry.access).refused) return reply(guard.deny(name, 'E_POLICY', g.id));
+      if (g.allowCodexCommits && entry.access === 'workspace-write') {
+        commits = commitAccess(projectRow.root, String(entry.worktreePath), String(entry.branch));
+        if (!commits) return reply(guard.deny(name, 'E_POLICY', g.id));
+      }
       if (sending && (!followUp(ctx.sessionManager, String(payload.sessionId)) || (!request && hubIsFull(ctx)))) return reply(guard.deny(name, 'E_NOT_READY', g.id));
     }
     const digest = createHash('sha256').update(JSON.stringify([name, g.project, payload.sessionId,
       payload.workspace, payload.agent, payload.mode, payload.model, stripSilkaMark(String(payload.prompt ?? payload.message))])).digest('hex');
     const denied = guard.reserve(g, operation, digest);
     if (denied) return reply(denied);
-    if (!sending) return /** @type {Promise<{content:{type:string,text:string}[]}>} */ (launch.handler({ ...payload, project: g.project, operation, timeoutSeconds }));
-    const sent = /** @type {{content:{type:string,text:string}[]}} */ (await send.handler({ sessionId: payload.sessionId, message: payload.message, project: g.project, operation }));
+    if (!sending) return /** @type {Promise<{content:{type:string,text:string}[]}>} */ (withCommits(commits, () => launch.handler({ ...payload, project: g.project, operation, timeoutSeconds })));
+    const sent = /** @type {{content:{type:string,text:string}[]}} */ (await withCommits(commits, () => send.handler({ sessionId: payload.sessionId, message: payload.message, project: g.project, operation })));
     // Without this, a hub that dies now would never tell the coordinator about the turn.
     const id = String(payload.sessionId);
     const { turn } = JSON.parse(sent.content[0]?.text ?? '{}');
