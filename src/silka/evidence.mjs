@@ -17,6 +17,9 @@ const idPattern = /^[A-Za-z0-9_-]{8,128}$/;
 const sha256 = /^[a-f0-9]{64}$/;
 const safeRef = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
+// A larger record is not read at all, so the verifier must stay within this.
+export const MAX_VERIFICATION_BYTES = 4096;
+
 /** @param {string} value @returns {string} */
 export const criterionDigest = (value) => createHash('sha256').update(value, 'utf8').digest('hex');
 
@@ -30,11 +33,11 @@ export function readTrustedVerification(directory, sessionId) {
   try {
     const file = path.join(directory, sessionId + '.json');
     const entry = fs.lstatSync(file);
-    if (!entry.isFile() || entry.size > 4096) return null;
+    if (!entry.isFile() || entry.size > MAX_VERIFICATION_BYTES) return null;
     fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
-    const buffer = Buffer.alloc(4097);
+    const buffer = Buffer.alloc(MAX_VERIFICATION_BYTES + 1);
     const length = fs.readSync(fd, buffer);
-    if (length > 4096) return null;
+    if (length > MAX_VERIFICATION_BYTES) return null;
     return JSON.parse(buffer.subarray(0, length).toString('utf8'));
   } catch {
     return null;

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { MAX_VERIFICATION_BYTES } from './evidence.mjs';
 import { withFileLock, writeAtomic } from './lock.mjs';
 import { projectArtifactIdentity } from './project-sessions.mjs';
 import { gitRun } from './tasks/git.mjs';
@@ -17,17 +18,44 @@ function git(cwd, ...args) {
 /** @param {string} file */
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 
+/** @param {string} file */
+const plainPath = file => /^[\w.][\w./-]*$/.test(file) && !file.split('/').some(p => !p || p === '..' || p === '.');
+
+const toolingFiles = new Set(['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock',
+  'pnpm-lock.yaml', 'bun.lock', 'bun.lockb', '.npmrc']);
+const testDirectories = new Set(['test', 'tests', '__tests__']);
+
+// Files that can decide a result without being a named test: package.json,
+// lockfiles, .npmrc, *.config.*, anything under a test directory, and the
+// neighbours of a named test. A hint for the operator, never a verdict.
+/** @param {string} file @param {string[]} tests */
+function looksLikeTestSupport(file, tests) {
+  const directory = path.posix.dirname(file);
+  const name = path.posix.basename(file);
+  return toolingFiles.has(name) || /.\.config\../.test(name)
+    || directory.split('/').some(part => testDirectories.has(part))
+    || tests.some(test => path.posix.dirname(test) === directory);
+}
+
 /**
  * @param {string} directory Shared delegation directory.
  * @param {string[]} args
  * @param {(id:string)=>Promise<{status:string,turnCount:number,exitCode?:number|null}>} status
  */
 export async function verifySession(directory, args, status) {
-  const [projectId, sessionId, commit, ...files] = args;
+  const [projectId, sessionId, commit, ...rest] = args;
+  /** @type {string[]} */
+  const files = [];
+  /** @type {string[]} */
+  const protect = [];
+  for (let i = 0; i < rest.length; i += 1) {
+    if (rest[i] === '--protect') protect.push(rest[++i] ?? '');
+    else files.push(/** @type {string} */ (rest[i]));
+  }
   if (!projectId || !sessionId || !commit || ![projectId, sessionId].every(id => /^[\w-]{8,128}$/.test(id))
     || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) || !files.length
-    || files.some(file => !/^[\w.][\w./-]*\.[cm]?js$/.test(file) || file.split('/').some(p => !p || p === '..' || p === '.'))) {
-    throw new Error('Usage: silka verify <projectId> <sessionId> <full-commit> <test-file>...');
+    || ![...files, ...protect].every(plainPath) || !files.every(file => /\.[cm]?js$/.test(file))) {
+    throw new Error('Usage: silka verify <projectId> <sessionId> <full-commit> <test-file>... [--protect <path>]...');
   }
   const snapshot = async () => {
     const info = await status(sessionId);
@@ -44,16 +72,19 @@ export async function verifySession(directory, args, status) {
     const cwd = entry.worktreePath;
     if (!artifact || git(cwd, 'rev-parse', 'HEAD') !== commit
       || git(cwd, 'status', '--porcelain', '--untracked-files=all')) return null;
-    return { cwd, base: entry.baseCommit ?? project.baseCommit, turn: info.turnCount, artifact, criterionDigest: entry.criterionDigest };
+    return { cwd, base: entry.baseCommit ?? project.baseCommit, turn: info.turnCount, artifact,
+      criterionDigest: entry.criterionDigest, writes: entry.access === 'workspace-write' };
   };
 
+  const startedAt = new Date().toISOString();
   const initial = await snapshot();
   if (!initial) return { outcome: 'stale', reason: 'Expected a completed turn and a clean worktree at the supplied commit.' };
-  const { cwd, base, turn, artifact, criterionDigest } = initial;
+  const { cwd, base, turn, artifact, criterionDigest, writes } = initial;
   const ref = randomUUID();
   const dir = path.join(directory, projectId, 'verification');
   const current = path.join(dir, sessionId + '.json');
-  const binding = { version: 1, sessionId, turn, artifact, criterionDigest, source: 'verifier', ref, commit };
+  const binding = { version: 1, sessionId, turn, artifact, criterionDigest, source: 'verifier', ref, commit,
+    executor: 'operator', startedAt };
   const pending = { ...binding, outcome: 'not_run' };
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lock = current + '.lock';
@@ -61,12 +92,21 @@ export async function verifySession(directory, args, status) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-check-'));
   /** @type {{ outcome: string, reason?: string }} */
   let result;
+  /** @type {string[]} */
+  let unreviewed = [];
+  /** @type {import('./tasks/verify.mjs').NodeCheckAudit} */
+  let audit = { command: null, exitCode: null, testsRun: 0, outputHash: null };
   try {
     git(cwd, 'merge-base', '--is-ancestor', base, commit);
-    const changed = git(cwd, 'diff', '--no-renames', '--name-only', '-z', base, commit, '--').split('\0');
-    const protectedFiles = new Set(files.map(f => f.toLowerCase()));
-    const touched = changed.some(f => protectedFiles.has(f.toLowerCase()));
-    if (touched) {
+    const changed = git(cwd, 'diff', '--no-renames', '--name-only', '-z', base, commit, '--').split('\0').filter(Boolean);
+    const guarded = [...files, ...protect].map(f => f.toLowerCase());
+    /** @param {string} file */
+    const isGuarded = file => guarded.some(g => file.toLowerCase() === g || file.toLowerCase().startsWith(g + '/'));
+    unreviewed = changed.filter(f => !isGuarded(f) && looksLikeTestSupport(f, files));
+    if (writes && !changed.length) {
+      // The tests would only be measuring the base commit.
+      result = { outcome: 'not_run', reason: 'no-delivery' };
+    } else if (changed.some(isGuarded)) {
       result = { outcome: 'not_run', reason: 'needs-human-review' };
     } else {
       git(temp, 'clone', '--quiet', '--no-local', '--no-checkout', '--', cwd, '.');
@@ -74,8 +114,16 @@ export async function verifySession(directory, args, status) {
       if (git(temp, 'rev-parse', 'HEAD') !== commit || git(temp, 'status', '--porcelain')) {
         throw new Error('Unexpected verification checkout.');
       }
-      result = files.every(f => git(temp, 'ls-files', '--stage', '--', f).startsWith('100'))
-        ? runNodeChecks(temp, files) : { outcome: 'not_run', reason: 'missing-test' };
+      /** @param {string} file */
+      const tracked = file => git(temp, 'ls-files', '--stage', '--', file);
+      if (!files.every(f => tracked(f).startsWith('100'))) result = { outcome: 'not_run', reason: 'missing-test' };
+      // Protecting a path that does not exist protects nothing: likely a typo.
+      else if (!protect.every(tracked)) result = { outcome: 'not_run', reason: 'missing-protected' };
+      else {
+        const { outcome, reason, ...ran } = runNodeChecks(temp, files);
+        audit = ran;
+        result = { outcome, ...(reason ? { reason } : {}) };
+      }
     }
     if (JSON.stringify(await snapshot()) !== JSON.stringify(initial)) result = { outcome: 'stale' };
   } catch {
@@ -85,9 +133,14 @@ export async function verifySession(directory, args, status) {
   }
   return withFileLock(lock, () => {
     const currentAttempt = read(current).ref === ref;
-    const record = { ...binding, ...(currentAttempt ? result : { outcome: 'stale' }) };
-    writeAtomic(path.join(dir, 'attempts', ref + '.json'), JSON.stringify({ ...record, files }));
-    if (currentAttempt) writeAtomic(current, JSON.stringify(record));
+    const verdict = currentAttempt ? result : { outcome: 'stale' };
+    const record = { ...binding, ...verdict, unreviewed, ...audit, finishedAt: new Date().toISOString() };
+    writeAtomic(path.join(dir, 'attempts', ref + '.json'), JSON.stringify({ ...record, files, protect }));
+    if (currentAttempt) {
+      // The gate reads a bounded file. A longer audit stays in the attempt.
+      const text = JSON.stringify(record);
+      writeAtomic(current, Buffer.byteLength(text) <= MAX_VERIFICATION_BYTES ? text : JSON.stringify({ ...binding, ...verdict }));
+    }
     return record;
   });
 }

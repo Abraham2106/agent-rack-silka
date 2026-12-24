@@ -32,9 +32,13 @@ A temporary clone separates checkout files only. Tests execute with the operator
 OS permissions. Use a separate account or sandbox for untrusted code.
 
 Each named file must run to its end and have a passing test. A process that exits
-early gives not_run. Review changes to the named files manually.
-The operator must also review imported helpers and configuration, which are outside
-the automatic file check. The CLI records passed, failed, not_run or stale.
+early gives not_run. So does a writing turn that committed nothing. Review changes
+to the named files manually. Imported helpers and configuration are outside that
+check. Add `--protect <path>` (a file or directory, repeatable) to treat them like
+the named files. Otherwise the record lists changed files that look like test
+support or tooling under `unreviewed`: it informs and does not change the outcome.
+The record also keeps the command, exit code, tests run, times and the hash of the
+runner output. The CLI records passed, failed, not_run or stale.
 Only passed exits zero. The existing reader treats unavailable or stale evidence
 as not_verified. The latest attempt replaces the previous result, with individual
 records under the project's verification/attempts directory. A new turn, different
