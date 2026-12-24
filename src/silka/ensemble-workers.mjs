@@ -260,6 +260,10 @@ export function recordedTurn(project, sessionId, commit) {
   return known?.status === 'completed' && known.commit === commit ? { status: known.status, turnCount: known.turn, exitCode: 0 } : null;
 }
 
+// Facts about the check, not a way to work: how to solve the task is the worker's (ADR-0011).
+const FINISH = ['Commit the finished work in this worktree: only a commit can be checked. The check runs its tests outside your sandbox and keeps, of all the variables, only PATH, the temporary folder, the language and where the system and its programs are.',
+  'You can try as often as you need. Work that ends while a test still fails usually comes back to you in another turn.'];
+
 /**
  * What the coordinator writes is only its own task, so the hub adds what the operator asked and forbade.
  * @param {import('./runs/ensemble-methods.mjs').Ensemble} row @param {string} task @param {string} mode @param {boolean} browser the hub gave it one
@@ -268,14 +272,14 @@ function workerTask({ charter }, task, mode, browser) {
   return ['Your task, one part of a larger work:', task,
     'The operator asked for the whole work: ' + clip(charter.originalRequest, 1000, 'do only your task'),
     'The limits of the operator apply to you: ' + clip(charter.limits, 1500, 'full text in the stored charter'),
-    ...(mode === 'read-only' ? [] : ['Commit the finished work in this worktree: only a commit can be checked.']),
+    ...(mode === 'read-only' ? [] : FINISH),
     ...(browser ? ['To test with a browser, start the one that the variable CHROME_PATH names: in your sandbox no other one answers.'] : [])];
 }
 
 /** The conversation already holds the work, the request and the limits. @param {import('./runs/worker-store.mjs').WorkerRequest} request @param {string} mode */
 function nextMessage({ task, doneWhen }, mode) {
   return ['The coordinator reviewed your work. Continue it here, under the same limits:', task, ...(doneWhen ? ['Accept when: ' + doneWhen] : []),
-    ...(mode === 'read-only' ? [] : ['Commit the finished work in this worktree: only a commit can be checked.'])].join('\n');
+    ...(mode === 'read-only' ? [] : FINISH)].join('\n');
 }
 
 /**

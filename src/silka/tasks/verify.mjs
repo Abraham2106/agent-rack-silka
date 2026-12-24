@@ -165,9 +165,10 @@ function unfinished(started) {
  * @returns {{ outcome: string, reason?: string, failures?: CheckFailure[], moreFailures?: number } & NodeCheckAudit}
  */
 export function runNodeChecks(cwd, files, timeoutMs = 120_000) {
-  // Do not forward provider tokens, hub configuration or Node preload flags.
+  // Do not forward provider tokens, hub configuration or Node preload flags. The folders of the
+  // installed programs stay: without them, code that looks for a browser the normal way was refused.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    /^(?:PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|TEMP|TMP|TMPDIR|LANG|LC_ALL)$/i.test(key)));
+    /^(?:PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|PROGRAMFILES|PROGRAMFILES\(X86\)|LOCALAPPDATA|TEMP|TMP|TMPDIR|LANG|LC_ALL)$/i.test(key)));
   const r = spawnSync(process.execPath, [nodeCheckRunner, ...files], {
     cwd, env, windowsHide: true, encoding: 'utf8', timeout: timeoutMs,
   });

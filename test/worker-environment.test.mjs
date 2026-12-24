@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { answerWorkers } from '../src/silka/ensemble-workers.mjs';
-import { BROWSER, browserLauncher, workerEnv } from '../src/silka/worker-environment.mjs';
+import { BROWSER, browserLauncher, workerArgs, workerEnv } from '../src/silka/worker-environment.mjs';
 import { answerMail, askHub, MAILBOX, mailbox } from '../src/silka/worker-mail.mjs';
 import { fixture } from './worker-fixture.mjs';
 
@@ -82,6 +82,14 @@ test('the environment has the browser under common names and the ones of the pro
   assert.deepEqual(workerEnv({ MY_BROWSER: BROWSER, CHROME_BIN: 'mine', A: 'b' }, { browser: 'c:/chrome.exe', box: 'c:/box' }), { SILKA_MAILBOX: 'c:/box', SILKA_CODEX_ESCALATION: '0', MY_BROWSER: 'c:/chrome.exe',
     CHROME_BIN: 'mine', A: 'b', CHROME_PATH: 'c:/chrome.exe', PUPPETEER_EXECUTABLE_PATH: 'c:/chrome.exe' });
   assert.deepEqual(workerEnv({ MY_BROWSER: BROWSER, SILKA_CODEX_ESCALATION: '1' }, {}), { SILKA_CODEX_ESCALATION: '1' });
+});
+
+test('Codex looks for its desktop app in an empty folder, and the commands of the worker get the true one', () => {
+  const local = 'c:/empty';
+  assert.equal(workerEnv({}, { local }).LOCALAPPDATA, local);
+  assert.equal(workerEnv({ LOCALAPPDATA: 'c:\\mine' }, { local }).LOCALAPPDATA, 'c:\\mine');
+  assert.deepEqual(workerArgs({ LOCALAPPDATA: 'c:\\mine' }, { local }), ['-c', 'shell_environment_policy.set.LOCALAPPDATA="c:\\\\mine"']);
+  assert.deepEqual([workerEnv({}, {}).LOCALAPPDATA, workerArgs({ LOCALAPPDATA: 'x' }, {})], [undefined, []], 'elsewhere nothing changes');
 });
 
 test('the launcher adds one option, passes the rest as it came, ends with the same code and leaves nothing running', { skip: process.platform !== 'win32' }, async t => {

@@ -151,12 +151,12 @@ test('a worker is told who works beside it, and not who comes later or has ended
     { name: 'docs', task: 'Write the docs' }, { name: 'all', task: 'Join them', after: ['api', 'web'] }] });
   const beside = text => /^At work beside you, .*$/m.exec(text)?.[0];
   const [api, web] = f.running();
-  assert.match(beside(api.args.prompt), /own copy: web \(Write src\/web\.mjs x+\); docs \(Write the docs\)\. Leave their files to them\./);
+  assert.match(beside(api.args.prompt), /own copy: web \(Write src\/web\.mjs x+\); docs \(Write the docs\)\. Two versions of one file collide/);
   assert.ok(beside(api.args.prompt).length < 350);
   assert.match(beside(web.args.prompt), /own copy: api \(Write src\/api\.mjs and its tests\); docs/);
   f.deliver(api, good);
   await f.pass();
-  assert.match(beside(f.running().find(s => s !== web).args.prompt), /own copy: web \([^)]*\)\. Leave/, 'api has ended');
+  assert.match(beside(f.running().find(s => s !== web).args.prompt), /own copy: web \([^)]*\)\. Two versions/, 'api has ended');
   f.deliver(web, { 'web.mjs': '' });
   f.deliver(f.running()[0], { 'docs.md': 'x' });
   await f.answer({ workers: [{ session: api.id, task: 'Correct it' }] });

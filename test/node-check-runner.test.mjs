@@ -60,6 +60,17 @@ test('a working directory reached through a junction does not hide the tests', t
   assert.deepEqual(brief(runNodeChecks(link, ['empty.mjs'])), { outcome: 'not_run', reason: 'no-tests' });
 });
 
+test('a check finds the installed programs, and gets no token', t => {
+  const { root } = fixture(t);
+  const before = { ...process.env };
+  t.after(() => { for (const name of ['ProgramFiles', 'LOCALAPPDATA', 'SOME_TOKEN']) if (before[name] === undefined) delete process.env[name]; else process.env[name] = before[name]; });
+  Object.assign(process.env, { ProgramFiles: 'c:/programs', LOCALAPPDATA: 'c:/local', SOME_TOKEN: 'x' });
+  fs.writeFileSync(path.join(root, 'env.mjs'), `import assert from 'node:assert/strict'; import test from 'node:test';
+    test('env', () => assert.deepEqual([process.env.ProgramFiles, process.env.LOCALAPPDATA, process.env.SOME_TOKEN], ['c:/programs', 'c:/local', undefined]));`);
+  const { outcome, failures } = runNodeChecks(root, ['env.mjs']);
+  assert.equal(outcome, 'passed', JSON.stringify(failures));
+});
+
 test('a failure names the test and what it printed, short and without paths, secrets or control characters', t => {
   const { root } = fixture(t);
   fs.writeFileSync(path.join(root, 'why.mjs'), `import assert from 'node:assert/strict'; import test, { suite, after } from 'node:test';

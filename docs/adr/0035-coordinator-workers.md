@@ -208,13 +208,31 @@ access above, and nobody has to ask for it:
   `CHROME_PATH`, `CHROME_BIN` and `PUPPETEER_EXECUTABLE_PATH` name it, unless the operator set
   them. For a variable of the project, write `"MY_BROWSER": "silka:browser"` in the `env` of the
   agent. So the code that is delivered never needs that option. The task says so in one line.
+- **Quick commands.** Before every command on Windows, Codex checks the permissions of the programs of
+  its desktop app, file by file: 4987 files and 7.3 seconds on average over 428 commands of one day,
+  and it repaired none. It looks for them in `LOCALAPPDATA`. A worker uses none, so its Codex gets an
+  empty folder there (`worker-local`), and `shell_environment_policy` gives its commands the true
+  value. The same command took 7.8 seconds before and 2.3 after, with the same permissions.
 - **No way out.** With messages inside, nothing of Silka needs the automatic reviewer, so these turns
   start with `SILKA_CODEX_ESCALATION=0`. Set it to `1` in the `env` of the agent to open it again.
 
 In the real sandbox `post` and `inbox` worked, and six browser tests passed that had hung before.
-What stays is the price of the sandbox itself: about seven seconds for each command on Windows,
+What stays is the price of the sandbox itself: about two seconds for each command on Windows,
 whatever it does. The `unelevated` mode of Codex takes one second, but there Node cannot start
 another process, so no test runs.
+
+In the next run three things still cost time, and none was the fault of the browser:
+
+- The check refused correct code. It ran without `ProgramFiles`, where Windows programs look for a
+  browser. The check now keeps `ProgramFiles`, `ProgramFiles(x86)` and `LOCALAPPDATA`, which hold no
+  secret, and the task says which variables a check keeps.
+- A worker stopped twice at a test that it could still fix. Its task now says that it can try as often
+  as it needs, and that unfinished work usually comes back to it.
+- A test that never ended printed nothing, and the worker waited for it three times. The hub adds
+  nothing for this: how to work is the worker's own (ADR-0011), and a check already names such a test.
+
+Each fix changes the environment or states a fact about it. None is a rule on how to solve a task, and
+two older sentences that were rules became facts: how long a message is, and whose files are whose.
 
 ## Work that was not committed
 

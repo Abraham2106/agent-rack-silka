@@ -1,5 +1,5 @@
 // What the hub prepares for a Codex worker, so that its sandbox does not stop ordinary work
-// (ADR-0035, "The environment of a Codex worker"): a folder to talk to its team and a browser that answers.
+// (ADR-0035, "The environment of a Codex worker"): a folder to talk to its team, a browser that answers and quick commands.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -60,13 +60,13 @@ export function workerBrowser() {
 
 /**
  * @param {Record<string,string>} env what the configuration of the agent sets
- * @param {Pick<import('./codex-commits.mjs').CommitAccess,'browser'|'box'>} given
+ * @param {Pick<import('./codex-commits.mjs').CommitAccess,'browser'|'box'|'local'>} given
  * @returns {Record<string,string>}
  */
-export function workerEnv(env, { browser, box }) {
+export function workerEnv(env, { browser, box, local }) {
   // Messages have their folder, so nothing needs the way out of the sandbox. The operator can still open it.
   /** @type {Record<string,string>} */
-  const given = { SILKA_CODEX_ESCALATION: '0', ...env, ...(box ? { [MAILBOX]: box } : {}) };
+  const given = { SILKA_CODEX_ESCALATION: '0', ...(local ? { LOCALAPPDATA: local } : {}), ...env, ...(box ? { [MAILBOX]: box } : {}) };
   for (const [name, value] of Object.entries(env)) {
     if (value !== BROWSER) continue;
     if (browser) given[name] = browser; else delete given[name];
@@ -76,11 +76,32 @@ export function workerEnv(env, { browser, box }) {
 }
 
 /**
+ * On Windows, before every command, Codex checks file by file the programs of its desktop app, which it
+ * looks for in LOCALAPPDATA: thousands of files and most of the time of a command, for something that no
+ * worker uses. Codex gets an empty folder there, and the commands of the worker still get the true one.
+ * @param {Record<string,string>} env what the configuration of the agent sets
+ * @param {Pick<import('./codex-commits.mjs').CommitAccess,'local'>} given
+ * @returns {string[]}
+ */
+export function workerArgs(env, { local }) {
+  const own = env.LOCALAPPDATA ?? process.env.LOCALAPPDATA;
+  return local && own ? ['-c', 'shell_environment_policy.set.LOCALAPPDATA=' + JSON.stringify(own)] : [];
+}
+
+/** @returns {string|undefined} */
+function emptyLocal() {
+  if (process.platform !== 'win32') return undefined;
+  const dir = path.join(silkaConfigDir(), 'worker-local');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/**
  * @param {import('./codex-commits.mjs').CommitAccess} access @param {string} taskId
  * @returns {import('./codex-commits.mjs').CommitAccess}
  */
 export function prepareEnvironment(access, taskId) {
   const box = mailbox(taskId);
   fs.mkdirSync(box, { recursive: true, mode: 0o700 });
-  return { ...access, writable: [...access.writable, box.replaceAll('\\', '/')], box, browser: workerBrowser() };
+  return { ...access, writable: [...access.writable, box.replaceAll('\\', '/')], box, browser: workerBrowser(), local: emptyLocal() };
 }

@@ -26,7 +26,7 @@ test('another agent looks at a delivery without being able to change it', async 
   assert.ok(!fs.existsSync(path.join(checker.args.workspace, 'feature.mjs')), 'its copy has the base only');
   assert.match(f.git(checker.args.workspace, 'diff', 'HEAD', commit), /export const limit/, 'and the commit can be read from it');
   for (const part of [commit, 'negative numbers', 'write limit']) assert.ok(checker.args.prompt.includes(part), part);
-  assert.doesNotMatch(checker.args.prompt, /I swear|Commit the finished work/);
+  assert.doesNotMatch(checker.args.prompt, /I swear|Commit the finished work|try as often/);
   assert.equal(f.turns(), turns + 2, 'the wake and the opinion');
 
   // The hub can die here: the opinion is still tied to what was looked at.

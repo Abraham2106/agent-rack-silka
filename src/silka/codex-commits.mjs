@@ -6,10 +6,10 @@ import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { pathsEqual } from './paths.mjs';
 import { gitRun } from './tasks/git.mjs';
-import { workerEnv } from './worker-environment.mjs';
+import { workerArgs, workerEnv } from './worker-environment.mjs';
 
 /**
- * @typedef {{ worktree: string, writable: string[], box?: string, browser?: string }} CommitAccess
+ * @typedef {{ worktree: string, writable: string[], box?: string, browser?: string, local?: string }} CommitAccess
  * @typedef {import('agent-rack').AgentMCPServerContext['sessionManager']} SessionManager
  * @typedef {import('agent-rack/dist/engine/session.js').AgentSession} AgentSession
  */
@@ -60,7 +60,7 @@ export function installCommitAccess(manager) {
       const { args, env = {} } = session.agentConfig;
       const at = args.indexOf('exec') + 1;
       Reflect.set(session.controller.adapter, 'defaultArgs', [...args.slice(0, at),
-        '-c', 'sandbox_workspace_write.writable_roots=' + JSON.stringify(access.writable), ...args.slice(at)]);
+        '-c', 'sandbox_workspace_write.writable_roots=' + JSON.stringify(access.writable), ...workerArgs(env, access), ...args.slice(at)]);
       // On Windows the sandbox is another user, and Git refuses the folder of a stranger.
       const next = Number(env.GIT_CONFIG_COUNT) || 0;
       Reflect.set(session.controller, 'agentConfig', { ...session.agentConfig, env: { ...workerEnv(env, access), GIT_CONFIG_COUNT: String(next + 1),

@@ -287,7 +287,7 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 
 #### Scenario: A Codex worker finds what its sandbox takes away (worker-environment.test.mjs)
 - **WHEN** the grant sets `allowCodexCommits`, and a worker posts, reads its inbox or starts the browser that `CHROME_PATH` names
-- **THEN** the hub takes each message once from a folder that only that worker can write, under its own name and with the same limits, and on Windows the browser answers inside the sandbox of Codex and ends with the program that started it
+- **THEN** the hub takes each message once from a folder that only that worker can write, under its own name and with the same limits, and on Windows the browser answers inside the sandbox of Codex and ends with the program that started it, and Codex does not check the programs of its desktop app before each command
 
 #### Scenario: A Codex turn may not leave its sandbox (shim.test.mjs, worker-environment.test.mjs)
 - **WHEN** a Codex turn is read-only, or it writes and the `env` of its agent sets `SILKA_CODEX_ESCALATION=0`, which the hub does for a grant with `allowCodexCommits` unless the operator set another value

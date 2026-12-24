@@ -18,6 +18,8 @@ test('requests launch within maxActive, and deliveries and verdicts wake the coo
   assert.match(a.args.prompt, /Write feature A/);
   assert.match(a.args.prompt, /charter acceptance/);
   assert.match(a.args.prompt, /limits of the operator apply to you: local/);
+  assert.match(a.args.prompt, /outside your sandbox and keeps, of all the variables, only PATH/);
+  assert.match(a.args.prompt, /You can try as often as you need/);
   assert.equal(a.args.timeoutSeconds, 3660, 'after the limit of the hub, not the ten minutes of Rack');
   assert.equal(a.args.mode, 'workspace-write');
   assert.notEqual(a.args.workspace, path.join(f.dir, 'repo'));

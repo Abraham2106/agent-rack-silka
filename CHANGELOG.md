@@ -40,10 +40,15 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
 - A read-only Codex turn cannot ask to leave its sandbox, also when the Codex configuration of the user approves such
   requests by itself (ADR-0035). `SILKA_CODEX_ESCALATION=0` in the `env` of an agent does the same for turns that write.
 - What the operator writes to a coordinator is for the coordinator: a worker can no longer find those notes with
-  `silka search` or `open`. A worker is told who works beside it, so that they leave each other's files alone (ADR-0035).
+  `silka search` or `open`. A worker is told who works beside it, so that two of them do not write the same file (ADR-0035).
 - A Codex worker that may commit finds the rest of its environment ready: it can talk to its team from inside its
   sandbox, and on Windows `CHROME_PATH` names a browser that answers there. In a real run, 14 of 25 minutes went to
   correcting code against a browser that never loaded a page. Such a worker no longer asks to leave its sandbox (ADR-0035).
+- A command of a Codex worker on Windows takes about 2 seconds instead of 8. Codex checked 4987 files of its desktop app
+  before each one (ADR-0035).
+- `silka verify` keeps `ProgramFiles`, `ProgramFiles(x86)` and `LOCALAPPDATA` for the tests. Without them it refused correct
+  code that looks for an installed browser. A worker is told which variables a check keeps, and that it can
+  try as often as it needs (ADR-0035).
 - An answer of the coordinator is never rejected for its length. On its first real task the model wrote a good plan of
   26000 characters, the limit was 10000, and a turn of four minutes was lost. A task that does not fit in the prompt of
   its worker stays whole in the journal, and the worker is told how to read it. An answer that cannot be used for

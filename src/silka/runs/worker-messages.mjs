@@ -39,7 +39,7 @@ const file = fileURLToPath(new URL('../cli.mjs', import.meta.url));
 const command = `node "${process.platform === 'win32' ? file.replaceAll('\\', '/') : file}"`;
 // The hub refuses a prompt that seems to hold a credential, and a folder can be called sk-something.
 export const CLI = redactSecrets(command) === command ? command : 'silka';
-const HOW = `\nTo tell the others something: ${CLI} post <note|question|decision> "<text>" [--to <task-name>]. Three short sentences at most. Without --to it is for the coordinator and everybody. A question wakes the coordinator. If it fails, say it in your final answer.`
+const HOW = `\nTo tell the others something: ${CLI} post <note|question|decision> "<text>" [--to <task-name>]. It is read at a glance, so keep it short. Without --to it is for the coordinator and everybody. A question wakes the coordinator. If it fails, say it in your final answer.`
   + `\nTo read what they wrote since, and the names of the tasks: ${CLI} inbox`
   + `\nTo wait for an answer or for a teammate: ${CLI} inbox --wait <eventId>, with the id that post gave you, or the last one you read. It ends when something new is there, or after ${WAIT_MS / 1000} seconds. All you need is in this worktree or comes this way: do not look for it in other folders.`;
 
@@ -111,7 +111,7 @@ function besideOf(state, mine) {
   if (!others.length) return '';
   const line = (/** @type {WorkerRequest} */ r) => `${r.name} (${r.task.replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, TITLE).replace(/[\ud800-\udbff]$/, '')})`;
   return redactSecrets(`\nAt work beside you, each in its own copy: ${others.slice(0, BESIDE).map(line).join('; ')}${others.length > BESIDE ? `; and ${others.length - BESIDE} more` : ''}.`
-    + ' Leave their files to them. When you touch or decide something that one of them uses, post it.');
+    + ' Two versions of one file collide when your work is joined, so tell them when you touch or decide something that they use.');
 }
 
 /**
