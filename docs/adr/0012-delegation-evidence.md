@@ -35,7 +35,8 @@ Each named file must run to its end and have a passing test. A process that exit
 early gives not_run. So does a writing turn that committed nothing. Review changes
 to the named files manually. Imported helpers and configuration are outside that
 check. Add `--protect <path>` (a file or directory, repeatable) to treat them like
-the named files. Otherwise the record lists changed files that look like test
+the named files. A link or submodule is refused there, because Git would not show
+a change behind it. Otherwise the record lists changed files that look like test
 support or tooling under `unreviewed`: it informs and does not change the outcome.
 The record also keeps the command, exit code, tests run, times and the hash of the
 runner output. The CLI records passed, failed, not_run or stale.

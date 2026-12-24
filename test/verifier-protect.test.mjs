@@ -37,3 +37,12 @@ test('a change beside a named test is listed too', async t => {
     delivery: { 'src/app.mjs': 'export default 1;', 'src/deep/other.mjs': '', 'lib/other.mjs': '' } });
   assert.deepEqual((await s.check('src/app.check.mjs')).unreviewed, ['src/app.mjs']);
 });
+
+test('--protect refuses a link, because a change to its target would not show', async t => {
+  const s = deliveredSession(t, { access: 'workspace-write', base: { 'lib/helper.mjs': 'export default 1;' },
+    links: { 'test/linked/helper.mjs': '../../lib/helper.mjs' }, delivery: { 'lib/helper.mjs': 'export default 2;' } });
+  const refused = { outcome: 'not_run', reason: 'unsupported-protected' };
+  assert.deepEqual(brief(await s.check(good, '--protect', 'test/linked/helper.mjs')), refused);
+  assert.deepEqual(brief(await s.check(good, '--protect', 'test/linked')), refused);
+  assert.deepEqual(brief(await s.check(good, '--protect', 'lib')), { outcome: 'not_run', reason: 'needs-human-review' });
+});

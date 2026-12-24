@@ -9,7 +9,8 @@ import { projectArtifactIdentity } from '../src/silka/project-sessions.mjs';
 
 // A real repository with one completed worker session in its own worktree.
 // `base` and `delivery` map paths to file bodies; no delivery means no commit.
-export function deliveredSession(t, { base = {}, delivery, access } = {}) {
+// `links` maps paths to symlink targets in the base commit, whatever the system allows.
+export function deliveredSession(t, { base = {}, links = {}, delivery, access } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-verifier-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
   for (const key of ['SILKA_DATA_DIR', 'SILKA_CONFIG_DIR']) {
@@ -31,6 +32,10 @@ export function deliveredSession(t, { base = {}, delivery, access } = {}) {
   git(root, 'init', '-q');
   write(root, { 'test/good.test.mjs': "import test from 'node:test'; test('works', () => {});", ...base });
   git(root, 'add', '.');
+  for (const [name, target] of Object.entries(links)) {
+    fs.writeFileSync(path.join(dir, 'link'), target);
+    git(root, 'update-index', '--add', '--cacheinfo', '120000,' + git(root, 'hash-object', '-w', path.join(dir, 'link')) + ',' + name);
+  }
   git(root, 'commit', '-qm', 'baseline');
 
   const id = 'project-1234', sessionId = 'session-1234', taskId = 'task-1234';

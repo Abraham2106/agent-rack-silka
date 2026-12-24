@@ -98,7 +98,7 @@ export async function verifySession(directory, args, status) {
   let audit = { command: null, exitCode: null, testsRun: 0, outputHash: null };
   try {
     git(cwd, 'merge-base', '--is-ancestor', base, commit);
-    const changed = git(cwd, 'diff', '--no-renames', '--name-only', '-z', base, commit, '--').split('\0').filter(Boolean);
+    const changed = git(cwd, 'diff', '--no-renames', '--ignore-submodules=none', '--name-only', '-z', base, commit, '--').split('\0').filter(Boolean);
     const guarded = [...files, ...protect].map(f => f.toLowerCase());
     /** @param {string} file */
     const isGuarded = file => guarded.some(g => file.toLowerCase() === g || file.toLowerCase().startsWith(g + '/'));
@@ -119,6 +119,10 @@ export async function verifySession(directory, args, status) {
       if (!files.every(f => tracked(f).startsWith('100'))) result = { outcome: 'not_run', reason: 'missing-test' };
       // Protecting a path that does not exist protects nothing: likely a typo.
       else if (!protect.every(tracked)) result = { outcome: 'not_run', reason: 'missing-protected' };
+      // Git does not see a change behind a link or inside a submodule at this path.
+      else if (protect.some(f => tracked(f).split('\n').some(line => !line.startsWith('100')))) {
+        result = { outcome: 'not_run', reason: 'unsupported-protected' };
+      }
       else {
         const { outcome, reason, ...ran } = runNodeChecks(temp, files);
         audit = ran;
