@@ -131,6 +131,10 @@ Silka SHALL run operator-selected Node tests in a clean copy of the exact commit
 - **WHEN** the operator verifies a clean delivery and later repeats verification with a missing test
 - **THEN** the first pass opens the default gate and the new attempt removes that approval while retaining its history
 
+#### Scenario: The operator verifies a committed delivery over a live hub (scripts/e2e-ensemble.mjs)
+- **WHEN** a worker commits a delivery and the operator runs `silka verify` with a missing test and then with a base test that only the delivery can satisfy
+- **THEN** the completed turn and the missing test give no approval, and the second run is the first one reported as `passed`
+
 ### Requirement: FR-PR-15 Named ensembles retain identity and charter
 When persistent runs and ensembles are enabled, two clients opening the same normalized name in the same authorized workspace SHALL recover one project session, root setup run and ensemble. Silka SHALL preserve the exact original request and its SHA-256 digest, reject charter replacement and only advance the project base through an explicit audited fast-forward.
 

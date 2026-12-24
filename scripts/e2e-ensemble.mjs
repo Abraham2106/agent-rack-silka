@@ -50,6 +50,9 @@ async function start() {
       'try {await c.callTool("agent_session_create",{agent:"codex",workspace:process.cwd(),mode:"read-only",prompt:"deny"});}catch(e){denied=e.message.includes("E_POLICY");}',
       'await c.close();',
       'fs.appendFileSync(' + JSON.stringify(path.join(dir, 'probe.jsonl')) + ',JSON.stringify({denied,clean:!process.env.GH_TOKEN})+"\\n");',
+      'fs.writeFileSync("feature.mjs","export const limit = n => Math.min(10, Math.max(0, n));\\n");',
+      'const git=(...args)=>execFileSync("git",["-c","user.name=Worker","-c","user.email=worker@example.invalid","-c","commit.gpgsign=false",...args],{windowsHide:true});',
+      'git("add","feature.mjs"); git("commit","-qm","deliver feature");',
       'console.log(JSON.stringify({type:"thread.started",thread_id:"probe"}));',
       'console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:"probe complete"}}));',
       'console.log(JSON.stringify({type:"turn.completed",usage:{input_tokens:1,output_tokens:1}}));',
@@ -90,7 +93,12 @@ try {
   assert.equal(a.charter.requestHash, createHash('sha256').update(charter.originalRequest).digest('hex'));
   await assert.rejects(clients[1].call(open, { ...charter, purpose: 'different' }), { code: 'E_CONFLICT' });
   const projectSessionId = a.projectSessionId;
-  git('commit', '--allow-empty', '-qm', 'advance');
+  // The acceptance test is in the base and fails there: only a real delivery can pass it.
+  fs.writeFileSync(path.join(workspace, 'accept.mjs'), [
+    "import test from 'node:test';", "import assert from 'node:assert/strict';", "import { limit } from './feature.mjs';",
+    "test('clamps both ends', () => assert.deepEqual([-1, 5, 11].map(limit), [0, 5, 10]));", ''].join('\n'));
+  git('add', 'accept.mjs');
+  git('commit', '-qm', 'advance');
   const newBase = git('rev-parse', 'HEAD');
   assert.equal((await clients[1].call(open, charter)).baseCommit, a.baseCommit);
   const move = { projectSessionId, expectedBase: a.baseCommit, newBase, reason: 'Accepted baseline' };
@@ -133,6 +141,26 @@ try {
   assert.ok(audit.some(e => e.tool === 'agent_session_create' && e.code === 'E_POLICY'));
   assert.equal(Object.keys(JSON.parse(fs.readFileSync(path.join(authorityDir, 'ledger.json'))).reservations).length, 1);
   console.log('PASS: one turn, one worker, direct launch denied and audited, publication token absent');
+  // The operator, not the worker, decides: run the shipped command against the live hub.
+  const task1 = path.join(env.SILKA_CONFIG_DIR, 'delegation', 'shared', projectSessionId + '.json');
+  const { worktreePath } = Object.values(JSON.parse(fs.readFileSync(task1, 'utf8')).entries).find(e => e.sessionId === sessionId);
+  const delivered = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: worktreePath, encoding: 'utf8' }).trim();
+  assert.notEqual(delivered, newBase, 'the worker committed its delivery');
+  const verdict = async () => (await clients[0].call('silka_delegation_status', { projectSessionId, sessionId })).evidence.verification;
+  const verify = file => {
+    try {
+      return JSON.parse(execFileSync(process.execPath, [path.join(root, 'src/silka/cli.mjs'), 'verify', projectSessionId,
+        sessionId, delivered, file], { cwd: root, env, windowsHide: true, encoding: 'utf8', timeout: 60000 }));
+    } catch (error) {
+      return JSON.parse(error.stdout);
+    }
+  };
+  assert.notEqual((await verdict())?.outcome, 'passed', 'a completed turn is not a verdict');
+  assert.equal(verify('missing.mjs').outcome, 'not_run');
+  assert.notEqual((await verdict())?.outcome, 'passed');
+  assert.equal(verify('accept.mjs').outcome, 'passed');
+  assert.equal((await verdict()).outcome, 'passed');
+  console.log('PASS: operator verification of the exact commit, over the live hub');
   const winner = results.findIndex(r => r.status === 'fulfilled');
   const cli = (argv, profile = 'a') => JSON.parse(execFileSync(process.execPath, [path.join(root, 'src/silka/cli.mjs'),
     ...argv, '--config', path.join(dir, profile + '.json')], { cwd: root, env, windowsHide: true, encoding: 'utf8', timeout: 30000 }));
