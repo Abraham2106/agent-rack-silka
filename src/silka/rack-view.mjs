@@ -986,7 +986,7 @@ function emitSnapshotTaken(emitIn, snapshot) {
 // Serve-mode stop wait, mirroring run-sync.mjs waitForStopSignal: SIGINT /
 // SIGTERM (plus SIGBREAK on Windows) or an injected AbortSignal resolves.
 /** @param {AbortSignal | null | undefined} signal @returns {Promise<void>} */
-function waitForRackStopSignal(signal) {
+export function stopSignal(signal) {
   if (signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
     const signals = process.platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM'];
@@ -1105,7 +1105,7 @@ export async function runRackCommand(argv, deps = {}) {
         await server.listen();
         const summary = { verb: 'serve', url: server.url, host: '127.0.0.1', port: server.port };
         print(JSON.stringify(summary));
-        await waitForRackStopSignal(deps.abortSignal ?? deps.signal);
+        await stopSignal(deps.abortSignal ?? deps.signal);
         return summary;
       } finally {
         await server?.close?.().catch(() => {});

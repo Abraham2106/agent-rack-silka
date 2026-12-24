@@ -245,6 +245,10 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 - **WHEN** a decision asks for more workers than the prompt offered, or its grant did not opt in
 - **THEN** the whole answer is rejected with the reason and nothing launches
 
+#### Scenario: A person looks at an ensemble (ensemble-map.test.mjs)
+- **WHEN** the operator runs `silka ensembles`, with `--html` or `serve` for the drawing
+- **THEN** it shows the coordinator, every worker, the tasks, the messages and the notes from the journal, marks a delivery as passed only after a verdict, escapes what others wrote, and changes nothing
+
 #### Scenario: The coordinator is another agent (ensemble-workers.test.mjs)
 - **WHEN** the grant names an agent for the coordinator
 - **THEN** its turns run with that agent, read-only, and the workers run with the agent of the grant, which may start while the account of the coordinator is out of usage

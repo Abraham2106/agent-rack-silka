@@ -30,6 +30,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   worker keeps its conversation and its copy (ADR-0036).
 - A coordinator cannot drop a request in silence. When no worker is open, it has to ask for one, submit a commit, set
   an alarm or say in a note that nothing is left. Any other answer is discarded and the messages come again (ADR-0035).
+- `silka ensembles` shows who is in each ensemble, its tasks, messages and notes, and `silka ensembles serve` draws them
+  as a graph with three boards on 127.0.0.1. It only reads the journal (ADR-0037).
 - `coordinator.agent` in a grant gives the coordinator another agent than its workers, for example a stronger model
   that divides and reviews what cheaper ones write (ADR-0035).
 - `allowCodexCommits` in a grant lets its Codex workers commit, which their sandbox forbids and `silka verify` needs.

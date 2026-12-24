@@ -1,0 +1,102 @@
+/**
+ * What a person needs to see of an ensemble, read from its journal: who is in it, what
+ * each one does and what they told each other. It only reads. Everything a worker or the
+ * coordinator wrote is shown as their own words, and only a verdict says that work passed.
+ *
+ * @typedef {{ id:string, title:string, state:string, agent:string|null, commit:string|null }} MapTask
+ * @typedef {{ label:string, sessionId:string, state:string, turn:number, title:string, asked:boolean }} MapAgent
+ * @typedef {{ id:string, at:string, from:string, to:string, kind:string, text:string }} MapMessage
+ * @typedef {{ id:string, name:string, projectSessionId:string, createdAt:string, request:string, coordinator:{ state:string, turns:number },
+ *   tasks:MapTask[], agents:MapAgent[], messages:MapMessage[], notes:MapMessage[], checks:{ passed:number, other:number, pending:number } }} EnsembleMap
+ * @typedef {import('./wake-store.mjs').WakeState} WakeState
+ */
+
+const NOTES = new Set(['note', 'decision', 'rule']);
+// Records of the machinery. They say nothing that the tasks and the agents do not show.
+const SILENT = new Set(['project-ready', 'kept-local', 'child-denied', 'wake-request']);
+
+/** @param {number} i A to Z, then A2 to Z2 */
+const label = i => String.fromCharCode(65 + i % 26) + (i < 26 ? '' : String(Math.floor(i / 26) + 1));
+/** @param {string|undefined} text */
+const firstLine = text => (text ?? '').trim().split('\n')[0]?.slice(0, 120) ?? '';
+/** @param {string|undefined} text @returns {Record<string, any>} */
+function parsed(text) {
+  try {
+    const value = JSON.parse(text ?? '');
+    return value && typeof value === 'object' ? value : {};
+  } catch { return {}; }
+}
+
+/** @param {WakeState|undefined} s @param {boolean} halted @param {number} now */
+function coordinatorState(s, halted, now) {
+  if (s?.paused?.length) return 'paused';
+  if (halted) return 'halted';
+  if (s?.blocked) return 'needs a person: ' + s.blocked;
+  if (s?.active?.waits && (s.retryAt ?? 0) > now) return 'out of usage';
+  if (s?.active) return s.active.sessionId ? 'thinking' : 'starting';
+  return 'idle';
+}
+
+/** @param {import('./worker-store.mjs').WorkerRow} w */
+const rowState = w => !w.done ? 'running' : w.outcome ?? (w.status === 'completed' ? 'delivered' : w.status ?? 'finished');
+
+/**
+ * @param {import('../persistent-runs.mjs').PersistentCore} core @param {import('../persistent-runs.mjs').PersistentDb} db
+ * @param {import('./ensemble-methods.mjs').Ensemble} row @returns {EnsembleMap}
+ */
+export function ensembleMap(core, db, row) {
+  const run = core.runOf(db, row.rootRunId);
+  /** @type {WakeState|undefined} */
+  const state = db.coordinators?.[row.id];
+  const { requests = [], workers = {} } = state ?? {};
+  const events = run.events.map(id => db.events[id]).filter(e => e !== undefined);
+
+  // The journal still knows which session did a request after a later one continued it.
+  /** @type {Map<string, string>} */
+  const doneBy = new Map(requests.flatMap(r => r.session ? [[r.id, r.session]] : []));
+  for (const { view } of events) {
+    const { session } = view.kind === 'worker-finished' && view.replyTo ? parsed(view.text) : {};
+    if (typeof session === 'string') doneBy.set(String(view.replyTo), session);
+  }
+  for (const [id, w] of Object.entries(workers)) if (w.request) doneBy.set(w.request, id);
+  const sessions = [...new Set([...requests.map(r => doneBy.get(r.id)), ...Object.keys(workers)])].filter(id => id !== undefined);
+  const labels = new Map(sessions.map((id, i) => [id, label(i)]));
+
+  const tasks = requests.map(r => {
+    const session = doneBy.get(r.id);
+    const w = session ? workers[session] : undefined;
+    const current = w?.request === r.id;
+    return { id: r.id, title: firstLine(r.task), agent: session && r.state !== 'refused' ? labels.get(session) ?? null : null, commit: current ? w?.commit ?? null : null,
+      state: r.state !== 'launched' ? r.state : w && current ? rowState(w) : 'continued' };
+  });
+  const agents = sessions.map(sessionId => {
+    const w = workers[sessionId];
+    const own = requests.filter(r => doneBy.get(r.id) === sessionId);
+    return { label: labels.get(sessionId) ?? '', sessionId, state: w ? rowState(w) : 'starting', turn: w?.turn ?? 1,
+      // The first request says what the agent is for. A later one is usually a correction.
+      title: firstLine(own[0]?.task), asked: own.length > 0 };
+  });
+
+  /** @type {MapMessage[]} */
+  const all = events.filter(({ view }) => view.source !== 'runtime' && !SILENT.has(view.kind ?? '')).map(({ at, view }) => {
+    const { eventId: id, kind = 'message', text = '', source } = view;
+    const data = kind === 'worker-finished' || kind === 'verdict' ? parsed(text) : {};
+    const commit = typeof data.commit === 'string' ? data.commit.slice(0, 8) : '';
+    const asked = labels.get(doneBy.get(id) ?? '') ?? 'worker';
+    const worker = labels.get(data.session ?? doneBy.get(String(view.replyTo)) ?? '') ?? 'worker';
+    const [from, to] = source === 'worker' ? [worker, 'coordinator'] : source === 'verifier' ? ['verifier', 'coordinator']
+      : source !== 'coordinator' ? ['human', 'coordinator'] : kind === 'worker-request' ? ['coordinator', asked]
+        : kind === 'verification-request' ? ['coordinator', 'verifier'] : ['coordinator', 'human'];
+    return { id, at, from, to, kind, text: kind === 'verdict' ? `${worker} ${data.outcome ?? ''} ${commit}`.trim()
+      : kind === 'worker-finished' ? [data.status, data.reason, commit, data.claims?.summary && 'says: ' + data.claims.summary].filter(Boolean).join(' · ')
+        : kind === 'verification-request' ? text.slice(0, 8) : text };
+  });
+  const verdicts = events.filter(({ view }) => view.kind === 'verdict').map(({ view }) => parsed(view.text));
+  const judged = new Set(verdicts.map(v => v.commit));
+  const submitted = new Set(events.filter(({ view }) => view.kind === 'verification-request').map(({ view }) => view.text));
+  const passed = verdicts.filter(v => v.outcome === 'passed').length;
+  return { id: row.id, name: row.name, projectSessionId: row.projectSessionId, createdAt: row.createdAt, request: row.charter.originalRequest,
+    coordinator: { state: coordinatorState(state, Boolean(run.halted), Date.parse(core.now())), turns: state?.history.length ?? 0 },
+    tasks, agents, messages: all.filter(m => !NOTES.has(m.kind)), notes: all.filter(m => NOTES.has(m.kind)),
+    checks: { passed, other: verdicts.length - passed, pending: [...submitted].filter(commit => !judged.has(commit)).length } };
+}

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { redactSecrets } from '../redact.mjs';
+import { ensembleMap } from './ensemble-map.mjs';
 
 /**
  * @typedef {{ originalRequest: string, purpose: string, doneWhen: string, limits: string }} Charter
@@ -22,6 +23,14 @@ export function parseCharter(args) {
 /** @param {import('../persistent-runs.mjs').PersistentCore} core */
 export function createEnsembleMethods(core) {
   return {
+    /** Every ensemble of this store, the newest first. For the operator who owns the files. */
+    ensembleMaps() {
+      return core.tx(db => {
+        const rows = Object.values(db.ensembles);
+        for (const row of rows) core.authorize(row.projectSessionId);
+        return { value: rows.map(row => ensembleMap(core, db, row)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)) };
+      });
+    },
     /** @param {string} projectSessionId */
     findEnsemble(projectSessionId) {
       core.authorize(projectSessionId);

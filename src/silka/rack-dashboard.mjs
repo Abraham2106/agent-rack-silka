@@ -12,8 +12,9 @@ import { isLoopbackHost } from './run-sync-server.mjs';
  * @typedef {Error & { code: string, [key: string]: unknown }} CodedError
  * @typedef {import('./rack-view.mjs').RackSnapshot} RackSnapshot
  * @typedef {import('./rack-view.mjs').RackMission} RackMission
- * @typedef {() => (Promise<RackSnapshot | null | undefined> | RackSnapshot | null | undefined)} SnapshotFn
- * @typedef {{ snapshot?: SnapshotFn, host?: string, port?: number, refreshMs?: number, title?: string }} RackDashboardServerOpts
+ * @typedef {() => any} SnapshotFn what `render` draws, by default a RackSnapshot
+ * @typedef {(snapshot: any, opts: { title?: string, refreshMs?: number }) => string} RenderFn
+ * @typedef {{ snapshot?: SnapshotFn, render?: RenderFn, host?: string, port?: number, refreshMs?: number, title?: string }} RackDashboardServerOpts
  * @typedef {{ listen: () => Promise<RackDashboardServerHandle>, close: () => Promise<void>, url: string | null, port: number, address: () => import('node:net').AddressInfo | string | null, server: import('node:http').Server }} RackDashboardServerHandle
  */
 
@@ -247,7 +248,7 @@ export function rackDashboardHtml(snapshot, { title = 'Silka rack dashboard', re
 // address(), server} like createSyncServer in run-sync-server.mjs.
 /** @param {RackDashboardServerOpts} [opts] @returns {RackDashboardServerHandle} */
 export function createRackDashboardServer(opts = {}) {
-  const { snapshot, host = '127.0.0.1', port = 0, refreshMs, title } = opts ?? {};
+  const { snapshot, render = rackDashboardHtml, host = '127.0.0.1', port = 0, refreshMs, title } = opts ?? {};
   if (typeof snapshot !== 'function') throw input('Rack dashboard server needs a snapshot function.');
   if (!isLoopbackHost(host)) {
     throw policy('Rack dashboard server binds loopback only (127.0.0.1, ::1 or localhost); refusing a non-loopback bind.');
@@ -309,7 +310,7 @@ export function createRackDashboardServer(opts = {}) {
         sendJson(res, 200, fresh ?? null);
         return;
       }
-      sendHtml(res, 200, rackDashboardHtml(fresh, {
+      sendHtml(res, 200, render(fresh, {
         ...(title !== undefined ? { title } : {}),
         ...(refreshMs !== undefined ? { refreshMs } : {}),
       }));
