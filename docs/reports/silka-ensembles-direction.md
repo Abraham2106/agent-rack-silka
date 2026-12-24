@@ -8,6 +8,7 @@ Investigación y dirección propuesta · 23 de diciembre de 2026 · código revi
 - **†**: viene de las notas de investigación y no se volvió a abrir la fuente original. Conviene comprobarlo antes de citarlo fuera.
 - **Inferencia** y **Propuesta**: conclusión o diseño de este informe. Ninguna fuente lo afirma.
 - Las rutas `archivo:línea` son las de `b12ea91`.
+- Las secciones 1 a 14 describen el código de ese momento. Lo aplicado después está en la [sección 15](#15-estado-de-lo-aplicado).
 
 ---
 
@@ -463,3 +464,34 @@ El documento `Silka-Agent-Ensembles-Research` describe bien el sistema de Anthro
 ## 14. Primer paso recomendado
 
 El **escritor de verificaciones**. Es pequeño, sirve aunque se abandone la idea de los ensembles y sin él no se puede medir ninguna fase posterior. También es la pieza que distingue a Silka de lo que ya existe.
+
+---
+
+## 15. Estado de lo aplicado
+
+24 de diciembre de 2026. Las fases 0 a 4 están construidas, y la 5 no se ha empezado. Cuatro revisores compararon el código con este informe y con sus propias pruebas de fallo. Los defectos que encontraron están corregidos, salvo los de «Lo que falta».
+
+### Puertas
+
+| Puerta | Estado | En qué se apoya |
+|---|---|---|
+| 0. Verificación | Cumplida con un trabajador determinista | Los casos buenos y malos en `test/verifier*.test.mjs` y `test/node-check-runner.test.mjs`. Una misión con el verificador por defecto llega a `complete` sobre un hub real (`npm run e2e:mission`). Falta repetirlo con un modelo |
+| 1. Nombre y encargo | Cumplida | `npm run e2e:ensemble`: dos clientes, conflicto de encargo, avance del commit base y reinicio del hub |
+| 2. Presupuesto y autoridad | Cumplida | La misma prueba: dos lanzamientos por un turno admiten uno, y el intento directo se rechaza y se registra |
+| 3. Ocho comandos | Cumplida en parte | Las dos vías coinciden y el prefijo ocupa 267 bytes. No se sabe si la terminal aislada de Codex alcanza el hub |
+| 4. Coordinador | Mitad cumplida | `npm run e2e:coordinator` mata el hub en cada paso sin duplicar lanzamientos. Con Claude Opus 5.6 solo hay ventanas de 2 minutos con una caída del hub. La noche sin intervención sigue pendiente |
+| 5. Ensembles hijos | Sin empezar | Las solicitudes en sombra se guardan, pero no hay datos para decidir |
+
+Una ventana de 2 minutos prueba el mecanismo. No prueba que aguante una noche.
+
+### Lo que falta, por importancia
+
+1. **El coordinador todavía no coordina.** Despierta, recuerda y contesta, pero no puede pedir un trabajador. Nada lee lo que se entrega con `submit`, y el final de un trabajador no lo despierta (6.2 y 6.3).
+2. **Un aviso de «necesita una persona» no sale de la máquina.** Queda en el diario, en el registro del hub y en `silka budget`.
+3. **Los turnos no se reparten por hijo.** Un hijo puede gastar los de otro. Tampoco se cuentan los agentes activos ni el total (6.5).
+4. **Los mensajes sin prueba no se marcan** y las reglas no empiezan como propuestas (6.7).
+5. **No hay medidas diarias** (sección 9) ni resumen del diario fuera de la máquina (sección 8).
+6. **Una misión a la espera ocupa su plaza** hasta que alguien actúe. No hay un comando para registrar una aprobación humana.
+7. **Las pruebas de extremo a extremo no corren en CI.** Se lanzan a mano.
+
+La fase 5 sigue sin justificarse. Antes conviene cerrar el punto 1, que es lo que daría datos al modo sombra.
