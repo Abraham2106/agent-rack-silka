@@ -8,6 +8,7 @@ function printHelp() {
   console.log(`silka — hub and terminal UI for agent-rack sessions
 
   silka hub
+  silka post|search|open|claim|spawn|wait|submit|budget ... --config <ensemble-profile>
   silka ls
   silka run <agent> "<prompt>" [--model m] [--workspace dir]
   silka send <id> "<message>" [--now]
@@ -80,6 +81,16 @@ async function main() {
   const cmd = argv[0];
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') {
     printHelp();
+    if (cmd === 'help') console.log((await import('./ensemble-cli.mjs')).help.join('\n'));
+    return;
+  }
+  if (['post','search','open','claim','spawn','wait','submit','budget'].includes(cmd)) {
+    if (process.env.SILKA_AGENT || process.env.SILKA_TASK_ID || Number(process.env.SILKA_DEPTH) > 0) {
+      const { workerContext } = await import('./worker-context.mjs');
+      console.log(JSON.stringify(workerContext(argv)));
+      return;
+    }
+    await (await import('./ensemble-cli.mjs')).ensembleCli(argv);
     return;
   }
   if (cmd === 'hub') {

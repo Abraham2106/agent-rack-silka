@@ -448,7 +448,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         info = await dispatch(ownEntry, metadata);
       } catch (err) {
         const errObj = /** @type {{ safetyReasons?: unknown, code?: unknown } | null | undefined} */ (err);
-        if (Array.isArray(errObj?.safetyReasons) || errObj?.code === 'E_BUDGET_EXHAUSTED') {
+        if (Array.isArray(errObj?.safetyReasons) || errObj?.code === 'E_POLICY' || errObj?.code === 'E_BUDGET_EXHAUSTED') {
           // Denied/approval-blocked/budget-blocked before dispatch: clear the
           // reservation (the key stays retryable after a raise/approval) and
           // surface the typed error untouched (never launch-unknown).

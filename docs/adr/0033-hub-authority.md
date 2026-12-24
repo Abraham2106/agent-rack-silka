@@ -1,0 +1,87 @@
+# ADR-0033: Hub admission and the ensemble command surface
+
+Status: opt-in, local, experimental.
+
+## Operating boundary
+
+Use a dedicated authenticated hub and config directory. The strict hub denies
+ordinary Agent Rack launch, send, review and shortcut calls for every client.
+It permits dashboard discovery, status, list and log reads. Existing profiles on
+other hubs retain their existing behavior. An existing runtime must be stopped
+before switching modes. Do not replace a shared hub in place.
+
+1. Register a named ensemble using ADR-0032. Record its id and projectSessionId.
+2. In an operator-owned file outside the workspace, configure the grants below.
+   Each grant uses that ensemble id and projectSessionId. An optional parentId
+   must refer to another grant. Each parent limits every descendant.
+3. Start the dedicated hub with SILKA_AUTHORITY_POLICY set to the absolute
+   policy file path. Reuse the same SILKA_CONFIG_DIR on restart. A hub with a
+   ledger refuses to start without the policy. Changes take effect at restart.
+4. The hub creates authority/<ensemble-id>.key in that config directory. Copy
+   the key value into ensembleCredential in a private coordinator profile, with
+   persistentRuns and ensembles enabled and runCompletion.projectSessionId set
+   to the grant's project. Use the existing completion target shape with repo
+   and pr. Protect the profile and key using OS permissions. Never put them in
+   a project, prompt, source control or worker environment. To rotate a key,
+   stop the dedicated hub, remove just that key and restart, then update the
+   operator profile. Preserve the ledger and launch receipts.
+
+Example policy with placeholders:
+
+```json
+{
+  "grants": [{
+    "id": "<ensemble UUID>",
+    "project": "<project session UUID>",
+    "agent": "codex",
+    "mode": "workspace-write",
+    "maxTurns": 10,
+    "expiresAt": "2027-01-01T00:00:00Z"
+  }]
+}
+```
+
+The hub checks the credential, project, launcher, mode, operation and prepared
+worktree. A locked durable reservation precedes native dispatch. Every admitted
+launch and follow-up consumes a turn immediately. Accounting spans runs and
+restarts. Retrying an identical durable create uses the same receipt. Uncertain
+or failed dispatch after admission retains the charge to prevent double spend.
+Expiry prevents new admissions. It does not terminate active processes. The
+existing run budgets can be stricter. This ledger does not estimate money or
+unreported tokens. Direct denials are recorded in authority/audit.jsonl.
+
+The shim drops common publishing tokens, askpass and SSH agent variables.
+This is stage-zero isolation. A process running as the same OS user may still
+read credential files, use cached logins or edit state. Use separate accounts
+and filesystem ACLs before running untrusted code. The identity an MCP client
+declares is never sufficient to authorize a launch.
+
+## Commands
+
+Use `silka help`. For the coordinator, append `--config <private-profile>`
+or set SILKA_ENSEMBLE_PROFILE. MCP uses the single tool `silka` with
+`{"argv":["search","keyword"]}`. Keys identify writes within a profile.
+Reuse a key only with the same arguments. Board events live on the setup run.
+
+- `post <key> <note|question|decision|rule> <text>` records a contribution.
+- `search [query]` returns titles and identifiers.
+- `open <charter|eventId>` reads a record. `open evidence <sessionId>` and
+  `open diff <sessionId>` return project evidence and a redacted tracked diff.
+- `claim <key> <task> <minutes>` reserves a task for 1 to 1440 minutes.
+- `spawn <key> <task>` requests one worker. `spawn --board new <key> <task>`
+  only records a denial and a reason. It never starts a child ensemble.
+- `wait <key> <condition>` records the wake condition and returns endTurn.
+  Automatic wake scheduling belongs to the later coordinator phase.
+- `submit <key> <full-commit>` records a verification request. Only the
+  operator verifier can issue a verdict.
+- `budget` shows ancestor limits, charged turns and effective availability.
+
+The worker prefix is bounded to 768 UTF-8 bytes before task and acceptance
+text. Its snapshot uses identifiers and counts, never board prose. Workers
+can use read-only CLI search and open in their assigned worktree without
+the coordinator profile. They do not inherit launch authority.
+
+Run `node scripts/e2e-ensemble.mjs` for the disposable authenticated hub,
+two independent clients, one deterministic worker process, direct denial,
+restart, cross-run exhaustion and eight-command CLI/MCP parity. No external
+model or publishing service is required.

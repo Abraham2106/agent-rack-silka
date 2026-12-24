@@ -1,0 +1,175 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomBytes, createHash } from 'node:crypto';
+import { withFileLock, writeDurableJson } from './lock.mjs';
+import { silkaConfigDir, pathsEqual } from './paths.mjs';
+import { projectWorktreeExists } from './project-sessions.mjs';
+import { createPersistentRuns } from './persistent-runs.mjs';
+import { launchTool } from './rack-launch-receipts.mjs';
+import { stripSilkaMark } from './mark.mjs';
+
+/**
+ * @typedef {{ id:string, project:string, parentId?:string, maxTurns:number, expiresAt:string, agent:string, mode:string, coordinator?:{maxAttempts?:number,timeoutMs?:number} }} Grant
+ * @typedef {{ owner:string, digest:string, at:string, sessionId?:string }} Reservation
+ * @typedef {{ version:1, reservations:Record<string,Reservation>, parents:Record<string,string|null> }} Ledger
+ */
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+/** @param {string} file */
+const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+/** @param {unknown} data */
+const reply = data => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
+
+/** @param {string} dir @param {Grant[]} grants */
+export function createAuthority(dir, grants) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, 'ledger.json');
+  const byId = new Map(grants.map(g => [g.id, g]));
+  if (!grants.length || grants.length !== byId.size || new Set(grants.map(g => g.project)).size !== grants.length) {
+    throw Error('Expected distinct ensemble and project identities.');
+  }
+  /** @param {Grant} grant */
+  function ancestors(grant) {
+    const chain = [grant];
+    while (grant.parentId !== undefined) {
+      const parent = byId.get(grant.parentId);
+      if (!parent || chain.includes(parent)) throw Error('Invalid authority tree.');
+      chain.push(parent);
+      grant = parent;
+    }
+    return chain;
+  }
+  /** @type {Map<string,string>} */
+  const credentials = new Map();
+  /** @returns {Ledger} */
+  const load = () => {
+    const db = read(file);
+    if (db.version !== 1 || !db.parents || typeof db.parents !== 'object' || Array.isArray(db.parents)
+      || !db.reservations || typeof db.reservations !== 'object' || Array.isArray(db.reservations)) throw Error('Invalid authority ledger.');
+    return db;
+  };
+  withFileLock(file + '.lock', () => {
+    /** @type {Ledger} */
+    const db = fs.existsSync(file) ? load() : { version: 1, reservations: {}, parents: {} };
+    for (const g of grants) {
+      if (!uuid.test(g.id) || !uuid.test(g.project) || !Number.isSafeInteger(g.maxTurns) || g.maxTurns < 0
+        || !Number.isFinite(Date.parse(g.expiresAt)) || !['workspace-write', 'read-only'].includes(g.mode)
+        || !g.agent || (Object.hasOwn(db.parents, g.id) && db.parents[g.id] !== (g.parentId ?? null))) {
+        throw Error('Invalid or reparented authority grant.');
+      }
+      if (ancestors(g).some(parent => parent.mode === 'read-only' && g.mode !== 'read-only')) throw Error('Child access exceeds parent.');
+      db.parents[g.id] = g.parentId ?? null;
+      const key = path.join(dir, g.id + '.key');
+      if (!fs.existsSync(key)) fs.writeFileSync(key, randomBytes(32).toString('hex'), { mode: 0o600, flag: 'wx' });
+      const secret = fs.readFileSync(key, 'utf8');
+      if (!/^[a-f0-9]{64}$/.test(secret)) throw Error('Invalid ensemble credential.');
+      credentials.set(secret, g.id);
+    }
+    writeDurableJson(file, db);
+  });
+  /** @param {string} tool @param {string} [code] @param {string} [id] */
+  function deny(tool, code = 'E_POLICY', id = '') {
+    fs.appendFileSync(path.join(dir, 'audit.jsonl'), JSON.stringify({ at: new Date().toISOString(), tool, code, id }) + '\n', { mode: 0o600 });
+    return { code };
+  }
+  /** @param {Ledger} db @param {Grant} g */
+  function usage(db, g) {
+    let turns = 0, own = 0;
+    for (const r of Object.values(db.reservations)) {
+      if (r.owner === g.id) own++;
+      let node = r.owner;
+      const seen = new Set();
+      while (node) {
+        if (seen.has(node) || !Object.hasOwn(db.parents, node)) throw Error('Invalid stored ancestry.');
+        seen.add(node);
+        if (node === g.id) { turns++; break; }
+        node = db.parents[node] ?? '';
+      }
+    }
+    return { id: g.id, turns, own, children: turns - own, maxTurns: g.maxTurns, expiresAt: g.expiresAt };
+  }
+  return {
+    deny,
+    /** @param {unknown} secret @param {unknown} project */
+    authenticate(secret, project) {
+      const g = typeof secret === 'string' && byId.get(credentials.get(secret) ?? '');
+      return g && g.project === project ? g : null;
+    },
+    /** @param {Grant} g */
+    budget(g) {
+      const db = load();
+      const chain = ancestors(g).map(a => usage(db, a));
+      return { tree: chain, remaining: Math.max(0, Math.min(...chain.map(a =>
+        Date.parse(a.expiresAt) <= Date.now() ? 0 : a.maxTurns - a.turns))) };
+    },
+    /** @param {Grant} g @param {string} operation @param {string} digest @param {boolean} replay */
+    reserve(g, operation, digest, replay) {
+      return withFileLock(file + '.lock', () => {
+        const db = load();
+        if (!uuid.test(operation)) return deny('reserve', 'E_INPUT', g.id);
+        const old = db.reservations[operation];
+        if (old) return old.owner === g.id && old.digest === digest && replay ? null : deny('reserve', 'E_CONFLICT', g.id);
+        if (ancestors(g).some(a => usage(db, a).turns >= a.maxTurns || Date.parse(a.expiresAt) <= Date.now())) {
+          return deny('reserve', 'E_BUDGET_EXHAUSTED', g.id);
+        }
+        db.reservations[operation] = { owner: g.id, digest, at: new Date().toISOString() };
+        writeDurableJson(file, db);
+        return null;
+      });
+    },
+  };
+}
+
+/** @param {import('agent-rack').AgentMCPServerContext} ctx @param {string} policy */
+export function installAuthority(ctx, policy) {
+  const base = silkaConfigDir();
+  const shared = path.join(base, 'delegation', 'shared');
+  /** @type {Grant[]} */
+  const grants = read(policy).grants;
+  const runs = createPersistentRuns({ directory: path.join(base, 'persistent-runs'), authorize: () => {} });
+  for (const grant of grants) {
+    if (grant.coordinator !== undefined) {
+      const { maxAttempts = 3, timeoutMs = 300000 } = grant.coordinator;
+      if (typeof grant.coordinator !== 'object' || Array.isArray(grant.coordinator) || !Number.isInteger(maxAttempts)
+        || maxAttempts < 1 || maxAttempts > 10 || !Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 3600000) {
+        throw Error('Invalid coordinator limits.');
+      }
+    }
+    const row = runs.findEnsemble(grant.project);
+    if (!row || row.id !== grant.id) throw Error('Grant does not match the registered ensemble.');
+  }
+  const guard = createAuthority(path.join(base, 'authority'), grants);
+  const launch = ctx.toolMap.get(launchTool);
+  const send = ctx.toolMap.get('agent_session_send');
+  if (!launch || !send) throw Error('Missing durable launcher.');
+  const allowed = new Set(['agent_server_identity', 'agent_session_status', 'agent_session_list', 'agent_session_logs']);
+  for (const [name, tool] of ctx.toolMap) {
+    if (allowed.has(name)) continue;
+    ctx.toolMap.set(name, { ...tool, handler: async () => ({ ...reply(guard.deny(name)), isError: true }) });
+  }
+  for (const name of [launchTool, 'silka_internal_send', 'silka_internal_budget']) {
+    ctx.toolMap.set(name, { ...launch, name, async handler(args) {
+      const { credential, project, operation, ...payload } = args;
+      const g = guard.authenticate(credential, project);
+      if (!g) return reply(guard.deny(name));
+      if (name === 'silka_internal_budget') return reply(guard.budget(g));
+      if (typeof operation !== 'string' || !uuid.test(operation)) return reply(guard.deny(name));
+      const ledger = read(path.join(shared, g.project + '.json'));
+      const sending = name === 'silka_internal_send';
+      const entry = Object.values(ledger.entries).find(e => sending
+        ? typeof payload.sessionId === 'string' && e.sessionId === payload.sessionId : e.launchOperation === operation);
+      const projectRow = read(path.join(shared, 'projects.json')).projects.find(/** @param {{id:string}} p */ p => p.id === g.project);
+      if (!entry || !projectRow || !projectWorktreeExists(projectRow, entry) || entry.agent !== g.agent
+        || (g.mode === 'read-only' && entry.access !== 'read-only')
+        || (!sending && (payload.agent !== entry.agent || payload.mode !== entry.access
+          || typeof payload.workspace !== 'string' || !pathsEqual(payload.workspace, entry.worktreePath)
+          || typeof payload.prompt !== 'string' || !payload.prompt))) return reply(guard.deny(name, 'E_POLICY', g.id));
+      const digest = createHash('sha256').update(JSON.stringify([name, project, payload.sessionId,
+        payload.workspace, payload.agent, payload.mode, payload.model, stripSilkaMark(String(payload.prompt ?? payload.message))])).digest('hex');
+      const denied = guard.reserve(g, operation, digest, !sending);
+      if (denied) return reply(denied);
+      return sending ? send.handler({ sessionId: payload.sessionId, message: payload.message })
+        : launch.handler({ ...payload, project, operation });
+    } });
+  }
+  return { runs, guard, grants, launch };
+}

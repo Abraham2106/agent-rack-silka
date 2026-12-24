@@ -1,3 +1,4 @@
+import { createBoard } from './ensemble-cli.mjs';
 import { createEnsembleMethods } from './runs/ensemble-methods.mjs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -650,6 +651,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   // clears the pause and appends the resume event in the same tx.
   return {
     ...createEnsembleMethods(core),
+    ensembleBoard: createBoard(core),
     // Process-local change subscription for this store directory (any
     // instance in this process writing commits notifies). Returns an
     // unsubscribe function. See watch-wake.mjs for cross-process wakeups.

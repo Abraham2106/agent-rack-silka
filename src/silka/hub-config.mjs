@@ -50,6 +50,7 @@ export function harnessFreeEnv(env = process.env) {
   // `silka ui` puts NODE_ENV = production only for your React; it should not reach the agents.
   const uiNodeEnv = env.SILKA_UI_NODE_ENV === '1';
   for (const [key, value] of Object.entries(env)) {
+    if (/^(?:GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|GITLAB_TOKEN|GL_TOKEN|NPM_TOKEN|NODE_AUTH_TOKEN|GIT_ASKPASS|SSH_AUTH_SOCK|SILKA_ENSEMBLE_PROFILE|SILKA_AUTHORITY_POLICY|SILKA_ENSEMBLE_KEY)$/i.test(key)) continue;
     if (/^CLAUDE_CODE_|^CLAUDECODE$|^CLAUDE_AGENT_SDK_|^CLAUDE_PROJECT_DIR$|^CLAUDE_PID$|^CI$/i.test(key)) continue;
     if (key === 'SILKA_UI_NODE_ENV' || (uiNodeEnv && key === 'NODE_ENV')) continue;
     out[key] = value;

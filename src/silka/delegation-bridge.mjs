@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { launchTool } from './rack-launch-receipts.mjs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -439,9 +439,17 @@ export async function startDelegationBridge(configFile) {
       // an approval issued for another project can never authorize here.
       assertSafetyAllowed: (descriptor) => safetyAssertionForProject(project.id)(descriptor),
       sharedFile: null,
-      ...(process.env.SILKA_DURABLE_LAUNCH === '1' ? { async durableLaunch(operation, payload) {
+      async callHub(name, args) {
+        if (!settings.ensembleCredential || name !== 'agent_session_send') return dependencies.callHub(name, args);
+        const raw = await hub.callTool('silka_internal_send', { ...args, project: project.id,
+          operation: randomUUID(), credential: settings.ensembleCredential });
+        const result = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (result?.code) throw error(result.code, 'Hub denied this turn.');
+        return result;
+      },
+      ...(settings.ensembleCredential || process.env.SILKA_DURABLE_LAUNCH === '1' ? { async durableLaunch(operation, payload) {
         if (payload.agent === 'opencode' && !openCodeWorker()) throw error('E_NOT_SENT', 'The OpenCode launcher changed before launch.');
-        const raw = await hub.callTool(launchTool, { ...payload, project: project.id, operation });
+        const raw = await hub.callTool(launchTool, { ...payload, project: project.id, operation, credential: settings.ensembleCredential });
         const info = /** @type {HubInfo & { code?: string }} */ (typeof raw === 'string' ? JSON.parse(raw) : raw);
         if (info?.code) throw error(info.code, info.code === 'E_CONFLICT'
           ? 'This launch matches a different request. No worker was started.' : 'Silka could not verify the launch. Check the project before retrying.');
@@ -476,7 +484,11 @@ export async function startDelegationBridge(configFile) {
   let runTools;
   if (settings.persistentRuns === true) {
     const { createRunTools } = await import('./run-connector.mjs');
-    runTools = /** @type {RunTools} */ (createRunTools({ settings, projects, ensureReady: () => hub.connect(),
+    runTools = /** @type {RunTools} */ (createRunTools({ settings, projects,
+      async ensembleBudget(project) {
+        const raw = await hub.callTool('silka_internal_budget', { project, credential: settings.ensembleCredential });
+        return typeof raw === 'string' ? JSON.parse(raw) : raw;
+      }, ensureReady: () => hub.connect(),
       connectorId, schema, projectSessionIdProp, sessionIdProp }));
   }
   if (runTools) {

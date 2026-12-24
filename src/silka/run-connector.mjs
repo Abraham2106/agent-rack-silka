@@ -4,6 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createOpenCodeObserver, openCodeMessageId } from './opencode-observer.mjs';
 import { completionTarget } from './run-followup.mjs';
+import { dispatchEnsemble } from './ensemble-cli.mjs';
+import { gitRun } from './tasks/git.mjs';
+import { projectWorktreeExists } from './project-sessions.mjs';
+import { redactSecrets } from './redact.mjs';
 import { parseCharter } from './runs/ensemble-methods.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 import { silkaConfigDir } from './paths.mjs';
@@ -25,7 +29,7 @@ const A2A_KIND_NAMES = Object.freeze([
  * @typedef {(args: RunToolArgs, operation?: string) => Promise<unknown> | unknown} RunAction
  * @typedef {{ requestApproval: (args: import('./persistent-runs.mjs').RequestApprovalArgs) => unknown, decideApproval: (args: import('./persistent-runs.mjs').DecideApprovalArgs) => unknown, listApprovals: (args: import('./persistent-runs.mjs').ListApprovalsArgs) => unknown, consumeApproval: (args: import('./persistent-runs.mjs').ConsumeApprovalArgs) => import('./persistent-runs.mjs').ConsumeApprovalResult }} RunApprovalsAdapter
  * @typedef {{ tools: ToolDefinition[], actions: Map<string, RunAction>, features: RunFeaturesLocal, approvals: RunApprovalsAdapter | null, telemetryEmit: import('./telemetry.mjs').TelemetryEmitterFn, reserveDelegation: ((runId: string, projectSessionId: string, idempotencyKey: string) => { followupId: string }) | undefined, reserveSendTurn: ((runId: string, projectSessionId: string, sessionId: string, turn: number) => { followupId: string }) | undefined, assertVariantSendable: (followupId: string | undefined) => boolean, assertBudgetSpendable: (followupId: string) => boolean }} RunToolsResult
- * @typedef {{ settings: ConnectorSettings, projects: import('./delegation-bridge.mjs').ProjectSessions, ensureReady: () => Promise<void>, connectorId: string, schema: (name: string, description: string, properties: Record<string, SchemaProp>, required?: string[]) => ToolDefinition, projectSessionIdProp: SchemaProp, sessionIdProp: SchemaProp }} CreateRunToolsOptions
+ * @typedef {{ ensembleBudget?: (project:string)=>Promise<import('./ensemble-cli.mjs').Budget>, settings: ConnectorSettings, projects: import('./delegation-bridge.mjs').ProjectSessions, ensureReady: () => Promise<void>, connectorId: string, schema: (name: string, description: string, properties: Record<string, SchemaProp>, required?: string[]) => ToolDefinition, projectSessionIdProp: SchemaProp, sessionIdProp: SchemaProp }} CreateRunToolsOptions
  */
 
 /** @param {unknown} url @returns {{ tls: { ca: Buffer } } | Record<string, never>} */
@@ -47,7 +51,7 @@ function syncFetchTlsOption(url) {
 }
 
 /** @param {CreateRunToolsOptions} options @returns {RunToolsResult} */
-export function createRunTools({ settings, projects, ensureReady, connectorId, schema, projectSessionIdProp, sessionIdProp }) {
+export function createRunTools({ ensembleBudget, settings, projects, ensureReady, connectorId, schema, projectSessionIdProp, sessionIdProp }) {
   // Feature flags read once per construction (the bridge constructs run
   // tools once at startup). Default off: gated features are not exposed,
   // their modules are not imported, and their wiring is not installed.
@@ -396,6 +400,39 @@ export function createRunTools({ settings, projects, ensureReady, connectorId, s
     return runs.open(/** @type {import('./persistent-runs.mjs').OpenArgs} */ (rest), operation);
   });
   if (settings.ensembles === true) {
+    if (settings.ensembleCredential && destination && ensembleBudget) {
+      exposed.push(schema('silka', 'Ensemble commands. Use argv ["help"] for the grammar.', {
+        argv: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 5 },
+      }));
+      runActions.set('silka', async args => {
+        const { projectSessionId } = destination;
+        const row = runs.findEnsemble(projectSessionId);
+        if (!row) throw Object.assign(new Error('No ensemble for this project.'), { code: 'E_NOT_FOUND' });
+        const budget = await ensembleBudget(projectSessionId);
+        if (budget.tree?.[0]?.id !== row.id) throw Object.assign(new Error('Wrong authority.'), { code: 'E_POLICY' });
+        const group = projects.delegation(projectSessionId);
+        return dispatchEnsemble(args.argv, { row, budget, board: runs.ensembleBoard,
+          spawn: async (key, task) => {
+            const idempotencyKey = 'ensemble:' + key;
+            const { sessionId } = await group.delegateProject({ role: 'implement', access: 'workspace-write', idempotencyKey, task,
+              acceptance: row.charter.doneWhen }, () => runs.reserveDelegation(row.rootRunId, projectSessionId, idempotencyKey));
+            return { sessionId };
+          },
+          inspect: async (kind, sessionId) => {
+            const status = await group.status({ sessionId });
+            if (kind === 'evidence') return { sessionId, evidence: status.evidence ?? null };
+            const project = projects.requireProject(projectSessionId);
+            const file = path.join(silkaConfigDir(), 'delegation', 'shared', projectSessionId + '.json');
+            const entry = Object.values(JSON.parse(fs.readFileSync(file, 'utf8')).entries).find(e => e.sessionId === sessionId);
+            if (!entry || !projectWorktreeExists(project, entry)) throw Object.assign(new Error('Missing worktree.'), { code: 'E_NOT_FOUND' });
+            const diff = gitRun(entry.worktreePath, ['diff', '--no-ext-diff', '--no-textconv', entry.baseCommit ?? project.baseCommit, '--']);
+            if (!diff.ok) throw Object.assign(new Error('Diff unavailable.'), { code: 'E_STATE' });
+            return { sessionId, diff: redactSecrets(diff.stdout) };
+          },
+        });
+      });
+    }
+
     const text = { type: 'string', minLength: 1, maxLength: 3000 };
     const pin = { type: 'string', pattern: '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' };
     exposed.push(schema('silka_ensemble_open', 'Open or recover a named ensemble with an immutable charter.', {

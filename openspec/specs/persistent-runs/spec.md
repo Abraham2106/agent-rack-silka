@@ -138,3 +138,17 @@ When persistent runs and ensembles are enabled, two clients opening the same nor
 - **WHEN** two clients open the same charter, advance the pinned base and reconnect after a hub restart
 - **THEN** both recover the same ensemble and root run with the original charter and the recorded base change
 - **AND** a conflicting charter and a stale base update are rejected
+
+### Requirement: FR-PR-16 Strict hub admission and shared turn budgets
+An authority-enabled hub SHALL authenticate ensemble launches independently of client names, enforce the permitted project and worktree, reserve before dispatch against the entire ancestry, and audit rejected direct launches.
+
+#### Scenario: Competing requests and restart (scripts/e2e-ensemble.mjs, authority.test.mjs)
+- **WHEN** two launches compete for one turn and the admitted worker attempts a direct launch
+- **THEN** exactly one worker starts, the direct call is denied and audited, and a restart or new run grants no extra turns
+
+### Requirement: FR-PR-17 Shared ensemble commands
+The coordinator CLI and MCP SHALL use one grammar for post, search, open, claim, spawn, wait, submit and budget. The fixed prefix including its factual marker SHALL fit in 768 UTF-8 bytes.
+
+#### Scenario: Command parity and shadow children (scripts/e2e-ensemble.mjs)
+- **WHEN** the coordinator invokes each command over both transports and asks for a child board
+- **THEN** equivalent operations agree, the child request is denied with a durable reason, and submit returns only a verification request identifier

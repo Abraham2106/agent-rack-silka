@@ -185,6 +185,7 @@ export async function ensureHub() {
   if (spawnIt) {
     const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
     const env = harnessFreeEnv(process.env);
+    if (process.env.SILKA_AUTHORITY_POLICY) env.SILKA_AUTHORITY_POLICY = path.resolve(process.env.SILKA_AUTHORITY_POLICY);
     // In Windows the hub needs its own console: without it, the agent terminals
     // (Cursor) fail with "Can't find Bash." It opens minimized with `start /min`.
     const child = process.platform === 'win32'
@@ -286,6 +287,7 @@ export async function startHub() {
     }
     // Plan item 4: agent-rack was orphaned (its hub had died and it had not noticed). `silka hub` kept
     // saying "already running" and exiting: nobody was running the supervisors. Now the hub adopts it.
+    if (process.env.SILKA_AUTHORITY_POLICY) throw Error('Refusing to adopt a runtime with unverified authority.');
     adopt = true;
   }
   /** @param {{ token?: string }} runtime @returns {Promise<import('./tasks/hub-call.mjs').HubClient>} */
@@ -339,7 +341,7 @@ export async function startHub() {
     console.log(`Starting hub at http://127.0.0.1:${status.port}/sse`);
     const agentRackConfig = writeEffectiveAgentRackConfig(status.config, status.port);
     hubLog(`agent-rack with worktrees allowed in ${silkaWorktreesRoot()}`);
-    const rackArgs = process.env.SILKA_DURABLE_LAUNCH === '1'
+    const rackArgs = process.env.SILKA_AUTHORITY_POLICY || process.env.SILKA_DURABLE_LAUNCH === '1'
       ? [fileURLToPath(new URL('./rack-host.mjs', import.meta.url)), agentRackConfig]
       : ['--import', new URL('./rack-receipt-preload.mjs', import.meta.url).href, bin, 'start', '-t', 'sse', '-c', agentRackConfig];
     const child = spawn(process.execPath, rackArgs, {

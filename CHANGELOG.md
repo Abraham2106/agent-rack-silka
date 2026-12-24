@@ -10,6 +10,9 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   verification that the default mission gate reads (ADR-0012).
 - Named ensembles keep one identity, root run and immutable charter per project. Moving the base commit is an
   explicit, audited fast-forward (ADR-0032).
+- A dedicated hub can admit every launch itself: one credential per ensemble, turns reserved before dispatch and
+  charged to all ancestors, and direct launches denied and audited (ADR-0033).
+- Eight ensemble commands share one grammar across the CLI and a single MCP tool (ADR-0033).
 
 First beta. It promises only what has tests and a measured or demonstrated result; the rest is
 experimental (default-off flags) or postponed (`FUTURE.md`). Evidence: `docs/reports/`.
