@@ -13,6 +13,8 @@ import { stripSilkaMark } from './mark.mjs';
  * @typedef {{ owner:string, digest:string, at:string, sessionId?:string }} Reservation
  * @typedef {{ version:1, reservations:Record<string,Reservation>, parents:Record<string,string|null> }} Ledger
  */
+const cancelTool = 'silka_internal_cancel';
+const resumeTool = 'silka_internal_resume';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 /** @param {string} file */
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -106,6 +108,12 @@ export function createAuthority(dir, grants, launched = () => false) {
       return { tree: chain, mode: g.mode, remaining: Math.max(0, Math.min(...chain.map(a =>
         Date.parse(a.expiresAt) <= Date.now() ? 0 : a.maxTurns - a.turns))) };
     },
+    /** The grant and its descendants, with every operation they reserved. @param {Grant} g */
+    family(g) {
+      const members = grants.filter(other => ancestors(other).includes(g));
+      const owners = new Set(members.map(m => m.id));
+      return { members, operations: Object.entries(load().reservations).filter(([, r]) => owners.has(r.owner)).map(([operation]) => operation) };
+    },
     /** @param {Grant} g @param {string} operation @param {string} digest @param {boolean} replay */
     reserve(g, operation, digest, replay) {
       return withFileLock(file + '.lock', () => {
@@ -135,6 +143,12 @@ export function installAuthority(ctx, policy) {
   /** @type {Grant[]} */
   const grants = read(policy).grants;
   const runs = createPersistentRuns({ directory: path.join(base, 'persistent-runs'), authorize: () => {} });
+  /** @param {Grant} grant */
+  const ensemble = grant => {
+    const row = runs.findEnsemble(grant.project);
+    if (!row || row.id !== grant.id) throw Error('Grant does not match the registered ensemble.');
+    return row;
+  };
   for (const grant of grants) {
     if (grant.coordinator !== undefined) {
       const { maxAttempts = 3, timeoutMs = 300000 } = grant.coordinator;
@@ -144,14 +158,47 @@ export function installAuthority(ctx, policy) {
       }
       if (nativePolicy(ctx, grant.agent, 'read-only').refused) throw Error('The coordinator agent cannot enforce read-only.');
     }
-    const row = runs.findEnsemble(grant.project);
-    if (!row || row.id !== grant.id) throw Error('Grant does not match the registered ensemble.');
+    ensemble(grant);
   }
   /** @param {string} operation */
   const receipt = operation => path.join(base, 'launch-receipts', 'authority', operation + '.json');
   /** @param {string} operation */
   const launched = operation => fs.existsSync(receipt(operation));
   const guard = createAuthority(path.join(base, 'authority'), grants, launched);
+  /**
+   * An operator action, so it costs no turn and outlives the grant. Without a session
+   * it also pauses the runs, or the coordinator would start its turn again. The delegation
+   * ledgers name the workers; only the receipts name coordinator turns and workers
+   * whose acknowledgement never reached a ledger.
+   * @param {Grant} g @param {unknown} sessionId
+   */
+  function cancel(g, sessionId) {
+    if (sessionId !== undefined && typeof sessionId !== 'string') return guard.deny(cancelTool, 'E_INPUT', g.id);
+    const { members, operations } = guard.family(g);
+    /** @type {Set<string>} */
+    const owned = new Set(operations.filter(launched).map(operation => read(receipt(operation)).sessionId));
+    for (const { project } of members) {
+      const file = path.join(shared, project + '.json');
+      if (!fs.existsSync(file)) continue;
+      for (const entry of Object.values(read(file).entries)) if (entry.sessionId) owned.add(entry.sessionId);
+    }
+    if (sessionId !== undefined && !owned.has(sessionId)) return guard.deny(cancelTool, 'E_POLICY', g.id);
+    const cancelling = (sessionId === undefined ? [...owned] : [sessionId])
+      .filter(id => ctx.sessionManager.getSession(id)?.status === 'running');
+    for (const id of cancelling) ctx.sessionManager.cancelSession(id);
+    if (sessionId !== undefined) return { cancelling };
+    for (const member of members) runs.setHalted({ runId: ensemble(member).rootRunId, halted: true, reason: 'silka stop' });
+    return { cancelling, paused: true };
+  }
+  /** Undoes a pause and retries what blocked a coordinator. @param {Grant} g */
+  function resume(g) {
+    for (const member of guard.family(g).members) {
+      const row = ensemble(member);
+      runs.setHalted({ runId: row.rootRunId, halted: false });
+      runs.wakes.unblock(row);
+    }
+    return { resumed: true };
+  }
   const launch = ctx.toolMap.get(launchTool);
   const send = ctx.toolMap.get('agent_session_send');
   if (!launch || !send) throw Error('Missing durable launcher.');
@@ -160,12 +207,14 @@ export function installAuthority(ctx, policy) {
     if (allowed.has(name)) continue;
     ctx.toolMap.set(name, { ...tool, handler: async () => ({ ...reply(guard.deny(name)), isError: true }) });
   }
-  for (const name of [launchTool, 'silka_internal_send', 'silka_internal_budget']) {
+  for (const name of [launchTool, 'silka_internal_send', 'silka_internal_budget', cancelTool, resumeTool]) {
     ctx.toolMap.set(name, { ...launch, name, async handler(args) {
       const { credential, project, operation, ...payload } = args;
       const g = guard.authenticate(credential, project);
       if (!g) return reply(guard.deny(name));
-      if (name === 'silka_internal_budget') return reply(guard.budget(g));
+      if (name === 'silka_internal_budget') return reply({ ...guard.budget(g), state: runs.wakes.state(ensemble(g)) });
+      if (name === cancelTool) return reply(cancel(g, payload.sessionId));
+      if (name === resumeTool) return reply(resume(g));
       if (typeof operation !== 'string' || !uuid.test(operation)) return reply(guard.deny(name));
       const ledger = read(path.join(shared, g.project + '.json'));
       const sending = name === 'silka_internal_send';
@@ -177,9 +226,11 @@ export function installAuthority(ctx, policy) {
         || (!sending && (payload.agent !== entry.agent || payload.mode !== entry.access
           || typeof payload.workspace !== 'string' || !pathsEqual(payload.workspace, entry.worktreePath)
           || typeof payload.prompt !== 'string' || !payload.prompt))) return reply(guard.deny(name, 'E_POLICY', g.id));
-      // The launcher would refuse this too, but only after the turn was charged.
-      if (!sending && !launched(operation) && nativePolicy(ctx, entry.agent, entry.access).refused) {
-        return reply(guard.deny(name, 'E_POLICY', g.id));
+      // A replay may still recover a worker that already started.
+      if (!launched(operation)) {
+        if (runs.wakes.halted(ensemble(g))) return reply(guard.deny(name, 'E_HALTED', g.id));
+        // The launcher would refuse this too, but only after the turn was charged.
+        if (!sending && nativePolicy(ctx, entry.agent, entry.access).refused) return reply(guard.deny(name, 'E_POLICY', g.id));
       }
       const digest = createHash('sha256').update(JSON.stringify([name, project, payload.sessionId,
         payload.workspace, payload.agent, payload.mode, payload.model, stripSilkaMark(String(payload.prompt ?? payload.message))])).digest('hex');

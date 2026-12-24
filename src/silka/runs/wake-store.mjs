@@ -240,6 +240,13 @@ export function createWakeStore(core, completionTarget) {
         return true;
       });
     },
+    /** What the operator has to know when nothing advances. @param {Ensemble} row */
+    state(row) {
+      return core.tx(/** @returns {{value:string}} */ db => {
+        const blocked = db.coordinators?.[row.id]?.blocked;
+        return { value: core.runOf(db, row.rootRunId).halted ? 'paused' : blocked ? 'blocked: ' + blocked : 'active' };
+      });
+    },
     /** @param {Ensemble} row */
     halted(row) { return core.tx(db => ({ value: Boolean(core.runOf(db, row.rootRunId).halted) })); },
     /** Whether a needs-human event leaves the journal. @param {Ensemble} row */

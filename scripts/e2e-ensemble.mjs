@@ -50,9 +50,10 @@ async function start() {
       'try {await c.callTool("agent_session_create",{agent:"codex",workspace:process.cwd(),mode:"read-only",prompt:"deny"});}catch(e){denied=e.message.includes("E_POLICY");}',
       'await c.close();',
       'fs.appendFileSync(' + JSON.stringify(path.join(dir, 'probe.jsonl')) + ',JSON.stringify({denied,clean:!process.env.GH_TOKEN})+"\\n");',
-      'fs.writeFileSync("feature.mjs","export const limit = n => Math.min(10, Math.max(0, n));\\n");',
+      'const first = !fs.existsSync("feature.mjs");',
+      'if (first) fs.writeFileSync("feature.mjs","export const limit = n => Math.min(10, Math.max(0, n));\\n");',
       'const git=(...args)=>execFileSync("git",["-c","user.name=Worker","-c","user.email=worker@example.invalid","-c","commit.gpgsign=false",...args],{windowsHide:true});',
-      'git("add","feature.mjs"); git("commit","-qm","deliver feature");',
+      'if (first) { git("add","feature.mjs"); git("commit","-qm","deliver feature"); }',
       'console.log(JSON.stringify({type:"thread.started",thread_id:"probe"}));',
       'console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:"probe complete"}}));',
       'console.log(JSON.stringify({type:"turn.completed",usage:{input_tokens:1,output_tokens:1}}));',
@@ -116,31 +117,43 @@ try {
   await stop();
   const authorityDir = path.join(env.SILKA_CONFIG_DIR, 'authority');
   const policy = path.join(dir, 'policy.json');
-  fs.writeFileSync(policy, JSON.stringify({ grants: [{ id: a.id, project: projectSessionId, maxTurns: 1,
+  fs.writeFileSync(policy, JSON.stringify({ grants: [{ id: a.id, project: projectSessionId, maxTurns: 3,
     expiresAt: new Date(Date.now() + 600000).toISOString(), mode: 'workspace-write', agent: 'codex' }] }));
   env.SILKA_AUTHORITY_POLICY = policy;
   await start();
   const task = { projectSessionId, runId: a.rootRunId, role: 'implement', access: 'workspace-write',
     task: 'Run the local policy probe.', acceptance: 'A direct worker launch is denied.' };
+  const finished = async id => {
+    let last;
+    for (let i = 0; i < 200; i++) {
+      last = await clients[0].call('silka_delegation_status', { projectSessionId, sessionId: id });
+      if (['completed', 'failed'].includes(last.status)) break;
+      await delay(150);
+    }
+    assert.equal(last.status, 'completed', last.result?.summary);
+    return last;
+  };
+  const turns = () => Object.keys(JSON.parse(fs.readFileSync(path.join(authorityDir, 'ledger.json'))).reservations).length;
+  const first = await clients[0].call('silka', { argv: ['spawn', 'first', 'Deliver the feature.'] });
+  await finished(first.sessionId);
+  // Rack confirms a follow-up in plain text: it has to be accepted, and charged once.
+  await clients[0].call('silka_delegation_send', { projectSessionId, sessionId: first.sessionId, text: 'Check it again.' });
+  await finished(first.sessionId);
+  assert.equal(turns(), 2);
+  console.log('PASS: a credentialed follow-up is accepted and charged once');
   const requests = clients.map((_, i) => ['spawn', 'competing-' + i, task.task]);
   const results = await Promise.allSettled(clients.map((c, i) => c.call('silka', { argv: requests[i] })));
   console.log(results.map(r => r.status === 'fulfilled' ? 'admitted' : r.reason.code));
   assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
   assert.equal(results.find(r => r.status === 'rejected').reason.code, 'E_BUDGET_EXHAUSTED');
   const { sessionId } = results.find(r => r.status === 'fulfilled').value;
-  let state;
-  for (let i = 0; i < 80; i++) {
-    state = await clients[0].call('silka_delegation_status', { projectSessionId, sessionId });
-    if (['completed', 'failed'].includes(state.status)) break;
-    await delay(300);
-  }
-  assert.equal(state.status, 'completed', state.result?.summary);
+  await finished(sessionId);
   assert.deepEqual(fs.readFileSync(path.join(dir, 'probe.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x)),
-    [{ denied: true, clean: true }]);
+    Array(3).fill({ denied: true, clean: true }));
   const audit = fs.readFileSync(path.join(authorityDir, 'audit.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x));
   assert.ok(audit.some(e => e.tool === 'agent_session_create' && e.code === 'E_POLICY'));
-  assert.equal(Object.keys(JSON.parse(fs.readFileSync(path.join(authorityDir, 'ledger.json'))).reservations).length, 1);
-  console.log('PASS: one turn, one worker, direct launch denied and audited, publication token absent');
+  assert.equal(turns(), 3);
+  console.log('PASS: one turn left, one worker, direct launch denied and audited, publication token absent');
   // The operator, not the worker, decides: run the shipped command against the live hub.
   const task1 = path.join(env.SILKA_CONFIG_DIR, 'delegation', 'shared', projectSessionId + '.json');
   const { worktreePath } = Object.values(JSON.parse(fs.readFileSync(task1, 'utf8')).entries).find(e => e.sessionId === sessionId);
@@ -183,7 +196,13 @@ try {
   assert.equal((await surface(['open', child.eventId])).view.kind, 'child-denied');
   assert.ok((await parity(['wait', 'w1', 'new note'])).endTurn);
   assert.deepEqual(Object.keys(await parity(['submit', 's1', newBase])), ['requestId']);
+  assert.deepEqual(cli(['stop']), { cancelling: [], paused: true });
+  assert.equal((await surface(['budget'])).state, 'paused');
+  await assert.rejects(surface(['spawn', 'paused', 'Wait']), { code: 'E_HALTED' });
+  assert.deepEqual(cli(['resume']), { resumed: true });
+  await assert.rejects(surface(['spawn', 'paused', 'Wait']), { code: 'E_BUDGET_EXHAUSTED' }, 'the key is free again after a pause');
   const budget = await parity(['budget']);
+  assert.equal(budget.state, 'active');
   assert.equal(budget.remaining, 0);
   assert.ok(Buffer.byteLength(budget.prefix) < 768);
   assert.equal(budget.prefix.includes('Independent check'), false);
@@ -193,7 +212,7 @@ try {
   const second = await clients[0].call('silka_run_open', { projectSessionId });
   await assert.rejects(clients[0].call('silka_delegate', { ...task, runId: second.runId, idempotencyKey: 'other-run' }),
     { code: 'E_BUDGET_EXHAUSTED' });
-  assert.equal(fs.readFileSync(path.join(dir, 'probe.jsonl'), 'utf8').trim().split('\n').length, 1);
+  assert.equal(fs.readFileSync(path.join(dir, 'probe.jsonl'), 'utf8').trim().split('\n').length, 3);
   console.log('PASS: restart and second run cannot replenish the ensemble budget');
   console.log('PASS: CLI and MCP parity for eight commands, prefix bytes', Buffer.byteLength(budget.prefix));
 } finally {

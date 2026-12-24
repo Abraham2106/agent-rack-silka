@@ -9,6 +9,8 @@ function printHelp() {
 
   silka hub
   silka post|search|open|claim|spawn|wait|submit|budget ... --config <ensemble-profile>
+  silka stop [sessionId] --config <ensemble-profile>   (operator only: cancel one running session of the ensemble or its children, or pause them and cancel all)
+  silka resume --config <ensemble-profile>   (operator only: undo that pause and retry a blocked coordinator)
   silka ls
   silka run <agent> "<prompt>" [--model m] [--workspace dir]
   silka send <id> "<message>" [--now]
@@ -84,7 +86,8 @@ async function main() {
     if (cmd === 'help') console.log((await import('./ensemble-cli.mjs')).help.join('\n'));
     return;
   }
-  if (['post','search','open','claim','spawn','wait','submit','budget'].includes(cmd)) {
+  // stop and resume are the operator's and not part of that grammar; inside a worker they are refused below.
+  if (['post','search','open','claim','spawn','wait','submit','budget','stop','resume'].includes(cmd)) {
     if (process.env.SILKA_AGENT || process.env.SILKA_TASK_ID || Number(process.env.SILKA_DEPTH) > 0) {
       const { workerContext } = await import('./worker-context.mjs');
       console.log(JSON.stringify(workerContext(argv)));

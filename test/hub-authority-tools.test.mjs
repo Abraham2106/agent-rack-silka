@@ -63,6 +63,76 @@ function fixture(t, specs) {
     reservations: () => Object.keys(JSON.parse(fs.readFileSync(path.join(base, 'authority', 'ledger.json'), 'utf8')).reservations).length };
 }
 
+const session = (f, id, status = 'running') => { f.sessions.set(id, { id, status }); return id; };
+const cancel = 'silka_internal_cancel';
+const resumeTool = 'silka_internal_resume';
+
+test('the operator stops what a grant and its descendants run, after expiry and without a turn', async t => {
+  const f = fixture(t, { parent: {}, child: { parent: 'parent' }, other: {} });
+  const [worker, done, childWorker, foreign, coordinator, unacknowledged] = ['worker', 'done', 'child-worker', 'foreign', 'coordinator', 'unacknowledged']
+    .map(id => session(f, id, id === 'done' ? 'completed' : 'running'));
+  const ledger = (name, ...ids) => write(path.join(f.shared, f.grants[name].project + '.json'),
+    { version: 1, entries: Object.fromEntries([...ids.map(id => [id, { sessionId: id }]), ['pending', { status: 'launch-unknown' }]]) });
+  ledger('parent', worker, done, 'forgotten-by-the-hub');
+  ledger('child', childWorker);
+  ledger('other', foreign);
+  // Known only by their receipt: a coordinator turn, and a child worker whose acknowledgement was lost.
+  for (const [name, sessionId] of [['parent', coordinator], ['child', unacknowledged]]) {
+    const operation = randomUUID();
+    assert.equal(f.auth.guard.reserve(f.live(name), operation, 'digest', true), null);
+    write(path.join(f.receipts, operation + '.json'), { version: 1, binding: 'x', sessionId });
+  }
+  const running = () => [...f.sessions.values()].filter(s => s.status === 'running').map(s => s.id).sort();
+  const before = running();
+
+  assert.equal((await f.call('agent_session_cancel', 'parent', { sessionId: worker })).code, 'E_POLICY');
+  assert.equal((await f.call(cancel, 'parent', { credential: 'worker' })).code, 'E_POLICY');
+  assert.equal((await f.call(cancel, 'child', { sessionId: worker })).code, 'E_POLICY');
+  assert.equal((await f.call(cancel, 'parent', { sessionId: foreign })).code, 'E_POLICY');
+  // An unset shell variable must not turn "stop this one" into "stop everything".
+  assert.equal((await f.call(cancel, 'parent', { sessionId: '' })).code, 'E_POLICY');
+  assert.equal((await f.call(cancel, 'parent', { sessionId: null })).code, 'E_INPUT');
+  assert.deepEqual(running(), before);
+
+  for (const name of ['parent', 'child']) f.live(name).expiresAt = new Date(0).toISOString();
+  assert.deepEqual(await f.call(cancel, 'parent', { sessionId: childWorker }), { cancelling: [childWorker] });
+  assert.deepEqual(await f.call(cancel, 'parent', { sessionId: done }), { cancelling: [] });
+  assert.deepEqual((await f.call(cancel, 'parent')).cancelling.sort(), [coordinator, unacknowledged, worker].sort());
+  assert.deepEqual(running(), [foreign]);
+  assert.equal(f.reservations(), 2);
+});
+
+test('stopping an ensemble pauses it until the operator resumes', async t => {
+  const f = fixture(t, { parent: { coordinator: { maxAttempts: 1 } }, child: { parent: 'parent' } });
+  const { runs } = f.auth;
+  const row = runs.findEnsemble(f.grants.parent.project);
+  const child = runs.findEnsemble(f.grants.child.project);
+  const state = async name => (await f.call('silka_internal_budget', name)).state;
+  runs.ensembleBoard(row, ['post', 'one', 'note', 'work'], { tree: [{ id: row.id }], remaining: 1 });
+  assert.equal(await state('parent'), 'active');
+  assert.equal((await f.call(cancel, 'parent', { sessionId: 'foreign' })).code, 'E_POLICY');
+  assert.equal(await state('parent'), 'active', 'stopping one session pauses nothing');
+  assert.deepEqual(await f.call(cancel, 'parent'), { cancelling: [], paused: true });
+  assert.deepEqual([await state('parent'), await state('child')], ['paused', 'paused']);
+  assert.equal(runs.wakes.prepare(row).active, undefined, 'a paused coordinator starts no turn');
+  assert.deepEqual(await f.call(resumeTool, 'parent'), { resumed: true });
+  assert.equal(runs.wakes.halted(child), false);
+  runs.wakes.step(row, runs.wakes.prepare(row).active, { fail: 'timeout' }, 1);
+  assert.equal(await state('parent'), 'blocked: timeout');
+  assert.equal((await f.call(resumeTool, 'parent', { credential: 'worker' })).code, 'E_POLICY');
+  await f.call(resumeTool, 'parent');
+  assert.equal(runs.wakes.prepare(row).active.messages[0].text, 'work');
+});
+
+test('a coordinator agent that cannot enforce read-only stops the hub at startup', t => {
+  assert.throws(() => fixture(t, { parent: { agent: 'pty', coordinator: {} } }), /cannot enforce read-only/);
+});
+
+test('a grant that never delegated has nothing to stop', async t => {
+  const f = fixture(t, { parent: {} });
+  assert.deepEqual(await f.call(cancel, 'parent'), { cancelling: [], paused: true });
+});
+
 function preparedLaunch(t, spec) {
   const f = fixture(t, { parent: spec });
   const root = path.join(f.dir, 'repo');
@@ -93,13 +163,18 @@ test('an operation reserved before expiry starts nothing afterwards unless its r
   assert.equal(f.reservations(), 1);
 });
 
+test('a paused ensemble launches nothing and is not charged', async t => {
+  const f = preparedLaunch(t, {});
+  await f.call(cancel, 'parent');
+  assert.deepEqual(await f.launch(), { code: 'E_HALTED' });
+  assert.equal(f.launches.length + f.reservations(), 0);
+  await f.call(resumeTool, 'parent');
+  assert.equal((await f.launch()).sessionId, 'started');
+});
+
 test('a read-only launch its agent cannot enforce is refused before it costs a turn', async t => {
   const f = preparedLaunch(t, { agent: 'pty', mode: 'read-only' });
   assert.deepEqual(await f.launch(), { code: 'E_POLICY' });
   assert.equal(f.launches.length, 0);
   assert.equal(f.reservations(), 0);
-});
-
-test('a coordinator agent that cannot enforce read-only stops the hub at startup', t => {
-  assert.throws(() => fixture(t, { parent: { agent: 'pty', coordinator: {} } }), /cannot enforce read-only/);
 });

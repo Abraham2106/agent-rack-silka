@@ -58,7 +58,8 @@ events do not trigger another wake. The cursor stays put on failure.
 A rejected answer records why, and the next attempt is told. One code fence
 around the whole answer is accepted, prose is not.
 After exhaustion or a policy rejection a needs-human event and blocked
-reason remain for operator review. Stale epoch writes are rejected.
+reason remain for operator review. `silka resume` (ADR-0033) retries the same
+range with fresh attempts once the cause is fixed. Stale epoch writes are rejected.
 
 One hub per configuration directory runs coordinators. A second one exits
 with an error instead of reading the first one's sessions as lost. The lease

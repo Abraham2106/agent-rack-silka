@@ -500,6 +500,18 @@ export async function startDelegationBridge(configFile) {
       async ensembleBudget(project) {
         const raw = await hub.callTool('silka_internal_budget', { project, credential: settings.ensembleCredential });
         return typeof raw === 'string' ? JSON.parse(raw) : raw;
+      },
+      async ensembleStop(project, target) {
+        const raw = await hub.callTool('silka_internal_cancel', { ...target, project, credential: settings.ensembleCredential });
+        const result = /** @type {{ code?: string }} */ (typeof raw === 'string' ? JSON.parse(raw) : raw);
+        if (result.code) throw error(result.code, 'The hub did not stop anything.');
+        return result;
+      },
+      async ensembleResume(project) {
+        const raw = await hub.callTool('silka_internal_resume', { project, credential: settings.ensembleCredential });
+        const result = /** @type {{ code?: string }} */ (typeof raw === 'string' ? JSON.parse(raw) : raw);
+        if (result.code) throw error(result.code, 'The hub did not resume anything.');
+        return result;
       }, ensureReady: () => hub.connect(),
       connectorId, schema, projectSessionIdProp, sessionIdProp }));
   }

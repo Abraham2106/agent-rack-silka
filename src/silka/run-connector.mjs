@@ -29,7 +29,7 @@ const A2A_KIND_NAMES = Object.freeze([
  * @typedef {(args: RunToolArgs, operation?: string) => Promise<unknown> | unknown} RunAction
  * @typedef {{ requestApproval: (args: import('./persistent-runs.mjs').RequestApprovalArgs) => unknown, decideApproval: (args: import('./persistent-runs.mjs').DecideApprovalArgs) => unknown, listApprovals: (args: import('./persistent-runs.mjs').ListApprovalsArgs) => unknown, consumeApproval: (args: import('./persistent-runs.mjs').ConsumeApprovalArgs) => import('./persistent-runs.mjs').ConsumeApprovalResult }} RunApprovalsAdapter
  * @typedef {{ tools: ToolDefinition[], actions: Map<string, RunAction>, features: RunFeaturesLocal, approvals: RunApprovalsAdapter | null, telemetryEmit: import('./telemetry.mjs').TelemetryEmitterFn, reserveDelegation: ((runId: string, projectSessionId: string, idempotencyKey: string) => { followupId: string }) | undefined, reserveSendTurn: ((runId: string, projectSessionId: string, sessionId: string, turn: number) => { followupId: string }) | undefined, assertVariantSendable: (followupId: string | undefined) => boolean, assertBudgetSpendable: (followupId: string) => boolean }} RunToolsResult
- * @typedef {{ ensembleBudget?: (project:string)=>Promise<import('./ensemble-cli.mjs').Budget>, settings: ConnectorSettings, projects: import('./delegation-bridge.mjs').ProjectSessions, ensureReady: () => Promise<void>, connectorId: string, schema: (name: string, description: string, properties: Record<string, SchemaProp>, required?: string[]) => ToolDefinition, projectSessionIdProp: SchemaProp, sessionIdProp: SchemaProp }} CreateRunToolsOptions
+ * @typedef {{ ensembleBudget?: (project:string)=>Promise<import('./ensemble-cli.mjs').Budget>, ensembleStop?: (project:string, target:Record<string, unknown>)=>Promise<unknown>, ensembleResume?: (project:string)=>Promise<unknown>, settings: ConnectorSettings, projects: import('./delegation-bridge.mjs').ProjectSessions, ensureReady: () => Promise<void>, connectorId: string, schema: (name: string, description: string, properties: Record<string, SchemaProp>, required?: string[]) => ToolDefinition, projectSessionIdProp: SchemaProp, sessionIdProp: SchemaProp }} CreateRunToolsOptions
  */
 
 /** @param {unknown} url @returns {{ tls: { ca: Buffer } } | Record<string, never>} */
@@ -51,7 +51,7 @@ function syncFetchTlsOption(url) {
 }
 
 /** @param {CreateRunToolsOptions} options @returns {RunToolsResult} */
-export function createRunTools({ ensembleBudget, settings, projects, ensureReady, connectorId, schema, projectSessionIdProp, sessionIdProp }) {
+export function createRunTools({ ensembleBudget, ensembleStop, ensembleResume, settings, projects, ensureReady, connectorId, schema, projectSessionIdProp, sessionIdProp }) {
   // Feature flags read once per construction (the bridge constructs run
   // tools once at startup). Default off: gated features are not exposed,
   // their modules are not imported, and their wiring is not installed.
@@ -431,6 +431,15 @@ export function createRunTools({ ensembleBudget, settings, projects, ensureReady
           },
         });
       });
+      // Bound for `silka stop` and `silka resume`, deliberately not listed: agents are not offered them.
+      if (ensembleStop) {
+        runActions.set('silka_ensemble_stop', async (args = {}) => {
+          // Without a target it stops everything, so a mistyped one must not pass.
+          if (Object.keys(args).some(key => key !== 'sessionId')) throw Object.assign(new Error('Use sessionId or nothing.'), { code: 'E_INPUT' });
+          return ensembleStop(destination.projectSessionId, args);
+        });
+      }
+      if (ensembleResume) runActions.set('silka_ensemble_resume', () => ensembleResume(destination.projectSessionId));
     }
 
     const text = { type: 'string', minLength: 1, maxLength: 3000 };

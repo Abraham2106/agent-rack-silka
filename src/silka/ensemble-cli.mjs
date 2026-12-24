@@ -10,7 +10,7 @@ export const help = [
   'submit <key> <full-commit>', 'budget',
 ];
 const bad = () => Object.assign(new Error('Invalid ensemble command. See silka help.'), { code: 'E_INPUT' });
-/** @typedef {{tree:{id:string,turns:number,own:number,children:number,maxTurns:number,expiresAt:string}[],remaining:number,mode:string}} Budget */
+/** @typedef {{tree:{id:string,turns:number,own:number,children:number,maxTurns:number,expiresAt:string}[],remaining:number,mode:string,state?:string}} Budget */
 /** @typedef {import('./runs/ensemble-methods.mjs').Ensemble} Ensemble */
 
 /** @param {Ensemble} row @param {Budget} budget @param {number} count @param {number} claims */
@@ -108,14 +108,30 @@ export async function dispatchEnsemble(raw, { row, budget, board, spawn, inspect
   return result;
 }
 
+/**
+ * `stop` and `resume` belong to the operator, so they have their own requests and stay out of the grammar above.
+ * An empty id is passed on: dropping it would turn "stop this one" into "stop everything".
+ * @param {string[]} argv @returns {[string, Record<string, unknown>]}
+ */
+export function ensembleRequest(argv) {
+  if (argv[0] === 'resume') {
+    if (argv.length > 1) throw Error('Usage: silka resume --config <ensemble-profile>');
+    return ['silka_ensemble_resume', {}];
+  }
+  if (argv[0] !== 'stop') return ['silka', { argv }];
+  if (argv.length > 2) throw Error('Usage: silka stop [sessionId] --config <ensemble-profile>');
+  return ['silka_ensemble_stop', argv.length === 1 ? {} : { sessionId: argv[1] }];
+}
+
 /** @param {string[]} args */
 export async function ensembleCli(args) {
   const argv = [...args];
   const index = argv.indexOf('--config');
   const profile = index < 0 ? process.env.SILKA_ENSEMBLE_PROFILE : argv.splice(index, 2)[1];
   if (!profile) throw Error('Provide --config <local connector profile> or SILKA_ENSEMBLE_PROFILE.');
+  const [tool, request] = ensembleRequest(argv);
   const { connectProjectClient } = await import('./project-reconnect.mjs');
   const client = await connectProjectClient(profile);
-  try { console.log(JSON.stringify(await client.call('silka', { argv }))); }
+  try { console.log(JSON.stringify(await client.call(tool, request))); }
   finally { await client.close(); }
 }

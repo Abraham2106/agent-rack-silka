@@ -676,6 +676,19 @@ test('an accepted ensemble turn is plain text from Rack; only a JSON code is a d
   assert.throws(() => acceptedTurn({ code: 'E_POLICY' }), { code: 'E_POLICY' });
 });
 
+test('a launch refused by a paused ensemble says so and leaves its key free', async (t) => {
+  const f = fixture(t);
+  let paused = true;
+  const api = createDelegation({ ...f.options, prepareTask: () => ({ worktreePath: path.dirname(f.file) }), validateTask: () => true,
+    async durableLaunch() {
+      if (paused) throw Object.assign(new Error('denied'), { code: 'E_HALTED' });
+      return { sessionId, agentId: 'codex', status: 'running' };
+    } });
+  await assert.rejects(api.delegate(args), { code: 'E_HALTED' });
+  paused = false;
+  assert.equal((await api.delegate(args)).sessionId, sessionId);
+});
+
 test('a durable host gives every launch an operation, also without a run', async (t) => {
   const f = fixture(t);
   const operations = [];

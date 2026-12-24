@@ -150,6 +150,10 @@ An authority-enabled hub SHALL authenticate ensemble launches independently of c
 - **WHEN** two launches compete for one turn and the admitted worker attempts a direct launch
 - **THEN** exactly one worker starts, the direct call is denied and audited, and a restart or new run grants no extra turns
 
+#### Scenario: A launch the grant cannot allow (authority.test.mjs, hub-authority-tools.test.mjs)
+- **WHEN** a policy adds a third generation, an operation reserved before expiry never launched, the ensemble is paused, or the agent cannot enforce the read-only access it was given
+- **THEN** the hub refuses it without a new charge, while a worker that already started stays recoverable
+
 ### Requirement: FR-PR-17 Shared ensemble commands
 The coordinator CLI and MCP SHALL use one grammar for post, search, open, claim, spawn, wait, submit and budget. The fixed prefix including its factual marker SHALL fit in 768 UTF-8 bytes.
 
@@ -190,3 +194,14 @@ The hub SHALL bind a coordinator's shadow decisions to distinct messages within 
 #### Scenario: Shadow requests survive replay (ensemble-supervisor.test.mjs)
 - **WHEN** a turn requests independent help for one task and retains another, then restarts before commit
 - **THEN** each decision records its reason and original event once, no child starts, and only independently supplied matching grades enter pass rates
+
+### Requirement: FR-PR-20 The operator can stop and resume an ensemble
+The operator SHALL be able to cancel one session, or pause an ensemble with its descendants and cancel all their sessions, without a turn and after expiry. Resuming SHALL undo the pause and retry a blocked coordinator. Neither SHALL be offered to agents.
+
+#### Scenario: Stop everything, then resume (hub-authority-tools.test.mjs, scripts/e2e-ensemble.mjs)
+- **WHEN** the operator runs `silka stop` and later `silka resume`
+- **THEN** only running sessions of that grant and its descendants are cancelled, nothing launches or is charged while paused, and the pending messages are handled after the resume
+
+#### Scenario: Stop a foreign session (hub-authority-tools.test.mjs)
+- **WHEN** `silka stop` names a session of another grant, or an empty identifier
+- **THEN** it is refused and nothing is cancelled

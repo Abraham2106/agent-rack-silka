@@ -481,9 +481,9 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
         info = await dispatch(ownEntry, metadata);
       } catch (err) {
         const errObj = /** @type {{ safetyReasons?: unknown, code?: unknown } | null | undefined} */ (err);
-        if (Array.isArray(errObj?.safetyReasons) || errObj?.code === 'E_POLICY' || errObj?.code === 'E_BUDGET_EXHAUSTED') {
-          // Denied/approval-blocked/budget-blocked before dispatch: clear the
-          // reservation (the key stays retryable after a raise/approval) and
+        if (Array.isArray(errObj?.safetyReasons) || ['E_POLICY', 'E_BUDGET_EXHAUSTED', 'E_HALTED'].includes(String(errObj?.code))) {
+          // Denied, approval-blocked, over budget or paused before dispatch: clear the
+          // reservation (the key stays retryable after a raise, approval or resume) and
           // surface the typed error untouched (never launch-unknown).
           clearReservations();
           throw err;

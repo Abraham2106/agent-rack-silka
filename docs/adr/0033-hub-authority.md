@@ -48,7 +48,13 @@ launch and follow-up consumes a turn immediately. Accounting spans runs and
 restarts. Retrying an identical durable create uses the same receipt. Uncertain
 or failed dispatch after admission retains the charge to prevent double spend.
 Expiry prevents new admissions, including an operation that was reserved but
-never launched. It does not terminate active processes. The
+never launched. It does not terminate active processes. `silka stop [sessionId]
+--config <private-profile>` does: it cancels one session, or pauses the
+ensemble with its descendants and cancels every running session. A paused
+ensemble launches nothing. `silka resume --config <private-profile>` undoes the
+pause and retries a coordinator that was blocked. `budget` shows the state as
+active, paused or blocked with its reason. Both are operator commands: they cost
+no turn, work after expiry and are not listed to agents. The
 existing run budgets can be stricter. This ledger does not estimate money or
 unreported tokens. Direct denials are recorded in authority/audit.jsonl.
 
