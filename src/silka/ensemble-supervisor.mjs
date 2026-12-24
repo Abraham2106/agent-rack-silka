@@ -100,7 +100,7 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
   }
   if (info.status !== 'completed' || session.result?.exitCode !== 0) { fail(outOfUsage(info.summary) ? OUT_OF_USAGE : 'failed'); return; }
   let reason = '';
-  const decision = parseDecision(info.summary, b.epoch, b.messages.length, why => { reason = why; }, b.workers);
+  const decision = parseDecision(info.summary, b.epoch, b.messages.length, why => { reason = why; }, b.workers, Boolean(state.wakeAt));
   if (!decision) { fail('invalid-decision', reason); return; }
   store.step(row, b, { decision }, maxAttempts);
   boundary('settled');

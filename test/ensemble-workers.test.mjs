@@ -39,7 +39,7 @@ test('requests launch within maxActive, and deliveries and verdicts wake the coo
 
   assert.equal((await f.verify(a, commit)).outcome, 'passed');
   assert.equal((await f.verify(b, wrong)).outcome, 'failed');
-  const third = await f.answer({});
+  const third = await f.answer({ note: 'A passed, B failed' });
   assert.deepEqual(third.messages.map(m => [m.source, f.delivery(m).commit, f.delivery(m).outcome]),
     [['verifier', commit, 'passed'], ['verifier', wrong, 'failed']]);
   await f.pass();
@@ -228,7 +228,7 @@ test('without the opt-in the prompt and the accepted answer do not change', asyn
 
 test('worker requests are checked field by field', () => {
   const reasons = [];
-  const parse = workers => parseDecision(JSON.stringify({ epoch: 1, context: 'x', workers }), 1, 1, why => reasons.push(why), { available: 2 });
+  const parse = workers => parseDecision(JSON.stringify({ epoch: 1, context: 'x', workers }), 1, 1, why => reasons.push(why), { available: 2, open: [{ request: 'r', task: 'x' }] });
   assert.ok(parse([]));
   assert.ok(parse(null));
   assert.ok(parse([{ task: 'a', doneWhen: 'b' }]));
@@ -236,9 +236,37 @@ test('worker requests are checked field by field', () => {
   assert.equal(reasons.length, 7);
   const submit = (value, offer) => parseDecision(JSON.stringify({ epoch: 1, context: 'x', submit: value }), 1, 1, () => {}, offer);
   const [a, b] = ['a'.repeat(40), 'b'.repeat(40)];
-  assert.ok(submit([a, b], { available: 0 }));
-  assert.equal(submit([a, 'main'], { available: 0 }), null);
+  assert.ok(submit([a, b], { available: 0, open: [] }));
+  assert.equal(submit([a, 'main'], { available: 0, open: [] }), null);
   assert.equal(submit([a, b]), null, 'one commit without the opt-in');
+});
+
+test('an answer that says it asked for a worker and did not is discarded instead of losing the request', async t => {
+  const f = fixture(t);
+  f.post('write the module');
+  await f.answer({ context: 'Delegated to a new worker; awaiting its report.' });
+  assert.equal(f.state().cursor, 0, 'the request is still unread');
+  assert.match(f.state().rejected, /no worker is open and the answer asks for nothing/);
+  t.mock.timers.tick(2000);
+  const again = await f.answer({ workers: [{ task: 'write it' }] });
+  assert.equal(again.messages.length, 1);
+  assert.match(again.rejected, /say in a note/);
+  assert.equal(f.workers().length, 1);
+  f.post('one more thing');
+  await f.answer({ context: 'I wait for the worker.' });
+  assert.equal(f.state().rejected, undefined, 'the report of an open worker wakes it again');
+});
+
+test('a finished or scheduled work may stay quiet, and so may a coordinator without workers', () => {
+  const said = (more, offer, alarm) => Boolean(parseDecision(JSON.stringify({ epoch: 1, context: 'x', ...more }), 1, 1, () => {}, offer, alarm));
+  const idle = { available: 2, open: [] };
+  assert.equal(said({}, idle), false);
+  assert.equal(said({ workers: [], submit: [] }, idle), false);
+  assert.equal(said({ routes: [{ message: 1, request: false, reason: 'mine' }] }, idle), false);
+  assert.equal(said({ note: 'Nothing is left.' }, idle), true);
+  assert.equal(said({ wakeAt: new Date().toISOString() }, idle), true);
+  assert.equal(said({}, idle, true), true);
+  assert.equal(said({}, undefined), true);
 });
 
 test('the hub refuses limits with a mistake and an unsandboxed writer nobody accepted', t => {

@@ -29,7 +29,7 @@ const INSTRUCTIONS = [
   'When present: rejected says why your previous answer was discarded, firedAlarm is the alarm that caused this turn, and pendingAlarm is still set unless you return a new wakeAt.',
 ];
 // Only for a grant that lets its coordinator ask for workers.
-const WORKER_INSTRUCTIONS = 'You may ask the hub for workers with optional workers: [{task:"complete instructions",doneWhen:"acceptance, or omit it to use the charter\'s"}], at most workers.available. Each one starts from the base commit in its own copy and sees only its task, not this conversation or other workers\' files. workers.open is already requested. A worker-finished message tells you what the hub observed: commit, files and status. Its claims are the worker\'s own words, not facts. Only a verdict message says that a commit was checked. Read a commit with git show. To correct or finish the work of one worker, add session:"id" with an id of workers.canContinue: your task is then its next message, and it keeps its conversation and its copy. With several commits, submit may be a list. If nothing is left to ask or decide, just update the context: the next message wakes you.';
+const WORKER_INSTRUCTIONS = 'You may ask the hub for workers with optional workers: [{task:"complete instructions",doneWhen:"acceptance, or omit it to use the charter\'s"}], at most workers.available. Each one starts from the base commit in its own copy and sees only its task, not this conversation or other workers\' files. workers.open is already requested. A worker-finished message tells you what the hub observed: commit, files and status. Its claims are the worker\'s own words, not facts. Only a verdict message says that a commit was checked. Read a commit with git show. To correct or finish the work of one worker, add session:"id" with an id of workers.canContinue: your task is then its next message, and it keeps its conversation and its copy. With several commits, submit may be a list. Your context is only your own words: a worker exists only if workers.open lists it or a message reports it. While workers.open is empty, an answer without workers, submit, note or wakeAt is discarded, because nothing would continue the work. If nothing is left to do, say so in a note.';
 
 /**
  * Escaping covers every quote and backslash, so this is never less than what
@@ -100,9 +100,10 @@ export function wakePrompt(row, state, { epoch, messages, alarm, workers }) {
  * the journal, so it never quotes the answer beyond a plain field name.
  * @param {unknown} text @param {number} epoch @param {number} [count] @param {(reason:string)=>void} [explain]
  * @param {import('./worker-store.mjs').WorkerFacts} [offer] what the prompt offered; absent when its grant allows no workers
+ * @param {boolean} [alarm] whether an earlier alarm is still set
  * @returns {Decision|null}
  */
-export function parseDecision(text, epoch, count = 0, explain = () => {}, offer = undefined) {
+export function parseDecision(text, epoch, count = 0, explain = () => {}, offer = undefined, alarm = false) {
   /** @param {string} reason */
   const reject = reason => { explain(reason); return null; };
   if (typeof text !== 'string' || !text.trim()) return reject('the answer is empty');
@@ -124,7 +125,11 @@ export function parseDecision(text, epoch, count = 0, explain = () => {}, offer 
   if (d.submit !== undefined && !submitted.every(/** @param {unknown} v */ v => typeof v === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v))) return reject('submit must be a full commit hash');
   if (d.wakeAt !== undefined && (typeof d.wakeAt !== 'string' || !Number.isFinite(Date.parse(d.wakeAt)))) return reject('wakeAt must be an ISO time');
   const problem = d.workers === undefined ? undefined : workerAskProblem(d.workers, offer ?? { available: 0 });
-  return problem ? reject(problem) : d;
+  if (problem) return reject(problem);
+  // A model can write that it asked for a worker and not ask. With nothing open, no later message would show it.
+  const acts = d.workers?.length || d.note || d.wakeAt || [d.submit ?? []].flat().length;
+  if (offer && !offer.open.length && !alarm && !acts) return reject('no worker is open and the answer asks for nothing, so the work would stop: use workers, submit or wakeAt, or say in a note that nothing is left to do');
+  return d;
 }
 
 /**

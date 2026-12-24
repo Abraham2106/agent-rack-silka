@@ -82,7 +82,8 @@ function play({ processes, ended, hold }) {
     }
     // A decision carries one commit. Another one waits for the next wake.
     const submit = memory.waiting.shift();
-    answer = { epoch, context: JSON.stringify(memory), ...(wanted.length ? { workers: wanted } : {}), ...(submit ? { submit } : {}) };
+    answer = { epoch, context: JSON.stringify(memory), ...(wanted.length ? { workers: wanted } : {}), ...(submit ? { submit } : {}),
+      ...(wanted.length || submit ? {} : { note: 'Nothing is left to ask.' }) };
   } else {
     const run = (...args) => execFileSync('git', ['-c', 'user.name=Worker', '-c', 'user.email=worker@example.invalid',
       '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', windowsHide: true }).trim();

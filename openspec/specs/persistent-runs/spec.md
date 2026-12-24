@@ -245,6 +245,10 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 - **WHEN** a decision asks for more workers than the prompt offered, or its grant did not opt in
 - **THEN** the whole answer is rejected with the reason and nothing launches
 
+#### Scenario: An answer leaves nobody working (ensemble-workers.test.mjs)
+- **WHEN** no worker is open and no alarm is set, and the decision has no worker request, submission, note or alarm
+- **THEN** it is rejected with the reason, and the same messages are delivered again
+
 ### Requirement: FR-PR-22 Deliveries and verdicts wake the coordinator
 The hub SHALL journal each finished worker turn once, with the commit and files it observed and the claims of the worker apart, and each finished operator check of that delivery once. Both SHALL wake the coordinator. A request for a check SHALL NOT count as one. The last budget turn SHALL wait until every open worker has ended.
 

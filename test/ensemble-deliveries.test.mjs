@@ -63,7 +63,7 @@ test('a receipt a client recorded for a reported worker does not wake twice', as
   await f.answer({ workers: [{ task: 'a' }] });
   const [a] = f.running();
   f.deliver(a, good);
-  await f.answer({});
+  await f.answer({ note: 'read' });
   const client = createPersistentRuns({ directory: path.join(process.env.SILKA_CONFIG_DIR, 'persistent-runs'), authorize: () => {}, actor: 'owner',
     observe: async (_project, sessionId) => ({ sessionId, status: 'completed', turn: 1, evidence: { observed: { exitCode: 0 } } }) });
   const receipt = sessionId => client.observe({ runId: f.row.rootRunId, projectSessionId: f.grant.project, sessionId, turn: 1 });

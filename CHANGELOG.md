@@ -28,6 +28,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   every verdict of `silka verify` wakes it, also after a crash of the hub. Opt in per grant (ADR-0035).
 - A coordinator can also continue one of its workers, for example to correct a delivery that failed its check. The
   worker keeps its conversation and its copy (ADR-0036).
+- A coordinator cannot drop a request in silence. When no worker is open, it has to ask for one, submit a commit, set
+  an alarm or say in a note that nothing is left. Any other answer is discarded and the messages come again (ADR-0035).
 - A coordinator whose account runs out of usage waits and tries again. It used to spend its three attempts in less than
   a minute and stop until a person came (ADR-0034).
 - `silka verify` also works after the hub forgot the session, for the exact commit it recorded.

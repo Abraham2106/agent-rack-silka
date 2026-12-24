@@ -255,7 +255,7 @@ async function look() {
     const line = raw.trim();
     const [, done, commit] = /^DONE ([a-z]+)(?:\.mjs)? ([a-f0-9]{40}|[a-f0-9]{64})$/.exec(line) ?? [];
     const [, gaveUp] = /^GAVE UP ([a-z]+)(?:\.mjs)?$/.exec(line) ?? [];
-    return line ? [{ index, line, module: done ?? gaveUp, commit }] : [];
+    return line && line !== 'NOTHING LEFT' ? [{ index, line, module: done ?? gaveUp, commit }] : [];
   }));
   return { views, claims, state: db.coordinators?.[row.id] ?? { history: [], cursor: 0 }, finished: reports('worker-finished'), verdicts: reports('verdict'),
     submitted: views.filter(view => view.kind === 'verification-request') };
@@ -327,7 +327,7 @@ async function prepare() {
     originalRequest: 'Write the small ES modules that the operator requests one by one, each in its own file at the root of the repository.',
     purpose: ['Get every requested module delivered by a worker and say only what was checked.',
       'Submit each clean completed delivery and wait for its verdict. When one fails, read the commit and the pinned test and ask for a correction. To correct or finish interrupted work, continue the idle worker by session if listed in workers.canContinue, or ask a new worker.',
-      'After a verdict message says passed for the exact commit of a module, return a note with the line: DONE <module>.mjs <full commit>. After three failed verdicts for one module, return the line: GAVE UP <module>.mjs. A note holds only such lines.',
+      'After a verdict message says passed for the exact commit of a module, return a note with the line: DONE <module>.mjs <full commit>. After three failed verdicts for one module, return the line: GAVE UP <module>.mjs. A note holds only such lines, or the line NOTHING LEFT.',
       'Keep in the context the passed commit of every module, because later requests build on them. A worker can take a file from a commit that you name. Wait for messages without setting alarms.'].join(' '),
     doneWhen: 'The module passes its pinned test in a commit that changes no test.',
     limits: 'Do not add, change or delete tests. Commit only the requested module and the modules it builds on, and leave nothing uncommitted. No dependencies. No network. Workers have no permission to run code: read the pinned test with care, the operator runs it.' });

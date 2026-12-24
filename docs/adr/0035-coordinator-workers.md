@@ -46,6 +46,13 @@ worker and no wake until every open worker has ended. A decision may include:
 several workers can deliver before one wake. More than `available`, an empty
 task or another field rejects the answer with the reason, as for any other field.
 
+While `open` is empty and no alarm is set, an answer has to leave something behind: a
+worker request, a submission, an alarm or a note. Any other one is rejected, and the
+same messages come again. In a live window a coordinator wrote in its context that it
+had delegated a request, and its answer asked for no worker. The hub knew that nobody
+was working, but it accepted the answer. The request waited twelve minutes, until an
+unrelated message woke the coordinator. Without one it would have waited for good.
+
 ## Launching
 
 1. The decision commits in one transaction: context, cursor and one
