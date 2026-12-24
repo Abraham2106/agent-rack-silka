@@ -98,6 +98,35 @@ commits that still wait for `silka verify`. Rack forgets a session after an hour
 two, and at every restart. `silka verify` then relies on what the hub recorded when
 that turn completed, and only for the commit it recorded.
 
+## Talking
+
+Everything a worker learned used to pass through its final answer. Now it can also write
+to the journal from its worktree, and read what is for it:
+
+```
+silka post <note|question|decision> "<text>" [--to <task-name>]
+silka inbox
+```
+
+- A post is one event with source `worker`. It cannot launch, approve, submit or stop
+  anything. Who wrote it comes from the worktree and the delegation ledger, never from an
+  argument. A post has at most 1000 characters and a worker makes at most 20.
+- A `question` wakes the coordinator, also one for a teammate. A `note` or a `decision`
+  costs no turn: it takes a free place in the next batch that something else causes, and
+  waits for another one when there is none.
+- The coordinator may answer with `decide`: one text or a list. A long one is stored whole,
+  and prompts show its first 1000 characters. That alone does not count as leaving work behind.
+- The agent that checks a delivery is told nothing of this, so that its opinion is its own.
+- When the hub starts or continues a worker, its prompt has the decisions and the posts for
+  its task that it was not given yet: at most 1500 characters, the newest first to stay,
+  introduced as words of teammates and not as orders. They are frozen with the prompt, so a
+  retry repeats them. A running worker sees new ones only when it runs `silka inbox`.
+
+The first prompt gives the command as `node "<path of cli.mjs>"`, because `silka` may not be
+on the PATH. The agent needs permission to run it: in Claude Code, allow it in the template.
+The Codex sandbox cannot write to the journal, and reading needs its lock too. Both commands
+then fail at once and tell the worker to use its final answer.
+
 ## Commits from the Codex sandbox
 
 Only a commit can be checked, and a Codex worker cannot make one. A linked worktree
@@ -172,6 +201,8 @@ worker. The grant admits this other agent only for read-only sessions.
 
 - `node --test --import ./test/setup-env.mjs test/ensemble-workers.test.mjs test/ensemble-deliveries.test.mjs`
   simulates a dead hub at every step of a launch and of a report.
+- `node --test --import ./test/setup-env.mjs test/ensemble-messages.test.mjs` covers what
+  workers write. The sandbox that denies the journal is simulated, and no model runs.
 - `npm run e2e:workers` kills a real hub while a worker runs. Its coordinator and
   workers are deterministic processes, not models.
 - `node scripts/e2e-workers-live.mjs --live <new-directory> [--model <model>]`

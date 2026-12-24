@@ -2,7 +2,6 @@
 // it asked for, and tells the journal what every worker of the ensemble delivered.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createDelegation, delegationKey } from './delegation.mjs';
 import { belongs, readTrustedVerification } from './evidence.mjs';
 import { stampPrompt } from './mark.mjs';
@@ -13,6 +12,7 @@ import { followUp } from './rack-conversations.mjs';
 import { launchTool } from './rack-launch-receipts.mjs';
 import { redactSecrets } from './redact.mjs';
 import { clip } from './runs/wake-store.mjs';
+import { CLI, requestKey } from './runs/worker-messages.mjs';
 import { named, waitsFor } from './runs/worker-store.mjs';
 import { createSafetyAssertion } from './safety-policy.mjs';
 import { gitRun } from './tasks/git.mjs';
@@ -28,7 +28,6 @@ import { gitRun } from './tasks/git.mjs';
 // About two and a half minutes of backoff before a request is reported as not started.
 export const MAX_LAUNCHES = 10;
 const WORKER_TIMEOUT = 3600000;
-const CLI = fileURLToPath(new URL('./cli.mjs', import.meta.url));
 // Asking again would get the same answer.
 const REFUSALS = new Set(['E_BUDGET_EXHAUSTED', 'E_POLICY', 'E_APPROVAL_REQUIRED', 'E_CONFLICT', 'E_SCOPE', 'E_INPUT']);
 
@@ -56,8 +55,6 @@ export function outOfUsage(text) {
   return line.length < 400 && /\b(?:hit|reached|exceeded)\b.{0,40}\blimit\b|\b(?:usage|rate)[ -]limit|\bquota\b|\btoo many requests\b/i.test(line);
 }
 
-/** @param {string} id */
-const requestKey = id => 'coordinator:' + id;
 /** @param {string} code @param {string} message */
 const error = (code, message) => Object.assign(new Error(message), { code });
 
@@ -239,7 +236,7 @@ function nextMessage({ task, doneWhen }, mode) {
  */
 function shown(request) {
   /** @param {string} text @param {number} max */
-  const cut = (text, max) => text.length <= max ? text : clip(text, max - 500, `before you start, read all of it with: node "${CLI}" open ${request.id}`);
+  const cut = (text, max) => text.length <= max ? text : clip(text, max - 500, `before you start, read all of it with: ${CLI} open ${request.id}`);
   return { ...request, task: cut(request.task, 8000), ...(request.doneWhen ? { doneWhen: cut(request.doneWhen, 3000) } : {}) };
 }
 
@@ -296,10 +293,12 @@ export async function startWorkers(ctx, authority, grant, boundary) {
       wakes.workers.refused(row, request.id, 'E_BUDGET_EXHAUSTED');
       continue;
     }
-    const parts = passedParts(state, request);
     const prefix = String(ensembleBoard(row, ['budget'], budget).prefix);
-    const task = wakes.workers.launching(row, request.id, [...(request.session ? [nextMessage(request, grant.mode)] : request.check ? [prefix, ...checkTask(row, state, request)]
-      : [prefix, ...workerTask(row, request.task, grant.mode)]), ...parts].join('\n'));
+    // Whoever checks gets nothing of what the others say, so that its opinion is its own.
+    const { prompt, given } = request.check ? { prompt: [prefix, ...checkTask(row, state, request)].join('\n'), given: [] }
+      : wakes.messages.brief(row, request, [...(request.session ? [nextMessage(request, grant.mode)] : [prefix, ...workerTask(row, request.task, grant.mode)]),
+        ...passedParts(state, request)].join('\n'));
+    const task = wakes.workers.launching(row, request.id, prompt, given);
     boundary('worker-prepared');
     try {
       if (request.session) await workerDelegation(ctx, authority, grant, project, request.id).send({ sessionId: request.session, text: task });

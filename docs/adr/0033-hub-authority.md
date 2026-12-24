@@ -99,7 +99,8 @@ Reuse a key only with the same arguments. Board events live on the setup run.
 The worker prefix is bounded to 768 UTF-8 bytes before task and acceptance
 text. Its snapshot uses identifiers and counts, never board prose. Workers
 can use read-only CLI search and open in their assigned worktree without
-the coordinator profile. They do not inherit launch authority.
+the coordinator profile. They can also post messages and read their inbox
+(ADR-0035). They do not inherit launch authority.
 
 Run `node scripts/e2e-ensemble.mjs` for the disposable authenticated hub,
 two independent clients, one deterministic worker process, direct denial,

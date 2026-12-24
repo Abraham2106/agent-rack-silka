@@ -38,6 +38,9 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   another reason goes back to the coordinator to be corrected instead of being written again (ADR-0034).
 - The coordinator can name its tasks and make one wait for others with `after`. It starts by itself when they passed
   their checks, and is told their commits (ADR-0035).
+- Workers can write to the coordinator and to each other with `silka post`, and read what is for them with `silka inbox`.
+  A question wakes the coordinator, and a note or a decision does not. Decisions, also those the coordinator returns in
+  `decide`, are in the prompt of every worker that starts or continues later (ADR-0035).
 - `silka ensembles` shows who is in each ensemble, its tasks, messages and notes, and `silka ensembles serve` draws them
   as a graph with three boards on 127.0.0.1. It only reads the journal (ADR-0037).
 - `coordinator.agent` in a grant gives the coordinator another agent than its workers, for example a stronger model

@@ -40,6 +40,23 @@ function coordinatorState(s, halted, now) {
 }
 
 /**
+ * The session that did each request. The journal still knows it after a later request continued that session.
+ * @param {import('../persistent-runs.mjs').PersistentEventRecord[]} events @param {WakeState|undefined} state
+ * @returns {Map<string, string>}
+ */
+export function answeredBy(events, state) {
+  const { requests = [], workers = {} } = state ?? {};
+  /** @type {Map<string, string>} */
+  const by = new Map(requests.flatMap(r => r.worker ?? r.session ? [[r.id, r.worker ?? r.session ?? '']] : []));
+  for (const { view } of events) {
+    const { session } = view.kind === 'worker-finished' && view.replyTo ? parsed(view.text) : {};
+    if (typeof session === 'string') by.set(String(view.replyTo), session);
+  }
+  for (const [id, w] of Object.entries(workers)) if (w.request) by.set(w.request, id);
+  return by;
+}
+
+/**
  * @param {import('../persistent-runs.mjs').PersistentCore} core @param {import('../persistent-runs.mjs').PersistentDb} db
  * @param {import('./ensemble-methods.mjs').Ensemble} row @returns {EnsembleMap}
  */
@@ -50,14 +67,7 @@ export function ensembleMap(core, db, row) {
   const { requests = [], workers = {} } = state ?? {};
   const events = run.events.map(id => db.events[id]).filter(e => e !== undefined);
 
-  // The journal still knows which session did a request after a later one continued it.
-  /** @type {Map<string, string>} */
-  const doneBy = new Map(requests.flatMap(r => r.worker ?? r.session ? [[r.id, r.worker ?? r.session ?? '']] : []));
-  for (const { view } of events) {
-    const { session } = view.kind === 'worker-finished' && view.replyTo ? parsed(view.text) : {};
-    if (typeof session === 'string') doneBy.set(String(view.replyTo), session);
-  }
-  for (const [id, w] of Object.entries(workers)) if (w.request) doneBy.set(w.request, id);
+  const doneBy = answeredBy(events, state);
   const sessions = [...new Set([...requests.map(r => doneBy.get(r.id)), ...Object.keys(workers)])].filter(id => id !== undefined);
   const labels = new Map(sessions.map((id, i) => [id, label(i)]));
 
@@ -78,15 +88,18 @@ export function ensembleMap(core, db, row) {
   });
 
   /** @type {MapMessage[]} */
-  const all = events.filter(({ view }) => view.source !== 'runtime' && !SILENT.has(view.kind ?? '')).map(({ at, view }) => {
+  const all = events.filter(({ view }) => view.source !== 'runtime' && !SILENT.has(view.kind ?? '')).map(({ at, actor, view }) => {
     const { eventId: id, kind = 'message', text = '', source } = view;
     const data = kind === 'worker-finished' || kind === 'verdict' ? parsed(text) : {};
     const commit = typeof data.commit === 'string' ? data.commit.slice(0, 8) : '';
     const asked = labels.get(doneBy.get(id) ?? '') ?? 'worker';
-    const worker = labels.get(data.session ?? doneBy.get(String(view.replyTo)) ?? '') ?? 'worker';
-    const [from, to] = source === 'worker' ? [worker, 'coordinator'] : source === 'verifier' ? ['verifier', 'coordinator']
+    const worker = labels.get(data.session ?? doneBy.get(String(view.replyTo)) ?? actor ?? '') ?? 'worker';
+    // A name can be used again: the last worker that got it is the one who reads the message now.
+    const named = requests.filter(r => r.name === view.to && doneBy.has(r.id)).at(-1);
+    const reader = view.to ? labels.get(doneBy.get(named?.id ?? '') ?? '') ?? view.to : 'coordinator';
+    const [from, to] = source === 'worker' ? [worker, reader] : source === 'verifier' ? ['verifier', 'coordinator']
       : source !== 'coordinator' ? ['human', 'coordinator'] : kind === 'worker-request' ? ['coordinator', asked]
-        : kind === 'verification-request' ? ['coordinator', 'verifier'] : ['coordinator', 'human'];
+        : kind === 'verification-request' ? ['coordinator', 'verifier'] : ['coordinator', kind === 'decision' ? 'workers' : 'human'];
     return { id, at, from, to, kind, text: kind === 'verdict' ? `${worker} ${data.outcome ?? ''} ${commit}`.trim()
       : kind === 'worker-finished' ? [data.status, data.reason, data.checkOf ? 'an opinion on ' + (labels.get(data.checkOf) ?? 'a worker') : commit, data.claims?.summary && 'says: ' + data.claims.summary].filter(Boolean).join(' · ')
         : kind === 'verification-request' ? text.slice(0, 8) : text };

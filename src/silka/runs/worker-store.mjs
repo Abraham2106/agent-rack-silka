@@ -6,9 +6,10 @@
  *
  * `session` continues that worker instead of starting one. `after` names tasks that have to pass first.
  * `check` asks another agent, read-only, for an opinion on what that worker delivered, which is `commit`.
+ * `given` are the messages of others that its prompt held.
  *
  * @typedef {{ task:string, name?:string, after?:string[], doneWhen?:string, session?:string, check?:string }} WorkerAsk
- * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', commit?:string, worker?:string, prompt?:string, launches?:number, retryAt?:number }} WorkerRequest
+ * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', commit?:string, worker?:string, prompt?:string, given?:string[], launches?:number, retryAt?:number }} WorkerRequest
  * @typedef {{ turn:number, done:boolean, since:number, request?:string, late?:boolean, status?:string, commit?:string|null, ref?:string, outcome?:string, judged?:string|null }} WorkerRow
  * @typedef {{ maxTotal:number, turns:()=>number, canContinue:(sessionId:string)=>boolean, checker?:boolean }} WorkerLimits
  * @typedef {{ available:number, open:{request:string,name?:string,task:string,waitsFor?:string[]}[], more?:number, canContinue?:string[], canCheck?:string[], named?:Record<string,string> }} WorkerFacts
@@ -19,7 +20,8 @@
 // Enough to recognize a request. The prompt has other things to carry.
 const TITLE = 80;
 const LISTED = 20;
-const NAME = /^[a-z][a-z0-9-]{0,39}$/;
+// The board already uses the excluded words for who speaks.
+const NAME = /^(?!(?:coordinator|operator|human|verifier|workers?)$)[a-z][a-z0-9-]{0,39}$/;
 
 /** @param {WorkerRequest} r */
 const unstarted = r => r.state === 'waiting' || r.state === 'launching';
@@ -82,7 +84,7 @@ export function workerAskProblem(asks, { available, open, canContinue = [], canC
   }
   const names = asks.map(ask => ask.name).filter(name => name !== undefined);
   if (!names.every(name => typeof name === 'string' && NAME.test(name)) || new Set(names).size !== names.length) {
-    return 'name must be a short word in lowercase letters, digits and dashes, once in the list';
+    return 'name must be a short word in lowercase letters, digits and dashes, once in the list, and not coordinator, operator, human, verifier or worker';
   }
   const taken = open.find(r => r.name && names.includes(r.name));
   if (taken) return `the name ${taken.name} belongs to an open task`;
@@ -193,13 +195,13 @@ export function createWorkerStore(core, update) {
     },
     /**
      * Freezes the text a retry has to repeat to be the same launch.
-     * @param {Ensemble} row @param {string} id @param {string} prompt @returns {string}
+     * @param {Ensemble} row @param {string} id @param {string} prompt @param {string[]} [given] @returns {string}
      */
-    launching(row, id, prompt) {
+    launching(row, id, prompt, given = []) {
       const state = update(row, s => {
         const r = request(s, id);
         if (r.state !== 'waiting') return false;
-        Object.assign(r, { state: 'launching', prompt });
+        Object.assign(r, { state: 'launching', prompt, ...(given.length ? { given } : {}) });
         return true;
       });
       return request(state, id).prompt ?? prompt;

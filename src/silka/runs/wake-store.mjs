@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { redactSecrets } from '../redact.mjs';
 import { validRoutes } from './shadow.mjs';
 import { queueDotMessage } from './store-core.mjs';
+import { addQuiet, createWorkerMessages, decideProblem, isQuiet } from './worker-messages.mjs';
 import { awaitsWorkers, createWorkerStore, waitsFor, workerAskProblem, workerFacts } from './worker-store.mjs';
 import { assertWriter } from './writer-lineage.mjs';
 
 /**
- * @typedef {{ epoch:number, context:string, routes?:import('./shadow.mjs').Route[], workers?:import('./worker-store.mjs').WorkerAsk[], note?:string, submit?:string|string[], drop?:string[], wakeAt?:string }} Decision
- * @typedef {{ epoch:number, operation:string, from:number, end:number, attempt:number, messages:import('../persistent-runs.mjs').PersistentEventView[], started:number, alarm?:number, workers?:import('./worker-store.mjs').WorkerFacts, launches?:number, waits?:number, sessionId?:string, decision?:Decision }} Batch
- * @typedef {{ epoch:number, cursor:number, context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, paused?:string[], rejected?:string, answer?:string, history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
+ * @typedef {{ epoch:number, context:string, routes?:import('./shadow.mjs').Route[], workers?:import('./worker-store.mjs').WorkerAsk[], decide?:string|string[], note?:string, submit?:string|string[], drop?:string[], wakeAt?:string }} Decision
+ * @typedef {{ epoch:number, operation:string, from:number, end:number, held?:string[], attempt:number, messages:import('../persistent-runs.mjs').PersistentEventView[], started:number, alarm?:number, workers?:import('./worker-store.mjs').WorkerFacts, launches?:number, waits?:number, sessionId?:string, decision?:Decision }} Batch
+ * @typedef {{ epoch:number, cursor:number, held?:string[], context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, paused?:string[], rejected?:string, answer?:string, history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
  */
 
@@ -32,7 +33,7 @@ const INSTRUCTIONS = [
   'When present: rejected says why your previousAnswer could not be used: correct that and return the whole answer again instead of starting over, firedAlarm is the alarm that caused this turn, and pendingAlarm is still set unless you return a new wakeAt.',
 ];
 // Only for a grant that lets its coordinator ask for workers.
-const WORKER_INSTRUCTIONS = 'You may ask the hub for workers with optional workers: [{name:"short-name",task:"complete instructions",doneWhen:"acceptance, or omit it to use the charter\'s"}], at most workers.available. Each one starts from the base commit in its own copy and sees only its task, not this conversation or other workers\' files. workers.open is already requested. A worker-finished message tells you what the hub observed: commit, files and status. Its claims are the worker\'s own words, not facts. Only a verdict message says that a commit was checked. Read a commit with git show. To correct or finish the work of one worker, add session:"id" with an id of workers.canContinue: your task is then its next message, and it keeps its conversation and its copy. When a task needs the work of others, add after:["name"]: it starts by itself once those tasks passed and is told their commits. Such a task shows waitsFor in workers.open; if that will never pass, end it with drop:["name"]. workers.named is what the hub knows of each name. If workers.canCheck is present, check:"id" with one of those ids asks an independent agent that cannot change files what is wrong with that delivery, and task says what to look at. Its answer is an opinion. With several commits, submit may be a list. Your context is only your own words: a worker exists only if workers.open lists it or a message reports it. While workers.open is empty, an answer without workers, submit, note or wakeAt is discarded, because nothing would continue the work. If nothing is left to do, say so in a note.';
+const WORKER_INSTRUCTIONS = 'You may ask the hub for workers with optional workers: [{name:"short-name",task:"complete instructions",doneWhen:"acceptance, or omit it to use the charter\'s"}], at most workers.available. Each one starts from the base commit in its own copy and sees only its task, not this conversation or other workers\' files. workers.open is already requested. A worker-finished message tells you what the hub observed: commit, files and status. Its claims are the worker\'s own words, not facts. Only a verdict message says that a commit was checked. Read a commit with git show. To correct or finish the work of one worker, add session:"id" with an id of workers.canContinue: your task is then its next message, and it keeps its conversation and its copy. When a task needs the work of others, add after:["name"]: it starts by itself once those tasks passed and is told their commits. Such a task shows waitsFor in workers.open; if that will never pass, end it with drop:["name"]. workers.named is what the hub knows of each name. If workers.canCheck is present, check:"id" with one of those ids asks an independent agent that cannot change files what is wrong with that delivery, and task says what to look at. Its answer is an opinion. With several commits, submit may be a list. Your context is only your own words: a worker exists only if workers.open lists it or a message reports it. While workers.open is empty, an answer without workers, submit, note or wakeAt is discarded, because nothing would continue the work. If nothing is left to do, say so in a note. Workers can write to you: a question waits for your answer. Optional decide (one short text or a list) reaches every worker, running or later.';
 
 /**
  * Escaping covers every quote and backslash, so this is never less than what
@@ -119,9 +120,9 @@ export function parseDecision(text, epoch, count = 0, explain = () => {}, offer 
   // One fence around the whole answer is formatting. Anything else around it is prose.
   try { d = JSON.parse(/^```(?:json)?([\s\S]*)```$/i.exec(text.trim())?.[1] ?? text); } catch { d = null; }
   if (!d || typeof d !== 'object' || Array.isArray(d)) return reject('the answer is not a single JSON object');
-  const unknown = Object.keys(d).find(key => !['epoch','context','note','submit','wakeAt','routes', ...(offer ? ['workers', 'drop'] : [])].includes(key));
+  const unknown = Object.keys(d).find(key => !['epoch','context','note','submit','wakeAt','routes', ...(offer ? ['workers', 'drop', 'decide'] : [])].includes(key));
   if (unknown !== undefined) return reject('unknown field' + (/^\w{1,40}$/.test(unknown) ? ` "${unknown}"` : ''));
-  for (const key of ['note','submit','wakeAt','routes','workers','drop']) if (d[key] === null) delete d[key];
+  for (const key of ['note','submit','wakeAt','routes','workers','drop','decide']) if (d[key] === null) delete d[key];
   if (d.epoch !== epoch) return reject('epoch is not the number in the prompt');
   if (typeof d.context !== 'string' || !d.context.trim()) return reject('context must be nonempty text');
   if (!validRoutes(d.routes, count)) return reject('routes must name distinct messages of this batch with message, request and reason');
@@ -133,7 +134,8 @@ export function parseDecision(text, epoch, count = 0, explain = () => {}, offer 
   const open = offer?.open ?? [];
   const idle = open.filter(r => r.waitsFor);
   if (d.drop !== undefined && !(Array.isArray(d.drop) && d.drop.every(/** @param {unknown} key */ key => idle.some(r => key === r.name || key === r.request)))) return reject('drop must list tasks of workers.open that show waitsFor');
-  const problem = d.workers === undefined ? undefined : workerAskProblem(d.workers, offer ?? { available: 0, open: [] });
+  const problem = (d.workers === undefined ? undefined : workerAskProblem(d.workers, offer ?? { available: 0, open: [] }))
+    ?? (d.decide === undefined ? undefined : decideProblem(d.decide));
   if (problem) return reject(problem);
   // A model can write that it asked for a worker and not ask. With nothing open, no later message would show it.
   const acts = d.workers?.length || d.note || d.wakeAt || [d.submit ?? []].flat().length;
@@ -163,6 +165,7 @@ export function createWakeStore(core, completionTarget) {
   }
   return {
     workers: createWorkerStore(core, update),
+    messages: createWorkerMessages(core, update),
     /** @param {Ensemble} row @param {import('./worker-store.mjs').WorkerLimits} [limits] present when it may ask for workers */
     prepare(row, limits) {
       return update(row, (s, run, db) => {
@@ -176,6 +179,9 @@ export function createWakeStore(core, completionTarget) {
         const workers = limits && workerFacts(s, limits);
         /** @type {Batch['messages']} */
         const messages = [];
+        // What earlier batches had no place for. The cursor has already passed it.
+        const quiet = (s.held ?? []).flatMap(id => db.events[id]?.view ?? []);
+        const free = () => PROMPT_LIMIT - RETRY_ROOM - size(wakePrompt(row, s, { epoch, messages: [], alarm, workers }));
         let end = s.cursor;
         let room = 0;
         for (; end < run.events.length && messages.length < 12; end++) {
@@ -187,7 +193,8 @@ export function createWakeStore(core, completionTarget) {
           // nothing about the sessions of its baseline, which have no status.
           const worker = v.source === 'runtime' ? s.workers?.[event.receipt?.binding?.sessionId ?? ''] : undefined;
           if (worker && (worker.status || !worker.done)) continue;
-          if (!messages.length) room = PROMPT_LIMIT - RETRY_ROOM - size(wakePrompt(row, s, { epoch, messages, alarm, workers }));
+          if (isQuiet(v)) { quiet.push(v); continue; }
+          if (!messages.length) room = free();
           const needs = size(JSON.stringify(v));
           // What does not fit waits for the next wake. A first message always
           // travels, cut if necessary, or one long message would stop the queue.
@@ -196,8 +203,15 @@ export function createWakeStore(core, completionTarget) {
           messages.push(v);
         }
         if (!messages.length && !alarm) return false;
+        if (!messages.length) room = free();
+        const held = addQuiet(messages, quiet, v => {
+          const needs = size(JSON.stringify(v));
+          if (needs > room) return false;
+          room -= needs;
+          return true;
+        }, run.events);
         s.epoch = epoch;
-        s.active = { epoch, operation: randomUUID(), from: s.cursor, end, messages, attempt: 1, started: now, alarm, workers };
+        s.active = { epoch, operation: randomUUID(), from: s.cursor, end, ...(held.length ? { held } : {}), messages, attempt: 1, started: now, alarm, workers };
         if (alarm) delete s.wakeAt;
         return true;
       });
@@ -237,6 +251,7 @@ export function createWakeStore(core, completionTarget) {
                 ...(r.request ? { allowed: false, denial: 'shadow-mode', next: 'continue-locally' } : {}) }) });
           }
           if (d.note) core.append(db, run, { source: 'coordinator', kind: 'note', text: d.note });
+          for (const text of [d.decide ?? []].flat()) core.append(db, run, { source: 'coordinator', kind: 'decision', text });
           for (const commit of new Set([d.submit ?? []].flat())) core.append(db, run, { source: 'coordinator', kind: 'verification-request', text: commit });
           for (const key of d.drop ?? []) {
             const r = s.requests?.filter(({ id, name }) => key === id || key === name).at(-1);
@@ -255,6 +270,7 @@ export function createWakeStore(core, completionTarget) {
           if (d.wakeAt) s.wakeAt = Math.max(now + 60000, Date.parse(d.wakeAt));
           s.context = d.context;
           s.cursor = b.end;
+          s.held = b.held;
           delete s.retryAt;
           delete s.rejected;
           delete s.answer;

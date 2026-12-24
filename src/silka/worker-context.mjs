@@ -1,26 +1,60 @@
-// A worker may read its assignment without receiving the coordinator profile.
+// A worker may read its assignment and write to its team without receiving the coordinator profile.
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { delegationKey } from './delegation.mjs';
 import { silkaConfigDir, pathsEqual } from './paths.mjs';
 import { projectWorktreeExists } from './project-sessions.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
+import { requestKey } from './runs/worker-messages.mjs';
+
+/**
+ * The lock of the journal retries a denied write for twenty seconds, which is longer than an
+ * agent waits for a command. So a sandbox that forbids the write has to answer first.
+ * @template T @param {string} directory @param {() => T} use @returns {T}
+ */
+function withJournal(directory, use) {
+  try {
+    const probe = path.join(directory, '.worker-' + randomUUID());
+    fs.writeFileSync(probe, '', { flag: 'wx' });
+    fs.rmSync(probe, { force: true });
+    return use();
+  } catch (e) {
+    const { code = '', message = '' } = /** @type {{code?:string,message?:string}} */ (e);
+    if (code === 'E_INPUT') throw e;
+    throw Error(`The journal cannot be used from here (${code || message}). Put what you wanted to say in your final answer.`);
+  }
+}
 
 /** @param {string[]} argv */
 export function workerContext(argv) {
   const [cmd, key] = argv;
-  if (argv.length > 2 || !['open', 'search'].includes(cmd ?? '')) throw Error('Worker context is read-only.');
+  const talks = cmd === 'post' || (cmd === 'inbox' && argv.length === 1);
+  if (!talks && (argv.length > 2 || !['open', 'search'].includes(cmd ?? ''))) throw Error('Worker context is read-only, except for post and inbox.');
   const directory = path.join(silkaConfigDir(), 'delegation', 'shared');
   const projects = JSON.parse(fs.readFileSync(path.join(directory, 'projects.json'), 'utf8')).projects;
-  const cwd = fs.realpathSync(process.cwd());
+  // An agent changes folder while it works. The outer ones say whose worktree this is.
+  const folders = [fs.realpathSync(process.cwd())];
+  for (let up = path.dirname(folders[0] ?? ''); up !== folders.at(-1); up = path.dirname(up)) folders.push(up);
   for (const project of projects) {
     if (project.origin !== 'silka-ensemble' || !/^[-a-f0-9]{36}$/.test(project.id)
-      || !path.basename(cwd).startsWith('shared-' + project.id.replaceAll('-', '').slice(0, 12) + '-')) continue;
+      || !folders.some(dir => path.basename(dir).startsWith('shared-' + project.id.replaceAll('-', '').slice(0, 12) + '-'))) continue;
     const ledger = JSON.parse(fs.readFileSync(path.join(directory, project.id + '.json'), 'utf8'));
-    const entry = Object.values(ledger.entries).find(e => e.worktreePath && pathsEqual(e.worktreePath, cwd));
+    const [ledgerKey, entry] = Object.entries(ledger.entries).find(([, e]) => e.worktreePath && folders.some(dir => pathsEqual(e.worktreePath, dir))) ?? [];
     if (!entry || (process.env.SILKA_TASK_ID && entry.taskId !== process.env.SILKA_TASK_ID)
       || !projectWorktreeExists(project, entry)) continue;
-    const runs = createPersistentRuns({ directory: path.join(silkaConfigDir(), 'persistent-runs'),
+    const journal = path.join(silkaConfigDir(), 'persistent-runs');
+    const runs = createPersistentRuns({ directory: journal,
       authorize: id => { if (id !== project.id) throw Error('Wrong project.'); } });
+    if (talks) {
+      return withJournal(journal, () => {
+        const row = runs.findEnsemble(project.id);
+        if (!row) throw Error('no ensemble');
+        const { requests = [] } = runs.wakes.workers.view(row);
+        const worker = { task: entry.taskId, session: entry.sessionId, started: requests.find(r => delegationKey(requestKey(r.id)) === ledgerKey)?.id };
+        return cmd === 'post' ? runs.wakes.messages.post(row, worker, argv.slice(1)) : runs.wakes.messages.inbox(row, worker);
+      });
+    }
     const row = runs.findEnsemble(project.id);
     if (!row) break;
     if (cmd === 'open' && key === 'charter') return row;

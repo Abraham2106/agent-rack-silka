@@ -90,7 +90,7 @@ test('names and waits are checked before anything is asked for', () => {
   assert.match(ask({ name: 'busy' }), /belongs to an open task/);
   assert.match(ask({ name: 'one', after: ['two'] }, { name: 'two', after: ['one'] }), /earlier tasks/);
   for (const after of [['nobody'], [], 'done', [1], Array(9).fill('done')]) assert.match(ask({ after }), /earlier tasks/);
-  for (const name of ['', 'Two', 'a b', '-a', 'a'.repeat(41), 5]) assert.match(ask({ name }), /name must be/);
+  for (const name of ['', 'Two', 'a b', '-a', 'a'.repeat(41), 'coordinator', 'worker', 5]) assert.match(ask({ name }), /name must be/);
   assert.match(ask({ name: 'one' }, { name: 'one' }), /once in the list/);
   assert.equal(says({ drop: ['later'], note: 'x' }), 'accepted');
   assert.equal(says({ drop: ['r2'], note: 'x' }), 'accepted');

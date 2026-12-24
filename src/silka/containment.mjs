@@ -30,6 +30,12 @@ export function taskIdFromWorktree(cwd) {
   return TASK_ID_RE.test(id) ? id : '';
 }
 
+/** Whether a folder is the worktree of a task or is inside one. @param {string} cwd @returns {boolean} */
+export function insideTaskWorktree(cwd) {
+  const up = path.dirname(cwd);
+  return taskIdFromWorktree(cwd) !== '' || (up !== cwd && insideTaskWorktree(up));
+}
+
 /** @param {Record<string, string | undefined>} [env] @returns {string} */
 export function callerTaskId(env = process.env) {
   const id = String(env.SILKA_TASK_ID ?? '').trim();

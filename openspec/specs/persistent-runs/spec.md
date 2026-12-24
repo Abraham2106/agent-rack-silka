@@ -277,6 +277,10 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 - **WHEN** no worker is open and no alarm is set, and the decision has no worker request, submission, note or alarm
 - **THEN** it is rejected with the reason, and the same messages are delivered again
 
+#### Scenario: Workers write to each other (ensemble-messages.test.mjs)
+- **WHEN** workers post notes, decisions and questions from their worktrees, the coordinator returns `decide`, and the hub restarts or repeats a launch
+- **THEN** the author comes from the worktree and the ledger, only a question wakes the coordinator, each post reaches it once, and the next prompt of a worker has the decisions and the posts for its task that it was not given, within a bound, and the same text on a retry
+
 ### Requirement: FR-PR-22 Deliveries and verdicts wake the coordinator
 The hub SHALL journal each finished worker turn once, with the commit and files it observed and the claims of the worker apart, and each finished operator check of that delivery once. Both SHALL wake the coordinator. A request for a check SHALL NOT count as one. The last budget turn SHALL wait until every open worker has ended.
 

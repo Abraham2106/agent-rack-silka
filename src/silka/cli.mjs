@@ -11,6 +11,8 @@ function printHelp() {
   silka post|search|open|claim|spawn|wait|submit|budget ... --config <ensemble-profile>
   silka stop <sessionId>|--all --config <ensemble-profile>   (operator only: cancel one running session of the ensemble or its children, or pause them and cancel all)
   silka resume --config <ensemble-profile>   (operator only: undo that pause and retry a blocked coordinator)
+  silka post <note|question|decision> "<text>" [--to <task-name>]   (a worker of an ensemble, in its worktree: tell the coordinator and the other workers)
+  silka inbox   (a worker of an ensemble, in its worktree: what was written to its task, and every decision)
   silka ls
   silka run <agent> "<prompt>" [--model m] [--workspace dir]
   silka send <id> "<message>" [--now]
@@ -89,8 +91,10 @@ async function main() {
     return;
   }
   // stop and resume are the operator's and not part of that grammar; inside a worker they are refused below.
-  if (['post','search','open','claim','spawn','wait','submit','budget','stop','resume'].includes(cmd)) {
-    if (process.env.SILKA_AGENT || process.env.SILKA_TASK_ID || Number(process.env.SILKA_DEPTH) > 0) {
+  if (['post','inbox','search','open','claim','spawn','wait','submit','budget','stop','resume'].includes(cmd)) {
+    // Claude Code runs without the shim that marks a worker. There the folder says it, unless an operator names a profile.
+    if (process.env.SILKA_AGENT || process.env.SILKA_TASK_ID || Number(process.env.SILKA_DEPTH) > 0
+      || (!argv.includes('--config') && !process.env.SILKA_ENSEMBLE_PROFILE && (await import('./containment.mjs')).insideTaskWorktree(process.cwd()))) {
       const { workerContext } = await import('./worker-context.mjs');
       console.log(JSON.stringify(workerContext(argv)));
       return;
