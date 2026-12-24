@@ -65,7 +65,8 @@ test('stop reaches the hub without joining the commands agents see', async t => 
 });
 
 test('the CLI maps stop to its own request and every other command to the shared grammar', () => {
-  assert.deepEqual(ensembleRequest(['stop']), ['silka_ensemble_stop', {}]);
+  assert.deepEqual(ensembleRequest(['stop', '--all']), ['silka_ensemble_stop', {}]);
+  assert.throws(() => ensembleRequest(['stop']), /Usage: silka stop/, 'PowerShell drops an empty id');
   assert.deepEqual(ensembleRequest(['stop', 'session-123456']), ['silka_ensemble_stop', { sessionId: 'session-123456' }]);
   assert.deepEqual(ensembleRequest(['stop', '']), ['silka_ensemble_stop', { sessionId: '' }]);
   assert.throws(() => ensembleRequest(['stop', 'one', 'two']), /Usage: silka stop/);

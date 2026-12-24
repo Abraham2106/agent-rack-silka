@@ -167,7 +167,7 @@ export function installAuthority(ctx, policy) {
   const guard = createAuthority(path.join(base, 'authority'), grants, launched);
   /**
    * An operator action, so it costs no turn and outlives the grant. Without a session
-   * it also pauses the runs, or the coordinator would start its turn again. The delegation
+   * it pauses the family first, or the coordinator would start its turn again. The delegation
    * ledgers name the workers; only the receipts name coordinator turns and workers
    * whose acknowledgement never reached a ledger.
    * @param {Grant} g @param {unknown} sessionId
@@ -183,21 +183,23 @@ export function installAuthority(ctx, policy) {
       for (const entry of Object.values(read(file).entries)) if (entry.sessionId) owned.add(entry.sessionId);
     }
     if (sessionId !== undefined && !owned.has(sessionId)) return guard.deny(cancelTool, 'E_POLICY', g.id);
+    if (sessionId === undefined) for (const member of members) runs.wakes.pause(ensemble(member), g.id, true);
     const cancelling = (sessionId === undefined ? [...owned] : [sessionId])
       .filter(id => ctx.sessionManager.getSession(id)?.status === 'running');
     for (const id of cancelling) ctx.sessionManager.cancelSession(id);
-    if (sessionId !== undefined) return { cancelling };
-    for (const member of members) runs.setHalted({ runId: ensemble(member).rootRunId, halted: true, reason: 'silka stop' });
-    return { cancelling, paused: true };
+    return { cancelling, ...(sessionId === undefined ? { paused: true } : {}) };
   }
-  /** Undoes a pause and retries what blocked a coordinator. @param {Grant} g */
+  /** Undoes the pause of this grant and retries what blocked a coordinator. @param {Grant} g */
   function resume(g) {
     for (const member of guard.family(g).members) {
-      const row = ensemble(member);
-      runs.setHalted({ runId: row.rootRunId, halted: false });
-      runs.wakes.unblock(row);
+      runs.wakes.pause(ensemble(member), g.id, false);
+      runs.wakes.unblock(ensemble(member));
     }
-    return { resumed: true };
+    return { state: runs.wakes.state(ensemble(g)) };
+  }
+  // A child that joined a paused family is paused with it.
+  for (const g of grants) {
+    if (runs.wakes.paused(ensemble(g)).includes(g.id)) for (const member of guard.family(g).members) runs.wakes.pause(ensemble(member), g.id, true);
   }
   const launch = ctx.toolMap.get(launchTool);
   const send = ctx.toolMap.get('agent_session_send');

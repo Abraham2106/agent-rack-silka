@@ -43,7 +43,7 @@ a turn even if the process had not started. The same range is retried with
 a fresh operation and epoch. This gives at-most-once dispatch per operation,
 with possible re-execution of read-only work after interruption.
 
-Halting the run cancels the session and releases the range without blocking
+Pausing the ensemble or halting its run cancels the session and releases the range without blocking
 or using an attempt; a decision that already settled commits after resume.
 A wake waits for a free hub session before it reserves, so a busy hub costs
 nothing. A launch that leaves no receipt started nothing, so it retries the

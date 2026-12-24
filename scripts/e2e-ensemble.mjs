@@ -196,10 +196,10 @@ try {
   assert.equal((await surface(['open', child.eventId])).view.kind, 'child-denied');
   assert.ok((await parity(['wait', 'w1', 'new note'])).endTurn);
   assert.deepEqual(Object.keys(await parity(['submit', 's1', newBase])), ['requestId']);
-  assert.deepEqual(cli(['stop']), { cancelling: [], paused: true });
+  assert.deepEqual(cli(['stop', '--all']), { cancelling: [], paused: true });
   assert.equal((await surface(['budget'])).state, 'paused');
   await assert.rejects(surface(['spawn', 'paused', 'Wait']), { code: 'E_HALTED' });
-  assert.deepEqual(cli(['resume']), { resumed: true });
+  assert.deepEqual(cli(['resume']), { state: 'active' });
   await assert.rejects(surface(['spawn', 'paused', 'Wait']), { code: 'E_BUDGET_EXHAUSTED' }, 'the key is free again after a pause');
   const budget = await parity(['budget']);
   assert.equal(budget.state, 'active');

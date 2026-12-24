@@ -110,7 +110,7 @@ export async function dispatchEnsemble(raw, { row, budget, board, spawn, inspect
 
 /**
  * `stop` and `resume` belong to the operator, so they have their own requests and stay out of the grammar above.
- * An empty id is passed on: dropping it would turn "stop this one" into "stop everything".
+ * Stopping everything has to be said: PowerShell drops an empty argument, so `silka stop "$id"` can arrive without its id.
  * @param {string[]} argv @returns {[string, Record<string, unknown>]}
  */
 export function ensembleRequest(argv) {
@@ -119,8 +119,8 @@ export function ensembleRequest(argv) {
     return ['silka_ensemble_resume', {}];
   }
   if (argv[0] !== 'stop') return ['silka', { argv }];
-  if (argv.length > 2) throw Error('Usage: silka stop [sessionId] --config <ensemble-profile>');
-  return ['silka_ensemble_stop', argv.length === 1 ? {} : { sessionId: argv[1] }];
+  if (argv.length !== 2) throw Error('Usage: silka stop <sessionId>|--all --config <ensemble-profile>');
+  return ['silka_ensemble_stop', argv[1] === '--all' ? {} : { sessionId: argv[1] }];
 }
 
 /** @param {string[]} args */

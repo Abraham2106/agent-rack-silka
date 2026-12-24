@@ -7,7 +7,7 @@ import { assertWriter } from './writer-lineage.mjs';
 /**
  * @typedef {{ epoch:number, context:string, routes?:import('./shadow.mjs').Route[], note?:string, submit?:string, wakeAt?:string }} Decision
  * @typedef {{ epoch:number, operation:string, from:number, end:number, attempt:number, messages:import('../persistent-runs.mjs').PersistentEventView[], started:number, alarm?:number, launches?:number, sessionId?:string, decision?:Decision }} Batch
- * @typedef {{ epoch:number, cursor:number, context:string, retryAt?:number, wakeAt?:number, active?:Batch, blocked?:string, rejected?:string, history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
+ * @typedef {{ epoch:number, cursor:number, context:string, retryAt?:number, wakeAt?:number, active?:Batch, blocked?:string, paused?:string[], rejected?:string, history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
  */
 
@@ -41,6 +41,12 @@ function clip(text, keep, where) {
   const end = /[\ud800-\udbff]/.test(text.charAt(keep - 1)) ? keep - 1 : keep; // Keep surrogate pairs whole.
   return text.slice(0, end) + ` [truncated: ${end} of ${text.length} characters shown; ${where}]`;
 }
+
+const PAUSE = 'silka stop';
+/** @returns {WakeState} */
+const fresh = () => ({ epoch: 0, cursor: 0, context: '', history: [] });
+/** @param {WakeState} state @param {import('../persistent-runs.mjs').PersistentRun} run */
+const isStopped = (state, run) => Boolean(run.halted || state.paused?.length);
 
 /** @template T @param {T} value @param {number} keep @param {string} where @returns {T} A copy with every long string cut. */
 const clipAll = (value, keep, where) =>
@@ -124,7 +130,7 @@ export function createWakeStore(core, completionTarget) {
       const run = core.runOf(db, row.rootRunId);
       if (run.projectId !== row.projectSessionId || db.ensembles[run.projectId]?.id !== row.id) throw Error('Wrong ensemble.');
       assertWriter(run, core.localNodeId);
-      const state = db.coordinators[row.id] ??= { epoch: 0, cursor: 0, context: '', history: [] };
+      const state = db.coordinators[row.id] ??= fresh();
       const changed = change(state, run, db);
       return { value: globalThis.structuredClone(state), changed };
     });
@@ -134,7 +140,7 @@ export function createWakeStore(core, completionTarget) {
     prepare(row) {
       return update(row, (s, run, db) => {
         const now = Date.parse(core.now());
-        if (run.halted || s.active || s.blocked || (s.retryAt ?? 0) > now) return false;
+        if (isStopped(s, run) || s.active || s.blocked || (s.retryAt ?? 0) > now) return false;
         const alarm = s.wakeAt && s.wakeAt <= now ? s.wakeAt : undefined;
         const epoch = s.epoch + 1;
         /** @type {Batch['messages']} */
@@ -167,12 +173,13 @@ export function createWakeStore(core, completionTarget) {
         const b = s.active;
         if (!b || b.operation !== batch.operation || b.epoch !== batch.epoch || s.epoch !== batch.epoch) throw Error('Stale coordinator epoch.');
         const now = Date.parse(core.now());
+        const stopped = isStopped(s, run);
         if (action.sessionId && !b.sessionId) {
           b.sessionId = action.sessionId;
           b.started = now; // Waiting for a free session is not part of the turn.
           return true;
         }
-        if (action.decision && validRoutes(action.decision.routes, b.messages.length) && action.decision.epoch === b.epoch && b.sessionId && !b.decision && !run.halted) {
+        if (action.decision && validRoutes(action.decision.routes, b.messages.length) && action.decision.epoch === b.epoch && b.sessionId && !b.decision && !stopped) {
           b.decision = action.decision;
           return true;
         }
@@ -183,8 +190,8 @@ export function createWakeStore(core, completionTarget) {
         }
         // A halt is the operator's choice, not a failure. A settled decision is
         // already paid for, so it waits here and commits after the resume.
-        if (action.fail && run.halted && b.decision) return false;
-        if (action.commit && b.decision && !run.halted) {
+        if (action.fail && stopped && b.decision) return false;
+        if (action.commit && b.decision && !stopped) {
           const d = b.decision;
           for (const r of d.routes ?? []) {
             const target = b.messages[r.message - 1];
@@ -207,8 +214,8 @@ export function createWakeStore(core, completionTarget) {
         delete s.active;
         if (action.fail) {
           if (action.reason) s.rejected = action.reason;
-          const blocked = !run.halted && (b.attempt >= maxAttempts || action.fail.startsWith('E_'));
-          if (blocked || run.halted) {
+          const blocked = !stopped && (b.attempt >= maxAttempts || action.fail.startsWith('E_'));
+          if (blocked || stopped) {
             // The cursor keeps the messages, but only the batch knows about its alarm.
             if (b.alarm) s.wakeAt = b.alarm;
             delete s.retryAt;
@@ -218,7 +225,7 @@ export function createWakeStore(core, completionTarget) {
             const eventId = core.append(db, run, { source: 'coordinator', kind: 'needs-human', to: 'dot',
               text: action.fail + (action.reason ? ': ' + action.reason : '') });
             queueDotMessage(db, run, eventId, completionTarget);
-          } else if (!run.halted) {
+          } else if (!stopped) {
             s.retryAt = now + 1000 * b.attempt;
             s.active = { ...b, attempt: b.attempt + 1, operation: randomUUID(), epoch: ++s.epoch,
               started: s.retryAt, launches: undefined, sessionId: undefined, decision: undefined };
@@ -240,15 +247,40 @@ export function createWakeStore(core, completionTarget) {
         return true;
       });
     },
+    /**
+     * The operator's pause names the grant that asked for it: a resume elsewhere in the
+     * family leaves it alone. Unlike the halt of a run, no role, holder or run tool changes it.
+     * The run is halted too, for the missions and views that only read that.
+     * @param {Ensemble} row @param {string} by @param {boolean} paused
+     */
+    pause(row, by, paused) {
+      return update(row, (s, run, db) => {
+        const others = (s.paused ?? []).filter(id => id !== by);
+        const already = others.length !== (s.paused ?? []).length;
+        // A pause used to be only a halt of the run with this reason.
+        const old = !already && !others.length && run.halted?.reason === PAUSE;
+        if (paused ? already : !already && !old) return false;
+        s.paused = paused ? [...others, by] : others;
+        if (paused) run.halted ??= { at: core.now(), by: 'operator', reason: PAUSE };
+        else if (!others.length && run.halted?.reason === PAUSE) delete run.halted;
+        core.append(db, run, { source: 'coordinator', kind: paused ? 'paused' : 'resumed', text: by });
+        return true;
+      });
+    },
     /** What the operator has to know when nothing advances. @param {Ensemble} row */
     state(row) {
       return core.tx(/** @returns {{value:string}} */ db => {
-        const blocked = db.coordinators?.[row.id]?.blocked;
-        return { value: core.runOf(db, row.rootRunId).halted ? 'paused' : blocked ? 'blocked: ' + blocked : 'active' };
+        const { blocked, paused } = db.coordinators?.[row.id] ?? {};
+        return { value: paused?.length ? 'paused' : core.runOf(db, row.rootRunId).halted ? 'halted'
+          : blocked ? 'blocked: ' + blocked : 'active' };
       });
     },
     /** @param {Ensemble} row */
-    halted(row) { return core.tx(db => ({ value: Boolean(core.runOf(db, row.rootRunId).halted) })); },
+    paused(row) { return core.tx(db => ({ value: [...db.coordinators?.[row.id]?.paused ?? []] })); },
+    /** @param {Ensemble} row */
+    halted(row) {
+      return core.tx(db => ({ value: isStopped(db.coordinators?.[row.id] ?? fresh(), core.runOf(db, row.rootRunId)) }));
+    },
     /** Whether a needs-human event leaves the journal. @param {Ensemble} row */
     notifies: row => completionTarget?.wakeOnMessages === true && completionTarget.projectSessionId === row.projectSessionId,
   };

@@ -54,12 +54,14 @@ function fixture(t, specs) {
       tool('agent_session_cancel', async ({ sessionId }) => { ctx.sessionManager.cancelSession(sessionId); return text('cancelled'); }),
     ]),
   };
+  const tools = new Map(ctx.toolMap);
   const auth = installAuthority(ctx, policy);
   const key = name => fs.readFileSync(path.join(base, 'authority', grants[name].id + '.key'), 'utf8');
   const call = async (toolName, name, args = {}) => JSON.parse((await ctx.toolMap.get(toolName)
     .handler({ project: grants[name].project, credential: key(name), ...args })).content[0].text);
   const live = name => auth.grants.find(g => g.id === grants[name].id);
-  return { dir, shared, receipts, grants, sessions, launches, auth, call, live, ctx,
+  const reinstall = () => installAuthority({ ...ctx, toolMap: tools }, policy);
+  return { dir, shared, receipts, grants, sessions, launches, auth, call, live, ctx, reinstall,
     reservations: () => Object.keys(JSON.parse(fs.readFileSync(path.join(base, 'authority', 'ledger.json'), 'utf8')).reservations).length };
 }
 
@@ -115,13 +117,50 @@ test('stopping an ensemble pauses it until the operator resumes', async t => {
   assert.deepEqual(await f.call(cancel, 'parent'), { cancelling: [], paused: true });
   assert.deepEqual([await state('parent'), await state('child')], ['paused', 'paused']);
   assert.equal(runs.wakes.prepare(row).active, undefined, 'a paused coordinator starts no turn');
-  assert.deepEqual(await f.call(resumeTool, 'parent'), { resumed: true });
+  assert.equal(runs.haltState({ runId: row.rootRunId }).halted, true, 'missions and views read the halt of the run');
+  assert.deepEqual(await f.call(resumeTool, 'parent'), { state: 'active' });
   assert.equal(runs.wakes.halted(child), false);
+  assert.equal(runs.haltState({ runId: row.rootRunId }).halted, false);
   runs.wakes.step(row, runs.wakes.prepare(row).active, { fail: 'timeout' }, 1);
   assert.equal(await state('parent'), 'blocked: timeout');
   assert.equal((await f.call(resumeTool, 'parent', { credential: 'worker' })).code, 'E_POLICY');
   await f.call(resumeTool, 'parent');
   assert.equal(runs.wakes.prepare(row).active.messages[0].text, 'work');
+});
+
+test('a pause needs no role in the run, and only its own resume lifts it', async t => {
+  const f = fixture(t, { parent: {}, child: { parent: 'parent' } });
+  const { runs } = f.auth;
+  const [row, child] = ['parent', 'child'].map(name => runs.findEnsemble(f.grants[name].project));
+  const agent = createPersistentRuns({ directory: path.join(process.env.SILKA_CONFIG_DIR, 'persistent-runs'), authorize: () => {}, actor: 'dot' });
+  agent.grantRun({ runId: row.rootRunId, participantId: 'dot', role: 'owner' });
+  assert.equal((await f.call(cancel, 'parent')).paused, true, 'roles in the run do not matter');
+  // Any agent of the project may use the run tool. It does not reach the hub's own pause.
+  for (const { rootRunId } of [row, child]) agent.setHalted({ runId: rootRunId, halted: false });
+  assert.deepEqual([runs.wakes.halted(row), runs.wakes.halted(child)], [true, true]);
+  await f.call(cancel, 'child');
+  await f.call(resumeTool, 'parent');
+  assert.deepEqual([runs.wakes.halted(row), runs.wakes.halted(child)], [false, true], 'the child was also stopped on its own');
+  assert.deepEqual(await f.call(resumeTool, 'child'), { state: 'active' });
+  agent.setHalted({ runId: row.rootRunId, halted: true, reason: 'the mission waits' });
+  assert.deepEqual(await f.call(resumeTool, 'parent'), { state: 'halted' }, 'a halt of the run is not a pause to undo');
+});
+
+test('a pause written as a halt of the run is still lifted', async t => {
+  const f = fixture(t, { parent: {} });
+  const { runs } = f.auth;
+  runs.setHalted({ runId: runs.findEnsemble(f.grants.parent.project).rootRunId, halted: true, reason: 'silka stop' });
+  assert.deepEqual(await f.call(resumeTool, 'parent'), { state: 'active' });
+});
+
+test('a child that joins a paused family starts paused', async t => {
+  const f = fixture(t, { parent: {}, child: { parent: 'parent' } });
+  const { wakes, findEnsemble } = f.auth.runs;
+  const child = findEnsemble(f.grants.child.project);
+  await f.call(cancel, 'parent');
+  wakes.pause(child, f.grants.parent.id, false);
+  f.reinstall();
+  assert.equal(wakes.halted(child), true);
 });
 
 test('a coordinator agent that cannot enforce read-only stops the hub at startup', t => {

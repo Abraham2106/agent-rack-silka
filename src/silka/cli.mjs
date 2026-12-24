@@ -9,7 +9,7 @@ function printHelp() {
 
   silka hub
   silka post|search|open|claim|spawn|wait|submit|budget ... --config <ensemble-profile>
-  silka stop [sessionId] --config <ensemble-profile>   (operator only: cancel one running session of the ensemble or its children, or pause them and cancel all)
+  silka stop <sessionId>|--all --config <ensemble-profile>   (operator only: cancel one running session of the ensemble or its children, or pause them and cancel all)
   silka resume --config <ensemble-profile>   (operator only: undo that pause and retry a blocked coordinator)
   silka ls
   silka run <agent> "<prompt>" [--model m] [--workspace dir]

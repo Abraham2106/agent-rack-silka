@@ -17,8 +17,9 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
 - A dedicated hub can admit every launch itself: one credential per ensemble, turns reserved before dispatch and
   charged to all ancestors, and direct launches denied and audited (ADR-0033). It accepts one generation of
   children, starts nothing after expiry, and refuses a read-only launch the agent cannot enforce.
-- `silka stop` cancels one session, or pauses the ensemble with its children and cancels all of them. `silka resume`
-  undoes the pause and retries a blocked coordinator, and `silka budget` shows the state. Operator only.
+- `silka stop <session>` cancels one session. `silka stop --all` pauses the ensemble with its children and cancels all
+  of them. `silka resume` undoes that pause and retries a blocked coordinator, and `silka budget` shows the state.
+  Operator only: no role or run tool of an agent lifts the pause or prevents it.
 - Eight ensemble commands share one grammar across the CLI and a single MCP tool (ADR-0033).
 - A persistent coordinator wakes from the journal with receipt-backed launches, durable context and rejection of
   stale epochs (ADR-0034). Child ensembles are only requested, never created. A pause, a full hub or an answer
