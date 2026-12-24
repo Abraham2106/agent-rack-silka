@@ -549,8 +549,9 @@ async function audit(left) {
       const request = requests.find(r => r.name === module);
       const posted = views.find(v => v.eventId === request?.event);
       assert.ok(posted && posted.index < index, 'not a claim about a posted request: ' + line);
-      // A verdict can arrive while the coordinator is answering an earlier batch.
-      const checks = verdicts.filter(v => v.index > posted.index && v.index < notes.get(index) && v.tests?.includes(module + '.test.mjs'));
+      // A verdict can arrive while the coordinator is answering an earlier batch. It can also come
+      // before the request: the pinned tests are in the repository, and a coordinator may read ahead.
+      const checks = verdicts.filter(v => v.index < notes.get(index) && v.tests?.includes(module + '.test.mjs'));
       if (!commit) {
         const failed = checks.filter(v => v.outcome === 'failed').map(deliveryKey);
         assert.ok(new Set(failed).size >= 3, 'gave up before three failed verdicts: ' + line);

@@ -479,7 +479,7 @@ El **escritor de verificaciones**. Es pequeño, sirve aunque se abandone la idea
 | 1. Nombre y encargo | Cumplida | `npm run e2e:ensemble`: dos clientes, conflicto de encargo, avance del commit base y reinicio del hub |
 | 2. Presupuesto y autoridad | Cumplida | La misma prueba: dos lanzamientos por un turno admiten uno, y el intento directo se rechaza y se registra |
 | 3. Ocho comandos | Cumplida en parte | Las dos vías coinciden y el prefijo ocupa 267 bytes. No se sabe si la terminal aislada de Codex alcanza el hub |
-| 4. Coordinador | Casi cumplida | `npm run e2e:coordinator` y `npm run e2e:workers` matan el hub sin duplicar lanzamientos. `scripts/e2e-ensemble-night.mjs` repite eso con un modelo real y sin nadie delante, y al final compara lo dicho con el disco. Con ventanas de 4 minutos, Codex y OpenCode entregaron tres módulos verificados cada uno, con cuatro y cinco caídas. Falta una ventana larga |
+| 4. Coordinador | Casi cumplida | `npm run e2e:coordinator` y `npm run e2e:workers` matan el hub sin duplicar lanzamientos. `scripts/e2e-ensemble-night.mjs` repite eso con un modelo real y sin nadie delante, y al final compara lo dicho con el disco. Con ventanas de 4 minutos, Codex y OpenCode entregaron tres módulos verificados cada uno, con cuatro y cinco caídas. Una ventana más larga se paró a los 28 minutos, después de mostrar un fallo que ya está corregido: el coordinador decía haber repartido un pedido y no lo había hecho (ADR-0035). Nadie ha corrido la noche entera |
 | 5. Ensembles hijos | Sin empezar | Las solicitudes en sombra se guardan, pero no hay datos para decidir |
 
 El coordinador ya puede continuar a un trabajador, por ejemplo para corregir una entrega rechazada. Las conversaciones sobreviven a un reinicio y cada seguimiento deja recibo (ADR-0036). `npm run e2e:workers` lo prueba con un hub real que se mata a mitad de un turno, con agentes deterministas.
@@ -498,4 +498,4 @@ Estas pruebas usan módulos pequeños. No prueban que reparta bien un trabajo di
 8. **Una misión a la espera ocupa su plaza** hasta que alguien actúe. No hay un comando para registrar una aprobación humana.
 9. **Las pruebas de extremo a extremo no corren en CI.** Se lanzan a mano.
 
-La fase 5 sigue sin justificarse. El modo sombra ya puede reunir datos, porque el coordinador reparte trabajo real. Antes conviene terminar la puerta 4 con una ventana larga.
+La fase 5 sigue sin justificarse. El modo sombra ya puede reunir datos, porque el coordinador reparte trabajo real. Antes conviene usar la fase 4 en trabajo de verdad.

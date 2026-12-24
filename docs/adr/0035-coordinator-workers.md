@@ -130,6 +130,10 @@ that turn completed, and only for the commit it recorded.
   `gpt-6.3-astra` (four hub crashes, 13 coordinator turns, 5 worker turns, 460 seconds)
   and OpenCode with `opencode/hy4-flash-free` (five crashes, 14 and 5 turns, 1004
   seconds). Each delivered the same three modules, one of them built on another.
+  A third window, after the rule above, delivered them too, and the coordinator used the
+  rule to say that nothing was left. The audit failed it because the coordinator had
+  built one module before its request arrived. The commit was checked again by hand,
+  and the audit now accepts that order.
 - The Codex workers of that script get two permissions that Silka does not give. On
   Windows its sandbox runs as another user, so Git refuses the worktree without
   `safe.directory`. And a linked worktree commits into the `.git` folder of the
