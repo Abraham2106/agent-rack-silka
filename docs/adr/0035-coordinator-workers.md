@@ -206,7 +206,10 @@ leaves out what the worker said about its own work, so that the opinion is indep
 
 The answer arrives as a `worker-finished` message with `checkOf` and `checked`. It is an
 opinion: only a check of the operator passes a task, `after` does not wait for it, and
-nobody can continue it. It counts against `maxTotal`, `maxActive` and the turns like a
+nobody can continue it. The coordinator reads all of it, up to 6000 characters. In the first
+real checks, the result format had no place for a problem with its line and its input. Astra put
+them as objects in `files`, which keeps only names, so "One defect found" arrived without the
+defect, four times out of four. The hub now turns the whole answer into text. It counts against `maxTotal`, `maxActive` and the turns like a
 worker. The grant admits this other agent only for read-only sessions.
 
 ## Limits

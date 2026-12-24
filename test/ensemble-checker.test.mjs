@@ -48,6 +48,27 @@ test('another agent looks at a delivery without being able to change it', async 
   assert.equal((await f.verify(f.sessions.get(worker.id), fixed)).outcome, 'passed');
 });
 
+test('the coordinator reads every problem that a check found, also when they are objects', async t => {
+  const f = fixture(t, { spec: { agent: 'codex' }, workers: { checker: 'claude', maxActive: 1 } });
+  f.post('work');
+  await f.answer({ workers: [{ task: 'write limit' }] });
+  const [worker] = f.running();
+  f.deliver(worker, bad);
+  const look = { workers: [{ check: worker.id, task: 'look' }] };
+  await f.answer(look);
+  /** What the coordinator reads when the check answers this, before it answers `then`. */
+  const reads = async (answer, then) => {
+    end(looking(f).at(-1), answer);
+    const wake = await f.answer(then);
+    return f.delivery(wake.messages.find(m => m.kind === 'worker-finished')).claims;
+  };
+  // The answer of a real check, with other values. Only its first line used to arrive.
+  const found = { summary: 'One defect found.', files: [{ path: 'feature.mjs', line: 1, input: { n: -1 }, expected: '0', actual: '-1' }], tests: ['Acceptance passed.'], blockers: [] };
+  assert.deepEqual(await reads(JSON.stringify(found, null, 2), look), { summary: 'One defect found.\nfiles:\n- path: feature.mjs; line: 1; input: {"n":-1}; expected: 0; actual: -1\ntests:\n- Acceptance passed.' });
+  const { summary } = await reads('Negative numbers fail. '.repeat(400), { note: 'read' });
+  assert.match(summary, /^Negative[^]{5900,}\[truncated: 6000 of 9199 characters shown; the rest was cut\]$/);
+});
+
 test('only a grant with a checker offers it, and only for what was delivered', async t => {
   const says = (ask, canCheck) => { let reason = 'accepted'; parseDecision(JSON.stringify({ epoch: 1, context: 'x', workers: [{ task: 'a', ...ask }] }), 1, 1, why => { reason = why; }, { available: 3, open: [], canContinue: ['w'], canCheck }); return reason; };
   assert.equal(says({ check: 'w' }, ['w']), 'accepted');

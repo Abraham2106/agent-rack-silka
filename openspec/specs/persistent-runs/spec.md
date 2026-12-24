@@ -263,7 +263,7 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 
 #### Scenario: Another agent checks a delivery (ensemble-checker.test.mjs)
 - **WHEN** the grant names a checker and the coordinator asks it about a finished worker
-- **THEN** the hub starts that agent read-only on the delivered commit, without the worker's own claims, and reports its answer as an opinion that neither passes nor fails the task
+- **THEN** the hub starts that agent read-only on the delivered commit, without the worker's own claims, and reports its whole answer, with every problem in whatever form it was written, as an opinion that neither passes nor fails the task
 
 #### Scenario: A person looks at an ensemble (ensemble-map.test.mjs)
 - **WHEN** the operator runs `silka ensembles`, with `--html` or `serve` for the drawing

@@ -31,7 +31,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
 - A coordinator cannot drop a request in silence. When no worker is open, it has to ask for one, submit a commit, set
   an alarm or say in a note that nothing is left. Any other answer is discarded and the messages come again (ADR-0035).
 - A grant can name a `checker`: the coordinator may ask that agent, read-only and in its own copy, what is wrong with
-  a delivery. Its answer is an opinion and never a verdict (ADR-0035).
+  a delivery. Its answer is an opinion and never a verdict (ADR-0035). The coordinator reads all of it: the first real
+  checks named the line and the input of every defect, and only "one defect found" arrived.
 - An answer of the coordinator is never rejected for its length. On its first real task the model wrote a good plan of
   26000 characters, the limit was 10000, and a turn of four minutes was lost. A task that does not fit in the prompt of
   its worker stays whole in the journal, and the worker is told how to read it. An answer that cannot be used for

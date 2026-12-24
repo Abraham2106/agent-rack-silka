@@ -29,6 +29,8 @@ import { gitRun } from './tasks/git.mjs';
 // About two and a half minutes of backoff before a request is reported as not started.
 export const MAX_LAUNCHES = 10;
 const WORKER_TIMEOUT = 3600000;
+// What a check found is read whole, unlike the words of who did the work.
+const OPINION = 6000;
 // Asking again would get the same answer.
 const REFUSALS = new Set(['E_BUDGET_EXHAUSTED', 'E_POLICY', 'E_APPROVAL_REQUIRED', 'E_CONFLICT', 'E_SCOPE', 'E_INPUT']);
 
@@ -198,7 +200,7 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
       continue;
     }
     if (!known?.done || known.turn !== turn) {
-      const { status, result } = await delegation.status({ sessionId });
+      const { status, result, finalText } = await delegation.status({ sessionId });
       const delivery = looked ? { commit: null } : observedDelivery(project, entry);
       // Rack failed the turn itself, so what it still holds are the words of an earlier one.
       const broken = info?.status === 'failed';
@@ -206,7 +208,8 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
         : info?.exitCode ? 'exit code ' + info.exitCode + (outOfUsage(info.summary) ? ', its account is out of usage' : '') : undefined;
       store.finished(row, sessionId, { turn, request, status, commit: delivery.commit, text: JSON.stringify({ session: sessionId, status, turn,
         reason, ...(looked ? { checkOf: looked.check, checked: looked.commit } : delivery),
-        ...(result && !broken ? { claims: { summary: result.summary, tests: result.tests.slice(0, 4), blockers: result.blockers.slice(0, 4) } } : {}) }) });
+        ...(result && !broken ? { claims: looked ? { summary: clip(opinion(finalText ?? result.summary), OPINION, 'the rest was cut') }
+          : { summary: result.summary, tests: result.tests.slice(0, 4), blockers: result.blockers.slice(0, 4) } } : {}) }) });
       boundary('worker-reported');
       continue;
     }
@@ -270,6 +273,21 @@ function shown(request) {
 }
 
 /**
+ * All that a check found, as text. The result format has no place for a problem with its line and its
+ * input, and models put it as an object where names of files go, which a normal result leaves out.
+ * @param {string} answer
+ */
+function opinion(answer) {
+  const text = (answer.split(/\n\n### Tool Calls Executed \(\d+\):/)[0] ?? '').trim();
+  let found;
+  try { found = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/gi, '')); } catch { return text; }
+  if (!found || typeof found !== 'object') return text;
+  const { summary = '', ...rest } = found;
+  const line = (/** @type {unknown} */ item) => '- ' + (item && typeof item === 'object' ? Object.entries(item).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join('; ') : String(item));
+  return [summary, ...Object.entries(rest).flatMap(([name, items]) => { const list = [items].flat(); return list.length ? [name + ':', ...list.map(line)] : []; })].join('\n').trim();
+}
+
+/**
  * An opinion helps only if it does not start from the opinion of the worker, so its words are left out.
  * @param {import('./runs/ensemble-methods.mjs').Ensemble} row @param {import('./runs/wake-store.mjs').WakeState} state
  * @param {import('./runs/worker-store.mjs').WorkerRequest} request
@@ -282,7 +300,7 @@ function checkTask({ charter }, state, { task, check, commit }) {
     'The other agent was asked: ' + clip(asked.map(r => r.task).join('\nThen: '), 3000, 'the rest was cut'),
     'It is part of: ' + clip(charter.originalRequest, 1000, 'full text in the stored charter'),
     'The limits of the operator apply to that work and to you: ' + clip(charter.limits, 1500, 'full text in the stored charter'),
-    'Report only problems that you can show, the worst first, each with its file, its line and an input that fails. If there is none, say so.'];
+    'Report only problems that you can show with an input that this work can really get. Put the worst first, each with its file, its line, that input, what should come out and what does. If there is none, say so.'];
 }
 
 /**
