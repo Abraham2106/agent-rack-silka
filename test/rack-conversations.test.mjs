@@ -38,7 +38,7 @@ async function fixture(t, { policy = 'workspace-write' } = {}) {
   const file = path.join(dir, 'rack.json');
   const hubs = [];
   const hub = async (changes = {}) => {
-    const entry = (transport, args = []) => ({ name: transport, command: process.execPath, args: [agent, ...args], transport, env: { RUNS_FILE: runsFile, TOKEN: 'private-value' } });
+    const entry = (transport, args = []) => ({ name: transport, command: process.execPath, args: [agent, ...args], transport, env: { RUNS_FILE: runsFile, MARKER: 'private-value' } });
     fs.writeFileSync(file, JSON.stringify({ port: 4321, allowedWorkspaces: [dir],
       agents: { claude: entry('claude_stream_json'), codex: entry('codex_exec_json', ['exec', '--json']), ...changes.agents },
       security: { executionPolicy: changes.policy ?? policy, sanitizeEnv: true, requireSseAuth: true, maxConcurrentSessions: 2 } }));
