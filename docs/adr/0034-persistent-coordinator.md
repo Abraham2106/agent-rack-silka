@@ -62,3 +62,29 @@ reason remain for operator review. Stale epoch writes are rejected.
 
 The live test exercises a bounded review task. It provides no evidence for
 the separate phase-five child-ensemble experiment.
+
+
+## Shadow routing before child admission
+
+A coordinator can include an optional routes array in its decision. Each entry
+contains a one-based message number in the frozen batch, a boolean request
+and a short reason. A true request records child-denied with the shadow reason
+and an instruction to continue locally. A false request records kept-local.
+An omitted decision is unobserved. Neither choice launches a process or
+creates an ensemble. The hub binds each decision to the original journal
+event, operation, epoch and session in the cursor transaction. These events
+never wake the coordinator.
+
+Run `node scripts/shadow-report.mjs <persistent-runs-directory> <project-uuid>`
+to list the decision IDs. An optional final grades file contains a JSON array
+of {taskId, decisionId, passed} from an independent operator check. The reporter
+rejects duplicate and mismatched grades. Ungraded decisions remain separate
+and a missing comparison yields null. The difference is denied pass rate minus
+kept-local pass rate. It is descriptive, since routing is self-selected.
+
+For an isolated pilot, `node scripts/e2e-shadow.mjs --live <new-directory>`
+uses two real read-only turns. First the coordinator routes twelve prepared
+briefs. Only after those decisions commit does it see numeric inputs. Local
+reference calculations grade every answer. The resulting report.json is
+accepted by the reporter. A pilot cannot establish demand on production
+tasks or prove that child ensembles would improve outcomes.

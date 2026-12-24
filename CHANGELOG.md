@@ -15,6 +15,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
 - Eight ensemble commands share one grammar across the CLI and a single MCP tool (ADR-0033).
 - A persistent coordinator wakes from the journal with receipt-backed launches, durable context and rejection of
   stale epochs (ADR-0034). Child ensembles are only requested, never created.
+- `scripts/shadow-report.mjs` compares graded outcomes of denied child requests with work kept local. The
+  difference is descriptive only.
 
 First beta. It promises only what has tests and a measured or demonstrated result; the rest is
 experimental (default-off flags) or postponed (`FUTURE.md`). Evidence: `docs/reports/`.

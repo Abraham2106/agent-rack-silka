@@ -163,3 +163,10 @@ An enabled strict hub SHALL retain a frozen journal range and a unique epoch per
 #### Scenario: A previous epoch reports late or retries run out (ensemble-supervisor.test.mjs)
 - **WHEN** an interrupted turn reports after replacement or a range exhausts its attempts
 - **THEN** stale results are rejected, unhandled messages stay pending and exhaustion leaves a single needs-human event
+
+### Requirement: FR-PR-19 Coordinator shadow decisions
+The hub SHALL bind a coordinator's shadow decisions to distinct messages within its current wake and persist them with the cursor. A child request SHALL be denied without dispatch. Missing scores SHALL remain unknown.
+
+#### Scenario: Shadow requests survive replay (ensemble-supervisor.test.mjs)
+- **WHEN** a turn requests independent help for one task and retains another, then restarts before commit
+- **THEN** each decision records its reason and original event once, no child starts, and only independently supplied matching grades enter pass rates
