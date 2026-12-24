@@ -479,19 +479,20 @@ El **escritor de verificaciones**. Es pequeño, sirve aunque se abandone la idea
 | 1. Nombre y encargo | Cumplida | `npm run e2e:ensemble`: dos clientes, conflicto de encargo, avance del commit base y reinicio del hub |
 | 2. Presupuesto y autoridad | Cumplida | La misma prueba: dos lanzamientos por un turno admiten uno, y el intento directo se rechaza y se registra |
 | 3. Ocho comandos | Cumplida en parte | Las dos vías coinciden y el prefijo ocupa 267 bytes. No se sabe si la terminal aislada de Codex alcanza el hub |
-| 4. Coordinador | Mitad cumplida | `npm run e2e:coordinator` mata el hub en cada paso sin duplicar lanzamientos. Con Claude Opus 5.6 solo hay ventanas de 2 minutos con una caída del hub. La noche sin intervención sigue pendiente |
+| 4. Coordinador | Mitad cumplida | `npm run e2e:coordinator` y `npm run e2e:workers` matan el hub sin duplicar lanzamientos. Con Claude Opus 5.6 hay ventanas de 2 minutos y una prueba de 5 minutos en la que repartió dos módulos sencillos entre dos trabajadores, con una caída del hub. La noche sin intervención sigue pendiente |
 | 5. Ensembles hijos | Sin empezar | Las solicitudes en sombra se guardan, pero no hay datos para decidir |
 
-Una ventana de 2 minutos prueba el mecanismo. No prueba que aguante una noche.
+Unos minutos prueban el mecanismo. No prueban que aguante una noche ni que reparta bien un trabajo difícil.
 
 ### Lo que falta, por importancia
 
-1. **El coordinador todavía no coordina.** Despierta, recuerda y contesta, pero no puede pedir un trabajador. Nada lee lo que se entrega con `submit`, y el final de un trabajador no lo despierta (6.2 y 6.3).
-2. **Un aviso de «necesita una persona» no sale de la máquina.** Queda en el diario, en el registro del hub y en `silka budget`.
-3. **Los turnos no se reparten por hijo.** Un hijo puede gastar los de otro. Tampoco se cuentan los agentes activos ni el total (6.5).
-4. **Los mensajes sin prueba no se marcan** y las reglas no empiezan como propuestas (6.7).
-5. **No hay medidas diarias** (sección 9) ni resumen del diario fuera de la máquina (sección 8).
-6. **Una misión a la espera ocupa su plaza** hasta que alguien actúe. No hay un comando para registrar una aprobación humana.
-7. **Las pruebas de extremo a extremo no corren en CI.** Se lanzan a mano.
+1. **El coordinador depende de una persona para verificar.** Pide trabajadores, y lo despiertan sus entregas y los veredictos (ADR-0035). Pero cada commit lo comprueba el operador con `silka verify`: `silka budget` muestra los que esperan.
+2. **El coordinador no puede continuar a un trabajador**, solo pedir otro. Un envío no deja recibo duradero y podría cobrarse dos veces.
+3. **Un aviso de «necesita una persona» no sale de la máquina.** Queda en el diario, en el registro del hub y en `silka budget`.
+4. **Los turnos no se reparten por hijo.** Un hijo puede gastar los de otro. Los agentes activos y el total solo se limitan para los trabajadores que pide un coordinador (6.5).
+5. **Los mensajes sin prueba no se marcan** y las reglas no empiezan como propuestas (6.7).
+6. **No hay medidas diarias** (sección 9) ni resumen del diario fuera de la máquina (sección 8).
+7. **Una misión a la espera ocupa su plaza** hasta que alguien actúe. No hay un comando para registrar una aprobación humana.
+8. **Las pruebas de extremo a extremo no corren en CI.** Se lanzan a mano.
 
-La fase 5 sigue sin justificarse. Antes conviene cerrar el punto 1, que es lo que daría datos al modo sombra.
+La fase 5 sigue sin justificarse. El modo sombra ya puede reunir datos, porque el coordinador reparte trabajo real. Antes conviene pasar la noche pendiente de la puerta 4.
