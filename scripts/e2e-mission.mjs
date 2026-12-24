@@ -100,25 +100,31 @@ try {
   let waits = 0;
   const abort = new AbortController();
   const timeout = setTimeout(() => abort.abort(), 90000);
-  const result = await watchMission(profile, { publisher, quiet: true, fallbackMs: 1000, signal: abort.signal,
+  const watch = onPass => watchMission(profile, { publisher, quiet: true, fallbackMs: 1000, signal: abort.signal,
     directory: path.join(dir, 'delivery'), runsDirectory: path.join(isolated.SILKA_CONFIG_DIR, 'persistent-runs'),
     connect: () => connectProjectClient(profile, { env }),
-    onPass(pass) {
-      if (states.at(-1) !== pass.state) states.push(pass.state);
-      sessionId ??= pass.sessionId;
-      if (pass.state !== 'waiting-verification' || waits++) return;
-      const ledger = JSON.parse(fs.readFileSync(path.join(isolated.SILKA_CONFIG_DIR, 'delegation', 'shared', projectSessionId + '.json'), 'utf8'));
-      const [entry] = Object.values(ledger.entries);
-      sessionId = entry.sessionId;
-      const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: entry.worktreePath, encoding: 'utf8' }).trim();
-      assert.equal(cli('verify', projectSessionId, sessionId, commit, 'missing.mjs').outcome, 'not_run');
-      // The operator decides later, while the watcher is already waiting.
-      setTimeout(() => assert.equal(cli('verify', projectSessionId, sessionId, commit, 'accept.mjs').outcome, 'passed'), 3000);
-    } });
-  clearTimeout(timeout);
+    onPass });
+  let worktree;
+  const result = await watch(pass => {
+    if (states.at(-1) !== pass.state) states.push(pass.state);
+    sessionId ??= pass.sessionId;
+    if (pass.state !== 'waiting-verification' || waits++) return;
+    const ledger = JSON.parse(fs.readFileSync(path.join(isolated.SILKA_CONFIG_DIR, 'delegation', 'shared', projectSessionId + '.json'), 'utf8'));
+    const [entry] = Object.values(ledger.entries);
+    sessionId = entry.sessionId;
+    worktree = entry.worktreePath;
+    const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: entry.worktreePath, encoding: 'utf8' }).trim();
+    assert.equal(cli('verify', projectSessionId, sessionId, commit, 'missing.mjs').outcome, 'not_run');
+    // The operator decides later, while the watcher is already waiting.
+    setTimeout(() => assert.equal(cli('verify', projectSessionId, sessionId, commit, 'accept.mjs').outcome, 'passed'), 3000);
+  });
   console.log(states.join(' > '));
   assert.equal(result?.state, 'complete');
   assert.equal(waits, 1, 'the mission waited for the operator');
+  // As after a merge. The check cannot be repeated, but it was made.
+  git('worktree', 'remove', '--force', worktree);
+  assert.equal((await watch(() => {}))?.state, 'complete', 'a finished mission does not reopen');
+  clearTimeout(timeout);
   assert.equal(fs.readFileSync(launches, 'utf8').trim().split('\n').length, 1, 'waiting launched no second worker');
   assert.equal(comments.size, 1);
   console.log('PASS: a mission without its own verifier completes only after silka verify, with one worker');

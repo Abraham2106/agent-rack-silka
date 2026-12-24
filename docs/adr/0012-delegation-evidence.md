@@ -46,4 +46,6 @@ records under the project's verification/attempts directory. A new turn, differe
 criterion or changed artifact invalidates a pass. No worker MCP tool writes it.
 
 A mission without a verification waits in `waiting-verification`. Only a failed
-check uses a retry or ends in `needs-correction`.
+check uses a retry or ends in `needs-correction`. A pass outlives the hub's memory
+of the session and a worktree removed after the merge. A worktree that still exists
+must hold the verified artifact, and the pass must cover the turn of the receipt.

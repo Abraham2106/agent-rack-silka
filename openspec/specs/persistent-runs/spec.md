@@ -124,6 +124,14 @@ Unless a mission supplies its own verifier, a checkpoint SHALL pass only on a tr
 - **WHEN** a mission with a retry left finishes its worker on a real hub and the operator runs `silka verify` later
 - **THEN** the watcher waits, launches no second worker, and reports `complete` after the check passes
 
+#### Scenario: A verified mission outlives its worktree (mission-supervisor.test.mjs, scripts/e2e-mission.mjs)
+- **WHEN** the hub forgets a verified session, or its worktree is removed after the merge
+- **THEN** the mission stays `complete`; a worktree that exists with other content leaves it `waiting-verification`
+
+#### Scenario: Waiting does not spend a variant's time (swarm-variants.test.mjs, T3c)
+- **WHEN** variants with a wall budget finish in time and the operator verifies one after that budget would have run out
+- **THEN** the verified variant is selected, and a variant that never finished is still exhausted
+
 #### Scenario: A hash the worker reports does not complete a mission view (rack-view.test.mjs, T1)
 - **WHEN** a completed receipt carries an artifact hash but no trusted verification
 - **THEN** the rack view shows `waiting-verification`, and the same receipt with a passed trusted verification shows `complete`

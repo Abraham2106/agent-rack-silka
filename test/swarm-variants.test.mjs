@@ -323,6 +323,29 @@ test('T3b default verifier: variants wait for the operator until one passes or a
   assert.equal((await all.sup.peek()).state, 'needs-correction');
 });
 
+test('T3c waiting for the operator does not spend the wall budget of a finished variant', async (t) => {
+  const h = harness(t, { count: 2, budget: { maxWallMs: 60_000 } });
+  let skew = 0;
+  let outcome = 'not_verified';
+  const sup = h.makeSup({ verify: undefined, now: () => Date.now() + skew,
+    readStatusEvidence: async () => ({ turn: 1, status: 'completed',
+      evidence: { verification: { outcome, artifact: sha('artifact') } } }) });
+  await h.launchAll(sup);
+  h.completeSession(0); h.completeSession(1);
+  assert.equal((await sup.pass()).state, 'waiting-verification');
+  skew = 3_600_000;
+  assert.equal((await sup.pass()).state, 'waiting-verification');
+  outcome = 'passed';
+  assert.equal((await sup.pass()).state, 'selected');
+  // A variant that never finished is still cut.
+  skew = 0;
+  const late = harness(t, { count: 2, budget: { maxWallMs: 60_000 } });
+  const running = late.makeSup({ now: () => Date.now() + skew });
+  await late.launchAll(running);
+  skew = 3_600_000;
+  assert.equal((await running.pass()).reason, 'variant-exhausted');
+});
+
 test('T4 concurrent supervisor passes spawn exactly N variants', async (t) => {
   const h = harness(t, { count: 3 });
   for (let round = 0; round < 8 && h.hub.creates < 3; round += 1) {

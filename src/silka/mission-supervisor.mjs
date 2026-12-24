@@ -160,15 +160,19 @@ function normalizeCheckpoints(runId, checkpoints) {
 // lives under its `evidence`. The run journal never carries a verification
 // (ADR-0012), so a completed receipt alone does not pass: it is pending until
 // the operator checks it. A worker that did not finish well failed already.
+// A recorded pass still counts once the session or its worktree is gone, so a
+// merged mission does not reopen, but only for the turn of this receipt.
 /** @param {{ evidence?: EvidenceLike | null, statusEvidence?: unknown }} ctx @returns {VerifyResult} */
 export function defaultMissionVerify({ evidence, statusEvidence }) {
-  const status = /** @type {{ evidence?: { verification?: unknown } | null } | null | undefined} */ (statusEvidence);
+  const status = /** @type {{ evidence?: { verification?: unknown } | null, settledVerification?: { turn: number } } | null | undefined} */ (statusEvidence);
   const execution = evidence?.execution;
   if (!execution || execution.status !== 'completed') return { passed: false, reason: 'final receipt is not completed' };
   if (execution.exitCode !== null && execution.exitCode !== undefined && execution.exitCode !== 0) {
     return { passed: false, reason: 'final receipt exit code is not zero' };
   }
-  return trustedVerdict(status?.evidence?.verification);
+  const verdict = trustedVerdict(status?.evidence?.verification);
+  const settled = status?.settledVerification;
+  return verdict.pending && settled && settled.turn >= Number(execution.binding?.turn) ? { passed: true } : verdict;
 }
 
 /** @param {RunsStore} runs @returns {CallFn} */
@@ -500,8 +504,8 @@ export function createMissionSupervisor(depsIn = {}) {
   // variant is terminal — verify in index order and claim the FIRST passing
   // variant exactly once. After selection the winner receipt plays the
   // checkpoint receipt role (decision for non-last, complete for last).
-  /** @param {number} index @param {BudgetState | null} budget @returns {Promise<VariantOutcome>} */
-  async function variantPass(index, budget) {
+  /** @param {number} index @param {BudgetState | null} budget @param {SnapshotData} snap @returns {Promise<VariantOutcome>} */
+  async function variantPass(index, budget, snap) {
     const cp = /** @type {NormalizedCheckpoint} */ (plan[index]);
     const variantPlan = /** @type {{ count: number, budget: VariantBudget }} */ (cp.variants);
     /** @type {(state: string, action: string, extra?: LooseObject) => PassResult} */
@@ -560,7 +564,10 @@ export function createMissionSupervisor(depsIn = {}) {
         const seObj = /** @type {LooseObject | null | undefined} */ (statusEvidence);
         const turnCount = seObj?.turn ?? seObj?.turnCount;
         const spawnedMs = v.spawnedAt ? Date.parse(v.spawnedAt) : NaN;
-        const wallMs = Number.isFinite(spawnedMs) ? Math.max(0, currentMs() - spawnedMs) : undefined;
+        // The clock stops with the worker: waiting for the operator's check is not its time.
+        const doneMs = Date.parse(String(snap.receipts.find((r) => r.sessionId === v.sessionId)?.execution?.observedAt));
+        const wallMs = Number.isFinite(spawnedMs)
+          ? Math.max(0, (Number.isFinite(doneMs) ? doneMs : currentMs()) - spawnedMs) : undefined;
         const exceeded = (variantBudget.maxTurns != null && Number.isSafeInteger(turnCount) && /** @type {number} */ (turnCount) > variantBudget.maxTurns)
           || (variantBudget.maxWallMs != null && wallMs !== undefined && wallMs > variantBudget.maxWallMs);
         if (!exceeded) continue;
@@ -688,7 +695,7 @@ export function createMissionSupervisor(depsIn = {}) {
     if (heldByWriter(writer)) return heldWriterResult(/** @type {WriterState} */ (writer), { checkpointIndex: 0 });
     for (let index = 0; index < plan.length; index += 1) {
       if (/** @type {NormalizedCheckpoint} */ (plan[index]).variants) {
-        const outcome = await variantPass(index, budget);
+        const outcome = await variantPass(index, budget, snap);
         if (outcome.settled) continue;
         return outcome.result;
       }

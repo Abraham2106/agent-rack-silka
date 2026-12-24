@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { criterionDigest, delegationEvidence } from './evidence.mjs';
+import { criterionDigest, delegationEvidence, settledVerification } from './evidence.mjs';
 import { withFileLock, writeAtomic } from './lock.mjs';
 import { redactSecrets } from './redact.mjs';
 import { pathKey, pathsEqual } from './paths.mjs';
@@ -21,7 +21,7 @@ import { tokensReportedOf } from './budget.mjs';
  * @typedef {{ kind: string, agent?: string, access: string, workspace: string, root: string, targetKey: string, followupId?: string, sessionId?: string }} SafetyDescriptor
  * @typedef {{ agent?: string, model?: string, mode: string, workspace: string, prompt: string, [key: string]: unknown }} LaunchPayload
  * @typedef {{ file: string, sharedFile?: string | null, launchPollMs?: number, launchWaitMs?: number, resolveWorkspace: (alias: string) => string, selectAgent: (root: string, roleLabel: string, access: string, harness?: string, attempt?: number) => { agent: string, model?: string }, callHub: (name: string, args: Record<string, unknown>) => Promise<HubInfo>, stamp: (prompt: string) => string, prepareTask?: (key: string) => Record<string, unknown>, taskChanges?: (entry: DelegationEntry) => unknown, validateTask?: (entry: DelegationEntry) => boolean, readVerification?: (sessionId: string) => unknown, artifactIdentity?: (entry: DelegationEntry) => unknown, validateResume?: (entry: DelegationEntry) => void, ensureLaunchReady?: () => Promise<unknown> | unknown, durableLaunch?: (operation: string, payload: LaunchPayload) => Promise<HubInfo>, assertVariantSendable?: (followupId: string | undefined) => unknown, resultFormatFor?: (root: string) => string | null | undefined, assertSafetyAllowed?: (descriptor: SafetyDescriptor) => Promise<unknown> | unknown, assertBudgetSpendable?: (followupId: string) => Promise<unknown> | unknown }} DelegationDeps
- * @typedef {{ sessionId: string, status: string, turn?: number, supportsFollowUp?: boolean, followUpMode?: string, nextAction?: string, result?: ParsedResult, finalText?: string, finalTextComplete?: boolean, finalTextRedacted?: boolean, changes?: unknown, evidence?: unknown }} DelegationStatusResult
+ * @typedef {{ sessionId: string, status: string, turn?: number, supportsFollowUp?: boolean, followUpMode?: string, nextAction?: string, result?: ParsedResult, finalText?: string, finalTextComplete?: boolean, finalTextRedacted?: boolean, changes?: unknown, evidence?: unknown, settledVerification?: { turn: number, artifact: string, ref: string } }} DelegationStatusResult
  * @typedef {(nextTurn: number, sessionId: string) => Promise<{ followupId?: string, [key: string]: unknown } | null | undefined> | { followupId?: string, [key: string]: unknown } | null | undefined} BeforeSendFn
  * @typedef {() => { followupId?: string, [key: string]: unknown } | null | undefined} BeforeLaunchFn
  * @typedef {{ confirmedSession: (key: string, followupId: string | undefined) => string | null, listTasks: () => Promise<{ tasks: Array<{ taskId: string | null, sessionId: string | null, agent: string | undefined, status: string }>, total: number }>, delegate: (raw: unknown, beforeLaunch?: BeforeLaunchFn, signal?: AbortSignal) => Promise<LaunchResult>, observeRuntime: (args: { sessionId: string }) => Promise<{ sessionId: string, status: string, turn?: number, evidence?: { observed: { exitCode?: number, tokensReported?: number, [key: string]: unknown } } }>, status: (args: { sessionId: string }) => Promise<DelegationStatusResult>, send: (args: { sessionId: string, text: string }, expectedTurn?: number, beforeSend?: BeforeSendFn) => Promise<{ sessionId: string, accepted: boolean }> }} DelegationApi
@@ -642,8 +642,10 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       const entry = sessionId(args, ['sessionId']);
       const id = /** @type {string} */ (entry.sessionId);
       const info = await lookup(id);
+      const settled = settledVerification({ entry, readVerification, artifactIdentity }, info.turnCount);
+      const kept = settled ? { settledVerification: settled } : {};
       if (entry.launchOperation && info.status === 'unavailable') {
-        return { sessionId: id, status: 'interrupted', nextAction: 'review-worktree' };
+        return { sessionId: id, status: 'interrupted', nextAction: 'review-worktree', ...kept };
       }
       const status = /** @type {string} */ (info.status);
       const failedByExitCode = info.status === 'failed'
@@ -651,7 +653,7 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       const receipt = { sessionId: id, status, ...(info.turnCount ? { turn: info.turnCount } : {}),
         ...(typeof info.supportsFollowUp === 'boolean' ? { supportsFollowUp: info.supportsFollowUp } : {}),
         ...(typeof info.followUpMode === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(info.followUpMode)
-          ? { followUpMode: info.followUpMode } : {}) };
+          ? { followUpMode: info.followUpMode } : {}), ...kept };
       if (!terminal.has(status)) return receipt;
       const result = failedByExitCode
         ? { summary: safeText(info.summary, 1200), files: [], tests: [], blockers: [], structured: false }

@@ -61,6 +61,30 @@ export function trustedVerdict(verification) {
   return { passed: true };
 }
 
+/** @param {TrustedVerification | null | undefined} record @param {EvidenceEntry} entry @returns {record is TrustedVerification & { turn: number, artifact: string, source: string, ref: string }} */
+const belongs = (record, entry) => record?.version === 1 && record.sessionId === entry.sessionId
+  && Number.isSafeInteger(record.turn) && /** @type {number} */ (record.turn) > 0
+  && sha256.test(entry.criterionDigest ?? '') && record.criterionDigest === entry.criterionDigest
+  && typeof record.artifact === 'string' && sha256.test(record.artifact)
+  && (record.source === 'verifier' || record.source === 'human')
+  && typeof record.ref === 'string' && safeRef.test(record.ref);
+
+/**
+ * The operator's pass of a turn that can no longer be read live, because the
+ * hub forgot the session or its worktree was removed after a merge. A worktree
+ * that still exists must hold the verified artifact. The caller matches the
+ * turn with a journaled receipt.
+ * @param {Pick<DelegationEvidenceInput, 'entry'|'readVerification'|'artifactIdentity'>} input @param {unknown} [turnCount] known last turn
+ * @returns {{ turn: number, artifact: string, ref: string } | undefined}
+ */
+export function settledVerification({ entry, readVerification, artifactIdentity }, turnCount) {
+  const record = /** @type {TrustedVerification | null | undefined} */ (readVerification?.(/** @type {string} */ (entry.sessionId)));
+  if (!belongs(record, entry) || record.outcome !== 'passed' || (turnCount !== undefined && turnCount !== record.turn)) return undefined;
+  const { worktreePath } = entry;
+  if (typeof worktreePath !== 'string' || (fs.existsSync(worktreePath) && artifactIdentity?.(entry) !== record.artifact)) return undefined;
+  return { turn: record.turn, artifact: record.artifact, ref: record.ref };
+}
+
 /** @param {DelegationEvidenceInput} input @returns {DelegationEvidenceResult} */
 export function delegationEvidence({ info, entry, result, changes, readVerification, artifactIdentity }) {
   const exitCode = Number.isSafeInteger(info.exitCode) ? /** @type {number} */ (info.exitCode) : null;
@@ -75,18 +99,13 @@ export function delegationEvidence({ info, entry, result, changes, readVerificat
   // No verifier configured/recorded means no extra Git or file operations.
   const record = /** @type {TrustedVerification | null | undefined} */ (readVerification?.(/** @type {string} */ (entry.sessionId)));
   const changesRecord = /** @type {{ available?: unknown } | null | undefined} */ (changes);
-  if (record?.version === 1 && record.sessionId === entry.sessionId
-    && Number.isSafeInteger(info.turnCount) && /** @type {number} */ (info.turnCount) > 0 && record.turn === info.turnCount
-    && sha256.test(entry.criterionDigest ?? '') && record.criterionDigest === entry.criterionDigest
-    && typeof record.artifact === 'string' && sha256.test(record.artifact)
+  if (belongs(record, entry) && record.turn === info.turnCount
     && (record.outcome === 'passed' || record.outcome === 'failed')
-    && (record.source === 'verifier' || record.source === 'human')
-    && typeof record.ref === 'string' && safeRef.test(record.ref)
     && changesRecord?.available === true && artifactIdentity?.(entry) === record.artifact) {
     verification = {
-      outcome: /** @type {string} */ (record.outcome),
-      source: /** @type {string} */ (record.source),
-      ref: /** @type {string} */ (record.ref),
+      outcome: record.outcome,
+      source: record.source,
+      ref: record.ref,
       artifact: record.artifact,
     };
   }

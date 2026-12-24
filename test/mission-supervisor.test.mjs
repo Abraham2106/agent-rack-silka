@@ -15,7 +15,7 @@ const sha = (value) => createHash('sha256').update(value).digest('hex');
 
 // Real delegation ledger + real persistent-runs store + stateful fake hub
 // workers + counting fake publisher. Temp dirs only, no network/gh.
-function harness(t, { checkpointCount = 3, verification = null } = {}) {
+function harness(t, { checkpointCount = 3, verification = null, worktree } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-mission-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const runsDirectory = path.join(directory, 'runs');
@@ -47,6 +47,7 @@ function harness(t, { checkpointCount = 3, verification = null } = {}) {
     selectAgent: () => ({ agent: 'codex' }),
     stamp: (prompt) => 'from-test ' + prompt,
     taskChanges: () => ({ available: true, files: [] }),
+    ...(worktree ? { prepareTask: () => ({ worktreePath: worktree }), validateTask: () => true } : {}),
     artifactIdentity: (entry) => artifacts.get(entry.sessionId),
     readVerification: (sessionId) => verification && {
       version: 1, sessionId, turn: 1, criterionDigest: criterionDigest('Checkpoint 1 acceptance.'),
@@ -63,6 +64,7 @@ function harness(t, { checkpointCount = 3, verification = null } = {}) {
       if (name === 'agent_session_status') {
         const s = hub.sessions.get(args.sessionId);
         assert.ok(s, 'unknown fake session ' + args.sessionId);
+        if (s.forgotten) throw Object.assign(Error('expired'), { code: 'E_EXPIRED' });
         return { status: s.status, sessionId: args.sessionId, agentId: 'codex',
           supportsFollowUp: true, turnCount: s.turnCount, summary: 'ok', exitCode: s.exitCode };
       }
@@ -493,4 +495,34 @@ test('watchMission reaches complete with its own wiring and the default verifier
     if (i === 0) h.completeCheckpoint(0);
   }
   assert.deepEqual(states, ['waiting-worker', 'published', 'complete']);
+});
+
+test('a verified mission stays complete after its session and worktree are gone', async (t) => {
+  const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-mission-worktree-'));
+  t.after(() => fs.rmSync(worktree, { recursive: true, force: true }));
+  const verification = { artifact: sha('artifact-0') };
+  const h = harness(t, { checkpointCount: 1, verification, worktree });
+  // A fresh supervisor each time, as after a restart.
+  const look = async () => {
+    const { state, terminal } = await h.makeSup({ verify: undefined,
+      readStatusEvidence: ({ sessionId }) => h.api.status({ sessionId }) }).peek();
+    return [state, terminal];
+  };
+  const sup = h.makeSup();
+  await sup.pass();
+  h.completeCheckpoint(0);
+  await sup.pass();
+  assert.deepEqual(await look(), ['complete', true]);
+  const [sessionId] = h.hub.created;
+  h.hub.sessions.get(sessionId).forgotten = true;
+  assert.deepEqual(await look(), ['complete', true], 'the hub forgot the session');
+  h.artifacts.set(sessionId, sha('changed later'));
+  assert.deepEqual(await look(), ['waiting-verification', false], 'the worktree is no longer what was verified');
+  fs.rmSync(worktree, { recursive: true });
+  h.artifacts.delete(sessionId);
+  assert.deepEqual(await look(), ['complete', true], 'the worktree was removed after the merge');
+  verification.outcome = 'failed';
+  assert.deepEqual(await look(), ['waiting-verification', false]);
+  Object.assign(verification, { outcome: 'passed', turn: 0 });
+  assert.deepEqual(await look(), ['waiting-verification', false], 'a pass of an earlier turn');
 });
