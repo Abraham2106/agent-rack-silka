@@ -119,9 +119,10 @@ that turn completed, and only for the commit it recorded.
   reservations and charges agree turn by turn; and every module called done passed
   its pinned test on that exact commit. It covers the recorded window and small
   modules only. A machine that was suspended does not pass.
-  It passed on 24 December 2026 with `--agent codex --model gpt-6.3-astra --minutes 4`:
-  three modules, one of them built on another, with four hub crashes, 13 coordinator
-  turns and 5 worker turns.
+  On 24 December 2026 it passed with `--minutes 4` and two agents: Codex with
+  `gpt-6.3-astra` (four hub crashes, 13 coordinator turns, 5 worker turns, 460 seconds)
+  and OpenCode with `opencode/hy4-flash-free` (five crashes, 14 and 5 turns, 1004
+  seconds). Each delivered the same three modules, one of them built on another.
 - The Codex workers of that script get two permissions that Silka does not give. On
   Windows its sandbox runs as another user, so Git refuses the worktree without
   `safe.directory`. And a linked worktree commits into the `.git` folder of the
