@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
 import { createDelegation } from '../src/silka/delegation.mjs';
+import { criterionDigest } from '../src/silka/evidence.mjs';
 import { createMissionSupervisor, superviseMissionPass, watchMission } from '../src/silka/mission-supervisor.mjs';
 
 const projectSessionId = '00000000-0000-4000-8000-000000000001';
@@ -14,7 +15,7 @@ const sha = (value) => createHash('sha256').update(value).digest('hex');
 
 // Real delegation ledger + real persistent-runs store + stateful fake hub
 // workers + counting fake publisher. Temp dirs only, no network/gh.
-function harness(t, { checkpointCount = 3 } = {}) {
+function harness(t, { checkpointCount = 3, verification = null } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-mission-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const runsDirectory = path.join(directory, 'runs');
@@ -45,6 +46,12 @@ function harness(t, { checkpointCount = 3 } = {}) {
     resolveWorkspace: () => directory,
     selectAgent: () => ({ agent: 'codex' }),
     stamp: (prompt) => 'from-test ' + prompt,
+    taskChanges: () => ({ available: true, files: [] }),
+    artifactIdentity: (entry) => artifacts.get(entry.sessionId),
+    readVerification: (sessionId) => verification && {
+      version: 1, sessionId, turn: 1, criterionDigest: criterionDigest('Checkpoint 1 acceptance.'),
+      artifact: artifacts.get(sessionId), outcome: 'passed', source: 'verifier', ref: 'fixture', ...verification,
+    },
     async callHub(name, args) {
       if (name === 'agent_session_create') {
         hub.creates += 1;
@@ -247,26 +254,33 @@ test('final verification failure is a named terminal stop, never a silent retry'
   assert.equal(h.hub.creates, 1, 'verification failure must not auto-retry a delegation');
 });
 
-test('default verifier needs a recorded artifact hash; readStatusEvidence can supply it', async (t) => {
-  const strict = harness(t, { checkpointCount: 1 });
-  const supStrict = strict.makeSup({ verify: undefined });
-  await supStrict.pass();
-  strict.completeCheckpoint(0);
-  assert.equal((await supStrict.pass()).state, 'published');
-  assert.equal((await supStrict.pass()).state, 'needs-correction',
-    'receipt alone (no artifact hash anywhere) must not complete by default');
-
-  const withEvidence = harness(t, { checkpointCount: 1 });
-  const supEv = withEvidence.makeSup({
-    verify: undefined,
-    readStatusEvidence: async ({ sessionId }) => ({
-      verification: { outcome: 'passed', artifact: withEvidence.artifacts.get(sessionId) },
-    }),
+// The status comes from the real delegation.status(), so the gate is tested
+// against the shape production returns and not against a hand-written one.
+for (const [name, record, state, reason] of [
+  ['passed', {}, 'complete'],
+  ['failed', { outcome: 'failed' }, 'needs-correction', /verification failed/],
+  ['passed for another artifact', { artifact: sha('older artifact') }, 'needs-correction', /no trusted verification/],
+  ['absent', null, 'needs-correction', /no trusted verification/],
+]) {
+  test('default verifier over the real status: trusted check ' + name + ' ends ' + state, async (t) => {
+    const h = harness(t, { checkpointCount: 1, verification: record });
+    const sup = h.makeSup({ verify: undefined, readStatusEvidence: ({ sessionId }) => h.api.status({ sessionId }) });
+    await sup.pass();
+    h.completeCheckpoint(0);
+    assert.equal((await sup.pass()).state, 'published');
+    const last = await sup.pass();
+    assert.equal(last.state, state);
+    if (reason) assert.match(last.reason, reason);
   });
-  await supEv.pass();
-  withEvidence.completeCheckpoint(0);
-  assert.equal((await supEv.pass()).state, 'published');
-  assert.equal((await supEv.pass()).state, 'complete');
+}
+
+test('default verifier fails closed without status evidence', async (t) => {
+  const h = harness(t, { checkpointCount: 1 });
+  const sup = h.makeSup({ verify: undefined });
+  await sup.pass();
+  h.completeCheckpoint(0);
+  assert.equal((await sup.pass()).state, 'published');
+  assert.equal((await sup.pass()).state, 'needs-correction', 'a receipt alone must not complete by default');
 });
 
 test('watch loop uses injected sleep, stops at complete, and once mode never sleeps', async (t) => {
@@ -340,4 +354,34 @@ test('watchMission wires a profile (runCompletion + mission) through an injected
   assert.equal(result.action, 'delegate');
   assert.equal(h.hub.creates, 1);
   assert.equal(h.makeRuns().followups().targets.length, 1);
+});
+
+test('watchMission reaches complete with its own wiring and the default verifier', async (t) => {
+  const h = harness(t, { checkpointCount: 1, verification: {} });
+  const profile = path.join(h.directory, 'profile.json');
+  fs.writeFileSync(profile, JSON.stringify({
+    persistentRuns: true, runCompletion: target, mission: { runId: h.runId, checkpoints: h.checkpoints },
+  }));
+  const methods = { silka_run_followups: 'followups', silka_run_observe: 'observe',
+    silka_run_inbox: 'inbox', silka_run_evidence: 'evidence' };
+  const connection = {
+    async call(name, args) {
+      if (name === 'silka_delegate') {
+        const { projectSessionId: pid, runId, ...rest } = args;
+        return h.api.delegate(rest, () => h.makeRuns().reserveDelegation(runId, pid, rest.idempotencyKey));
+      }
+      if (name === 'silka_delegation_status') return h.api.status({ sessionId: args.sessionId });
+      if (!methods[name]) throw new Error('unexpected ' + name);
+      return h.makeRuns()[methods[name]](args);
+    },
+    close: async () => {},
+  };
+  const states = [];
+  for (let i = 0; i < 3; i += 1) {
+    const result = await watchMission(profile, { once: true, directory: h.deliveryDirectory,
+      connect: async () => connection, publisher: h.publisher, onPass: () => {} });
+    states.push(result.state);
+    if (i === 0) h.completeCheckpoint(0);
+  }
+  assert.deepEqual(states, ['waiting-worker', 'published', 'complete']);
 });

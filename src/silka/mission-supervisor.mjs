@@ -14,6 +14,7 @@ import {
 import { variantIdempotencyKey } from './persistent-runs.mjs';
 import { runFeatureEnabled } from './feature-flags.mjs';
 import { diffRunStates, replayRun, replaySummary } from './run-snapshots.mjs';
+import { trustedVerdict } from './evidence.mjs';
 
 // Reconstruct checkpoint progress from the durable inbox, follow-ups and
 // receipts. A pass takes at most one action. Derive stable delegation keys
@@ -155,19 +156,18 @@ function normalizeCheckpoints(runId, checkpoints) {
   });
 }
 
+// statusEvidence is what silka_delegation_status returns; the trusted check
+// lives under its `evidence`. The run journal never carries a verification
+// (ADR-0012), so a completed receipt alone does not pass.
 /** @param {{ evidence?: EvidenceLike | null, statusEvidence?: unknown }} ctx @returns {VerifyResult} */
 export function defaultMissionVerify({ evidence, statusEvidence }) {
-  const seObj = /** @type {LooseObject | null | undefined} */ (statusEvidence);
+  const status = /** @type {{ evidence?: { verification?: unknown } | null } | null | undefined} */ (statusEvidence);
   const execution = evidence?.execution;
   if (!execution || execution.status !== 'completed') return { passed: false, reason: 'final receipt is not completed' };
   if (execution.exitCode !== null && execution.exitCode !== undefined && execution.exitCode !== 0) {
     return { passed: false, reason: 'final receipt exit code is not zero' };
   }
-  const artifact = [/** @type {LooseObject | null | undefined} */ (seObj?.verification)?.artifact, evidence?.verification?.artifact,
-    execution.artifactHash, execution.artifact, evidence?.artifactHash]
-    .find((value) => typeof value === 'string' && sha256Hex.test(value));
-  if (!artifact) return { passed: false, reason: 'no artifact hash recorded' };
-  return { passed: true };
+  return trustedVerdict(status?.evidence?.verification);
 }
 
 /** @param {RunsStore} runs @returns {CallFn} */
@@ -1133,7 +1133,7 @@ export async function watchMission(profile, opts = {}) {
     return supervisor.pass();
   };
   return watchMissionPasses(profile, opts, {
-    command: 'watch-mission', input, emit, projectSessionId: target.projectSessionId,
+    command: 'watch-mission', invalid: input, emit, projectSessionId: target.projectSessionId,
     run: runPass, report: onPass, terminal: (r) => r.state === 'complete' || r.state === 'needs-correction',
     runId,
   });
@@ -1145,16 +1145,16 @@ export async function watchMission(profile, opts = {}) {
  * @template {{ state: string, runId?: string }} T
  * @param {string} profile
  * @param {Pick<WatchMissionOpts, 'fallbackMs' | 'intervalMs' | 'reconnectDelayMs' | 'once' | 'wake' | 'runsDirectory' | 'quiet' | 'signal' | 'sleep' | 'timers' | 'connect'> & { onFallbackPickup?: (result: T) => void }} opts
- * @param {{ command: string, input: () => Error, emit: ((name: string, payload: LooseObject) => void) & { enabled?: boolean },
+ * @param {{ command: string, invalid: () => Error, emit: ((name: string, payload: LooseObject) => void) & { enabled?: boolean },
  *   projectSessionId: string, runId?: string, run: (conn: SupervisorConnection) => Promise<T>,
  *   report: (result: T) => Promise<boolean>, terminal: (result: T) => boolean }} handlers
  */
 export async function watchMissionPasses(profile, opts, handlers) {
-  const { command, input, emit, projectSessionId, run, report, terminal } = handlers;
+  const { command, invalid, emit, projectSessionId, run, report, terminal } = handlers;
   const fallbackMs = opts.fallbackMs ?? opts.intervalMs ?? FALLBACK_POLL_MS;
   const reconnectDelayMs = opts.reconnectDelayMs ?? opts.intervalMs ?? RECONNECT_DELAY_MS;
   for (const value of [fallbackMs, reconnectDelayMs]) {
-    if (typeof value !== 'number' || Number.isNaN(value) || value < 0) throw input();
+    if (typeof value !== 'number' || Number.isNaN(value) || value < 0) throw invalid();
   }
   /** @type {() => Promise<SupervisorConnection>} */
   const connect = opts.connect ?? (async () => {
@@ -1173,7 +1173,7 @@ export async function watchMissionPasses(profile, opts, handlers) {
       return result;
     } finally { await connection?.close().catch(() => {}); }
   }
-  if (opts.wake !== undefined && (typeof opts.wake?.wait !== 'function' || typeof opts.wake?.notify !== 'function')) throw input();
+  if (opts.wake !== undefined && (typeof opts.wake?.wait !== 'function' || typeof opts.wake?.notify !== 'function')) throw invalid();
   /** @type {{ wake: WakeGateLike, error: unknown, close: () => void } | null} */
   let storeWatch = null;
   let wakeGate = opts.wake;

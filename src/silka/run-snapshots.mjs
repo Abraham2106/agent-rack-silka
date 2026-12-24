@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { tokensReportedOf } from './budget.mjs';
+import { trustedVerdict } from './evidence.mjs';
 
 /**
  * @typedef {Error & { code: string }} SnapshotError
@@ -45,7 +46,6 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
 const input = () => fail('E_INPUT', 'Invalid run snapshot arguments.');
 /** @type {(value: unknown) => string} */
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const sha256Hex = /^[0-9a-f]{64}$/;
 
 /** @param {unknown} record @returns {SnapshotView} */
 function viewOf(record) {
@@ -134,10 +134,7 @@ function verifyReceipt({ verify, index, view, full }) {
   if (full.exitCode !== null && full.exitCode !== undefined && full.exitCode !== 0) {
     return { passed: false, reason: 'final receipt exit code is not zero' };
   }
-  const artifact = [/** @type {{ artifact?: unknown } | null | undefined} */ (full.verification)?.artifact, full.artifactHash, full.artifact, view.receipt?.artifact]
-    .find((value) => typeof value === 'string' && sha256Hex.test(value));
-  if (!artifact) return { passed: false, reason: 'no artifact hash recorded' };
-  return { passed: true };
+  return trustedVerdict(full.verification);
 }
 
 // Pure re-derivation of run state from journal prefix events. `verify`, when

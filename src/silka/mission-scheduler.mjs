@@ -698,7 +698,7 @@ export async function watchMissions(profile, opts = {}) {
     return scheduler.tick();
   };
   return watchMissionPasses(profile, opts, {
-    command: 'watch-missions', input, emit, projectSessionId: target.projectSessionId,
+    command: 'watch-missions', invalid: input, emit, projectSessionId: target.projectSessionId,
     run: runTick, report: emitTick, terminal: (r) => Boolean(r.allTerminal),
   });
 }

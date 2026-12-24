@@ -68,7 +68,7 @@ test('T1 snapshot shape: ordering, waiting-decision, paused-budget, complete, to
   const complete = {
     runId: runComplete, projectSessionId: projectA, priority: 1,
     checkpointCount: 1, createdAt: at(0),
-    events: [runtimeRecord(ev(21), at(30_000), { artifactHash: sha('artifact-complete') })],
+    events: [runtimeRecord(ev(21), at(30_000), { verification: { outcome: 'passed', artifact: sha('artifact-complete') } })],
   };
   const paused = {
     runId: runPaused, projectSessionId: projectA, priority: 9,
@@ -139,6 +139,11 @@ test('T1 snapshot shape: ordering, waiting-decision, paused-budget, complete, to
   assert.deepEqual(done.checkpoints, { settled: 1, total: 1 });
   assert.equal(done.spend.tokensReported, null);
   assert.equal(done.spend.tokensState, 'unmeasurable');
+
+  // A hash the worker reports is not a verification (ADR-0012): same receipt, no completion.
+  const claimed = await rackSnapshot({ authorize, now: () => nowMs, runs: [{ ...complete,
+    events: [runtimeRecord(ev(21), at(30_000), { artifactHash: sha('artifact-complete') })] }] });
+  assert.equal(claimed.missions[0].state, 'needs-correction');
 
   // traces: summaries only for authorized missions, in mission order
   assert.deepEqual(snapshot.traces.map((t) => t.runId), [runWaiting, runComplete]);

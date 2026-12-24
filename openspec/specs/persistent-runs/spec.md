@@ -112,3 +112,14 @@ The system SHALL sync a run between nodes as a hash-validated packet (canonical 
 #### Scenario: Node move, split-brain refusal, failover recovery (run-sync.test.mjs, T1–T6)
 - **WHEN** a run is exported, imported fresh, failed over, continued, merged back, diverged on both sides, and imported twice or tampered
 - **THEN** hashes/receipts/decisions match, continuation launches each checkpoint once with exactly-once publish, divergence and stale epochs refuse with zero writes, and viewers/foreign projects are refused
+
+### Requirement: FR-PR-13 The default mission gate needs a trusted verification
+Unless a mission supplies its own verifier, a checkpoint SHALL pass only on a trusted verification with outcome `passed` for the current artifact (ADR-0012). A failed, stale or missing one SHALL leave it unverified, whatever artifact hash is present. Read-only views of a mission SHALL apply the same rule.
+
+#### Scenario: Default mission gate reads the trusted verification (mission-supervisor.test.mjs)
+- **WHEN** a completed checkpoint is checked by the default verifier over the real delegation status, with a trusted verification that passed, failed, names another artifact, or is absent
+- **THEN** only the passed one completes the mission; the others end `needs-correction` with the reason
+
+#### Scenario: A hash the worker reports does not complete a mission view (rack-view.test.mjs, T1)
+- **WHEN** a completed receipt carries an artifact hash but no trusted verification
+- **THEN** the rack view shows `needs-correction`, and the same receipt with a passed trusted verification shows `complete`

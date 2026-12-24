@@ -43,6 +43,20 @@ export function readTrustedVerification(directory, sessionId) {
   }
 }
 
+// The one reading of a verification that may close work: a trusted check that
+// passed against an exact artifact. Anything else — failed, absent, stale
+// (delegationEvidence reports it as not_verified) or malformed — stays closed.
+/** @param {unknown} verification @returns {{ passed: boolean, reason?: string }} */
+export function trustedVerdict(verification) {
+  const record = /** @type {{ outcome?: unknown, artifact?: unknown } | null | undefined} */ (verification);
+  if (record?.outcome === 'failed') return { passed: false, reason: 'trusted verification failed' };
+  if (record?.outcome !== 'passed') return { passed: false, reason: 'no trusted verification recorded' };
+  if (typeof record.artifact !== 'string' || !sha256.test(record.artifact)) {
+    return { passed: false, reason: 'trusted verification names no exact artifact' };
+  }
+  return { passed: true };
+}
+
 /** @param {DelegationEvidenceInput} input @returns {DelegationEvidenceResult} */
 export function delegationEvidence({ info, entry, result, changes, readVerification, artifactIdentity }) {
   const exitCode = Number.isSafeInteger(info.exitCode) ? /** @type {number} */ (info.exitCode) : null;

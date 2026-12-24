@@ -37,6 +37,8 @@ tarballs, microVM sandbox, an exercised real LLM judge.
 - A2A send: reusing a message id with other content fails `E_CONFLICT`; it used to answer success with the new
   text while the journal kept the old one.
 - A2A accept: a launch lost after the accept was recorded can be resumed by its accepter, exactly once.
+- Missions: the default verifier reads the trusted verification where `silka_delegation_status` returns it, and
+  requires its outcome to be `passed`. Without one the mission ends `needs-correction`.
 
 ### Code quality (lint ratchet, `docs/lint-baseline.json`, `npm run ratchet` in CI)
 - tsc strict + checkJs over all of `src/` and `shims/`: 5586 errors → 0 (JSDoc types only; no `any`,
