@@ -3,7 +3,7 @@
 // I live without a hub (orphan); in both cases `silka hub` said "it's already on" and it was coming out.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { liveParentCommandLine, runtimeAlive } from '../src/silka/hub.mjs';
+import { isHubCommandLine, liveParentCommandLine, runtimeAlive } from '../src/silka/hub.mjs';
 
 const created = '2026-11-21T22:26:12.079Z';
 const createdMs = Date.parse(created);
@@ -27,4 +27,12 @@ test('liveParentCommandLine: see the father-alive process (so as not to adopt th
   const parent = liveParentCommandLine(process.pid);
   assert.ok(parent.length > 0, 'the parent of this test is alive');
   assert.equal(liveParentCommandLine(999999), '');
+});
+
+test('legacy hub recognition requires an exact script and subcommand', () => {
+  assert.ok(isHubCommandLine('node "C:\\Agent Rack\\cli.mjs"  hub'));
+  assert.ok(isHubCommandLine('node /src/cli.mjs\thub --port 5000'));
+  for (const cmd of ['node othercli.mjs hub', 'node cliXmjs hub', 'node cli.mjs hub-status', 'node cli.mjs ui']) {
+    assert.equal(isHubCommandLine(cmd), false);
+  }
 });

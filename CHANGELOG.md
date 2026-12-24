@@ -40,6 +40,7 @@ tarballs, microVM sandbox, an exercised real LLM judge.
 - Missions: the default verifier reads the trusted verification where `silka_delegation_status` returns it, and
   requires its outcome to be `passed`. Without one the mission ends `needs-correction`.
 - `silka metrics baseline` prints recorded metrics only; it used to print invented numbers without saying so.
+- Hub: an older hub that is still running is recognised by its command line, so a second one does not adopt its runtime.
 
 ### Code quality (lint ratchet, `docs/lint-baseline.json`, `npm run ratchet` in CI)
 - tsc strict + checkJs over all of `src/` and `shims/`: 5586 errors → 0 (JSDoc types only; no `any`,

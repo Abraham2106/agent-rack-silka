@@ -257,11 +257,14 @@ export function liveParentCommandLine(pid) {
 }
 
 /** @param {unknown} cmd @returns {boolean} */
-const isHubCommandLine = (cmd) => /cli.mjs"?s+hub/i.test(String(cmd || ''));
+export const isHubCommandLine = (cmd) => /(?:^|[\\/\s"])cli\.mjs"?\s+hub(?:\s|$)/i.test(String(cmd || ''));
 
 /** @returns {Promise<void>} */
 export async function startHub() {
   const status = hubStatus();
+  if (!process.env.SILKA_AUTHORITY_POLICY && fs.existsSync(path.join(silkaConfigDir(), 'authority', 'ledger.json'))) {
+    throw Error('This hub has an authority ledger. Supply SILKA_AUTHORITY_POLICY to restart it.');
+  }
   // BUG-04: one hub per port. Claim the port before starting supervisors: a hub
   // que ve a otro vivo no arranca nada.
   const claim = claimHubOwnership(status.port);
