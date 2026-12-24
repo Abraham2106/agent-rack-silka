@@ -12,7 +12,7 @@ function printHelp() {
   silka stop <sessionId>|--all --config <ensemble-profile>   (operator only: cancel one running session of the ensemble or its children, or pause them and cancel all)
   silka resume --config <ensemble-profile>   (operator only: undo that pause and retry a blocked coordinator)
   silka post <note|question|decision> "<text>" [--to <task-name>]   (a worker of an ensemble, in its worktree: tell the coordinator and the other workers)
-  silka inbox   (a worker of an ensemble, in its worktree: what was written to its task, and every decision)
+  silka inbox [--wait [<eventId>]]   (a worker of an ensemble, in its worktree: what was written to its task, and every decision; --wait ends when something new is there, after that event)
   silka ls
   silka run <agent> "<prompt>" [--model m] [--workspace dir]
   silka send <id> "<message>" [--now]

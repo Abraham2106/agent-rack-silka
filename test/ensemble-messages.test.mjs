@@ -128,6 +128,25 @@ test('workers talk to each other, to the coordinator and to the workers that com
   });
 });
 
+test('a worker waits for what others write after an event, and not for its own words', async t => {
+  const f = fixture(t, { workers: { maxActive: 2 } });
+  f.post('build it');
+  await f.answer({ workers: [{ name: 'api', task: 'Write the api' }, { name: 'web', task: 'Write the web' }] });
+  const [api, web] = f.running();
+  const wait = (session, ...argv) => { const from = process.cwd(); process.chdir(session.args.workspace); try { return workerContext(['inbox', '--wait', ...argv], { waitMs: 300 }); } finally { process.chdir(from); } };
+  const { eventId } = as(web, 'post', 'question', 'Is it ready?', '--to', 'api');
+  const none = wait(web, eventId);
+  assert.deepEqual([none.news, /Nothing new yet/.test(none.waited)], [0, true]);
+  as(web, 'post', 'decision', 'Buttons are blue.');
+  assert.equal(wait(web, eventId).news, 0, 'its own decision');
+  assert.equal(wait(api, eventId).news, 1, 'the same decision for another worker');
+  as(api, 'post', 'note', 'It is ready.', '--to', 'web');
+  const got = wait(web, eventId);
+  assert.deepEqual([got.news, got.waited, got.items.at(-1).text], [1, undefined, 'It is ready.']);
+  assert.equal(wait(web).news, 1, 'without an event, all that others wrote to it');
+  assert.throws(() => wait(web, 'nothing'), /No message has that id/);
+});
+
 test('quiet posts never hide what wakes the coordinator, and each one arrives once', async t => {
   const f = fixture(t);
   f.post('work');

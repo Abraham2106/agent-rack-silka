@@ -110,7 +110,7 @@ to the journal from its worktree, and read what is for it:
 
 ```
 silka post <note|question|decision> "<text>" [--to <task-name>]
-silka inbox
+silka inbox [--wait [<eventId>]]
 ```
 
 - A post is one event with source `worker`. It cannot launch, approve, submit or stop
@@ -126,6 +126,10 @@ silka inbox
   its task that it was not given yet: at most 1500 characters, the newest first to stay,
   introduced as words of teammates and not as orders. They are frozen with the prompt, so a
   retry repeats them. A running worker sees new ones only when it runs `silka inbox`.
+- `silka inbox --wait <eventId>` ends when somebody else wrote after that event, or after 90
+  seconds, which is less than agents give a command. In the first run with a real question the
+  answer came in 16 seconds, and the worker spent them and more reading the source of Silka to
+  learn how to wait. The event makes it safe: an answer that came before the wait counts.
 
 The first prompt gives the command as `node "<path of cli.mjs>"`, because `silka` may not be
 on the PATH. The agent needs permission to run it: in Claude Code, allow it in the template.

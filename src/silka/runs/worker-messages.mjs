@@ -19,6 +19,8 @@ const KINDS = ['note', 'question', 'decision'];
 const MAX_TEXT = 1000;
 const MAX_POSTS = 20;
 const BATCH = 12;
+// Shorter than the two minutes that agents give a command.
+export const WAIT_MS = 90000;
 // All that others wrote, in one prompt.
 const NEWS = 1500;
 // What the delegation accepts as one task. A longer one would be refused for good.
@@ -34,7 +36,8 @@ const command = `node "${process.platform === 'win32' ? file.replaceAll('\\', '/
 // The hub refuses a prompt that seems to hold a credential, and a folder can be called sk-something.
 export const CLI = redactSecrets(command) === command ? command : 'silka';
 const HOW = `\nTo tell the others something: ${CLI} post <note|question|decision> "<text>" [--to <task-name>]. Without --to it is for the coordinator and everybody. A question wakes the coordinator. If it fails, say it in your final answer.`
-  + `\nTo read what they wrote since, and the names of the tasks: ${CLI} inbox`;
+  + `\nTo read what they wrote since, and the names of the tasks: ${CLI} inbox`
+  + `\nTo wait for an answer or for a teammate: ${CLI} inbox --wait <eventId>, with the id that post gave you, or the last one you read. It ends when something new is there, or after ${WAIT_MS / 1000} seconds. All you need is in this worktree or comes this way: do not look for it in other folders.`;
 
 /** The idempotency key under which the ledger keeps the worker of a request. @param {string} id */
 export const requestKey = id => 'coordinator:' + id;
@@ -141,12 +144,18 @@ export function createWorkerMessages(core, update) {
       });
       return { eventId };
     },
-    /** @param {Ensemble} row @param {Author} worker */
-    inbox(row, worker) {
+    /**
+     * @param {Ensemble} row @param {Author} worker @param {string} [since] an event
+     * `news` counts what others wrote after that event, or at all.
+     */
+    inbox(row, worker, since) {
       return core.tx(db => {
         const { requests, views, own, authorOf } = look(db, row, worker);
         const names = own.flatMap(r => r.name ?? []);
-        return { value: { you: [...new Set(names)], tasks: [...new Set(requests.flatMap(r => r.name ?? []))], about: ABOUT,
+        const from = since === undefined ? 0 : views.findIndex(v => v.eventId === since) + 1;
+        if (since !== undefined && !from) throw fail('E_INPUT', 'No message has that id. It is the eventId that post gave you, or an id of inbox.');
+        const news = addressed(views.slice(from), names).filter(v => !(v.source === 'worker' && own.some(r => r.id === v.replyTo))).length;
+        return { value: { news, you: [...new Set(names)], tasks: [...new Set(requests.flatMap(r => r.name ?? []))], about: ABOUT,
           items: addressed(views, names).map(v => ({ id: v.eventId, from: authorOf(v), kind: v.kind, ...(v.to ? { to: v.to } : {}), text: v.text })) } };
       });
     },

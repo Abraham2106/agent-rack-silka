@@ -6,7 +6,7 @@ import { delegationKey } from './delegation.mjs';
 import { silkaConfigDir, pathsEqual } from './paths.mjs';
 import { projectWorktreeExists } from './project-sessions.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
-import { requestKey } from './runs/worker-messages.mjs';
+import { WAIT_MS, requestKey } from './runs/worker-messages.mjs';
 
 /**
  * The lock of the journal retries a denied write for twenty seconds, which is longer than an
@@ -26,10 +26,28 @@ function withJournal(directory, use) {
   }
 }
 
-/** @param {string[]} argv */
-export function workerContext(argv) {
-  const [cmd, key] = argv;
-  const talks = cmd === 'post' || (cmd === 'inbox' && argv.length === 1);
+/**
+ * Reads again only when the journal changed, because every read takes its lock.
+ * @template {{news:number}} T @param {string} journal @param {number} ms @param {() => T} read
+ */
+function waitForNews(journal, ms, read) {
+  const end = performance.now() + ms;
+  const version = () => fs.readdirSync(journal).filter(f => /^runs\.(json|log)$/.test(f)).map(f => { const { mtimeMs, size } = fs.statSync(path.join(journal, f)); return `${f} ${mtimeMs} ${size}`; }).join();
+  for (let seen = '', box; ;) {
+    const now = version();
+    if (!box || now !== seen) box = read();
+    seen = now;
+    if (box.news) return box;
+    if (performance.now() >= end) return { ...box, waited: 'Nothing new yet. Wait again, or go on with what does not need it and say in your final answer what is missing.' };
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(1000, Math.max(1, end - performance.now())));
+  }
+}
+
+/** @param {string[]} argv @param {{waitMs?:number}} [options] */
+export function workerContext(argv, { waitMs = WAIT_MS } = {}) {
+  const [cmd, key, since] = argv;
+  const waits = cmd === 'inbox' && key === '--wait' && argv.length <= 3;
+  const talks = cmd === 'post' || (cmd === 'inbox' && argv.length === 1) || waits;
   if (!talks && (argv.length > 2 || !['open', 'search'].includes(cmd ?? ''))) throw Error('Worker context is read-only, except for post and inbox.');
   const directory = path.join(silkaConfigDir(), 'delegation', 'shared');
   const projects = JSON.parse(fs.readFileSync(path.join(directory, 'projects.json'), 'utf8')).projects;
@@ -52,7 +70,8 @@ export function workerContext(argv) {
         if (!row) throw Error('no ensemble');
         const { requests = [] } = runs.wakes.workers.view(row);
         const worker = { task: entry.taskId, session: entry.sessionId, started: requests.find(r => delegationKey(requestKey(r.id)) === ledgerKey)?.id };
-        return cmd === 'post' ? runs.wakes.messages.post(row, worker, argv.slice(1)) : runs.wakes.messages.inbox(row, worker);
+        if (cmd === 'post') return runs.wakes.messages.post(row, worker, argv.slice(1));
+        return waits ? waitForNews(journal, waitMs, () => runs.wakes.messages.inbox(row, worker, since)) : runs.wakes.messages.inbox(row, worker);
       });
     }
     const row = runs.findEnsemble(project.id);

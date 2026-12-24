@@ -43,6 +43,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   of writing it again (ADR-0035).
 - The coordinator can name its tasks and make one wait for others with `after`. It starts by itself when they passed
   their checks, and is told their commits (ADR-0035).
+- A worker waits for an answer with `silka inbox --wait`, and is told that all it needs is in its worktree or comes that way.
+  In a real run one looked for the answer in the home folder of the user (ADR-0035).
 - Workers can write to the coordinator and to each other with `silka post`, and read what is for them with `silka inbox`.
   A question wakes the coordinator, and a note or a decision does not. Decisions, also those the coordinator returns in
   `decide`, are in the prompt of every worker that starts or continues later (ADR-0035).
