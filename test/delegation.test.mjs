@@ -910,3 +910,33 @@ test('structured extraction T6: secrets inside the JSON are still redacted and o
   const afterNoise = await resultForSummary(t, '{}'.repeat(4000) + JSON.stringify(okResult));
   assert.deepEqual(afterNoise, okExtracted);
 });
+
+test('a worker the hub forgot can be continued when the hub still has its conversation', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-remembered-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sent = [];
+  let known = { agentId: 'codex', turnCount: 3 };
+  const api = createDelegation({
+    file: path.join(dir, 'ledger.json'),
+    resolveWorkspace: () => dir,
+    selectAgent: () => ({ agent: 'codex' }),
+    stamp: (prompt) => prompt,
+    async callHub(name, payload) {
+      if (name === 'agent_session_send') { sent.push(payload); return {}; }
+      throw Object.assign(new Error('gone'), { code: 'E_EXPIRED' });
+    },
+    async durableLaunch() { return { sessionId, agentId: 'codex', status: 'running' }; },
+    async conversation() { if (!known) throw new Error('an older hub has no such tool'); return known; },
+  });
+  await api.delegate({ workspace: 'repo', role: 'implement', access: 'workspace-write', idempotencyKey: 'forgotten-worker-1', task: 'x', acceptance: 'y' });
+  assert.deepEqual(await api.status({ sessionId }), { sessionId, status: 'interrupted', nextAction: 'review-worktree', turn: 3, supportsFollowUp: true });
+  await assert.rejects(api.send({ sessionId, text: 'go on' }, 2), { code: 'E_STALE_TURN' });
+  assert.deepEqual(await api.send({ sessionId, text: 'go on' }, 3), { sessionId, accepted: true });
+  assert.match(sent[0].message, /^go on/);
+  for (const nothing of [{}, undefined]) {
+    known = nothing;
+    assert.deepEqual(await api.status({ sessionId }), { sessionId, status: 'interrupted', nextAction: 'review-worktree' });
+    await assert.rejects(api.send({ sessionId, text: 'again' }), { code: 'E_LAUNCH_INTERRUPTED' });
+  }
+  assert.equal(sent.length, 1);
+});

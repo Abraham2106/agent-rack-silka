@@ -9,7 +9,7 @@ import test from 'node:test';
 import { installAuthority } from '../src/silka/hub-authority.mjs';
 import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
 import { prepareProjectWorktree } from '../src/silka/project-sessions.mjs';
-import { launchTool } from '../src/silka/rack-launch-receipts.mjs';
+import { continueTool, conversationTool, launchTool } from '../src/silka/rack-launch-receipts.mjs';
 
 const hour = 3600000;
 const write = (file, data) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(data)); };
@@ -51,6 +51,8 @@ function fixture(t, specs) {
     toolMap: new Map([
       tool(launchTool, async args => { launches.push(args.operation); return text('{"sessionId":"started"}'); }),
       tool('agent_session_send', async () => text('Successfully sent message to session.')),
+      tool(continueTool, async ({ sessionId }) => text(JSON.stringify({ sessionId, turn: 2 }))),
+      tool(conversationTool, async () => text('{}')),
       tool('agent_session_cancel', async ({ sessionId }) => { ctx.sessionManager.cancelSession(sessionId); return text('cancelled'); }),
     ]),
   };
@@ -81,7 +83,7 @@ test('the operator stops what a grant and its descendants run, after expiry and 
   // Known only by their receipt: a coordinator turn, and a child worker whose acknowledgement was lost.
   for (const [name, sessionId] of [['parent', coordinator], ['child', unacknowledged]]) {
     const operation = randomUUID();
-    assert.equal(f.auth.guard.reserve(f.live(name), operation, 'digest', true), null);
+    assert.equal(f.auth.guard.reserve(f.live(name), operation, 'digest'), null);
     write(path.join(f.receipts, operation + '.json'), { version: 1, binding: 'x', sessionId });
   }
   const running = () => [...f.sessions.values()].filter(s => s.status === 'running').map(s => s.id).sort();

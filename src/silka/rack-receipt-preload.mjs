@@ -1,4 +1,5 @@
 import { AgentSession } from 'agent-rack/dist/engine/session.js';
+import './rack-conversations.mjs';
 
 // Rack 0.12.1 keeps the actual process exit code in AgentResult but omits
 // it from session status. Surface only the numeric field, not raw results.
@@ -13,4 +14,13 @@ AgentSession.prototype.getInfo = function getInfoWithExitCode() {
   return Number.isSafeInteger(exitCode)
     ? { ...info, exitCode }
     : info;
+};
+
+// Rack keeps the result of the previous turn until the next one succeeds. While
+// that turn ran, or when it failed, its status showed the old answer as if it were new.
+const { reopenForNextTurn } = AgentSession.prototype;
+AgentSession.prototype.reopenForNextTurn = function reopenWithoutOldResult() {
+  reopenForNextTurn.call(this);
+  this.result = undefined;
+  this.reviewResult = undefined;
 };

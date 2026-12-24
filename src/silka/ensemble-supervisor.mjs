@@ -60,7 +60,7 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
     const prompt = wakePrompt(row, state, b);
     const payload = { agent: grant.agent, mode: 'read-only', project: grant.project, workspace: project.root, prompt, operation: b.operation };
     const digest = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
-    const denied = guard.reserve(grant, b.operation, digest, true);
+    const denied = guard.reserve(grant, b.operation, digest);
     if (denied) { fail(denied.code); return; }
     boundary('reserved');
     if (!fs.existsSync(file)) {

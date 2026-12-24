@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { launchTool } from './rack-launch-receipts.mjs';
+import { conversationTool, launchTool } from './rack-launch-receipts.mjs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
@@ -466,6 +466,10 @@ export async function startDelegationBridge(configFile) {
         if (info?.code) throw error(info.code, info.code === 'E_CONFLICT'
           ? 'This launch matches a different request. No worker was started.' : 'Silka could not verify the launch. Check the project before retrying.');
         return info;
+      },
+      async conversation(sessionId) {
+        const raw = await hub.callTool(conversationTool, { sessionId, project: project.id, credential: settings.ensembleCredential });
+        return /** @type {HubInfo} */ (typeof raw === 'string' ? JSON.parse(raw) : raw);
       } } : {}),
       file: path.join(projectDirectory, project.id + '.json'),
       resolveWorkspace: () => projects.requireProject(id).root,

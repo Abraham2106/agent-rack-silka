@@ -5,7 +5,8 @@ import { withFileLock, writeDurableJson } from './lock.mjs';
 import { silkaConfigDir, pathsEqual } from './paths.mjs';
 import { projectWorktreeExists } from './project-sessions.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
-import { launchTool, nativePolicy } from './rack-launch-receipts.mjs';
+import { followUp } from './rack-conversations.mjs';
+import { continueTool, conversationTool, launchTool, nativePolicy } from './rack-launch-receipts.mjs';
 import { evaluateSafetyPolicy } from './safety-policy.mjs';
 import { stripSilkaMark } from './mark.mjs';
 
@@ -116,8 +117,8 @@ export function createAuthority(dir, grants, launched = () => false) {
       const owners = new Set(members.map(m => m.id));
       return { members, operations: Object.entries(load().reservations).filter(([, r]) => owners.has(r.owner)).map(([operation]) => operation) };
     },
-    /** @param {Grant} g @param {string} operation @param {string} digest @param {boolean} replay */
-    reserve(g, operation, digest, replay) {
+    /** @param {Grant} g @param {string} operation @param {string} digest */
+    reserve(g, operation, digest) {
       return withFileLock(file + '.lock', () => {
         const db = load();
         if (!uuid.test(operation)) return deny('reserve', 'E_INPUT', g.id);
@@ -125,7 +126,7 @@ export function createAuthority(dir, grants, launched = () => false) {
         const chain = ancestors(g);
         const expired = chain.some(a => Date.parse(a.expiresAt) <= Date.now());
         if (old) {
-          if (old.owner !== g.id || old.digest !== digest || !replay) return deny('reserve', 'E_CONFLICT', g.id);
+          if (old.owner !== g.id || old.digest !== digest) return deny('reserve', 'E_CONFLICT', g.id);
           // Already charged. After expiry a replay may recover a worker, not start one.
           return expired && !launched(operation) ? deny('reserve', 'E_BUDGET_EXHAUSTED', g.id) : null;
         }
@@ -223,8 +224,9 @@ export function installAuthority(ctx, policy) {
     if (runs.wakes.paused(ensemble(g)).includes(g.id)) for (const member of guard.family(g).members) runs.wakes.pause(ensemble(member), g.id, true);
   }
   const launch = ctx.toolMap.get(launchTool);
-  const send = ctx.toolMap.get('agent_session_send');
-  if (!launch || !send) throw Error('Missing durable launcher.');
+  const send = ctx.toolMap.get(continueTool);
+  const conversation = ctx.toolMap.get(conversationTool);
+  if (!launch || !send || !conversation) throw Error('Missing durable launcher.');
   const allowed = new Set(['agent_server_identity', 'agent_session_status', 'agent_session_list', 'agent_session_logs']);
   for (const [name, tool] of ctx.toolMap) {
     if (allowed.has(name)) continue;
@@ -235,9 +237,10 @@ export function installAuthority(ctx, policy) {
    * its credential or the hub for a coordinator.
    * @param {Grant} g @param {string} name @param {Record<string, unknown>} args
    * @param {number} [timeoutSeconds] Rack's limit for the session. Only the hub sets it.
+   * @param {string} [request] what the coordinator asked for with this follow-up
    * @returns {Promise<{content:{type:string,text:string}[]}>}
    */
-  const admit = async (g, name, { operation, ...payload }, timeoutSeconds) => {
+  const admit = async (g, name, { operation, ...payload }, timeoutSeconds, request) => {
     if (typeof operation !== 'string' || !uuid.test(operation)) return reply(guard.deny(name));
     const ledger = read(path.join(shared, g.project + '.json'));
     const sending = name === 'silka_internal_send';
@@ -254,21 +257,22 @@ export function installAuthority(ctx, policy) {
       if (runs.wakes.halted(ensemble(g))) return reply(guard.deny(name, 'E_HALTED', g.id));
       // The launcher would refuse this too, but only after the turn was charged.
       if (!sending && nativePolicy(ctx, entry.agent, entry.access).refused) return reply(guard.deny(name, 'E_POLICY', g.id));
+      if (sending && !followUp(ctx.sessionManager, String(payload.sessionId))) return reply(guard.deny(name, 'E_NOT_READY', g.id));
     }
     const digest = createHash('sha256').update(JSON.stringify([name, g.project, payload.sessionId,
       payload.workspace, payload.agent, payload.mode, payload.model, stripSilkaMark(String(payload.prompt ?? payload.message))])).digest('hex');
-    const denied = guard.reserve(g, operation, digest, !sending);
+    const denied = guard.reserve(g, operation, digest);
     if (denied) return reply(denied);
     if (!sending) return /** @type {Promise<{content:{type:string,text:string}[]}>} */ (launch.handler({ ...payload, project: g.project, operation, timeoutSeconds }));
-    const sent = /** @type {{content:{type:string,text:string}[]}} */ (await send.handler({ sessionId: payload.sessionId, message: payload.message }));
-    // A follow-up leaves no receipt. Without this, a hub that dies now would never tell the coordinator.
+    const sent = /** @type {{content:{type:string,text:string}[]}} */ (await send.handler({ sessionId: payload.sessionId, message: payload.message, project: g.project, operation }));
+    // Without this, a hub that dies now would never tell the coordinator about the turn.
     const id = String(payload.sessionId);
-    const session = ctx.sessionManager.getSession(id);
+    const { turn } = JSON.parse(sent.content[0]?.text ?? '{}');
     const { workers } = runs.wakes;
-    if (session?.status === 'running' && workers.view(ensemble(g)).workers?.[id]) workers.running(ensemble(g), id, session.turnCount);
+    if (turn && workers.view(ensemble(g)).workers?.[id]) workers.running(ensemble(g), id, turn, request);
     return sent;
   };
-  for (const name of [launchTool, 'silka_internal_send', 'silka_internal_budget', cancelTool, resumeTool]) {
+  for (const name of [launchTool, 'silka_internal_send', conversationTool, 'silka_internal_budget', cancelTool, resumeTool]) {
     ctx.toolMap.set(name, { ...launch, name, async handler(args) {
       const { credential, project, ...payload } = args;
       const g = guard.authenticate(credential, project);
@@ -277,8 +281,9 @@ export function installAuthority(ctx, policy) {
         workers: runs.wakes.workers.summary(ensemble(g)) });
       if (name === cancelTool) return reply(cancel(g, payload.sessionId));
       if (name === resumeTool) return reply(resume(g));
+      if (name === conversationTool) return /** @type {Promise<{content:{type:string,text:string}[]}>} */ (conversation.handler(payload));
       return admit(g, name, payload);
     } });
   }
-  return { runs, guard, grants, launch, admit, ensemble, safetyProfile };
+  return { runs, guard, grants, launch, launched, admit, ensemble, safetyProfile };
 }

@@ -251,3 +251,14 @@ The hub SHALL journal each finished worker turn once, with the commit and files 
 #### Scenario: A late or changed check (ensemble-deliveries.test.mjs)
 - **WHEN** the operator checks a delivery whose session the hub forgot, repeats a check, or the delivery changed its own test
 - **THEN** the recorded turn is accepted only for its recorded commit, a removed pass is reported as withdrawn, and the coordinator learns that the check could not run
+
+### Requirement: FR-PR-23 A conversation outlives its hub
+The hub SHALL keep what resumes a conversation on disk, without prompts, answers or environment, and SHALL continue a forgotten session in the same workspace under the current configuration. It SHALL NOT continue a cancelled or deleted session, a review, or a turn whose process still runs. A status SHALL NOT present the answer of an earlier turn as the current one.
+
+#### Scenario: Continue after a restart (rack-conversations.test.mjs, scripts/e2e-workers.mjs)
+- **WHEN** the hub restarts after a finished turn, or dies during one after the agent said its id, and a follow-up arrives
+- **THEN** the agent resumes the same conversation with the same workspace, mode, model and time limit, and the turn number goes on
+
+#### Scenario: Something forbids it (rack-conversations.test.mjs)
+- **WHEN** the session was cancelled or deleted, its process is alive, its agent is gone or the policy became stricter
+- **THEN** nothing starts and the session stays forgotten

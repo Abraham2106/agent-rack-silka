@@ -20,7 +20,7 @@ import { tokensReportedOf } from './budget.mjs';
  * @typedef {{ sessionId: string, status: string, agent: string, model?: string, reused: boolean }} LaunchResult
  * @typedef {{ kind: string, agent?: string, access: string, workspace: string, root: string, targetKey: string, followupId?: string, sessionId?: string }} SafetyDescriptor
  * @typedef {{ agent?: string, model?: string, mode: string, workspace: string, prompt: string, [key: string]: unknown }} LaunchPayload
- * @typedef {{ file: string, sharedFile?: string | null, launchPollMs?: number, launchWaitMs?: number, resolveWorkspace: (alias: string) => string, selectAgent: (root: string, roleLabel: string, access: string, harness?: string, attempt?: number) => { agent: string, model?: string }, callHub: (name: string, args: Record<string, unknown>) => Promise<HubInfo>, stamp: (prompt: string) => string, prepareTask?: (key: string) => Record<string, unknown>, taskChanges?: (entry: DelegationEntry) => unknown, validateTask?: (entry: DelegationEntry) => boolean, readVerification?: (sessionId: string) => unknown, artifactIdentity?: (entry: DelegationEntry) => unknown, validateResume?: (entry: DelegationEntry) => void, ensureLaunchReady?: () => Promise<unknown> | unknown, durableLaunch?: (operation: string, payload: LaunchPayload) => Promise<HubInfo>, assertVariantSendable?: (followupId: string | undefined) => unknown, resultFormatFor?: (root: string) => string | null | undefined, assertSafetyAllowed?: (descriptor: SafetyDescriptor) => Promise<unknown> | unknown, assertBudgetSpendable?: (followupId: string) => Promise<unknown> | unknown }} DelegationDeps
+ * @typedef {{ file: string, sharedFile?: string | null, launchPollMs?: number, launchWaitMs?: number, resolveWorkspace: (alias: string) => string, selectAgent: (root: string, roleLabel: string, access: string, harness?: string, attempt?: number) => { agent: string, model?: string }, callHub: (name: string, args: Record<string, unknown>) => Promise<HubInfo>, stamp: (prompt: string) => string, prepareTask?: (key: string) => Record<string, unknown>, taskChanges?: (entry: DelegationEntry) => unknown, validateTask?: (entry: DelegationEntry) => boolean, readVerification?: (sessionId: string) => unknown, artifactIdentity?: (entry: DelegationEntry) => unknown, validateResume?: (entry: DelegationEntry) => void, ensureLaunchReady?: () => Promise<unknown> | unknown, durableLaunch?: (operation: string, payload: LaunchPayload) => Promise<HubInfo>, conversation?: (sessionId: string) => Promise<{ agentId?: string, turnCount?: number } | undefined>, assertVariantSendable?: (followupId: string | undefined) => unknown, resultFormatFor?: (root: string) => string | null | undefined, assertSafetyAllowed?: (descriptor: SafetyDescriptor) => Promise<unknown> | unknown, assertBudgetSpendable?: (followupId: string) => Promise<unknown> | unknown }} DelegationDeps
  * @typedef {{ sessionId: string, status: string, turn?: number, supportsFollowUp?: boolean, followUpMode?: string, nextAction?: string, result?: ParsedResult, finalText?: string, finalTextComplete?: boolean, finalTextRedacted?: boolean, changes?: unknown, evidence?: unknown, settledVerification?: { turn: number, artifact: string, ref: string } }} DelegationStatusResult
  * @typedef {(nextTurn: number, sessionId: string) => Promise<{ followupId?: string, [key: string]: unknown } | null | undefined> | { followupId?: string, [key: string]: unknown } | null | undefined} BeforeSendFn
  * @typedef {() => { followupId?: string, [key: string]: unknown } | null | undefined} BeforeLaunchFn
@@ -191,7 +191,7 @@ function metadataOf(entry) {
 
 /** @param {DelegationDeps} deps @returns {DelegationApi} */
 export function createDelegation({ file, sharedFile = null, launchPollMs = 100, launchWaitMs = 10_000,
-  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume, ensureLaunchReady, durableLaunch, assertVariantSendable, resultFormatFor, assertSafetyAllowed, assertBudgetSpendable }) {
+  resolveWorkspace, selectAgent, callHub, stamp, prepareTask, taskChanges, validateTask, readVerification, artifactIdentity, validateResume, ensureLaunchReady, durableLaunch, conversation, assertVariantSendable, resultFormatFor, assertSafetyAllowed, assertBudgetSpendable }) {
   // Per-run budget guard (COST-BUDGETS): optional host hook consulted like
   // the variant guard — at dispatch (delegate) and before sends — keyed by
   // the delegation's followupId. Absent (every existing host/test) or a
@@ -285,6 +285,12 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       if (errObj?.code === 'E_EXPIRED') return { sessionId: id, status: 'unavailable' };
       throw error;
     }
+  }
+
+  /** A session the hub forgot and can still continue (ADR-0036). @param {string} id @returns {Promise<HubInfo | undefined>} */
+  async function remembered(id) {
+    const known = await conversation?.(id).catch(() => undefined);
+    return known?.turnCount ? { ...known, sessionId: id, status: 'failed', supportsFollowUp: true } : undefined;
   }
 
   /**
@@ -647,7 +653,9 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       const settled = settledVerification({ entry, readVerification, artifactIdentity }, info.turnCount);
       const kept = settled ? { settledVerification: settled } : {};
       if (entry.launchOperation && info.status === 'unavailable') {
-        return { sessionId: id, status: 'interrupted', nextAction: 'review-worktree', ...kept };
+        const known = await remembered(id);
+        return { sessionId: id, status: 'interrupted', nextAction: 'review-worktree',
+          ...(known ? { turn: known.turnCount, supportsFollowUp: true } : {}), ...kept };
       }
       const status = /** @type {string} */ (info.status);
       const failedByExitCode = info.status === 'failed'
@@ -687,7 +695,8 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
       validateResume?.(entry);
       if (validateTask && !validateTask(entry)) throw fail('E_WORKTREE', 'Can\'t continue: worktree is no longer available.');
       const text = promptText(args.text, 12000);
-      const info = await lookup(id);
+      let info = await lookup(id);
+      if (info.status === 'unavailable') info = await remembered(id) ?? info;
       if (entry.launchUnverified) {
         if (info.agentId !== entry.agent) {
           throw fail('E_LAUNCH_UNKNOWN', 'The launch could not be confirmed. It will not be resent with this key.');

@@ -58,6 +58,9 @@ time-travel edits, webhook listener, email/calendar, real chat/voice clients, ho
 tarballs, microVM sandbox, an exercised real LLM judge.
 
 ### Reliability
+- A session can be continued after the hub restarts or forgets it: the hub keeps what resumes the conversation, never
+  its text. A follow-up through the ensemble hub leaves a receipt, so it is sent and charged once (ADR-0036).
+- A second turn that runs or fails no longer shows the answer of the first one as its own.
 - CI no longer hangs: on POSIX the benchmark runner kills the whole process group on timeout (a leaked
   grandchild kept the test process alive for hours); `npm test` forces exit and the Linux job has a 25 min timeout.
 - `silka review approve|discard --version N` now parses `--version` (it never did).

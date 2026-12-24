@@ -29,17 +29,17 @@ test('reservations survive restarts, consume ancestor capacity and cannot be rep
   assert.equal(a.authenticate(key, child.project).id, child.id);
   assert.equal(a.authenticate('worker', child.project), null);
   const op = randomUUID();
-  assert.equal(a.reserve(child, op, 'one', true), null);
-  assert.equal(a.reserve(child, op, 'one', true), null);
-  assert.equal(a.reserve(child, op, 'two', true).code, 'E_CONFLICT');
-  assert.equal(a.reserve(sibling, op, 'one', true).code, 'E_CONFLICT');
-  assert.equal(a.reserve(parent, randomUUID(), 'two', false), null);
+  assert.equal(a.reserve(child, op, 'one'), null);
+  assert.equal(a.reserve(child, op, 'one'), null);
+  assert.equal(a.reserve(child, op, 'two').code, 'E_CONFLICT');
+  assert.equal(a.reserve(sibling, op, 'one').code, 'E_CONFLICT');
+  assert.equal(a.reserve(parent, randomUUID(), 'two'), null);
   const b = createAuthority(dir, grants);
   assert.equal(b.budget(sibling).remaining, 1);
-  assert.equal(b.reserve(sibling, randomUUID(), 'three', false), null);
+  assert.equal(b.reserve(sibling, randomUUID(), 'three'), null);
   assert.equal(a.budget(child).remaining, 0);
   assert.equal(a.budget(parent).tree[0].children, 2);
-  assert.equal(a.reserve(child, randomUUID(), 'four', true).code, 'E_BUDGET_EXHAUSTED');
+  assert.equal(a.reserve(child, randomUUID(), 'four').code, 'E_BUDGET_EXHAUSTED');
   assert.equal(createAuthority(dir, [parent]).budget(parent).remaining, 0);
   assert.throws(() => createAuthority(dir, [parent, { ...child, parentId: undefined }]));
   assert.ok(!fs.readFileSync(path.join(dir, 'audit.jsonl'), 'utf8').includes(key));
@@ -49,7 +49,7 @@ test('expired ancestors and invalid trees', t => {
   const { dir, parent, child } = fixture(t);
   parent.expiresAt = new Date(0).toISOString();
   const guard = createAuthority(dir, [parent, child]);
-  assert.equal(guard.reserve(child, randomUUID(), 'expired', true).code, 'E_BUDGET_EXHAUSTED');
+  assert.equal(guard.reserve(child, randomUUID(), 'expired').code, 'E_BUDGET_EXHAUSTED');
   assert.throws(() => createAuthority(dir, [child]));
 });
 
@@ -59,14 +59,14 @@ test('a reserved operation cannot start after expiry, but a started one stays re
   const open = () => createAuthority(dir, [parent, child], operation => started.has(operation));
   const guard = open();
   const [never, launched] = [randomUUID(), randomUUID()];
-  assert.equal(guard.reserve(child, never, 'one', true), null);
-  assert.equal(guard.reserve(child, launched, 'two', true), null);
+  assert.equal(guard.reserve(child, never, 'one'), null);
+  assert.equal(guard.reserve(child, launched, 'two'), null);
   started.add(launched);
   parent.expiresAt = new Date(0).toISOString();
   const later = open();
-  assert.equal(later.reserve(child, never, 'one', true)?.code, 'E_BUDGET_EXHAUSTED');
-  assert.equal(later.reserve(child, launched, 'two', true), null);
-  assert.equal(later.reserve(child, launched, 'other', true).code, 'E_CONFLICT');
+  assert.equal(later.reserve(child, never, 'one')?.code, 'E_BUDGET_EXHAUSTED');
+  assert.equal(later.reserve(child, launched, 'two'), null);
+  assert.equal(later.reserve(child, launched, 'other').code, 'E_CONFLICT');
   assert.equal(later.budget(parent).tree[0].turns, 2);
 });
 
