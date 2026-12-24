@@ -214,3 +214,28 @@ test('an unread receipt of a session older than the watch still wakes', async t 
   await f.pass();
   assert.equal(f.state().active.messages[0].source, 'runtime');
 });
+
+test('a check that is still to come lets the coordinator wait in silence', async t => {
+  const f = fixture(t);
+  f.post('work');
+  await f.answer({ workers: [{ name: 'a', task: 'a' }, { name: 'b', task: 'b' }, { name: 'c', task: 'join', after: ['a', 'b'] }] });
+  const [a, b] = f.running();
+  const commits = [f.deliver(a, good), f.deliver(b, bad)];
+  await f.pass();
+  await f.answer({ submit: commits });
+  await f.verify(a, commits[0]);
+  const waiting = await f.answer({});
+  assert.deepEqual(waiting.workers.checking, [commits[1]], 'the prompt says whose verdict is missing');
+  assert.equal(f.state().rejected, undefined);
+  await f.verify(b, commits[1]);
+  const told = await f.answer({});
+  assert.equal(told.workers.checking, undefined);
+  assert.match(f.state().rejected, /so the work would stop/, 'after the last verdict silence would leave c waiting for ever');
+  // A commit that its worker replaced gets no verdict, so nobody may wait for it.
+  t.mock.timers.tick(2000);
+  await f.answer({ submit: commits[1], workers: [{ session: b.id, task: 'correct b' }] });
+  f.deliver(f.running()[0], good);
+  await f.pass();
+  assert.equal((await f.answer({})).workers.checking, undefined);
+  assert.match(f.state().rejected, /so the work would stop/);
+});

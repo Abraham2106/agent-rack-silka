@@ -12,7 +12,7 @@
  * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', commit?:string, worker?:string, prompt?:string, given?:string[], launches?:number, retryAt?:number }} WorkerRequest
  * @typedef {{ turn:number, done:boolean, since:number, request?:string, late?:boolean, status?:string, commit?:string|null, ref?:string, outcome?:string, judged?:string|null }} WorkerRow
  * @typedef {{ maxTotal:number, turns:()=>number, canContinue:(sessionId:string)=>boolean, checker?:boolean }} WorkerLimits
- * @typedef {{ available:number, open:{request:string,name?:string,task:string,waitsFor?:string[]}[], more?:number, canContinue?:string[], canCheck?:string[], named?:Record<string,string> }} WorkerFacts
+ * @typedef {{ available:number, open:{request:string,name?:string,task:string,waitsFor?:string[]}[], more?:number, canContinue?:string[], canCheck?:string[], checking?:string[], named?:Record<string,string> }} WorkerFacts
  * @typedef {import('./wake-store.mjs').WakeState} WakeState
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
  */
@@ -50,8 +50,12 @@ export const waitsFor = (state, r) => r.state === 'waiting' ? (r.after ?? []).fi
  */
 export const awaitsWorkers = state => Boolean(state.requests?.some(r => unstarted(r) && !waitsFor(state, r).length)) || Object.values(state.workers ?? {}).some(w => !w.done);
 
-/** @param {WakeState} state @param {WorkerLimits} limits @returns {WorkerFacts} */
-export function workerFacts(state, limits) {
+/** Commits somebody asked the operator to check. @param {import('../persistent-runs.mjs').PersistentDb} db @param {string[]} events */
+export const submittedCommits = (db, events) => new Set(events.map(id => db.events[id]?.view)
+  .filter(v => v?.kind === 'verification-request').map(v => v?.text ?? ''));
+
+/** @param {WakeState} state @param {WorkerLimits} limits @param {ReadonlySet<string>} [submitted] @returns {WorkerFacts} */
+export function workerFacts(state, limits, submitted = new Set()) {
   const requests = state.requests ?? [];
   const running = new Set(Object.values(state.workers ?? {}).filter(w => !w.done).map(w => w.request));
   const open = requests.filter(r => unstarted(r) || running.has(r.id));
@@ -62,13 +66,15 @@ export function workerFacts(state, limits) {
   const done = Object.entries(state.workers ?? {}).filter(([, w]) => w.done && w.request && !checks.has(w.request));
   const idle = done.map(([id]) => id).filter(id => !requests.some(r => r.session === id && unstarted(r))).slice(-LISTED).filter(limits.canContinue);
   const delivered = limits.checker ? done.filter(([, w]) => w.commit).map(([id]) => id).slice(-LISTED) : [];
+  // Its verdict is still to come. A commit that its worker already replaced gets none.
+  const checking = Object.values(state.workers ?? {}).flatMap(w => w.done && w.commit && w.commit !== w.judged && submitted.has(w.commit) ? w.commit : []).slice(-LISTED);
   const names = [...new Set(requests.flatMap(r => r.name ?? []))].slice(-2 * LISTED);
   return { available: Math.max(0, Math.min(limits.maxTotal - requests.length, turns)),
     open: open.slice(0, LISTED).map(r => {
       const missing = waitsFor(state, r);
       return { request: r.id, ...(r.name ? { name: r.name } : {}), task: r.task.slice(0, TITLE), ...(missing.length ? { waitsFor: missing } : {}) };
     }),
-    ...(open.length > LISTED ? { more: open.length - LISTED } : {}), ...(idle.length ? { canContinue: idle } : {}), ...(delivered.length ? { canCheck: delivered } : {}),
+    ...(open.length > LISTED ? { more: open.length - LISTED } : {}), ...(idle.length ? { canContinue: idle } : {}), ...(delivered.length ? { canCheck: delivered } : {}), ...(checking.length ? { checking } : {}),
     ...(names.length ? { named: Object.fromEntries(names.map(name => [name, named(state, name).state])) } : {}) };
 }
 
@@ -234,12 +240,11 @@ export function createWorkerStore(core, update) {
         const { requests = [], workers = {} } = db.coordinators?.[row.id] ?? {};
         const rows = Object.entries(workers);
         const judged = new Set(rows.map(([, w]) => w.judged));
-        const submitted = core.runOf(db, row.rootRunId).events.map(id => db.events[id]?.view)
-          .filter(v => v?.kind === 'verification-request').map(v => v?.text ?? '');
+        const submitted = submittedCommits(db, core.runOf(db, row.rootRunId).events);
         return { value: { waiting: requests.filter(unstarted).length,
           sessions: rows.map(([sessionId, w]) => ({ sessionId, turn: w.turn, status: w.done ? w.status ?? 'finished' : 'running',
             ...(w.commit ? { commit: w.commit } : {}), ...(w.outcome ? { verdict: w.outcome } : {}) })),
-          unverified: [...new Set(submitted)].filter(commit => !judged.has(commit)) } };
+          unverified: [...submitted].filter(commit => !judged.has(commit)) } };
       });
     },
   };

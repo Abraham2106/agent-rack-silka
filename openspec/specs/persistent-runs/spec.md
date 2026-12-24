@@ -296,6 +296,10 @@ The hub SHALL journal each finished worker turn once, with the commit and files 
 - **WHEN** two workers deliver commits, the coordinator submits them and the operator verifies both, one with a wrong result
 - **THEN** the coordinator receives one report per worker and one verdict per check, and knows which commit passed
 
+#### Scenario: One verdict comes before another (ensemble-deliveries.test.mjs)
+- **WHEN** the coordinator submitted two commits, only one has a verdict, and its answer asks for nothing
+- **THEN** the prompt lists the commit that waits, the answer is accepted, and after the last verdict an answer that asks for nothing is discarded again
+
 #### Scenario: A late or changed check (ensemble-deliveries.test.mjs)
 - **WHEN** the operator checks a delivery whose session the hub forgot, repeats a check, or the delivery changed its own test
 - **THEN** the recorded turn is accepted only for its recorded commit, a removed pass is reported as withdrawn, and the coordinator learns that the check could not run

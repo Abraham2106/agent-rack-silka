@@ -203,6 +203,11 @@ and `workers.named` the state of every name. Nothing brings such a task by itsel
 does not keep the last turn waiting and does not excuse an answer that asks for nothing.
 When its work will never pass, the coordinator ends it with `drop`.
 
+A submitted commit without a verdict does excuse it, because the verdict wakes the
+coordinator. `workers.checking` lists those commits. One that its worker already replaced
+is not there: the operator can no longer check it. Before this, two deliveries checked one
+after the other stopped the ensemble, because the answer to the first verdict was "I wait".
+
 ## An optional checker
 
 `"workers": { "checker": "claude" }` names an agent of the hub that can be held to
