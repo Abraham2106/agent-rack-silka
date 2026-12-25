@@ -518,6 +518,8 @@ Medido con un Codex falso que contesta al instante, en un repositorio pequeño, 
 
 Parte de ese tiempo no lo espera nadie, porque Silka trabaja mientras Codex abre y cierra: por su cuenta, Codex tarda unos 3,1 s en empezar y 1,9 s en cerrar. Con un Codex falso que tarda eso, lo que de verdad se espera por Silka es 467 ms antes (percentil 95: 503) y 197 ms después (206). Son dos procesos que hay que abrir y dos lecturas de Git.
 
+La comprobación de una entrega también bajó, medida en una tarea con cuatro archivos de pruebas y agentes simulados: de 5,3 s a entre 3,1 y 3,5 s (tres corridas), desde que llega el commit hasta que se conoce el veredicto. Antes, el hub abría otro programa que cargaba todo y se conectaba de vuelta para preguntar algo que el hub ya sabía. De lo que queda, 0,8 s son las pruebas del operador y casi todo lo demás son 14 procesos de Git de unos 100 ms.
+
 ### Lo que faltaba
 
 La lista del 24 de diciembre tenía nueve puntos. Así quedó cada uno.

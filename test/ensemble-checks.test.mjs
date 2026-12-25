@@ -1,9 +1,9 @@
-// The checks of a grant over real worktrees and the real verifier. Only the process that runs `silka verify` is replaced.
+// The checks of a grant over real worktrees and the real verifier. Most of them replace only the thread that runs it.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { startCheck, validPlan } from '../src/silka/ensemble-checks.mjs';
+import { checkInThread, startCheck, validPlan } from '../src/silka/ensemble-checks.mjs';
 import { bad, fixture, good } from './worker-fixture.mjs';
 
 const plan = { tests: ['accept.mjs', { file: 'page.test.mjs', needs: ['feature.mjs', 'page.mjs'] }], protect: ['accept.mjs'], minutes: 3 };
@@ -106,13 +106,33 @@ test('what waits for a part starts as soon as it passes, without a turn of the c
   assert.equal(f.workers().length, 2);
 });
 
+test('the thread of the hub gives the verdict of the verifier, and none when the worker went on', async t => {
+  const f = fixture(t, { workers: { maxActive: 2, check: { tests: ['accept.mjs'] } } });
+  f.post('build it');
+  await f.answer({ workers: [{ name: 'a', task: 'A' }, { name: 'b', task: 'B' }] });
+  const [a, b] = f.running();
+  const [one, two] = [f.deliver(a, good), f.deliver(b, bad)];
+  await f.pass();
+  const asked = [];
+  const turns = new Map([[a.id, [1, 1]], [b.id, [1, 2]]]);
+  const run = checkInThread({ sessionManager: { getSession: id => ({ getInfo: () => { asked.push(id); return { status: 'completed', turnCount: turns.get(id).shift() }; } }) } }, f.auth);
+  let ticks = 0;
+  const free = setInterval(() => { ticks += 1; }, 5);
+  await Promise.all([startCheck(f.auth, f.grant, run, 2), startCheck(f.auth, f.grant, run, 2)]);
+  clearInterval(free);
+  await f.pass();
+  assert.deepEqual(f.events('verdict').map(f.delivery).map(v => [v.commit, v.outcome]), [[one, 'passed']], 'another turn of b began while its commit was checked');
+  assert.deepEqual(asked.toSorted(), [a.id, a.id, b.id, b.id].toSorted(), 'the hub is asked before and after');
+  assert.ok(two && ticks > 20, 'the hub attends the others meanwhile');
+});
+
 test('a plan that is not clear stops the hub', t => {
   assert.throws(() => fixture(t, { workers: { check: { tests: ['accept.mjs'], protect: ['test/'] } } }), /Invalid workers\.check.*without one at the end/);
 });
 
 test('only a grant with a clear plan starts checks', t => {
   const { auth, grant } = fixture(t);
-  assert.equal(startCheck(auth, grant), undefined);
+  assert.equal(startCheck(auth, grant, async () => {}), undefined);
   assert.equal(validPlan(plan), true);
   for (const wrong of [null, [], {}, { tests: [] }, { tests: ['--minutes'] }, { tests: ['a.mjs'], minutes: 90 }, { tests: ['a.mjs'], protect: 'a' }, { tests: ['a.mjs'], shell: 'x' },
     { tests: ['a.test.ts'] }, { tests: ['a.mjs'], protect: ['test/'] }, { tests: ['../a.mjs'] }, { tests: [null] }, { tests: [{ file: 'a.mjs', needs: ['src/'] }] }, { tests: [{ file: 'a.mjs' }] }, { tests: [{ file: 'a.mjs', needs: ['b'], command: 'x' }] }]) assert.equal(validPlan(wrong), false, JSON.stringify(wrong));

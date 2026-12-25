@@ -281,8 +281,8 @@ minutes, the ensemble waited for that person. The operator can write the checks 
   "protect": ["test"], "minutes": 2 } }
 ```
 
-When a worker of the coordinator delivers a commit, the hub runs `silka verify` with those tests, one
-check at a time, and the verdict arrives like any other one. The coordinator used to submit each commit
+When a worker of the coordinator delivers a commit, the hub does what `silka verify` does with those tests, in
+a thread of its own and a few at a time, and the verdict arrives like any other one. The coordinator used to submit each commit
 first. That cost one of its turns to ask for a check that the operator had already chosen, and a second
 one to read the result, while the tasks in `after` waited. Now one turn reads the delivery with its
 verdict, and a task that waited for that part starts without any turn. If the check gives nothing twice,

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { answerWorkers, coordinatorAgent, DEFAULT_ACTIVE, ensembleProject, hubIsFull, lookNow, MAX_LAUNCHES, others, outOfUsage, rackTimeout, reportWorkers, startWorkers } from './ensemble-workers.mjs';
 import { reportChildren, startChildren } from './ensemble-children.mjs';
-import { startCheck } from './ensemble-checks.mjs';
+import { checkInThread, startCheck } from './ensemble-checks.mjs';
 import { tellPerson } from './ensemble-notify.mjs';
 import { createCoalescingWake, createStoreWatchWake } from './watch-wake.mjs';
 import { claimHubOwnership, releaseHubOwnership } from './hub-owner.mjs';
@@ -216,9 +216,9 @@ export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
   const again = grant => each.find(one => one.grant === grant)?.wake.notify();
   if (authority.hooks) authority.hooks.again = again;
   /** Nobody waits for it: a check takes minutes. @type {(ctx:Rack, authority:Authority, grant:Grant)=>void} */
-  const checkNext = (_ctx, own, grant) => {
+  const checkNext = (rack, own, grant) => {
     // Its place may also serve another ensemble.
-    for (let check; (check = startCheck(own, grant));) void check.finally(() => { for (const { wake } of each) wake.notify(); });
+    for (let check; (check = startCheck(own, grant, checkInThread(rack, own)));) void check.finally(() => { for (const { wake } of each) wake.notify(); });
   };
   /** Nobody waits for it either. @type {(ctx:Rack, authority:Authority, grant:Grant)=>void} */
   const tell = (own, all, grant) => void tellPerson(own, all, grant)?.then(() => again(grant))

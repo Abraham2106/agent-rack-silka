@@ -1,9 +1,10 @@
 // The checks that the operator wrote in the grant, run by the hub when the coordinator submits a commit
 // (ADR-0035, "Checks that start by themselves"). Without them, a person runs `silka verify` for each one.
-import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { ensembleProject } from './ensemble-workers.mjs';
+import { SHARE_ENV, Worker } from 'node:worker_threads';
+import { ensembleProject, recordedTurn } from './ensemble-workers.mjs';
+import { silkaConfigDir } from './paths.mjs';
 import { checkable, fittingTests } from './verifier.mjs';
 
 /**
@@ -17,7 +18,6 @@ import { checkable, fittingTests } from './verifier.mjs';
 const TRIES = 2;
 // The verdict of the last one reaches the journal in a second or two. Until then it looks as if there was none.
 const AGAIN = 30000;
-const cli = path.join(import.meta.dirname, 'cli.mjs');
 // Tests need the processor, and too many at once would run out of their time.
 const AT_ONCE = Math.max(1, Math.floor(os.availableParallelism() / 4));
 /** The checks that run now, of all the ensembles of this hub. */
@@ -40,21 +40,28 @@ export function validPlan(plan) {
 }
 
 /**
- * In a process of its own, because a check stops the one that runs it, and as the operator would.
- * @type {RunCheck}
+ * The same as `silka verify`, in a thread, because a check stops the one that runs it. A process of its own took
+ * more than two seconds only to load and to ask this hub how the session is.
+ * @param {import('./ensemble-supervisor.mjs').Rack} ctx @param {import('./ensemble-supervisor.mjs').Authority} authority @returns {RunCheck}
  */
-const runCheck = args => new Promise(resolve => {
-  const child = spawn(process.execPath, [cli, 'verify', ...args], { windowsHide: true, stdio: 'ignore' });
-  child.on('error', resolve);
-  child.on('close', resolve);
+export const checkInThread = (ctx, authority) => args => new Promise(resolve => {
+  const [project = '', sessionId = '', commit = ''] = args;
+  const thread = new Worker(new URL('./check-thread.mjs', import.meta.url), { env: SHARE_ENV, execArgv: [], workerData: { directory: path.join(silkaConfigDir(), 'delegation', 'shared'), args } });
+  thread.on('message', () => {
+    const info = ctx.sessionManager.getSession(sessionId)?.getInfo() ?? recordedTurn(project, sessionId, commit, authority.runs);
+    // Nobody knows it: the verifier refuses that by itself.
+    thread.postMessage({ status: info?.status ?? 'unknown', turnCount: info?.turnCount ?? 0 });
+  });
+  thread.on('error', e => { console.error('Check failed', sessionId, e instanceof Error ? e.message.slice(0, 200) : 'error'); });
+  thread.on('exit', resolve);
 });
 
 /**
  * Starts the next check that is due and does not wait for it: its verdict arrives like any other one.
- * @param {import('./ensemble-supervisor.mjs').Authority} authority @param {import('./hub-authority.mjs').Grant} grant @param {RunCheck} [run] @param {number} [atOnce]
+ * @param {import('./ensemble-supervisor.mjs').Authority} authority @param {import('./hub-authority.mjs').Grant} grant @param {RunCheck} run @param {number} [atOnce]
  * @returns {Promise<unknown>|undefined} the check, for a test that waits for it
  */
-export function startCheck(authority, grant, run = runCheck, atOnce = AT_ONCE) {
+export function startCheck(authority, grant, run, atOnce = AT_ONCE) {
   const plan = grant.coordinator?.workers?.check;
   if (!plan || running >= atOnce) return undefined;
   const tried = known.get(grant.id) ?? new Map();

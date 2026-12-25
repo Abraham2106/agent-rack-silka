@@ -339,8 +339,7 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
  * hour or two and none across a restart, and an operator checks when they can.
  * @param {string} project @param {string} sessionId @param {string} commit
  */
-export function recordedTurn(project, sessionId, commit) {
-  const runs = createPersistentRuns({ directory: path.join(silkaConfigDir(), 'persistent-runs'), authorize: () => {} });
+export function recordedTurn(project, sessionId, commit, runs = createPersistentRuns({ directory: path.join(silkaConfigDir(), 'persistent-runs'), authorize: () => {} })) {
   const row = runs.findEnsemble(project);
   const known = row && runs.wakes.workers.summary(row).sessions.find(s => s.sessionId === sessionId);
   return known && known.status !== 'running' && known.commit === commit ? { status: known.status, turnCount: known.turn, exitCode: 0 } : null;

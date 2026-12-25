@@ -275,7 +275,7 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 
 #### Scenario: The hub runs the checks of the operator (ensemble-checks.test.mjs)
 - **WHEN** the grant has `workers.check` and a worker of the coordinator delivers a commit, or the coordinator submits one
-- **THEN** the hub runs `silka verify` for it with the tests that the operator listed and whose `needs` are in the commit, a few at a time according to the processors and at most twice without a result, the coordinator reads a delivery that is being checked together with its verdict or with the news that there is none, and without that list only a person starts a check
+- **THEN** the hub does for it what `silka verify` does with the tests that the operator listed and whose `needs` are in the commit, a few at a time according to the processors and at most twice without a result, the coordinator reads a delivery that is being checked together with its verdict or with the news that there is none, and without that list only a person starts a check
 
 #### Scenario: Another agent checks a delivery (ensemble-checker.test.mjs)
 - **WHEN** the grant names a checker and the coordinator asks it about a finished worker
