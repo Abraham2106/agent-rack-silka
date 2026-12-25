@@ -17,6 +17,7 @@ import { CLI, requestKey } from './runs/worker-messages.mjs';
 import { hasUsage, named, waitsFor } from './runs/worker-store.mjs';
 import { createSafetyAssertion } from './safety-policy.mjs';
 import { gitRun } from './tasks/git.mjs';
+import { headCommit } from './tasks/git-files.mjs';
 import { readShared } from './json-cache.mjs';
 import { answerWorker } from './worker-context.mjs';
 import { fittingTests, plannedFiles, readTree } from './verifier.mjs';
@@ -250,8 +251,11 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
   const seen = new Map(await Promise.all(ended.map(async ([, entry]) => {
     const early = looks.get(String(entry.sessionId));
     looks.delete(String(entry.sessionId));
-    const look = await (early ?? lookTwice(project, entry));
-    try { if (plannedCheck && look.commit && look.commit !== project.baseCommit) await readTree(project.root, look.commit); } catch { /* Who needs the files asks again. */ }
+    /** @param {string|null|undefined} commit */
+    const files = commit => plannedCheck && commit && commit !== project.baseCommit ? readTree(project.root, commit).catch(() => {}) : undefined; // Who needs them asks again.
+    // The files of its commit are read at the same time. That commit is only a guess until Git looked.
+    const [look] = await Promise.all([early ?? lookTwice(project, entry), files(typeof entry.worktreePath === 'string' ? headCommit(entry.worktreePath) : null)]);
+    await files(look.commit);
     return /** @type {const} */ ([entry.sessionId, look]);
   })));
   const delegation = workerDelegation(ctx, authority, grant, project, undefined, undefined, entry => seen.get(entry.sessionId)?.changes);

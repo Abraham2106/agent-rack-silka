@@ -30,3 +30,17 @@ for the antivirus. With 280 workers the hub noticed the end of a turn after 14 s
 - Two copies of Git over one worktree can collide on Windows. The hub reads with `--no-optional-locks`, and
   looks again before it records a delivery without a commit.
 - `npm run e2e:scale` simulates the agents. It says nothing about the memory or the quota that real ones need.
+
+## Each step, with one ensemble and an idle machine
+
+`npm run measure:steps -- [events in the journal]`, 20 rounds, Windows 11, simulated agents, median and p95 in milliseconds:
+
+| Step | Empty journal | 10,000 events | Goal | What sets the floor |
+|---|---|---|---|---|
+| Read an answer, check it and store the decision | 16 / 19 | 33 / 39 | 50 | writes that survive a power cut, 2 to 6 ms each |
+| Launch three workers | 630 / 750 | 783 / 851 | 1000 | Git makes three copies: starting it takes 40 to 80 ms and new files wait for the antivirus |
+| Collect a delivery | 163 / 173 | 183 / 199 | 300 | Git compares the copy with its base and lists its files, both at the same time |
+| Prepare the next turn | 3 / 5 | 3 / 5 | 50 | one write |
+| A pass without news | 32 / 41 | 31 / 42 | | |
+
+The end of a turn is noticed in 1.1 / 2.4 ms with 300 agents (`npm run e2e:scale`).

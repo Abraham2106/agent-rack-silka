@@ -41,6 +41,7 @@
     "e2e:coordinator": "node scripts/e2e-coordinator.mjs",
     "e2e:workers": "node scripts/e2e-workers.mjs",
     "e2e:scale": "node scripts/e2e-scale.mjs",
+    "measure:steps": "node scripts/measure-steps.mjs",
     "e2e:mission": "node scripts/e2e-mission.mjs",
     "e2e:contencion": "node scripts/e2e-containment.mjs",
     "e2e:ciclo": "node scripts/e2e-task-cycle.mjs",
