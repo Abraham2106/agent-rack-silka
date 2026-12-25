@@ -211,13 +211,37 @@ export function liveRunsInRepo(repoRoot) {
   return live;
 }
 
-/** Windows: taskkill / T / F; posix: process group.
+// `taskkill /T` looks at the tree once. When the shell of a run was starting its command at that moment, the
+// shell died and the command stayed, with nobody left that knew it. So this waits for run-host.mjs to have
+// its shell, writes down the whole tree, closes it, and looks again until nothing new appears.
+/** @param {number} pid */
+const closeTree = pid => `$ErrorActionPreference = 'SilentlyContinue'
+$since = (Get-Process -Id ${Number(pid)}).StartTime
+if (-not $since) { exit 1 }
+$tree = @(${Number(pid)})
+function Find-New {
+  $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate | Where-Object { $_.CreationDate -ge $since })
+  do {
+    $next = @($all | Where-Object { $script:tree -contains $_.ParentProcessId -and $script:tree -notcontains $_.ProcessId })
+    foreach ($process in $next) { $script:tree += $process.ProcessId; $process.ProcessId }
+  } while ($next.Count)
+}
+for ($i = 0; $i -lt 20 -and -not @(Find-New).Count -and (Get-Process -Id ${Number(pid)}); $i++) { Start-Sleep -Milliseconds 50 }
+$new = $tree
+while ($new.Count) {
+  foreach ($id in $new) { Stop-Process -Id $id -Force }
+  $new = @(Find-New)
+}
+exit 0`;
+
+/** Windows: the whole tree, one by one; posix: process group.
  * @param {number} pid
  * @returns {void}
  */
 function killTree(pid) {
   if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 15_000 });
+    const { status } = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', closeTree(pid)], { windowsHide: true, timeout: 15_000, stdio: 'ignore' });
+    if (status !== 0) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 15_000 });
     return;
   }
   try { process.kill(-pid, 'SIGKILL'); } catch {

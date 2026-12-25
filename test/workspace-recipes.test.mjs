@@ -409,6 +409,22 @@ test('3.3: silka.workspace. * validates your arguments and a task only uses them
   assert.equal(taskScopeViolation('workspace.runs', ['tk-1'], undefined), null, 'el manager no tiene tarea propia');
 });
 
+test('a run that is stopped while it starts leaves no process behind', { skip: !WIN && 'Windows' }, () => {
+  const repo = initRepo();
+  const mark = `silka-left-${process.pid}`;
+  for (const [i, wait] of [1, 60, 120, 180].entries()) {
+    const wt = path.join(repo, 'wt' + i);
+    fs.mkdirSync(wt);
+    startWorkspaceRun({ repoRoot: repo, wt, name: 'dev', command: `node -e "setInterval(() => {}, 1000); '${mark}'"` });
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+    assert.equal(stopWorkspaceRun(wt, 'dev').stopped, true);
+  }
+  const left = spawnSync('powershell.exe', ['-NoProfile', '-Command',
+    `(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${mark}*' }).ProcessId`], { encoding: 'utf8', windowsHide: true });
+  assert.equal(left.status, 0);
+  assert.equal(left.stdout.trim(), '');
+});
+
 // --- WR-05: runMode exclusive --------------------------------------------------------------
 
 test('WR-05: with runMode exclusive a second run is rejected with the motive', async () => {

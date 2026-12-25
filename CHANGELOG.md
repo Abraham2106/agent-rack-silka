@@ -44,6 +44,7 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
 - A Codex worker that may commit finds the rest of its environment ready: it can talk to its team from inside its
   sandbox, and on Windows `CHROME_PATH` names a browser that answers there. In a real run, 14 of 25 minutes went to
   correcting code against a browser that never loaded a page. Such a worker no longer asks to leave its sandbox (ADR-0035).
+- On Windows, a workspace run that is stopped while it starts leaves no process behind. Stopping one takes about a second more.
 - `workers.check` in a grant lists the tests of the operator, and the hub runs them when the coordinator submits a commit.
   It is off by default, because it runs the delivered code with nobody looking first (ADR-0035).
 - A command of a Codex worker on Windows takes about 2 seconds instead of 8. Codex checked 4987 files of its desktop app
