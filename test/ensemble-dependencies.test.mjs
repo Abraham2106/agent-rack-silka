@@ -1,7 +1,6 @@
 // Tasks that wait for others. Git, the journal and the checks are real; only Rack is simulated. See worker-fixture.mjs.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ensemblePage } from '../src/silka/ensemble-page.mjs';
 import { parseDecision } from '../src/silka/runs/wake-store.mjs';
 import { bad, fixture, good } from './worker-fixture.mjs';
 
@@ -27,7 +26,8 @@ test('a task starts by itself once the tasks it names passed, and gets their com
   const map = f.auth.runs.ensembleMaps();
   assert.deepEqual(map[0].tasks.map(x => [x.name, x.state, x.after]), [['limit', 'continued', []], ['page', 'blocked', ['limit']], [null, 'running', []]]);
   assert.deepEqual(map[0].tasks[1].waits, ['limit']);
-  assert.match(ensemblePage(map), /class="line waits"/);
+  assert.deepEqual(map[0].parts.map(p => [p.key, p.after, p.attempts.map(x => [x.state, x.outcome])]), [['limit', [], [['continued', 'failed'], ['running', null]]], ['page', ['limit'], [['blocked', null]]]],
+    'a correction is another attempt at the same part');
   const right = f.deliver(f.running()[0], good);
   await f.answer({ submit: right });
   assert.equal((await f.verify(f.sessions.get(a.id), right)).outcome, 'passed');

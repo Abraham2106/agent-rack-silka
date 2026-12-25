@@ -1,128 +1,37 @@
-// The ensemble as a person sees it: who talks to whom, the tasks, the messages and the notes.
-// One page without scripts or outside files, drawn from the journal. It cannot change anything.
+// The ensemble as a person sees it: a tree in the terminal, or one page that never changes and asks for the data.
+// Both are read from the journal and the transcripts. Neither can change anything.
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
+import { loadSilkaConfig } from './hub-config.mjs';
 import { silkaConfigDir } from './paths.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
-import { createRackDashboardServer } from './rack-dashboard.mjs';
 import { redactSecrets } from './redact.mjs';
-import { tone } from './runs/ensemble-map.mjs';
 import { readStore } from './state.mjs';
-import { escapeHtml } from './trace.mjs';
 import { readConversation } from './transcript.mjs';
 
 /**
- * @typedef {import('./runs/ensemble-map.mjs').EnsembleMap} EnsembleMap
- * @typedef {{ key:string, label:string, title:string, state:string, detail:string, x:number, y:number }} Node
+ * @typedef {import('./runs/ensemble-map.mjs').EnsembleMap & import('./runs/ensemble-parts.mjs').EnsembleParts} Ensemble
+ * @typedef {{ at:number, kind:string, text:string }} Step
  */
 
-const SHOWN = 40;
-const WIDTH = 1040;
-const BOX = { width: 230, height: 86, gap: 24, columns: 4 };
-const TOP = 268;
+const PAGE = path.join(import.meta.dirname, 'page');
+/** @type {Record<string, [file:string, type:string]>} */
+const FILES = { '/': ['index.html', 'text/html'], '/page.css': ['page.css', 'text/css'], '/icons.css': ['icons.css', 'text/css'],
+  ...Object.fromEntries(['page.js', 'dom.js', 'icons.js', 'words.js'].map(name => ['/' + name, [name, 'text/javascript']])) };
+const HEADERS = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'" };
+const STEPS = 60;
+const CODE = 400000;
 
-/** @param {unknown} value */
-const esc = value => escapeHtml(redactSecrets(String(value ?? '')));
+/** Neither secrets nor the name of the personal folder. @param {unknown} value */
+const clean = value => [os.homedir(), os.homedir().replaceAll('\\', '/'), os.homedir().replaceAll('\\', '\\\\')].reduce((text, home) => text.replaceAll(home, '~'), redactSecrets(String(value ?? '')));
 /** @param {string} text @param {number} length */
 const cut = (text, length) => text.length > length ? text.slice(0, length - 1).trimEnd() + '…' : text;
-/** @param {string} at the clock of this computer */
-const clock = at => { const d = new Date(at); return [d.getHours(), d.getMinutes()].map(n => String(n).padStart(2, '0')).join(':'); };
-
-/** Agents first. Tasks that nobody has started are drawn too, as empty places. @param {EnsembleMap} map @returns {Node[]} */
-function nodes(map) {
-  const places = [...map.agents.map(a => ({ key: a.label, label: a.label, title: a.title || 'started by the operator', state: a.state, detail: a.checks ? 'checks ' + a.checks : a.turn > 1 ? `turn ${a.turn}` : '' })),
-    ...map.tasks.filter(t => !t.agent && t.state !== 'refused').map(t => ({ key: t.id, label: '', title: t.title, state: t.state, detail: '' }))].slice(0, SHOWN);
-  return places.map((place, i) => {
-    const row = Math.floor(i / BOX.columns);
-    const inRow = Math.min(BOX.columns, places.length - row * BOX.columns);
-    const left = (WIDTH - inRow * BOX.width - (inRow - 1) * BOX.gap) / 2;
-    return { ...place, x: left + (i % BOX.columns) * (BOX.width + BOX.gap), y: TOP + row * (BOX.height + 52) };
-  });
-}
-
-/** @param {EnsembleMap} map */
-function graph(map) {
-  const list = nodes(map);
-  const height = (list.at(-1)?.y ?? TOP - 60) + BOX.height + 34;
-  const middle = WIDTH / 2;
-  const bus = TOP - 24;
-  /** @param {number} x @param {number} y @param {number} width @param {number} h @param {string} kind @param {string} title @param {string} detail */
-  const plain = (x, y, width, h, kind, title, detail) => `<g class="node ${kind}"><rect x="${x}" y="${y}" width="${width}" height="${h}" rx="10"/>`
-    + `<text class="name" x="${x + width / 2}" y="${y + 27}">${esc(title)}</text><text class="more" x="${x + width / 2}" y="${y + 47}">${esc(detail)}</text></g>`;
-  // Lines go around the boxes: the first row hangs from the bar, the others from the gap on their left.
-  const lines = list.map(({ x, y }) => y === TOP ? `M${x + BOX.width / 2} ${bus}V${y - 3}` : `M${x - BOX.gap / 2} ${bus}V${y + BOX.height / 2}H${x - 3}`);
-  // A dashed line goes from work to who builds on it or checks it.
-  const place = /** @param {import('./runs/ensemble-map.mjs').MapTask|undefined} t */ t => list.find(n => n.key === (t?.agent ?? t?.id));
-  const waits = [...map.tasks.flatMap(t => t.after.map(name => ({ from: place(map.tasks.filter(other => other.name === name).at(-1)), to: place(t) }))),
-    ...map.agents.filter(a => a.checks).map(a => ({ from: list.find(n => n.key === a.checks), to: list.find(n => n.key === a.label) }))]
-    .flatMap(({ from, to }) => from && to && from !== to ? [`M${from.x + BOX.width / 2 + 20} ${from.y + BOX.height}`
-      + (from.y < to.y ? `C${from.x + BOX.width / 2 + 20} ${to.y - 10} ${to.x + BOX.width / 2 - 20} ${from.y + BOX.height + 10} ${to.x + BOX.width / 2 - 20} ${to.y - 3}`
-        : `C${from.x + BOX.width / 2 + 20} ${from.y + BOX.height + 34} ${to.x + BOX.width / 2 - 20} ${to.y + BOX.height + 34} ${to.x + BOX.width / 2 - 20} ${to.y + BOX.height + 3}`)] : []);
-  const ends = list.map(({ x, y }) => y === TOP ? x + BOX.width / 2 : x - BOX.gap / 2);
-  const { passed, other, pending } = map.checks;
-  // A failure that was corrected is history. One that still stands is not.
-  const failing = map.agents.some(a => a.state === 'failed' || a.state === 'withdrawn');
-  return `<svg viewBox="0 0 ${WIDTH} ${height}" role="img" aria-label="${esc(`${map.name}: a coordinator and ${map.agents.length} workers`)}">
-<defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0 8 4 0 8z"/></marker></defs>
-<path class="line" marker-end="url(#tip)" d="M${middle} 74V113"/>
-<path class="line" marker-end="url(#tip)" d="M${middle + 130} 148H${middle + 247}"/>
-${list.length ? `<path class="line" d="M${middle} 180V${bus}M${Math.min(middle, ...ends)} ${bus}H${Math.max(middle, ...ends)}"/>` : ''}
-${lines.map(d => `<path class="line" marker-end="url(#tip)" d="${d}"/>`).join('')}
-${[...new Set(waits)].map(d => `<path class="line waits" marker-end="url(#tip)" d="${d}"/>`).join('')}
-${plain(middle - 130, 14, 260, 60, 'person', 'Human', 'goals and approval')}
-${plain(middle - 130, 116, 260, 64, tone(map.coordinator.state), 'Coordinator', `${cut(map.coordinator.state, 24)} · ${map.coordinator.turns} turn${map.coordinator.turns === 1 ? '' : 's'}`)}
-${plain(middle + 250, 116, 230, 64, failing ? 'bad' : pending ? 'pending' : passed ? 'good' : 'quiet', 'Verifier', `${passed} passed · ${other} not · ${pending} to check`)}
-${list.map(n => `<g class="node ${tone(n.state)}${n.label ? '' : ' empty'}"><title>${esc(n.title)}</title><rect x="${n.x}" y="${n.y}" width="${BOX.width}" height="${BOX.height}" rx="10"/>`
-  + `<text class="name" x="${n.x + BOX.width / 2}" y="${n.y + 26}">${esc(n.label ? 'Agent ' + n.label : 'Not started')}</text>`
-  + `<text class="more" x="${n.x + BOX.width / 2}" y="${n.y + 47}">${esc(cut(n.title, 32))}</text>`
-  + `<text class="state" x="${n.x + BOX.width / 2}" y="${n.y + 69}">${esc([n.state, n.detail].filter(Boolean).join(' · '))}</text></g>`).join('\n')}
-</svg>`;
-}
-
-/** @template T @param {string} title @param {string} about @param {T[]} items newest first @param {(item:T)=>string} draw */
-function board(title, about, items, draw) {
-  return `<section class="board"><h3>${title}</h3><p>${about}</p>${items.length ? `<ol>${items.slice(0, SHOWN).map(item => `<li>${draw(item)}</li>`).join('\n')}</ol>` : '<p class="none">Nothing yet.</p>'}
-${items.length > SHOWN ? `<p class="none">${items.length - SHOWN} older ones are not shown.</p>` : ''}</section>`;
-}
-
-/** @param {EnsembleMap} map */
-function ensembleHtml(map) {
-  /** @param {string} state */
-  const chip = state => `<span class="chip ${tone(state)}">${esc(state)}</span>`;
-  /** @param {import('./runs/ensemble-map.mjs').MapMessage} m */
-  const message = m => `<div class="head"><b>${esc(m.from)} → ${esc(m.to)}</b><span>${esc(m.kind.replaceAll('-', ' '))}</span><time datetime="${esc(m.at)}">${clock(m.at)}</time></div><div class="text">${esc(cut(m.text, 600))}</div>`;
-  return `<article><h2>${esc(map.name)}</h2><p class="request">${esc(cut(map.request, 300))}</p>
-<div class="graph">${graph(map)}</div>
-<div class="boards">
-${board('Task board', 'What the coordinator asked for.', [...map.tasks].reverse(), t => `<div class="head"><b>${esc(t.agent ? 'Agent ' + t.agent : 'Nobody yet')}</b>${chip(t.state)}</div><div class="text">${esc(t.title)}</div>${t.after.length || t.commit ? `<div class="head"><span>${esc([t.after.length && 'after ' + t.after.join(', '), t.commit && 'commit ' + t.commit.slice(0, 8)].filter(Boolean).join(' · '))}</span></div>` : ''}`)}
-${board('Message board', 'What each one told another. A delivery is the word of the worker until it is checked.', [...map.messages].reverse(), message)}
-${board('Notes board', 'Context and decisions that stay.', [...map.notes].reverse(), message)}
-</div></article>`;
-}
-
-const CSS = `:root{color-scheme:light dark;--page:#f4f3ee;--card:#fcfdf9;--ink:#1f2a24;--soft:#55695f;--edge:#c5d0c8;--line:#2a6b5d;--moving:#dcebf7;--moving-ink:#1d4f7a;--good:#dcefdf;--good-ink:#1f5f36;--bad:#f8dfd6;--bad-ink:#8f3216;--pending:#f7ecc9;--pending-ink:#6d5208;--quiet:#eceee9;--quiet-ink:#4d5a53}
-@media(prefers-color-scheme:dark){:root{--page:#161c19;--card:#1e2622;--ink:#e6ece7;--soft:#a3b3aa;--edge:#3b4942;--line:#6db3a2;--moving:#1d3a52;--moving-ink:#b5d9f5;--good:#1f4029;--good-ink:#b5e3c0;--bad:#54291b;--bad-ink:#f7c4b2;--pending:#483b14;--pending-ink:#f1dc9b;--quiet:#2a332e;--quiet-ink:#b7c4bc}}
-*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--ink);font:15px/1.5 system-ui,sans-serif}main{max-width:1120px;margin:0 auto;padding:28px 20px 48px}
-h1{font-size:24px;margin:0}h2{font-size:19px;margin:0 0 4px}h3{font-size:16px;margin:0}.digest,.request,.board p{color:var(--soft);margin:2px 0 14px}
-article{margin-top:28px}.graph{overflow-x:auto;background:var(--card);border:1px solid var(--edge);border-radius:12px;padding:12px}.graph svg{display:block;width:100%;min-width:720px}
-.line{fill:none;stroke:var(--line);stroke-width:2}.waits{stroke-dasharray:5 4;opacity:.75}.tip{fill:var(--line)}.node rect{stroke:var(--edge);stroke-width:1.5}.node text{text-anchor:middle;font:13px system-ui,sans-serif}.node .name{font-size:16px;font-weight:650}
-.empty rect{stroke-dasharray:6 5}${['moving', 'good', 'bad', 'pending', 'quiet'].map(t => `.${t} rect{fill:var(--${t})}.${t} text{fill:var(--${t}-ink)}.chip.${t}{background:var(--${t});color:var(--${t}-ink)}`).join('')}
-.person rect{fill:var(--card)}.person text{fill:var(--ink)}.boards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px;margin-top:16px}
-.board{background:var(--card);border:1px solid var(--edge);border-radius:12px;padding:16px;min-width:0}.board ol{list-style:none;margin:0;padding:0;max-height:520px;overflow:auto}.board li{border-top:1px solid var(--edge);padding:9px 0}
-.head{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}.head span:not(.chip),.head time{color:var(--soft);font-size:13px}.head time{margin-left:auto}.chip{border-radius:20px;padding:0 9px;font-size:13px}.text{overflow-wrap:anywhere;white-space:pre-wrap}`;
-
-/** The same maps always give the same page. @param {EnsembleMap[]} maps @param {{ refreshMs?:number }} [opts] */
-export function ensemblePage(maps, { refreshMs } = {}) {
-  return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-${refreshMs === undefined ? '' : `<meta http-equiv="refresh" content="${Math.max(1, Math.round(refreshMs / 1000))}">`}<title>Silka ensembles</title><style>${CSS}</style></head>
-<body><main><h1>Ensembles</h1><p class="digest">Read from the journal. This page cannot change anything.</p>
-${maps.map(ensembleHtml).join('\n') || '<p>No ensemble is registered here.</p>'}
-</main></body></html>
-`;
-}
-
-/** @param {EnsembleMap[]} maps */
+/** @param {import('./runs/ensemble-map.mjs').EnsembleMap[]} maps */
 export function ensembleText(maps) {
   return maps.map(map => [`${map.name}  ${map.id.slice(0, 8)}  ${map.checks.passed} passed, ${map.checks.other} not, ${map.checks.pending} to check`,
     `coordinator  ${map.coordinator.state}  ${map.coordinator.turns} turns`,
@@ -130,15 +39,18 @@ export function ensembleText(maps) {
     ...map.tasks.filter(t => !t.agent && t.state !== 'refused').map(t => ` ·  ${t.state}  ${cut(redactSecrets(t.title), 90)}`)].join('\n')).join('\n\n') || 'No ensemble is registered here.';
 }
 
+/** What the hub noted about the workers of a project. @param {string} projectId @returns {{ sessionId?:string, worktreePath?:string, agent?:string }[]} */
+function ledger(projectId) {
+  const file = path.join(silkaConfigDir(), 'delegation', 'shared', projectId + '.json');
+  return fs.existsSync(file) ? Object.values(JSON.parse(fs.readFileSync(file, 'utf8')).entries) : [];
+}
+
 /**
  * What a worker did, turn by turn. Its worktree is only its own, so every turn noted there belongs to it.
  * @param {string} projectId @param {string} sessionId
  */
 export function workerActivity(projectId, sessionId) {
-  const file = path.join(silkaConfigDir(), 'delegation', 'shared', projectId + '.json');
-  /** @type {{ sessionId?:string, worktreePath?:string }[]} */
-  const entries = fs.existsSync(file) ? Object.values(JSON.parse(fs.readFileSync(file, 'utf8')).entries) : [];
-  const cwd = entries.find(entry => entry.sessionId === sessionId)?.worktreePath;
+  const cwd = ledger(projectId).find(entry => entry.sessionId === sessionId)?.worktreePath;
   return readConversation(sessionId, { tasks: cwd ? readStore(cwd).tasks.map(turn => ({ ...turn, sessionId })) : [] });
 }
 
@@ -153,31 +65,132 @@ export function ensembleReader() {
   };
 }
 
-const USAGE = 'Usage: silka ensembles [--json | --html <file>]  |  silka ensembles serve [--port <n>] [--interval <ms>]';
+/** What a command does, for who does not read commands. The first that fits. @type {[RegExp, string][]} */
+const KINDS = [[/^edit\b/i, 'edit'], [/^(?:write|create|add)\b/i, 'create'], [/^node --check/i, 'syntax'], [/^(?:node --test|npm (?:run )?test|npx )/i, 'test'], [/^node\b/i, 'code'], [/^npm/i, 'script'],
+  [/^git (?:status|diff|log|ls)/i, 'changes'], [/^git show/i, 'before'], [/^git (?:merge|cherry|check|switch|restore)/i, 'bring'], [/^git (?:add|commit)/i, 'commit'], [/^git\b/i, 'git'],
+  [/^(?:get-content|gc|cat|type|sed)\b/i, 'read'], [/^(?:rg|get-childitem|gci|ls|dir|select-string|find)\b/i, 'search'], [/^(?:new-item|mkdir)\b/i, 'folder'], [/^silka\b/i, 'silka'], [/^(?:stop-process|taskkill)\b/i, 'stop']];
+
+/** `→ $ "C:\\…\\powershell.exe" -Command 'git merge…'` says no more than `git merge…`. @param {import('./transcript.mjs').TranscriptEvent} event @returns {Step} */
+function stepOf(event) {
+  const text = clean(event.tool?.target || event.tool?.detail || event.text).replace(/^→?\s*\$?\s*/, '')
+    .replace(/^"[^"]*(?:powershell|pwsh|bash|cmd)(?:\.exe)?"\s+(?:-NoProfile\s+)?(?:-Command|-lc|-c|\/c)\s+/i, '').replace(/^['"]/, '').replace(/\s+/g, ' ');
+  return { at: Date.parse(event.at ?? ''), kind: KINDS.find(([shape]) => shape.test(text))?.[1] ?? 'other', text: cut(text, 220) };
+}
+
+/** The turns of each worker. One that has ended is not read again. */
+function turnReader() {
+  /** @type {Map<string, { start:number, steps:Step[] }[]>} */
+  const ended = new Map();
+  return /** @param {string} project @param {string} session @param {boolean} done */ (project, session, done) => {
+    const known = ended.get(session);
+    if (known && done) return known;
+    ended.delete(session);
+    const events = workerActivity(project, session);
+    const turns = [...new Set(events.map(e => e.turnId))].map(id => {
+      const own = events.filter(e => e.turnId === id);
+      return { start: Date.parse((own.find(e => e.kind === 'user') ?? own[0])?.at ?? ''), steps: own.filter(e => e.kind === 'tool').slice(-STEPS).map(stepOf) };
+    });
+    if (done) ended.set(session, turns);
+    return turns;
+  };
+}
+
+/** The name and the model of an agent of the hub. @param {string|undefined} key */
+function agentOf(key) {
+  try {
+    const agent = key ? loadSilkaConfig().config.agents?.[key] : undefined;
+    return { name: clean(agent?.name ?? key), model: clean(agent?.model) };
+  } catch { return { name: clean(key), model: '' }; }
+}
+
+/** All that the page draws of one ensemble. Times are milliseconds. @param {Ensemble} map @param {ReturnType<typeof turnReader>} turnsOf */
+function runOf(map, turnsOf) {
+  const parts = map.parts.map(part => ({ ...part, after: part.after.map(clean), key: clean(part.key), attempts: part.attempts.map(a => {
+    const turn = a.sessionId ? turnsOf(map.projectSessionId, a.sessionId, map.agents.every(w => w.sessionId !== a.sessionId || w.state !== 'running'))[a.turn - 1] : undefined;
+    return { ...a, sessionId: undefined, task: clean(a.task), said: a.said && clean(a.said), reason: a.reason && clean(a.reason), files: a.files.map(clean), startedAt: a.sessionId ? a.startedAt ?? turn?.start ?? a.askedAt : null,
+      failures: a.failures.map(f => ({ file: clean(f.file), test: clean(f.test), error: clean(f.error) })), steps: turn?.steps ?? [] };
+  }) }));
+  const attempts = parts.flatMap(p => p.attempts);
+  /** Without a reader, what an agent writes is for everybody. @param {import('./runs/ensemble-map.mjs').MapMessage} m */
+  const reader = m => m.kind === 'worker-finished' ? 'coordinator' : m.to === 'workers' || (m.to === 'coordinator' && !['human', 'verifier'].includes(m.from)) ? 'all'
+    : parts.filter(p => p.attempts.some(a => a.agent === m.to)).at(-1)?.key ?? m.to;
+  const feed = [...map.messages, ...map.notes].sort((a, b) => a.at.localeCompare(b.at)).map(m => {
+    const told = Object.hasOwn(map.about, m.id) ? map.about[m.id] : undefined;
+    const attempt = m.kind === 'verdict' || m.kind === 'worker-finished' ? attempts.find(a => a.id === told?.attempt) : undefined;
+    const text = m.kind === 'worker-finished' ? attempt?.said || m.text : m.kind === 'verdict' ? (attempt?.failures ?? []).map(f => `${f.test || f.file}: ${f.error}`).join('\n') : m.kind === 'verification-request' ? '' : m.text;
+    return { id: m.id, at: Date.parse(m.at), from: m.from, to: reader(m), kind: m.kind, part: told ? clean(told.part) : null, outcome: attempt?.outcome ?? null,
+      commit: attempt?.commit?.slice(0, 8) ?? (m.kind === 'verification-request' ? m.text : null), text: clean(text).replace(/\b([a-f0-9]{8})[a-f0-9]{32}\b/g, '$1') };
+  });
+  return { id: map.id, name: clean(map.name), startedAt: Date.parse(map.createdAt), endedAt: map.restedAt, commit: map.commit, chief: agentOf(map.coordinator.agent), writer: agentOf(ledger(map.projectSessionId).at(-1)?.agent),
+    coordinator: { state: clean(map.coordinator.state), turns: map.coordinator.turns, decisions: map.decidedAt }, parts, feed };
+}
+
+/**
+ * The page and its data on this computer. It answers only GET, and only to a page of its own address.
+ * @param {{ maps?:()=>Ensemble[], port?:number }} [opts]
+ */
+export function ensembleServer({ maps = ensembleReader(), port = 0 } = {}) {
+  const turnsOf = turnReader();
+  const pick = /** @param {string|null} id */ id => { const all = maps(); return { all, map: all.find(m => m.id === id) ?? all[0] }; };
+  const server = http.createServer((request, response) => {
+    /** @param {number} status @param {string} type @param {string|Buffer} body */
+    const send = (status, type, body) => { response.writeHead(status, { ...HEADERS, 'content-type': type + '; charset=utf-8' }); response.end(body); };
+    // Another page of the browser could reach this port under a name of its own.
+    if (!/^(?:127\.0\.0\.1|localhost):\d+$/.test(request.headers.host ?? '')) { send(403, 'text/plain', 'Only from this computer.'); return; }
+    if (request.method !== 'GET') { send(405, 'text/plain', 'This page only reads.'); return; }
+    try {
+      const url = new URL(request.url ?? '/', 'http://localhost');
+      if (url.pathname === '/state') {
+        const { all, map } = pick(url.searchParams.get('id'));
+        const data = JSON.stringify({ ensembles: all.map(m => ({ id: m.id, name: clean(m.name) })), run: map ? runOf(map, turnsOf) : null });
+        const tag = createHash('sha256').update(data).digest('hex').slice(0, 16);
+        const same = url.searchParams.get('tag') === tag;
+        send(200, 'application/json', `{"tag":"${tag}","now":${Date.now()},${same ? '"same":true' : `"data":${data}`}}`);
+        return;
+      }
+      if (url.pathname === '/code') {
+        const commit = url.searchParams.get('commit') ?? '';
+        const { map } = pick(url.searchParams.get('id'));
+        const root = map && JSON.parse(fs.readFileSync(path.join(silkaConfigDir(), 'delegation', 'shared', 'projects.json'), 'utf8')).projects.find((/** @type {{ id:string }} */ p) => p.id === map.projectSessionId)?.root;
+        // Only the code that this ensemble delivered.
+        if (!root || !map.parts.some(p => p.attempts.some(a => a.commit === commit))) { send(404, 'text/plain', 'Not found.'); return; }
+        execFile('git', ['-C', root, 'show', '--format=', '--no-color', '--no-ext-diff', '--no-textconv', '--first-parent', '-m', commit], { maxBuffer: 10 * CODE, windowsHide: true },
+          (error, stdout) => { if (error) send(404, 'text/plain', 'Not found.'); else send(200, 'text/plain', clean(stdout).slice(0, CODE)); });
+        return;
+      }
+      const file = Object.hasOwn(FILES, url.pathname) ? FILES[url.pathname] : undefined;
+      if (file) send(200, file[1], fs.readFileSync(path.join(PAGE, file[0])));
+      else send(404, 'text/plain', 'Not found.');
+    } catch (error) {
+      // The hub may be writing just now. The page asks again.
+      send(503, 'application/json', JSON.stringify({ error: clean(error instanceof Error ? error.message : error) }));
+    }
+  });
+  return {
+    /** @returns {Promise<string>} its address */
+    listen: () => new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', () => { const at = server.address(); resolve(`http://127.0.0.1:${typeof at === 'object' ? at?.port : port}/`); });
+    }),
+    /** @returns {Promise<void>} */
+    close: () => new Promise(resolve => { server.close(() => resolve()); server.closeAllConnections(); }),
+  };
+}
+
+const USAGE = 'Usage: silka ensembles [--json]  |  silka ensembles serve [--port <n>]';
 
 /** @param {string[]} argv @param {{ print?:(text:string)=>void, signal?:AbortSignal }} [deps] */
 export async function ensemblesCli(argv, { print = console.log, signal } = {}) {
-  const serve = argv[0] === 'serve';
-  const args = serve ? argv.slice(1) : [...argv];
-  const options = new Map();
-  while (args.length) {
-    const key = args.shift() ?? '';
-    const value = key === '--json' ? '' : args.shift();
-    if (!(serve ? ['--port', '--interval'] : ['--json', '--html']).includes(key) || options.has(key) || value === undefined || value.startsWith('--')) throw Error(USAGE);
-    options.set(key, value);
-  }
-  if (options.size > 1 && !serve) throw Error(USAGE);
-  const maps = ensembleReader();
-  if (!serve) {
-    const file = options.get('--html');
-    if (file) { fs.writeFileSync(file, ensemblePage(maps()), { mode: 0o600 }); print('Written to ' + file); }
-    else print(options.has('--json') ? JSON.stringify(maps()) : ensembleText(maps()));
+  if (argv[0] !== 'serve') {
+    if (argv.length > 1 || (argv.length && argv[0] !== '--json')) throw Error(USAGE);
+    const maps = ensembleReader()();
+    print(argv.length ? JSON.stringify(maps) : ensembleText(maps));
     return;
   }
-  const [port, refreshMs] = [Number(options.get('--port') ?? 0), Number(options.get('--interval') ?? 5000)];
-  const server = createRackDashboardServer({ snapshot: maps, render: ensemblePage, port, refreshMs });
-  await server.listen();
-  print(`${server.url} shows the ensembles of ${silkaConfigDir()}. Ctrl+C ends it.`);
+  const port = argv.length === 1 ? 0 : argv.length === 3 && argv[1] === '--port' ? Number(argv[2]) : NaN;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error(USAGE);
+  const server = ensembleServer({ port });
+  print(`${await server.listen()} shows the ensembles of ${silkaConfigDir()}. Ctrl+C ends it.`);
   const { stopSignal } = await import('./rack-view.mjs');
   await stopSignal(signal);
   await server.close();

@@ -1,0 +1,151 @@
+/* Animations of the icons. Each one tells a real state of the run.
+   Loops are for states that last. What happens once moves once.
+   The still pose already says the state. */
+
+/* ---------- The face of an agent ---------- */
+
+.bot { --line: var(--eye); }
+.boss { --tone: var(--ok); }
+.boss .bot { --line: var(--ok-ink); margin-top: 18px; }
+/* page.css hides everything inside .eyes, also the group of the open eyes. */
+.bot .eyes > g { opacity: 1; }
+.bot .smile, .bot .frown, .bot .flat, .bot .keys, .bot .pondering, .bot .doze, .bot .handoff, .bot .beam { opacity: 0; }
+.bot .smile, .bot .frown, .bot .flat, .bot .keys path, .bot .doze path, .bot .beam { fill: none; stroke: var(--line); stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
+.bot .pondering circle, .bot .handoff { fill: var(--line); }
+.bot .antenna path { stroke: var(--tone); stroke-width: 2; stroke-linecap: round; }
+.bot .antenna circle { fill: var(--tone); transition: fill .3s; }
+
+.part[data-state="future"], .part[data-state="queued"], .part[data-state="blocked"] { --eye: var(--soft); }
+
+/* Not started: off and still. */
+.part[data-state="future"] .bot .antenna { opacity: .5; }
+
+/* Waits its turn: asleep. */
+.part[data-state="queued"] .bot .doze { opacity: 1; }
+.part[data-state="queued"] .bot .eyes { animation: breathe 4s ease-in-out infinite; }
+.part[data-state="queued"] .doze path { animation: doze 4s ease-in-out infinite; }
+.part[data-state="queued"] .doze .z2 { animation-delay: .7s; }
+@keyframes breathe { 50% { transform: translateY(1.5px); } }
+@keyframes doze { 0% { opacity: 0; transform: translate(-1px, 2px); } 35%, 65% { opacity: 1; } 100% { opacity: 0; transform: translate(1px, -2px); } }
+
+/* Blocked: awake, looks left at the part it waits for. */
+.part[data-state="blocked"] .bot .shut { opacity: 0 !important; }
+.part[data-state="blocked"] .bot .open circle { opacity: 1 !important; }
+.part[data-state="blocked"] .bot .flat { opacity: 1; transform: translateX(-4px); }
+.part[data-state="blocked"] .bot .open { transform: translateX(-6px); animation: watch-left 4.5s ease-in-out infinite; }
+@keyframes watch-left { 0%, 60%, 100% { transform: translateX(-6px); } 70%, 88% { transform: translateX(-3px); } }
+
+/* At work: reads line by line and types. */
+.part[data-state="working"] .bot .open { animation: read 2.4s linear infinite; }
+.part[data-state="working"] .bot .keys { opacity: 1; }
+.part[data-state="working"] .keys path { animation: key 1.2s ease-in-out infinite; }
+.part[data-state="working"] .keys .k2 { animation-delay: .4s; }
+.part[data-state="working"] .keys .k3 { animation-delay: .2s; }
+.part[data-state="working"] .antenna circle { animation: signal 1.6s ease-in-out infinite; }
+@keyframes read { 0% { transform: translate(-3px, -2px); } 40% { transform: translate(3px, -2px); } 46% { transform: translate(-3px, 0); } 86% { transform: translate(3px, 0); } 92%, 100% { transform: translate(-3px, -2px); } }
+@keyframes key { 0%, 30%, 100% { transform: none; } 15% { transform: translateY(2px); } }
+@keyframes signal { 50% { opacity: .25; } }
+
+/* Delivered: hands its sheet to the gate once, and looks there. */
+.part[data-state="delivered"] .bot .open { transform: translateX(3px); animation: none; }
+.part[data-state="delivered"] .bot .handoff { opacity: 1; animation: hand .7s cubic-bezier(.3, .8, .3, 1) both; }
+.part[data-state="delivered"] .bot .flat { opacity: 1; transform: translateX(-4px); }
+@keyframes hand { from { opacity: 0; transform: translate(-16px, 2px) scale(.7); } 30% { opacity: 1; } }
+
+/* Being checked: still, while a line goes over it. */
+.part[data-state="checking"] .bot .open { animation: none; }
+.part[data-state="checking"] .bot .flat { opacity: 1; }
+.part[data-state="checking"] .bot .beam { opacity: .85; transform: translateY(3px); animation: inspect 2s ease-in-out infinite alternate; }
+@keyframes inspect { from { transform: translateY(0); } to { transform: translateY(23px); } }
+
+/* Passed: one happy jump, then calm. */
+.part[data-state="passed"] .bot .smile, .boss[data-face="happy"] .bot .smile { opacity: 1; }
+.part[data-state="passed"] .bot, .boss[data-face="happy"] .bot { animation: joy .9s ease-out; }
+@keyframes joy { 20% { transform: translateY(2px) scale(1.04, .94); } 45% { transform: translateY(-6px); } 70% { transform: translateY(0) scale(1.03, .96); } 85% { transform: translateY(-2px); } }
+
+/* Not passed: shakes its head once and stays serious. */
+.part[data-state="failed"] .bot .frown { opacity: 1; }
+.part[data-state="failed"] .bot { animation: refuse .6s ease-in-out; }
+.part[data-state="failed"] .antenna { transform: rotate(32deg); transform-box: fill-box; transform-origin: 50% 100%; }
+@keyframes refuse { 15%, 55% { transform: translateX(-4px); } 35%, 75% { transform: translateX(4px); } 90% { transform: translateX(-1px); } }
+
+/* Who leads: thinks looking up, with an ellipsis. */
+.boss.thinking .bot .open, .boss[data-face="scan"] .bot .open { animation: ponder 3s ease-in-out infinite; }
+.boss.thinking .bot .pondering { opacity: 1; }
+.boss.thinking .pondering circle { animation: signal 1.2s ease-in-out infinite; }
+.boss.thinking .pondering .d2 { animation-delay: .2s; }
+.boss.thinking .pondering .d3 { animation-delay: .4s; }
+.boss.thinking .antenna circle { animation: signal .9s ease-in-out infinite; }
+.boss[data-face="open"] .bot .flat { opacity: 1; }
+@keyframes ponder { 0%, 100% { transform: translate(-3px, -3px); } 40%, 60% { transform: translate(3px, -3px); } }
+
+/* ---------- The gate ---------- */
+
+.shield .tested { transition: opacity .25s; }
+.shield .sweep { opacity: 0; }
+.shield .sweep .beam { fill: none; stroke: var(--navy); stroke-width: 2.4; stroke-linecap: round; }
+.gate.busy .shield path:first-child { animation: guard 1.8s ease-in-out infinite; }
+.gate.busy .shield .tested { opacity: 0; }
+.gate.busy .shield .sweep { opacity: 1; animation: sweep 1.3s ease-in-out infinite alternate; }
+@keyframes sweep { from { transform: translateY(-13px); } to { transform: translateY(11px); } }
+.port[data-state="failed"] .halt { animation: trace .35s .2s ease-out both; }
+@keyframes trace { from { stroke-dasharray: 1 2; stroke-dashoffset: 1; } to { stroke-dasharray: 1 2; stroke-dashoffset: 0; } }
+
+/* ---------- The delivery: taped and sealed ---------- */
+
+.goal .tape, .goal .seal { opacity: 0; }
+.goal .tape { fill: none; stroke: var(--ok); stroke-width: 2.2; }
+.goal .seal { fill: var(--ok); transform-box: fill-box; transform-origin: center; }
+.goal.done .tape, .goal.done .seal { opacity: 1; }
+.goal.done .check { stroke: var(--page); animation: trace .35s .75s ease-out both; }
+.goal.done .tape { animation: trace .35s ease-out both; }
+.goal.done .seal { animation: stamp .4s .35s cubic-bezier(.4, 0, .6, 1) both; }
+.goal.done svg { animation: thud .3s .7s ease-out; }
+@keyframes stamp { from { opacity: 0; transform: scale(2); } }
+@keyframes thud { 45% { transform: translateY(2px) scale(1.04, .96); } }
+
+/* ---------- The log: the sheet lands and gets its stamp ---------- */
+
+.sheet-icon .stamp * { fill: none; stroke: var(--page); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; opacity: 0; transform-box: fill-box; transform-origin: center; }
+.sheet-icon .stamp .ring { stroke-width: 1.8; }
+.docs .good:not(.future) .yes, .docs .bad:not(.future) .no { opacity: 1; }
+.docs .good:not(.future) .text, .docs .bad:not(.future) .text { opacity: 0; }
+.docs button.pop { animation: land .5s cubic-bezier(.3, .7, .4, 1); }
+@keyframes land { 0% { opacity: 0; translate: 0 -16px; scale: 1.2; } 60% { opacity: 1; translate: 0 0; scale: 1; } 75% { scale: 1.15 .85; } }
+.docs .pop .ring { animation: ring 1.1s .3s ease-out both; }
+.docs .pop.good .yes, .docs .pop.bad .no { animation: stamp .3s .3s ease-in both; }
+@keyframes ring { 0% { opacity: 0; transform: scale(1.9); } 25%, 60% { opacity: 1; transform: scale(1); } 100% { opacity: 0; transform: scale(1); } }
+/* The mark of a verdict is its stamp: no ring. */
+.docs .pop.good .ring, .docs .pop.bad .ring { animation: none; }
+
+/* Who reads: looks down at the new document and goes over it. */
+.reader .person .eye { fill: var(--navy); stroke: none; }
+.reader .person .head { animation: nod .9s ease-in-out; }
+.reader .person .gaze { animation: skim 1.8s ease-in-out; }
+@keyframes nod { 40%, 70% { transform: translateY(2px); } }
+@keyframes skim { 15%, 55% { transform: translateX(-2px); } 40%, 80% { transform: translateX(2px); } }
+
+/* ---------- Step by step: the icon of the chosen step comes to life ---------- */
+
+.glyph .caret, .glyph .lens { stroke: var(--tone); stroke-width: 2.6; stroke-linecap: round; fill: none; }
+.glyph .lens { fill: var(--page); }
+.glyph .caret { opacity: 0; }
+.glyph path { transform-box: fill-box; transform-origin: center; }
+.beat.on .glyph .caret { opacity: 1; }
+.beat.on:not(.future) .g-ask .ink, .beat.on:not(.future) .g-say .ink, .beat.on:not(.future) .g-good .ink, .beat.on:not(.future) .g-bad .ink { animation: trace .4s ease-out both; }
+.beat.on:not(.future) .glyph .ink.l2 { animation-delay: .3s; }
+.beat.on:not(.future) .glyph .ink.l3 { animation-delay: .6s; }
+.beat.on:not(.future) .g-ask, .beat.on:not(.future) .g-say { animation: arrive .4s ease-out; }
+.beat.on:not(.future) .g-good { animation: joy .8s ease-out; }
+.beat.on:not(.future) .g-bad { animation: refuse .6s ease-in-out; }
+.beat.on:not(.future) .g-act .ink { animation: typing 3.2s linear infinite both; }
+.beat.on:not(.future) .g-act .ink.l2 { animation-name: typing-2; animation-delay: 0s; }
+.beat.on:not(.future) .g-act .ink.l3 { animation-name: typing-3; animation-delay: 0s; }
+.beat.on:not(.future) .g-act .caret { animation: signal 1.1s steps(2, jump-none) infinite; }
+.beat.on:not(.future) .g-check .lens { animation: search 2.8s ease-in-out infinite; }
+.beat.on:not(.future) .g-check .ink { animation: signal 1.4s ease-in-out infinite; }
+@keyframes arrive { from { transform: translateY(-4px) scale(.9); } }
+@keyframes typing { 0% { stroke-dasharray: 1 2; stroke-dashoffset: 1; } 22%, 100% { stroke-dasharray: 1 2; stroke-dashoffset: 0; } }
+@keyframes typing-2 { 0%, 22% { stroke-dasharray: 1 2; stroke-dashoffset: 1; } 44%, 100% { stroke-dasharray: 1 2; stroke-dashoffset: 0; } }
+@keyframes typing-3 { 0%, 44% { stroke-dasharray: 1 2; stroke-dashoffset: 1; } 66%, 100% { stroke-dasharray: 1 2; stroke-dashoffset: 0; } }
+@keyframes search { 0%, 100% { transform: none; } 33% { transform: translate(-12px, -10px); } 66% { transform: translate(-2px, -14px); } }

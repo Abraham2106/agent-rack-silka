@@ -9,7 +9,7 @@
  * `given` are the messages of others that its prompt held.
  *
  * @typedef {{ task:string, name?:string, after?:string[], doneWhen?:string, session?:string, check?:string }} WorkerAsk
- * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', commit?:string, worker?:string, prompt?:string, given?:string[], launches?:number, retryAt?:number }} WorkerRequest
+ * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', commit?:string, worker?:string, prompt?:string, given?:string[], launches?:number, retryAt?:number, startedAt?:number }} WorkerRequest
  * @typedef {{ turn:number, done:boolean, since:number, request?:string, late?:boolean, status?:string, commit?:string|null, ref?:string, outcome?:string, judged?:string|null }} WorkerRow
  * @typedef {{ maxTotal:number, turns:()=>number, canContinue:(sessionId:string)=>boolean, checker?:boolean }} WorkerLimits
  * @typedef {{ available:number, open:{request:string,name?:string,task:string,waitsFor?:string[]}[], more?:number, canContinue?:string[], canCheck?:string[], checking?:string[], named?:Record<string,string> }} WorkerFacts
@@ -127,6 +127,7 @@ export function createWorkerStore(core, update) {
     const r = request(s, id);
     r.state = 'launched';
     r.worker = worker;
+    r.startedAt ??= Date.parse(core.now());
     delete r.prompt;
     delete r.retryAt;
   };

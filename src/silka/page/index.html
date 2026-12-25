@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Silka</title>
+<link rel="stylesheet" href="/page.css">
+<link rel="stylesheet" href="/icons.css">
+<script src="/page.js" type="module"></script>
+</head>
+<body>
+<header class="top">
+  <span class="brand">Silka</span>
+  <span class="run" id="run"></span>
+  <select class="plain" id="which" data-label="pick" hidden></select>
+  <span class="live" id="live" role="status"></span>
+  <button class="plain" id="language" type="button"></button>
+  <button class="plain" id="theme" type="button"></button>
+</header>
+<main>
+  <section class="hero" data-label="general">
+    <h1 id="headline"></h1>
+    <p id="subline"></p>
+  </section>
+
+  <section class="figure" id="figure" data-label="flow">
+    <svg class="wires" id="wires" aria-hidden="true">
+      <defs><marker id="tip-arrow" viewBox="0 0 12 12" refX="10.5" refY="6" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M3 1.5 10.5 6 3 10.5" fill="none" stroke="context-stroke" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+      <g id="lines"></g><g id="sparks"></g>
+    </svg>
+    <div class="flow" id="flow"></div>
+    <div class="log" id="log">
+      <div>
+        <p class="log-name" id="log-name"></p>
+        <div class="filters" id="filters" role="group" data-label="filterLog"></div>
+        <div class="docs" id="docs"></div>
+      </div>
+      <div class="reader" id="reader" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <div class="transport" id="transport" role="group" data-label="replayOf">
+    <button class="play" id="play" type="button"></button>
+    <span class="clock" id="clock"></span>
+    <input type="range" id="seek" min="0" max="1000" value="1000" data-label="moment">
+    <span class="clock end" id="clock-end"></span>
+    <button class="plain" id="speed" type="button" data-label="speed"></button>
+    <button class="plain" id="to-live" type="button"></button>
+  </div>
+
+  <section class="block" aria-labelledby="t-wall">
+    <div class="block-head"><h2 id="t-wall" data-t="board"></h2><div class="filters" id="wall-filters" role="group" data-label="filterBoard"></div></div>
+    <p class="aside" id="wall-line"></p>
+    <div class="wall" id="wall"></div>
+    <button class="link" id="wall-more" type="button" hidden></button>
+  </section>
+
+  <section class="block" aria-labelledby="t-time">
+    <div class="block-head"><h2 id="t-time" data-t="time"></h2>
+      <ul class="legend"><li class="k-write" data-t="write"></li><li class="k-wait" data-t="wait"></li><li class="k-queue" data-t="queue"></li><li class="k-ok" data-t="ok"></li><li class="k-no" data-t="no"></li></ul></div>
+    <div class="split" id="split"></div>
+    <div class="gantt" id="gantt"></div>
+  </section>
+
+  <section class="block" id="turn" aria-labelledby="t-turn" hidden>
+    <div class="block-head"><h2 id="t-turn"></h2><div class="tries" id="tries" role="group" data-label="tries"></div></div>
+    <div class="script" id="script"></div>
+  </section>
+</main>
+<div class="tip" id="tip" role="tooltip" hidden></div>
+<noscript><p>This page needs JavaScript to show what the ensemble does.</p></noscript>
+</body>
+</html>

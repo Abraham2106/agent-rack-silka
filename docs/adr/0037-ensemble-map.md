@@ -10,16 +10,33 @@ missions and does not know about coordinators.
 plain object. `src/silka/ensemble-page.mjs` prints it or draws it:
 
 - `silka ensembles` prints the tree, and `--json` the object.
-- `silka ensembles --html <file>` writes the page once.
-- `silka ensembles serve` serves it on 127.0.0.1 and reads the journal again on each request.
+- `silka ensembles serve` shows it as a live page on 127.0.0.1.
 
-The page has the graph (person, coordinator, verifier, agents) and three boards: tasks,
-messages and notes. There is no second store: a board is a view of the same events.
+There is no second store: every view is made of the same events. It works without a hub, because the
+journal is on disk. An agent turns green only when a verdict passed for its current turn.
 
-It works without a hub, because the journal is on disk. It has no button and no script,
-and the server answers only GET. Everything an agent wrote is escaped, goes through the
-same redaction as the other pages, and is shown as its own words. An agent turns green
-only when a verdict passed for its current turn.
+## The page is a fixed template
+
+`src/silka/page/` has the HTML, the styles and the scripts. They are the same files for every
+ensemble, and nothing writes HTML from data. The page asks `/state` every few seconds and gets only
+what happened, or that nothing did. An earlier version wrote the whole page again on each request, which lost
+the place of the reader, could not move, and mixed what agents write with the page. So
+`--html <file>` is gone: `--json` has the same data for a file.
+
+`src/silka/runs/ensemble-parts.mjs` groups the events by part: the first task and its corrections are
+attempts at one part, each with its delivery, its verdict and what failed. From that the page draws:
+
+- The flow. Each part goes through the gate only with a verdict, and the whole leaves as one delivery.
+- The team board: notes, questions and decisions, with who writes to whom. What the operator tells the
+  coordinator has a lock there, because the workers do not get it (ADR-0035).
+- Where the time goes: new code, corrections, waiting for a check and waiting for an agent.
+- The steps of each attempt, from the transcripts, and the code that it delivered, from Git.
+- A replay of the whole run from those same times.
+
+The page has no button that changes anything, and the server answers only GET. It answers only under
+the names of this computer, so that a page of another site cannot read it under a name of its own.
+Its policy lets it load and ask nothing outside itself. What an agent wrote goes in as text, never as
+HTML, after the same redaction as the other pages. `/code` gives only commits that this ensemble delivered.
 
 ## Inside `silka ui`
 

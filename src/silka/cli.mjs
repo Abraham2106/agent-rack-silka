@@ -40,8 +40,8 @@ function printHelp() {
   silka project watch-mission --config <file> [--once] [--telemetry <file>]   (profile mission:{runId,checkpoints}; loops until complete/needs-correction unless --once; --telemetry opts into a JSONL telemetry sink, relative to the profile dir)
   silka project watch-missions --config <file> [--once] [--telemetry <file>]   (profile missions:[{runId,checkpoints,priority?,wake?}]; fair multi-mission scheduler over ONE wake gate, priority/wake discovered from the run records; loops until every mission is terminal unless --once)
   silka project watch-completion <projectSessionId> <sessionId> --config <file> --repo <owner/name> --pr <n> --state <file> [--run <runId>] [--turn <n> | --message <msg_id>]
-  silka ensembles [--json | --html <file>]   (who is in each ensemble, its tasks, messages and notes; reads the local journal and changes nothing)
-  silka ensembles serve [--port <n>] [--interval <ms>]   (the same as a page with the graph, on 127.0.0.1)
+  silka ensembles [--json]   (who is in each ensemble, its tasks, messages and notes; reads the local journal and changes nothing)
+  silka ensembles serve [--port <n>]   (the same as a live page with the flow, the team board and the time, on 127.0.0.1)
   silka rack --config <file> [--json] [--watch] [--interval <ms>]   (live rack snapshot: missions, state, load, reported-token cost, traces; --watch re-renders on store wake with a labeled safety-net poll)
   silka rack --html <file> --config <file> [--interval <ms>]   (write a static, self-contained HTML dashboard from the current snapshot; point-in-time, no server needed to view)
   silka rack serve --config <file> [--port <n>] [--interval <ms>]   (loopback-only HTML dashboard on 127.0.0.1, regenerated per request; read-only)

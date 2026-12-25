@@ -2,10 +2,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { ensemblePage, ensemblesCli, ensembleText } from '../src/silka/ensemble-page.mjs';
+import { ensembleServer, ensemblesCli, ensembleText } from '../src/silka/ensemble-page.mjs';
 import { tone } from '../src/silka/runs/ensemble-map.mjs';
 import { bad, fixture, good } from './worker-fixture.mjs';
 
@@ -51,25 +52,41 @@ test('an ensemble at work', async t => {
     assert.equal(map.agents[2].delivery, null);
   });
 
-  await t.test('the page draws all of it, without scripts, links or markup of others', () => {
-    const page = ensemblePage(maps, { refreshMs: 5000 });
-    if (process.env.SILKA_MAP_OUT) fs.writeFileSync(process.env.SILKA_MAP_OUT, page);
-    assert.equal(page, ensemblePage(maps, { refreshMs: 5000 }));
-    assert.doesNotMatch(page, /<script|<b>three|https?:|<link|url\((?!#)/);
-    for (const text of ['Agent A', 'Agent C', 'Task board', 'Message board', 'Notes board', '&lt;script&gt;', 'http-equiv="refresh" content="5"']) assert.ok(page.includes(text), text);
-    assert.equal(page.match(/<g class="node/g).length, 6, 'a person, the coordinator, the verifier and three agents');
+  await t.test('the page is always the same file, and only its data is new', async () => {
     assert.match(ensembleText(maps), /├─ B {2}failed/);
-    assert.match(ensemblePage([]), /No ensemble/);
     assert.deepEqual(['running', 'passed', 'failed', 'delivered', 'waiting', 'timeout'].map(tone), ['moving', 'good', 'bad', 'pending', 'quiet', 'bad']);
-  });
+    const server = ensembleServer({ maps: () => maps });
+    const url = await server.listen();
+    try {
+      const get = async (where, options) => { const answer = await fetch(new URL(where, url), options); return { status: answer.status, policy: answer.headers.get('content-security-policy'), text: await answer.text() }; };
+      const folder = new URL('../src/silka/page/', import.meta.url);
+      for (const name of fs.readdirSync(folder)) {
+        const file = fs.readFileSync(new URL(name, folder), 'utf8');
+        const served = await get(name === 'index.html' ? '/' : '/' + name);
+        assert.equal(served.text, file, name + ' is served as it is');
+        assert.match(served.policy, /^default-src 'none'; script-src 'self'/);
+        assert.doesNotMatch(file.replaceAll('http://www.w3.org/2000/svg', ''), /https?:|innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function/, name);
+      }
+      const first = JSON.parse((await get('/state')).text);
+      const { run, ensembles } = first.data;
+      assert.deepEqual(ensembles, [{ id: map.id, name: 'Workers' }]);
+      assert.deepEqual(run.parts.map(p => p.attempts.map(x => [x.state, x.outcome, x.commit])), [[['passed', 'passed', one]], [['failed', 'failed', two]], [['running', null, null]]]);
+      assert.ok(run.parts[1].key.includes('<script>'), 'the page puts it in as text');
+      assert.ok(run.parts[0].attempts[0].startedAt <= run.parts[0].attempts[0].endedAt);
+      assert.deepEqual([run.endedAt, run.commit], [null, null], 'one still works');
+      assert.deepEqual(run.feed.filter(m => m.kind === 'worker-finished').map(m => [m.part, m.to]), run.parts.slice(0, 2).map(p => [p.key, 'coordinator']));
+      assert.deepEqual(run.feed.filter(m => m.kind === 'verdict').map(m => m.outcome), ['passed', 'failed']);
+      const again = JSON.parse((await get('/state?tag=' + first.tag)).text);
+      assert.deepEqual([again.same, again.data], [true, undefined], 'nothing is sent twice');
 
-  await t.test('many agents stay inside the drawing', () => {
-    const agents = Array.from({ length: 60 }, (_, i) => ({ label: 'A' + i, sessionId: String(i), state: 'running', turn: 1, title: 'x'.repeat(300), asked: true }));
-    const page = ensemblePage([{ ...map, agents }]);
-    const [, height] = /viewBox="0 0 1040 (\d+)"/.exec(page);
-    const boxes = [...page.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="(\d+)" height="(\d+)"/g)].map(m => m.slice(1).map(Number));
-    assert.equal(boxes.length, 43);
-    assert.ok(boxes.every(([x, y, w, h]) => x >= 0 && x + w <= 1040 && y + h <= Number(height)));
+      assert.match((await get('/code?commit=' + one)).text, /\+.*limit/);
+      for (const commit of [f.git(a.args.workspace, 'rev-parse', one + '~1'), '--help', '']) assert.equal((await get('/code?commit=' + encodeURIComponent(commit))).status, 404, 'only what it delivered');
+      for (const where of ['/../ensemble-page.mjs', '/%2e%2e/cli.mjs', '/toString', '/page']) assert.equal((await get(where)).status, 404);
+      assert.equal((await get('/', { method: 'POST' })).status, 405);
+      const { port } = new URL(url);
+      const other = await new Promise((resolve, reject) => { http.get({ host: '127.0.0.1', port, path: '/state', headers: { host: 'example.com' } }, answer => { answer.resume(); resolve(answer.statusCode); }).on('error', reject); });
+      assert.equal(other, 403, 'not under the name of another site');
+    } finally { await server.close(); }
   });
 
   await t.test('the command reads the journal of this computer, and looking creates nothing', async () => {
@@ -83,11 +100,10 @@ test('an ensemble at work', async t => {
     const served = ensemblesCli(['serve'], { print, signal: stop.signal });
     while (printed.length < 3) await new Promise(resolve => { setImmediate(resolve); });
     const [url] = /http:\/\/127\.0\.0\.1:\d+/.exec(printed[2]);
-    assert.match(await (await fetch(url)).text(), /Agent A/);
-    assert.equal((await fetch(url, { method: 'POST' })).status, 405);
+    assert.equal((await (await fetch(url + '/state')).json()).data.run.id, map.id);
     stop.abort();
     await served;
-    for (const args of [['--jso'], ['--html'], ['serve', '--json'], ['--json', '--html', 'x']]) await assert.rejects(ensemblesCli(args), /Usage/);
+    for (const args of [['--jso'], ['--html', 'x'], ['serve', '--json'], ['serve', '--port', 'x'], ['--json', 'x']]) await assert.rejects(ensemblesCli(args), /Usage/);
     const empty = path.join(f.dir, 'nothing');
     const cli = fileURLToPath(new URL('../src/silka/cli.mjs', import.meta.url));
     assert.match(execFileSync(process.execPath, [cli, 'ensembles'], { encoding: 'utf8', windowsHide: true, env: { ...process.env, SILKA_CONFIG_DIR: empty } }), /No ensemble/);

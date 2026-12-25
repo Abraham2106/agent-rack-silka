@@ -270,8 +270,8 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 - **THEN** the hub starts that agent read-only on the delivered commit, without the worker's own claims, and reports its whole answer, with every problem in whatever form it was written, as an opinion that neither passes nor fails the task
 
 #### Scenario: A person looks at an ensemble (ensemble-map.test.mjs)
-- **WHEN** the operator runs `silka ensembles`, with `--html` or `serve` for the drawing
-- **THEN** it shows the coordinator, every worker, the tasks, the messages and the notes from the journal, marks a delivery as passed only after a verdict, escapes what others wrote, and changes nothing
+- **WHEN** the operator runs `silka ensembles`, with `serve` for the live page
+- **THEN** it shows the coordinator, every worker, each part with its attempts, the messages and the notes from the journal, marks a delivery as passed only after a verdict, and changes nothing; the page is the same files for every ensemble, gets only data, puts in what others wrote as text, and gives code only of commits that the ensemble delivered
 
 #### Scenario: A person looks at an ensemble inside the interface (tui-ensembles.test.mjs, ensemble-map.test.mjs)
 - **WHEN** the operator presses `ctrl+e` in `silka ui`, moves between the ensembles, the workers and the boards, and opens a worker

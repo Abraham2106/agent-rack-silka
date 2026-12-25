@@ -124,7 +124,7 @@ test('workers talk to each other, to the coordinator and to the workers that com
     assert.ok(map.messages.map(show).includes('A>B question Which port?'));
     const notes = map.notes.map(show);
     for (const note of ['A>coordinator note The api listens on 80.', 'coordinator>workers decision Port 8080.', 'B>coordinator decision The page is static.', 'B>C note Link the page.',
-      'B>A note Send JSON.', 'human>coordinator decision No new dependencies.']) assert.ok(notes.includes(note), note + ' in ' + notes);
+      'B>A note Send JSON.', 'human>workers decision No new dependencies.']) assert.ok(notes.includes(note), note + ' in ' + notes);
   });
 });
 

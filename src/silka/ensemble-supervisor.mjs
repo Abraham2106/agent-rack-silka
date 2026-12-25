@@ -84,7 +84,7 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
     boundary('dispatched');
     const receipt = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (receipt.version !== 1 || typeof receipt.sessionId !== 'string') { fail('E_RECEIPT'); return; }
-    store.step(row, b, { sessionId: receipt.sessionId }, maxAttempts);
+    store.step(row, b, { sessionId: receipt.sessionId, agent: coordinatorAgent(grant) }, maxAttempts);
     boundary('bound');
     return;
   }

@@ -11,7 +11,7 @@
  * @typedef {{ turn:number, outcome:string, commit:string|null, why:string|null }} MapVerdict
  * @typedef {{ label:string, sessionId:string, state:string, turn:number, title:string, asked:boolean, checks:string|null, delivery:MapDelivery|null, verdict:MapVerdict|null }} MapAgent
  * @typedef {{ id:string, at:string, from:string, to:string, kind:string, text:string }} MapMessage
- * @typedef {{ id:string, name:string, projectSessionId:string, createdAt:string, request:string, coordinator:{ state:string, turns:number },
+ * @typedef {{ id:string, name:string, projectSessionId:string, createdAt:string, request:string, coordinator:{ state:string, turns:number, agent?:string },
  *   tasks:MapTask[], agents:MapAgent[], messages:MapMessage[], notes:MapMessage[], checks:{ passed:number, other:number, pending:number } }} EnsembleMap
  * @typedef {import('./wake-store.mjs').WakeState} WakeState
  */
@@ -27,7 +27,7 @@ const label = i => String.fromCharCode(65 + i % 26) + (i < 26 ? '' : String(Math
 /** @param {string|undefined} text */
 const firstLine = text => { const line = (text ?? '').trim().split('\n')[0] ?? ''; return line.length > 300 ? line.slice(0, 299) + '…' : line; };
 /** @param {string|undefined} text @returns {Record<string, any>} */
-function parsed(text) {
+export function parsed(text) {
   try {
     const value = JSON.parse(text ?? '');
     return value && typeof value === 'object' ? value : {};
@@ -132,7 +132,7 @@ export function ensembleMap(core, db, row) {
     const named = requests.filter(r => r.name === view.to && doneBy.has(r.id)).at(-1);
     const reader = view.to ? labels.get(doneBy.get(named?.id ?? '') ?? '') ?? view.to : 'coordinator';
     const [from, to] = source === 'worker' ? [worker, reader] : source === 'verifier' ? ['verifier', 'coordinator']
-      : source !== 'coordinator' ? ['human', 'coordinator'] : kind === 'worker-request' ? ['coordinator', asked]
+      : source !== 'coordinator' ? ['human', kind === 'decision' || kind === 'rule' ? 'workers' : 'coordinator'] : kind === 'worker-request' ? ['coordinator', asked]
         : kind === 'verification-request' ? ['coordinator', 'verifier'] : ['coordinator', kind === 'decision' ? 'workers' : 'human'];
     return { id, at, from, to, kind, text: kind === 'verdict' ? [`${worker} ${data.outcome ?? ''} ${commit}`.trim(), whyOf(data.failures)].filter(Boolean).join(' · ')
       : kind === 'worker-finished' ? [data.status, data.reason, data.checkOf ? 'an opinion on ' + (labels.get(data.checkOf) ?? 'a worker') : commit, data.kept && 'unfinished work kept as ' + String(data.kept).slice(0, 8), data.claims?.summary && 'says: ' + data.claims.summary].filter(Boolean).join(' · ')
@@ -143,7 +143,7 @@ export function ensembleMap(core, db, row) {
   const submitted = new Set(events.filter(({ view }) => view.kind === 'verification-request').map(({ view }) => view.text));
   const passed = verdicts.filter(v => v.outcome === 'passed').length;
   return { id: row.id, name: row.name, projectSessionId: row.projectSessionId, createdAt: row.createdAt, request: row.charter.originalRequest,
-    coordinator: { state: coordinatorState(state, Boolean(run.halted), Date.parse(core.now())), turns: state?.history.length ?? 0 },
+    coordinator: { state: coordinatorState(state, Boolean(run.halted), Date.parse(core.now())), turns: state?.history.length ?? 0, ...(state?.agent ? { agent: state.agent } : {}) },
     tasks, agents, messages: all.filter(m => !NOTES.has(m.kind)), notes: all.filter(m => NOTES.has(m.kind)),
     checks: { passed, other: verdicts.length - passed, pending: [...submitted].filter(commit => !judged.has(commit)).length } };
 }

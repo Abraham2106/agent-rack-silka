@@ -136,6 +136,18 @@ export default [
     rules: errorRules,
   },
   {
+    // The page of `silka ensembles serve`: the same rules, in a browser.
+    files: ["src/silka/page/*.js"],
+    languageOptions: {
+      ecmaVersion: "latest",
+      sourceType: "module",
+      globals: Object.fromEntries(["addEventListener", "cancelAnimationFrame", "clearTimeout", "console", "document", "fetch", "innerWidth", "localStorage", "location",
+        "matchMedia", "navigator", "performance", "requestAnimationFrame", "setInterval", "setTimeout", "ResizeObserver"].map(name => [name, "readonly"])),
+    },
+    plugins: { "import-x": importX },
+    rules: errorRules,
+  },
+  {
     files: scopedFiles,
     languageOptions: {
       ecmaVersion: "latest",

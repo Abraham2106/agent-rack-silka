@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { redactSecrets } from '../redact.mjs';
 import { ensembleMap } from './ensemble-map.mjs';
+import { ensembleParts } from './ensemble-parts.mjs';
 
 /**
  * @typedef {{ originalRequest: string, purpose: string, doneWhen: string, limits: string }} Charter
@@ -28,7 +29,12 @@ export function createEnsembleMethods(core) {
       return core.tx(db => {
         const rows = Object.values(db.ensembles);
         for (const row of rows) core.authorize(row.projectSessionId);
-        return { value: rows.map(row => ensembleMap(core, db, row)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)) };
+        const maps = rows.map(row => {
+          const map = ensembleMap(core, db, row);
+          const events = core.runOf(db, row.rootRunId).events.map(id => db.events[id]).filter(e => e !== undefined);
+          return { ...map, ...ensembleParts(map, events, db.coordinators?.[row.id]) };
+        });
+        return { value: maps.sort((a, b) => b.createdAt.localeCompare(a.createdAt)) };
       });
     },
     /** @param {string} projectSessionId */

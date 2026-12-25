@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { ensemblePage } from '../src/silka/ensemble-page.mjs';
 import { parseDecision } from '../src/silka/runs/wake-store.mjs';
 import { bad, fixture, good } from './worker-fixture.mjs';
 
@@ -41,7 +40,7 @@ test('another agent looks at a delivery without being able to change it', async 
 
   const [map] = f.auth.runs.ensembleMaps();
   assert.deepEqual(map.agents.map(a => [a.label, a.checks]), [['A', null], ['B', 'A']]);
-  assert.match(ensemblePage([map]), /checks A/);
+  assert.deepEqual(map.parts.map(p => [p.checker, p.after, p.attempts.length]), [[false, [], 2], [true, ['limit'], 1]]);
   assert.ok(map.messages.some(m => m.from === 'B' && /an opinion on A · says: limit\(-1\)/.test(m.text)));
   const fixed = f.deliver(f.running()[0], good);
   await f.answer({ submit: fixed });

@@ -9,7 +9,7 @@ import { assertWriter } from './writer-lineage.mjs';
 /**
  * @typedef {{ epoch:number, context:string, routes?:import('./shadow.mjs').Route[], workers?:import('./worker-store.mjs').WorkerAsk[], decide?:string|string[], note?:string, submit?:string|string[], drop?:string[], wakeAt?:string }} Decision
  * @typedef {{ epoch:number, operation:string, from:number, end:number, held?:string[], attempt:number, messages:import('../persistent-runs.mjs').PersistentEventView[], started:number, alarm?:number, workers?:import('./worker-store.mjs').WorkerFacts, launches?:number, waits?:number, sessionId?:string, decision?:Decision }} Batch
- * @typedef {{ epoch:number, cursor:number, held?:string[], context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, paused?:string[], rejected?:string, answer?:string, history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
+ * @typedef {{ epoch:number, cursor:number, held?:string[], context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, paused?:string[], rejected?:string, answer?:string, agent?:string, history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
  */
 
@@ -217,7 +217,7 @@ export function createWakeStore(core, completionTarget) {
         return true;
       });
     },
-    /** @param {Ensemble} row @param {Batch} batch @param {{sessionId?:string,decision?:Decision,relaunch?:boolean,fail?:string,reason?:string,answer?:string,commit?:boolean}} action @param {number} maxAttempts */
+    /** @param {Ensemble} row @param {Batch} batch @param {{sessionId?:string,agent?:string,decision?:Decision,relaunch?:boolean,fail?:string,reason?:string,answer?:string,commit?:boolean}} action @param {number} maxAttempts */
     step(row, batch, action, maxAttempts) {
       return update(row, (s, run, db) => {
         const b = s.active;
@@ -226,6 +226,7 @@ export function createWakeStore(core, completionTarget) {
         const stopped = isStopped(s, run);
         if (action.sessionId && !b.sessionId) {
           b.sessionId = action.sessionId;
+          s.agent = action.agent;
           b.started = now; // Waiting for a free session is not part of the turn.
           return true;
         }

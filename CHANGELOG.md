@@ -65,8 +65,9 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
 - Workers can write to the coordinator and to each other with `silka post`, and read what is for them with `silka inbox`.
   A question wakes the coordinator, and a note or a decision does not. Decisions, also those the coordinator returns in
   `decide`, are in the prompt of every worker that starts or continues later (ADR-0035).
-- `silka ensembles` shows who is in each ensemble, its tasks, messages and notes, and `silka ensembles serve` draws them
-  as a graph with three boards on 127.0.0.1. It only reads the journal (ADR-0037).
+- `silka ensembles` shows who is in each ensemble, its tasks, messages and notes. `silka ensembles serve` is a live page on
+  127.0.0.1 with the flow, the team board with who writes to whom, where the time goes, the steps and the code of each
+  attempt, and a replay. The page is a fixed template that gets only data. It only reads, in English or Spanish (ADR-0037).
 - `ctrl+e` in `silka ui` shows the ensembles too: a tree of who works, waits and checks, the three boards, and for each
   worker its last delivery and verdict next to what it says about them, and what it is doing. It only reads (ADR-0037).
 - `coordinator.agent` in a grant gives the coordinator another agent than its workers, for example a stronger model
