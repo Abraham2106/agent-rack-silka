@@ -6,6 +6,7 @@ import { startCheck } from './ensemble-checks.mjs';
 import { createStoreWatchWake } from './watch-wake.mjs';
 import { claimHubOwnership, releaseHubOwnership } from './hub-owner.mjs';
 import { OUT_OF_USAGE, parseDecision, wakePrompt } from './runs/wake-store.mjs';
+import { deliveredCommits } from './runs/worker-store.mjs';
 import { silkaConfigDir } from './paths.mjs';
 import { followUp } from './rack-conversations.mjs';
 import { redactSecrets } from './redact.mjs';
@@ -102,7 +103,7 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
   }
   if (info.status !== 'completed' || session.result?.exitCode !== 0) { fail(outOfUsage(info.summary) ? OUT_OF_USAGE : 'failed'); return; }
   let reason = '';
-  const decision = parseDecision(info.summary, b.epoch, b.messages.length, why => { reason = why; }, b.workers, Boolean(state.wakeAt));
+  const decision = parseDecision(info.summary, b.epoch, b.messages.length, why => { reason = why; }, b.workers, Boolean(state.wakeAt), deliveredCommits(state));
   if (!decision) { fail('invalid-decision', reason, redactSecrets(info.summary ?? '')); return; }
   store.step(row, b, { decision }, maxAttempts);
   boundary('settled');

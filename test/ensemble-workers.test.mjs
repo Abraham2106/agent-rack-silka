@@ -238,7 +238,7 @@ test('worker requests are checked field by field', () => {
   assert.equal(reasons.length, 7);
   const submit = (value, offer) => parseDecision(JSON.stringify({ epoch: 1, context: 'x', submit: value }), 1, 1, () => {}, offer);
   const [a, b] = ['a'.repeat(40), 'b'.repeat(40)];
-  assert.ok(submit([a, b], { available: 0, open: [] }));
+  assert.ok(submit([a, b], { available: 0, open: [], canSubmit: [a, b] }));
   assert.equal(submit([a, 'main'], { available: 0, open: [] }), null);
   assert.equal(submit([a, b]), null, 'one commit without the opt-in');
 });

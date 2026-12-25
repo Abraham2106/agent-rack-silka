@@ -34,6 +34,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   an alarm or say in a note that nothing is left. Any other answer is discarded and the messages come again (ADR-0035).
   While a commit it submitted still waits for its verdict it may answer nothing, because that verdict wakes it. Such an
   answer was discarded too, and three of them stopped the ensemble. The prompt now lists those commits as `checking`.
+- A coordinator can submit only what a worker delivered. A made-up commit was accepted, and the ensemble waited without
+  end for its verdict (ADR-0035).
 - A grant can name a `checker`: the coordinator may ask that agent, read-only and in its own copy, what is wrong with
   a delivery. Its answer is an opinion and never a verdict (ADR-0035). The coordinator reads all of it: the first real
   checks named the line and the input of every defect, and only "one defect found" arrived.

@@ -316,6 +316,10 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 ### Requirement: FR-PR-22 Deliveries and verdicts wake the coordinator
 The hub SHALL journal each finished worker turn once, with the commit and files it observed and the claims of the worker apart, and each finished operator check of that delivery once. A failed check SHALL name the first tests that failed and what they printed, short, redacted and as data. Both SHALL wake the coordinator. A request for a check SHALL NOT count as one. The last budget turn SHALL wait until every open worker has ended.
 
+#### Scenario: Submit what nobody delivered (ensemble-deliveries.test.mjs)
+- **WHEN** the coordinator submits a commit that no worker delivered
+- **THEN** the answer is rejected with the reason and the same messages come again, and no verification is requested
+
 #### Scenario: Deliver, submit and verify (ensemble-workers.test.mjs, scripts/e2e-workers.mjs)
 - **WHEN** two workers deliver commits, the coordinator submits them and the operator verifies both, one with a wrong result
 - **THEN** the coordinator receives one report per worker and one verdict per check, and knows which commit passed

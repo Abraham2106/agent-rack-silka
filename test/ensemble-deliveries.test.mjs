@@ -234,6 +234,27 @@ test('an unread receipt of a session older than the watch still wakes', async t 
   assert.equal(f.state().active.messages[0].source, 'runtime');
 });
 
+test('only a commit that a worker delivered can be submitted', async t => {
+  const f = fixture(t);
+  f.post('work');
+  await f.answer({ workers: [{ task: 'a' }] });
+  const [a] = f.running();
+  const commit = f.deliver(a, good);
+  await f.pass();
+  // Its verdict could never come, and the work would stop with nobody told.
+  await f.answer({ submit: 'a'.repeat(40) });
+  assert.match(f.state().rejected, /no worker delivered/);
+  assert.equal(f.events('verification-request').length, 0);
+  t.mock.timers.tick(2000);
+  const again = await f.answer({ submit: commit });
+  assert.deepEqual(again.workers.canSubmit, [commit]);
+  assert.equal(f.state().rejected, undefined);
+  await f.verify(a, commit);
+  const told = await f.answer({ submit: commit });
+  assert.equal(told.workers.canSubmit, undefined);
+  assert.match(f.state().rejected, /so the work would stop/, 'it already had its verdict');
+});
+
 test('a check that is still to come lets the coordinator wait in silence', async t => {
   const f = fixture(t);
   f.post('work');

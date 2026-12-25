@@ -264,7 +264,10 @@ When its work will never pass, the coordinator ends it with `drop`.
 
 A submitted commit without a verdict does excuse it, because the verdict wakes the
 coordinator. `workers.checking` lists those commits. One that its worker already replaced
-is not there: the operator can no longer check it. Before this, two deliveries checked one
+is not there: the operator can no longer check it. `workers.canSubmit` lists the deliveries that
+nobody submitted yet. `submit` accepts only what a worker delivered: a made-up hash, or work that
+was `kept`, was accepted before, and the coordinator waited for a verdict that could not come.
+Submitting again what already has its verdict leaves nothing behind either. Before this, two deliveries checked one
 after the other stopped the ensemble, because the answer to the first verdict was "I wait".
 
 ## Checks that start by themselves
