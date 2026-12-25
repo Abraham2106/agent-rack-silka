@@ -4,6 +4,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
@@ -24,6 +25,7 @@ const tasks = option('tasks', every.join(',')).split(',').map(t => every.find(e 
 const forms = option('forms', 'solo,sub,silka').split(','), times = Number(option('times', 3)), MINUTES = Number(option('minutes', 20));
 const DIRECTOR = 'gpt-6.3-astra', WRITER = 'gpt-6-luna', CODEX = path.join(path.dirname(execFileSync('where', ['codex'], { encoding: 'utf8' }).split(/\r?\n/)[0]), 'node_modules/@openai/codex/bin/codex.js');
 const REQUEST = 'Build everything that SPEC.md describes, in src/. The tests of accept/ are only a few examples. The work is judged with other tests of the same text, which nobody shows you. Change only src/.';
+const home = os.homedir(), withoutHome = text => [home.replaceAll('\\', '\\\\'), home.replaceAll('\\', '/'), home].reduce((t, h) => t.replaceAll(h, '~'), text);
 const say = text => console.log(new Date().toTimeString().slice(0, 8) + '  ' + text);
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, windowsHide: true, encoding: 'utf8' }).trim();
 const DRY = /usage limit|rate limit|quota|too many requests/i;
@@ -113,7 +115,8 @@ for (const { task, form, n } of order) {
     const row = { task, form, n, attempt, at: new Date(started).toISOString(), revision: git(root, 'rev-parse', 'HEAD'), minutes: MINUTES, end: r.end, seconds: Math.round(seconds * 10) / 10, valid: !r.dry, agents: own.length,
       tokens: { [DIRECTOR]: sum(own.filter(s => s.model === DIRECTOR)), [WRITER]: sum(own.filter(s => s.model !== DIRECTOR)) }, outsideAgents: Math.round(seconds - covered(own.flatMap(s => s.turns)) / 1000), looked: own.some(s => s.foreign),
       ...(form === 'silka' ? { workers: r.workers, wakes: r.wakes } : {}), accept: await score(task, r.folder, 'accept'), hidden: await score(task, r.folder), quota: quota() };
-    fs.appendFileSync(out, JSON.stringify(row) + '\n');
+    // These results are published with the code, so the folder of who ran them stays out.
+    fs.appendFileSync(out, withoutHome(JSON.stringify(row)) + '\n');
     say(`  ${row.end} ${row.seconds} s, examples ${row.accept.passed}/${row.accept.total}, hidden ${row.hidden.passed}/${row.hidden.total}, ${row.agents} agents, quota ${row.quota.primary?.used} % and ${row.quota.secondary?.used} %${row.valid ? '' : ', without quota: it will be repeated'}`);
   }
 }
