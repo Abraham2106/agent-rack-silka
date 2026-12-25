@@ -16,6 +16,12 @@ function git(cwd, ...args) {
   return result.stdout.trimEnd();
 }
 
+/** The worktree is at this commit, with nothing changed or untracked. One call, because each process costs time. @param {string} cwd @param {string} commit */
+const cleanAt = (cwd, commit) => {
+  const lines = git(cwd, 'status', '--porcelain=v2', '--branch', '--untracked-files=all').split('\n');
+  return lines.includes('# branch.oid ' + commit) && lines.every(line => line.startsWith('# '));
+};
+
 /** @param {string} file */
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 
@@ -91,8 +97,7 @@ async function readDelivery(directory, projectId, sessionId, commit, status) {
   if (!project || entries.length !== 1 || !/^[a-f0-9]{64}$/.test(entry.criterionDigest)) return null;
   const artifact = projectArtifactIdentity(project, entry);
   const cwd = entry.worktreePath;
-  if (!artifact || git(cwd, 'rev-parse', 'HEAD') !== commit
-    || git(cwd, 'status', '--porcelain', '--untracked-files=all')) return null;
+  if (!artifact || !cleanAt(cwd, commit)) return null;
   return { cwd, base: entry.baseCommit ?? project.baseCommit, turn: info.turnCount, artifact,
     criterionDigest: entry.criterionDigest, writes: entry.access === 'workspace-write' };
 }
@@ -156,16 +161,15 @@ export async function verifySession(directory, args, status) {
     } else {
       git(temp, 'clone', '--quiet', '--no-local', '--no-checkout', '--', cwd, '.');
       git(temp, 'checkout', '--quiet', '--detach', commit);
-      if (git(temp, 'rev-parse', 'HEAD') !== commit || git(temp, 'status', '--porcelain')) {
-        throw new Error('Unexpected verification checkout.');
-      }
-      /** @param {string} file */
-      const tracked = file => git(temp, 'ls-files', '--stage', '--', file);
-      if (!files.every(f => tracked(f).startsWith('100'))) result = { outcome: 'not_run', reason: 'missing-test' };
+      if (!cleanAt(temp, commit)) throw new Error('Unexpected verification checkout.');
+      const index = git(temp, 'ls-files', '--stage', '-z', '--', ...files, ...protect).split('\0').filter(Boolean);
+      /** What Git tracks at this path or under it, one line for each file. @param {string} file */
+      const tracked = file => index.filter(line => (line.slice(line.indexOf('\t') + 1) + '/').startsWith(file + '/'));
+      if (!files.every(f => tracked(f)[0]?.startsWith('100'))) result = { outcome: 'not_run', reason: 'missing-test' };
       // Protecting a path that does not exist protects nothing: likely a typo.
-      else if (!protect.every(tracked)) result = { outcome: 'not_run', reason: 'missing-protected' };
+      else if (!protect.every(f => tracked(f).length)) result = { outcome: 'not_run', reason: 'missing-protected' };
       // Git does not see a change behind a link or inside a submodule at this path.
-      else if (protect.some(f => tracked(f).split('\n').some(line => !line.startsWith('100')))) {
+      else if (protect.some(f => tracked(f).some(line => !line.startsWith('100')))) {
         result = { outcome: 'not_run', reason: 'unsupported-protected' };
       }
       else {
