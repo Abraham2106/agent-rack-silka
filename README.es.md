@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://github.com/Abraham2106/agent-rack-silka">
-    <img src="docs/assets/logo-silka.png" alt="Silka: una sesión de proyecto entre herramientas y un worktree Git por tarea" width="100%" />
+    <img src="docs/assets/logo-silka.png" alt="Silka" width="100%" />
   </a>
 </p>
 
@@ -8,52 +8,54 @@
 
 <p align="center"><a href="README.md">English</a> · Español</p>
 
-<p align="center"><strong>Delegá el trabajo. Retomá la sesión. Revisá qué cambió.</strong></p>
+<p align="center"><strong>Dejá un equipo de agentes trabajando en tu computadora hasta que su objetivo pase tus pruebas.</strong></p>
 
 <p align="center">
-  Un coordinador local para agentes de código. Armado sobre <a href="https://github.com/lakpriya1s/agent-rack">agent-rack</a>.
+  Un coordinador local para Claude Code, Codex, OpenCode y Cursor, armado sobre <a href="https://github.com/lakpriya1s/agent-rack">agent-rack</a>.<br/>
+  Funciona en Windows, macOS y Linux.
 </p>
-
-<p align="center">Funciona en Windows, macOS y <a href="#instalación">Linux</a>.</p>
 
 <p align="center">
-  <a href="#instalación">Empezar</a> ·
-  <a href="#compartir-una-sesión-de-proyecto-entre-clientes">Compartir un proyecto</a> ·
-  <a href="#tui-silka">Ver la terminal</a> ·
-  <a href="#pruebas">Correr las pruebas</a>
+  <a href="#instalación">Instalar</a> ·
+  <a href="#delegar-una-tarea">Delegar una tarea</a> ·
+  <a href="#ensembles">Ensembles</a> ·
+  <a href="docs/reference.md">Referencia (en inglés)</a>
 </p>
 
-## Un proyecto, varias sesiones
+## Qué hace
 
-Imaginá que abrís un proyecto desde Claude Code. Otro cliente autorizado en esa computadora encuentra la sesión en Silka y delega dos tareas: una para la API y otra para la web. Ambas parten del mismo commit, cada una trabaja en su propia rama y el checkout que tenías abierto sigue intacto.
+- **Delegar.** Claude Code, o cualquier cliente que hable MCP, le da una tarea a otro agente y sigue con lo suyo.
+- **Aislar.** Cada tarea de un proyecto tiene su propia rama y su propio worktree de Git. Tu checkout queda como estaba.
+- **Compartir.** Varios clientes de la misma computadora abren el mismo proyecto, ven sus tareas y las continúan.
+- **Trabajar solo.** Un ensemble es un coordinador con sus trabajadores. Divide el pedido, lee lo que entregan y pide correcciones hasta que un commit pasa las pruebas que elegiste.
+- **Mirar.** Una interfaz de terminal y una página local muestran quién trabaja, en qué y qué ya pasó.
 
-```mermaid
-flowchart LR
-    A["Claude Code abre el proyecto"] --> B["Silka fija el commit base"]
-    C["Otro cliente encuentra la sesión"] --> B
-    B --> D["Tarea API · worktree propio"]
-    B --> E["Tarea web · worktree propio"]
-    D --> F["Estado, archivos y pruebas reportadas"]
-    E --> F
-```
+Silka usa los CLI de agentes que ya tenés, con tus cuentas. No hace push, no abre pull requests y no publica el hub.
 
-| Si querés… | Usá… |
+## Estado
+
+Silka está en beta y todavía no tiene una versión estable.
+
+| Parte | Estado |
 |---|---|
-| Dar un encargo y seguir con lo tuyo | El [puente de agentes](#puente-entre-agentes) para Claude Code, Codex, OpenCode o Cursor. |
-| Encontrar un proyecto que ya abrió otro cliente y retomar su trabajo | El [conector local de proyectos](#compartir-una-sesión-de-proyecto-entre-clientes). Reenviar el mismo encargo con la misma clave no crea otra sesión. |
-| Ver quién está trabajando, qué está en cola y dónde quedó cada conversación | La [terminal interactiva de Silka](#tui-silka). |
-| Pasar reglas de arranque, verificación o entorno a un worktree | La [receta del workspace](#receta-del-workspace-silkajson). |
+| Delegar, worktrees, proyectos compartidos, revisión y cola de merge | Funciona. Es lo que promete la beta. |
+| Ensembles | Experimental y opcional. Están en la rama [`docs/silka-ensembles-direction`](https://github.com/Abraham2106/agent-rack-silka/tree/docs/silka-ensembles-direction) hasta que se unan a `main`. |
+| Memoria, variantes, presupuestos, sincronización entre máquinas y las demás opciones `SILKA_RUN_*` | Experimental, apagado por defecto. No se midió cuánto aportan. |
 
-**Dos puentes, dos alcances.** El puente general conecta varios CLIs. En las sesiones de proyecto compartidas, un cliente como Claude Code abre y coordina; el trabajador que edita es Codex con sandbox. Un cliente como Dot requiere acceso a ese equipo y su propio conector configurado. Silka no publica el hub ni instala una conexión en la nube por sí sola.
+Lo que sabemos hasta ahora de los ensembles:
+
+- **Con agentes simulados:** 20 ensembles de 15 agentes corrieron en un solo hub. El trabajo sobrevivió a matar el hub a mitad de camino y nada se lanzó dos veces.
+- **Con agentes reales:** en tres tareas pequeñas, un agente solo pasó todas las pruebas ocultas en unos tres minutos y el ensemble tardó entre tres y cinco veces más. Para algo pequeño, usá un solo agente.
+- **Sin demostrar:** que un equipo le gane a un agente solo en trabajos grandes que se pueden dividir. Esa comparación sigue en curso.
 
 ## Instalación
 
-Requisitos: **Node.js** (recomendado 22) y al menos un CLI de la tabla. Si vas a usar Claude como coordinador, instalá también [Claude Code](https://claude.com/claude-code).
+Necesitás **Node.js** 20 o posterior (se recomienda 22), Git y al menos uno de estos CLI:
 
-| Agente | Instalar | Login |
+| Agente | Instalar | Iniciar sesión |
 |---|---|---|
 | Codex | `npm i -g @openai/codex` | `codex login` |
-| OpenCode | `npm i -g opencode-ai` | `opencode auth login` |
+| OpenCode | `npm i -g @opencode/cli` (en Windows, la versión 1 pide antes `npm rm -g opencode-ai`) | `opencode auth login` |
 | Cursor | [cursor.com/cli](https://cursor.com/cli) | `cursor-agent login` |
 
 ```bash
@@ -62,375 +64,131 @@ cd agent-rack-silka
 npm run setup
 ```
 
-En Linux, instalá primero Python 3, Make y un compilador C/C++ (en Debian/Ubuntu: `python3` y `build-essential`). El setup compila `node-pty` solo si no se puede cargar. Para un checkout limpio de CI sin CLI de agentes, corré `npm ci` y luego `npm run setup:native` antes de arrancar el hub.
-
-El setup instala dependencias si faltan, detecta los CLIs y genera la configuración local. Si usás Claude Code, reinicialo después del setup. Para abrir la terminal de Silka:
+El setup instala las dependencias, encuentra tus CLI, escribe la configuración local y registra Silka en Claude Code. Reiniciá Claude Code al terminar. Después revisá el resultado:
 
 ```bash
-npm run silka -- ui
+npm run -s silka -- doctor
 ```
 
-Para verificar sin inferencia, empezá por las [pruebas locales](#pruebas). `npm run smoke` es distinto: le pide a cada agente configurado que cree un archivo en `sandbox/` y muestra el resultado.
+En Linux instalá antes Python 3, Make y un compilador de C/C++ (`python3` y `build-essential` en Debian y Ubuntu). Las [opciones del setup](docs/reference.md#setup-options) permiten elegir carpetas, modelos y permisos.
 
-### Opciones del setup
+## Delegar una tarea
 
-```bash
-npm run setup -- --workspace ~/code --workspace ~/work   # dónde pueden trabajar los agentes (defecto: carpeta padre del repo)
-npm run setup -- --codex-model gpt-5.1-codex             # modelo de Codex (defecto: el de ~/.codex/config.toml)
-npm run setup -- --opencode-model openrouter/qwen/qwen3-coder
-npm run setup -- --policy read-only                      # read-only | workspace-write (defecto) | danger-full-access
-npm run setup -- --scope project                         # user (defecto) | project | local
-npm run setup -- --no-register --no-skill
-npm run setup -- --no-bridge          # MCP stdio directo, sin puente
-npm run setup -- --connect all        # puente en Claude, Codex, Cursor y OpenCode
-```
+Pedíselo a Claude Code con tus palabras:
 
-El setup es idempotente: vuelve a correrlo cuando instales otro agente o quieras cambiar algo.
-Conserva las carpetas y modelos que no pases por flag.
+> Delegá a Codex la paginación de `/users`. No cambies el contrato de la API, corré las pruebas de integración y decime qué archivos cambiaste.
 
-## Uso desde Claude
+Una buena tarea dice cuatro cosas: qué hacer, qué no tocar, qué entregar y cómo comprobarlo.
 
-Podés pedir algo como esto: «Delegá a Codex la paginación de `/users`. No cambiés el contrato; corré las pruebas de integración y contame qué archivos tocaste». El skill `delegar` le enseña a Claude cuándo delegar y cómo acotar el encargo.
-
-| Herramienta | Qué hace |
-|---|---|
-| `codex_run` · `opencode_run` · `cursor_run` | Corre la tarea y espera a que termine. Parámetros: `prompt`, `workspace`, `timeoutSeconds`, `model`. |
-| `agent_session_create` | Lanza en segundo plano y devuelve un `sessionId` al instante (hasta 5 en paralelo). |
-| `agent_session_status` · `agent_session_logs` | Estado, y las últimas líneas del log (`tail`) solo si algo falla. |
-| `agent_session_send` | Seguimiento en la misma conversación, por ejemplo "corre los tests y confirma". |
-| `agent_review` | Revisión de solo lectura que devuelve `verdict` y `findings`, para que un agente revise a otro. |
-
-Un buen prompt de delegación tiene cuatro cosas: **tarea, alcance, entrega y prueba**.
-
-Para ver los agentes en vivo desde otra terminal: `npx agent-rack watch`.
-
-## Delegación abstracta desde otro cliente
-
-El puente restringido recibe tareas por alias y rol, sin publicar el hub ni ofrecer acceso a
-transcripts, ejecución arbitraria, Shell o herramientas de mezcla. Reutiliza las sesiones de
-agent-rack y la selección de modelos de `.silka/routing.json`. El puente normal no cambia. Está pensado para cualquier proyecto registrado.
-
-1. Configurá Silka como siempre en el equipo que ejecuta los agentes. Conservá el hub en loopback.
-2. Creá un archivo **local**, fuera de Git, por cliente. Por ejemplo:
-   `{"workspaces":{"api":"C:/proyectos/api","web":"C:/proyectos/web"}}`. Cada raíz debe existir y estar autorizada
-   en `allowedWorkspaces` del hub. No pongás claves en ese archivo.
-3. En el cliente que puede lanzar procesos en ese equipo, registrá un MCP **stdio** con comando
-   `node` y argumentos `["/ruta/a/silka/src/silka/cli.mjs","delegation-mcp","/ruta/al/archivo-local.json"]`.
-   Ejecutalo con tu cuenta local o a través de un host conectado y autenticado. No publica
-   un MCP remoto ni instala un conector de ChatGPT en la nube.
-
-| Herramienta | Entrada | Resultado |
-|---|---|---|
-| `silka_delegate` | `workspace` o `projectSessionId` (opcional), `role` (`plan`, `implement`, `review`), `task`, `access`, `acceptance`, `idempotencyKey` | ID completo, estado y agente elegido. |
-| `silka_delegation_status` | `sessionId`, `projectSessionId` (opcional) | Estado, turno y, en estados terminales, resumen, archivos, pruebas y bloqueos reportados por el agente. No es verificación independiente. `result` solo aparece en estados terminales: `result.structured` es `true` solo si el agente devolvió JSON con `summary`, `files`, `tests` y `blockers` (`false` = el summary es prosa o error del agente, no evidencia estructurada) y `changes` (solo tareas de proyecto) se lee de Git. Si el CLI terminó con error (`exit≠0`), el estado es `failed` y el result no se parsea como éxito. |
-| `silka_delegation_send` | `sessionId`, `projectSessionId` (opcional), `text` | Continúa la misma conversación cuando el turno anterior terminó. |
-
-Para una tarea repetida tras una desconexión, reenviá **la misma clave y la misma entrada**.
-Si cambian los datos, Silka rechaza la clave; si el hub no confirmó el primer lanzamiento,
-devuelve `E_LAUNCH_UNKNOWN` y no lo repite. El registro compartido de lanzamientos hace que
-el mismo encargo y la misma clave desde otro conector devuelva la misma sesión, espejada en
-su registro local, sin relanzar nada. `E_NOT_SENT` (nunca llegó al hub) sí permite reintentar
-la misma clave; conocer un `sessionId` ajeno no lo adopta: sigue haciendo falta una entrada
-propia o la ruta de proyecto. La clave actúa como una capacidad dentro del mismo root (quien
-conoce clave y encargo puede espejar la sesión en su registro); no uses claves triviales fuera
-de ensayos. Antes de usar otra clave verificá en el hub si
-el intento original arrancó. El registro local conserva la relación clave/sesión, no el prompt.
-Reabrir el cliente no mata la sesión. Si el hub la pierde o la expira, el estado es `unavailable`;
-el conector no reconstruye conversaciones ni cambia de agente automáticamente.
-
-La primera versión solo admite configuraciones de Codex elegibles por la forma del comando (ver abajo).
-`review` exige `read-only`; `workspace-write` debe pedirse explícitamente y no puede superar
-la política del hub. Para escribir con una delegación directa, registrá un worktree dedicado: el conector usa la raíz que registraste. Si delegás dentro de una sesión de proyecto, Silka crea el worktree por tarea. Si el rol apunta a un agente sin sandbox, el conector prueba Codex o rechaza la solicitud. No ejecuta mezcla, push ni apertura de PR automáticamente. El proceso MCP es local
-y los clientes que comparten el mismo archivo local comparten las sesiones del conector:
-usá un archivo separado por cliente. El aislamiento no reemplaza la confianza en el CLI
-instalado ni en la política de red y acceso a archivos del equipo.
-
-El diseño aplica tres criterios de [P-Stack de Lauren Tan](https://github.com/cursor/plugins/blob/main/pstack/skills/poteto-mode/SKILL.md): el encargo incluye un criterio comprobable, los detalles voluminosos quedan en la sesión y repetir una petición no repite el trabajo. La prueba cruza el transporte real; el resumen del agente no sustituye una prueba independiente.
-
-Para verificar el transporte sin un modelo ni tocar el hub activo:
-`node scripts/e2e-delegation.mjs`. Arranca agent-rack real en loopback con un CLI sintético.
-
-### Compartir una sesión de proyecto entre clientes
-
-Claude Code y otro cliente conectado a la misma computadora pueden trabajar sobre un proyecto de Silka sin compartir el chat. Registrá la misma raíz Git en el archivo local de cada conector; los alias pueden ser distintos. La raíz debe estar en `allowedWorkspaces` del hub.
-
-Por ejemplo, guardá esto **fuera de Git** como `C:/tools/config/silka-claude.json`:
-
-```json
-{"workspaces":{"demo":"C:/proyectos/demo"}}
-```
-
-Desde la carpeta del proyecto, registrá el conector para ese checkout. Este servidor complementa al puente general y tiene su propio nombre:
-
-```bash
-claude mcp add --transport stdio --scope local silka-proyectos -- node "C:/tools/silka/src/silka/cli.mjs" delegation-mcp "C:/tools/config/silka-claude.json"
-```
-
-Ajustá las rutas a tu equipo y abrí Claude Code. Podés revisar la conexión con `/mcp`. Mirá la [guía de configuración MCP de Claude Code](https://code.claude.com/docs/en/mcp) si usás otro alcance.
-
-1. En Claude Code pedí: «Abrí Proyecto demo en Silka». La llamada sería
-   `silka_project_open({workspace:"demo", name:"Proyecto demo"})`.
-   Levanta el hub si hace falta, registra el cliente MCP como origen y fija el commit actual.
-   Si el cliente ya conoce el ID de su sesión, puede pasar `sourceSessionId` para distinguir dos
-   sesiones del mismo origen y nombre. Reabrir con la misma identidad conserva el commit inicial.
-2. En Dot, con acceso a la computadora y el conector configurado, buscá
-   `silka_project_find({name:"Proyecto demo"})`. Los nombres no son IDs:
-   si hay varios resultados, elegí el correcto por origen y commit. Un cliente no puede
-   descubrir ni consultar una sesión cuyo checkout no tenga autorizado.
-3. Pasá el `projectSessionId` a `silka_delegate` en vez de pasar el alias de workspace.
-   Cada tarea sale del commit fijado a un worktree y una rama propios. No copia archivos sin
-   versionar ni corre automáticamente el setup del repo. El checkout abierto en Claude Code
-   puede seguir cambiando sin contaminar la base. La creación usa los metadatos Git compartidos.
-   `silka_delegate({projectSessionId:"<id>", role:"implement", task:"...", access:"workspace-write", acceptance:"...", idempotencyKey:"..."})`.
-4. `silka_project_status({projectSessionId})` lista las tareas de la sesión.
-   Para consultar o continuar una tarea desde otro cliente autorizado, incluí tanto
-   `projectSessionId` como `sessionId` en `silka_delegation_status` o `silka_delegation_send`.
-   Al cerrar, el estado incluye el resumen del agente y la rama, archivos y conteo de cambios
-   leídos de Git. `added`/`removed` cuentan líneas de archivos trackeados contra la base fijada
-   (`git diff --numstat`); los archivos nuevos no trackeados aparecen en `files`/`fileCount` sin
-   sumar líneas. Conservá el worktree mientras quieras inspeccionar el diff o continuar el trabajo.
-
-El conector sigue limitado a trabajadores Codex con una configuración elegible verificada por la forma del comando; el modo llega en `argv` (y en `resume` como `-c sandbox_mode`), probado con el CLI sintético; el enforcement lo realiza Codex y Silka no lo atestigua. Claude Code coordina y Codex ejecuta cada tarea en su worktree.
-El flujo no publica el hub, no mezcla ramas y no abre PRs por su cuenta. Las pruebas no
-dan por conectado un cliente de Dot en la nube: prueban el transporte local que usaría
-desde una computadora adjunta.
-
-### Dejá que tu agente configure Silka + Persistent Runs + Dot
-
-¿Querés un aviso? Decile a Dot **una vez**: «Escuchá los mensajes de Silka en `owner/repo#PR`». Usá un PR abierto que controlés y esperá a que Dot confirme la escucha. Si solo querés corridas locales, no hace falta GitHub.
-
-Pegá esto en el agente que ya trabaja en tu proyecto:
-
-```text
-Configurá Silka y Persistent Runs para este proyecto. Conservá mis cambios locales.
-Usá owner/repo#PR para avisarle a Dot. Si no te di un PR, omití los avisos.
-Reutilizá el hub y el proyecto existentes. Dejá Silka corriendo y decime qué quedó listo.
-No arranqués un worker ni me pidás copiar IDs.
-```
-
-Para el agente de setup: habilitá Persistent Runs en el perfil privado y abrí o encontrá el proyecto autorizado. Si hay PR, configurá el mismo proyecto y PR en `runCompletion` con `wakeOnMessages: true`, reconectá el MCP y asegurate de que corra un solo `silka project watch-runs --config <profile>`. Llamá a `silka_run_setup({projectSessionId})`. Silka guarda la corrida y pone el aviso en cola; no redactés un mensaje ni publiques por tu cuenta.
-
-Después decile a **Dot**: «Usá Silka para trabajar en este proyecto». Dot puede encontrar el proyecto y la corrida sin repetir el aviso, si tiene acceso al conector autorizado del equipo. El comentario en el PR puede despertarlo, pero no concede acceso ni arranca trabajo. El chat de setup no es una sesión de worker. [Configuración y recuperación](docs/adr/0017-recoverable-run-followup.md#setup).
-
-## Tres modos
-
-### Claude manager
-
-Claude Code tiene el MCP `agent-rack` apuntando a `silka bridge`. Pides una delegación y la sesión corre en el hub compartido:
-
-```text
-delega a OpenCode, en este repo: responde solo ok
-```
-
-### TUI
-
-Otra terminal maneja las mismas sesiones y muestra quién las lanzó:
-
-```bash
-npm run silka -- ui
-```
-
-### Puente entre agentes
-
-Codex, Cursor y OpenCode pueden usar el mismo hub. Un agente lanza a otro y el TUI anida la sesión hija bajo quien la abrió. `SILKA_MAX_DEPTH` (por defecto 1, SEC-15) corta la cadena: un agente que Silka lanzó no lanza otros. Con 2, el agente de primer nivel puede delegar una vez y el hijo ya no.
+Para usar el mismo hub desde los demás clientes:
 
 ```bash
 npm run silka -- connect all
-npm run silka -- disconnect codex
 ```
 
-`connect claude` reemplaza el registro stdio suelto de agent-rack. El setup lo hace solo; `--no-bridge` lo omite y `--connect all` registra los cuatro.
+Un agente lanzado por Silka no puede lanzar otro, salvo que subas `SILKA_MAX_DEPTH`.
 
-## TUI (silka)
+Para que varios clientes compartan un proyecto, o para darle a uno una conexión restringida, mirá [cómo delegar por alias y rol](docs/reference.md#delegate-by-project-alias-and-role).
 
-`silka` arranca el hub SSE de agent-rack y maneja varias sesiones desde la terminal.
+## Ensembles
 
-```bash
-npm run silka -- hub
-npm run silka -- ls
-npm run silka -- run opencode "responde solo: ok" --model opencode/hy4-flash-free --workspace .
-npm run silka -- send <id> "responde solo: dos"
-npm run silka -- send <id> "no toques README.md" --now
-npm run silka -- steer <id> "no toques README.md"
-npm run silka -- note <id> "revisa el diff antes de aceptar"
-npm run silka -- ui
-npm run silka -- mcp
-npm run silka -- bridge
-npm run silka -- connect codex
+```mermaid
+flowchart LR
+    U["Tu pedido y tus pruebas"] --> C["Coordinador"]
+    C -->|pide trabajo| H["Hub"]
+    H -->|lanza, dentro del permiso| W["Trabajadores, un worktree cada uno"]
+    W -->|commit| T["El hub corre tus pruebas"]
+    T -->|veredicto| C
+    C -->|pasan todas| G["Objetivo cumplido"]
 ```
 
-`hub` usa `agent-rack.config.json` y escucha en `http://127.0.0.1:8987/sse` (o el `port` de la config). Si ya hay un hub con token y pid válidos, lo dice y sale sin error.
+Silka fija quién puede actuar, qué puede tocar, cuánto puede gastar y qué cuenta como probado. Cómo hacer el trabajo queda en manos de los agentes.
 
-`send` encola. `send --now` (y `steer`, que es el mismo comando) interrumpe el turno y retoma la misma conversación: el agente suelta la herramienta en curso, como máximo a los 10 s, y recibe tu mensaje junto con lo que ya estaba en cola. `note` guarda una nota en `~/.config/silka/notes.jsonl`. `mcp` expone `silka_notes` para que el manager las lea.
+- **Solo cuenta una prueba que corrió.** Que un agente diga que terminó no prueba nada. El hub corre tus pruebas en una copia limpia del commit exacto.
+- **Aguanta interrupciones.** Cada paso queda en un diario. Después de una caída o de esperar cuota, el hub sigue donde estaba.
+- **Tiene límites.** Le das a cada ensemble una cantidad de turnos, una fecha de vencimiento y los agentes que puede usar.
+- **Puede crecer.** Un ensemble puede pedir otros, con turnos y agentes que salen de los suyos. Frenar al padre los frena a todos.
 
-En `ui`, el encabezado muestra el puerto del hub (vivo o caído) y cuántas sesiones hay. El TUI se dibuja en la pantalla alternativa y se restaura al salir (`SILKA_NO_FULLSCREEN=1` lo deja en el scrollback). ↑/↓ elige. Cada fila tiene ícono y color según el estado, el agente, el origen (`tú`, `claude-code`, `codex`…), el tiempo y una marca si hay mensajes en cola (`Q`) o notas (`N`). Si una sesión la lanzó otra, queda anidada debajo. A la derecha va el chat: Enter encola (⏳), Ctrl+Enter o Alt+Enter envían ya (⚡). ↑ elige un mensaje en cola y Esc lo borra. PgUp/PgDn, Inicio/Fin y la rueda mueven el chat. El encabezado del chat cuenta las interrupciones. `n` crea una sesión (agente con flechas, modelo opcional, prompt multilínea: Enter es otra línea y Ctrl+S envía). `m` deja una nota, `c` cancela con confirmación, `?` abre la ayuda y `q` sale. Sin hub, el error dice `corre: silka hub`.
-
-`bridge` es el servidor MCP por stdio que reexpone las herramientas del hub (y `silka_notes`, `silka_state`, `silka_changes`, `silka_decide`, `silka_decisions`). Si el hub no está, lo arranca aparte y espera. `connect` / `disconnect` registran ese puente con el nombre `agent-rack`.
-
-En `ui`, `e` abre la vista Estado del workspace de la sesión elegida: rama, HEAD, tareas, archivos, conflictos y decisiones. Si dos tareas en curso tocan el mismo archivo, la fila lleva `!` y queda una nota para el manager.
-
-## Receta del workspace (`silka.json`)
-
-Un `silka.json` en la raíz del repo (versionado) dice cómo se prepara, se levanta y se cierra el worktree
-de cada tarea. Sin el archivo, Silka se comporta como antes.
+Un ensemble se autoriza en un archivo de permisos que solo controlás vos:
 
 ```json
 {
-  "setup": { "win": "npm ci", "posix": "npm ci" },
-  "run": { "dev": "npm run dev -- --port ${SILKA_PORT}" },
-  "archive": "node scripts/limpiar-tarea.mjs",
-  "copy": ["config/dev.local.json"],
-  "ports": 10,
-  "runMode": "concurrent",
-  "shell": "pwsh"
+  "grants": [{
+    "id": "<id del ensemble>",
+    "project": "<id de la sesión del proyecto>",
+    "agent": "codex",
+    "mode": "workspace-write",
+    "allowCodexCommits": true,
+    "maxTurns": 60,
+    "expiresAt": "2027-01-31T00:00:00Z",
+    "coordinator": {
+      "persist": true,
+      "workers": { "maxActive": 4, "check": { "tests": ["test/all.test.mjs"], "protect": ["test"] } }
+    }
+  }]
 }
 ```
 
-- Con `"automaticMemory": false`, Silka no agrega recuerdos ni consejos al contexto ni propone aprendizajes por fallos. Podés seguir usando las decisiones, las notas y los comandos de memoria. El comportamiento por defecto no cambia.
-- `ports`: tamaño del rango contiguo de puertos de cada tarea (por defecto 10). `SILKA_PORT` es el primero.
-- `copy` y `.worktreeinclude`: archivos que git no versiona y que se copian al worktree. La lista de
-  denegación de secretos (por defecto `.env*`, salvo `.env.example`) manda: sin una entrada explícita no se
-  copia ningún `.env*`. Para llevar un `.env.local`, decláralo por su nombre (`"copy": [".env.local"]` o una
-  línea en `.worktreeinclude`); esa entrada explícita gana sobre el patrón `.env*`, pero nunca sobre
-  `.env.production`, `.env.*.production`, `*.pem`, `*.key`, `id_*`, `~/.ssh` ni rutas fuera del repo. Un
-  comodín como `.env*` en `copy` no cuenta como entrada explícita y no abre secretos.
-- Variables `SILKA_PORT`, `SILKA_WORKSPACE_PATH`, `SILKA_ROOT_PATH`, `SILKA_WORKSPACE_NAME`, `SILKA_TASK_ID`
-  y `SILKA_DEFAULT_BRANCH` llegan a setup, run, verify, archive y al agente.
-- `runMode: "exclusive"`: como máximo un `run` vivo por repo.
-- `shell`: `pwsh`, `cmd` o `bash` (Git Bash). `${NAME}` se sustituye antes de lanzar el shell.
+1. Abrí el ensemble con tu pedido: [ADR-0032](https://github.com/Abraham2106/agent-rack-silka/blob/docs/silka-ensembles-direction/docs/adr/0032-named-ensembles.md).
+2. Iniciá un hub propio con esos permisos: [ADR-0033](https://github.com/Abraham2106/agent-rack-silka/blob/docs/silka-ensembles-direction/docs/adr/0033-hub-authority.md).
+3. Seguilo:
 
-```
-silka workspace run <tarea> dev      # lanza el run "dev" en el worktree
-silka workspace ls <tarea>           # runs de la tarea y si siguen vivos
-silka workspace stop <tarea> [dev]   # detiene el árbol de procesos
-silka workspace archive <tarea>      # detiene, corre archive, quita el worktree
+```bash
+npm run silka -- ensembles serve               # página en vivo en 127.0.0.1
+npm run silka -- ensembles stats               # pruebas fallidas, turnos por commit aceptado
+npm run silka -- stop --all --config <perfil>  # pausa y cancela lo que está corriendo
+npm run silka -- resume --config <perfil>
 ```
 
-En Code Mode: `silka.workspace.run(taskId, name)`, `.stop(taskId, name?)`, `.runs(taskId)` y
-`.archive(taskId)`. Una tarea solo puede usarlos sobre sí misma (SEC-16).
+Las pruebas corren el código entregado con tus permisos y fuera del sandbox del agente. Usalas donde correrías ese código sin leerlo antes. El coordinador y sus trabajadores están descritos en el [ADR-0035](https://github.com/Abraham2106/agent-rack-silka/blob/docs/silka-ensembles-direction/docs/adr/0035-coordinator-workers.md).
 
-## Estado compartido
+## Interfaz de terminal
 
-Cada turno que pasa por el shim anota en `<workspace>/.silka/` qué agente trabajó, desde qué commit y qué archivos tocó. `tasks.json` guarda la sesión, el origen, la rama, el commit base, el inicio, el fin, el estado y un resumen de una línea. Los archivos salen de comparar `git status --porcelain` y el hash de cada uno al empezar y al terminar. Si otro agente estaba en el mismo árbol, el archivo queda marcado como ambiguo. `decisions.jsonl` guarda decisiones con autor, fecha, sesión y texto.
+```bash
+npm run silka -- ui
+```
 
-Al empezar el turno, el shim antepone siempre como máximo 15 líneas, "Estado del proyecto (silka)": rama y HEAD, lo que cambiaron otros agentes en las últimas 2 horas, las tareas en curso y las últimas 3 decisiones. Si el prompt trae ese encabezado, se escapa y no sustituye al bloque real. Una tarea sin archivos dice "sin cambios". Sin repo git, el bloque es mínimo. No vuelca archivos.
+Muestra las sesiones, su estado y quién las lanzó. `n` crea una sesión, Enter le escribe a la seleccionada, Ctrl+E abre los ensembles y `?` muestra las demás teclas. La [referencia](docs/reference.md#terminal-ui) tiene todos los comandos.
 
-Esas mismas líneas están en el bridge:
+## Configuración
 
-| Herramienta | Qué hace |
+| Archivo | Qué guarda |
 |---|---|
-| `silka_state({workspace})` | El resumen compacto. |
-| `silka_changes({workspace, since?})` | Cambios desde una fecha ISO (por defecto, 2 horas). |
-| `silka_decide({workspace, text})` | Anota una decisión. |
-| `silka_decisions({workspace, limit})` | Lee las últimas. |
+| `silka.json` | Cómo se prepara, corre y archiva un worktree de este repositorio ([receta](docs/reference.md#workspace-recipe-silkajson)). |
+| `.silka/routing.json` | Qué modelo usa cada rol y tamaño de tarea. |
+| `.silka/skills/<rol>/` | Guías cortas para cada rol. |
+| `agent-rack.config.json` | Agentes, carpetas permitidas y permisos de esta computadora. Lo escribe el setup y Git lo ignora. |
 
-Codex puede reenviar `SILKA_DEPTH` y `SILKA_AGENT` a sus servidores MCP con `env_vars` en `~/.codex/config.toml`. `silka connect codex` lo anota si falta. Cursor y OpenCode solo aceptan variables fijas (`--env` / `env`), no el valor del proceso padre. Si la variable no llega, el bridge toma la sesión en curso del mismo agente y workspace, guarda `parentSessionId` y `depth = profundidad del padre + 1`, y el TUI anida esa sesión debajo.
+## Seguridad
 
-## Graphify (opcional)
-
-[Graphify](https://github.com/graphify-labs/graphify) (`pip install graphifyy`) arma un grafo del repo. Silka no lo necesita: sin él, el estado, el bridge y el TUI siguen igual. `silka graph status` lo dice si no está instalado.
-
-```bash
-pip install --user graphifyy
-npm run silka -- graph status .
-npm run silka -- graph build .
-npm run silka -- connect claude --with-graph
-```
-
-`graph build` corre `graphify extract <workspace> --code-only` (el AST, sin API) y deja `graphify-out/graph.json`. Si ese archivo existe, el bloque de estado agrega una línea con la ruta y las herramientas `query_graph`, `get_node` y `get_neighbors`. `--with-graph` registra el MCP (`graphify-mcp <graph.json>`) en ese harness.
-
-## Cómo funciona
-
-- [`shims/agent-shim.mjs`](shims/agent-shim.mjs) es el puente:
-  - **Codex**: `codex exec --json`. El shim deja en stdout el hilo y el mensaje final, y manda el resto a stderr como pasos (`→ mcp agent-rack.opencode_run`, `→ $ cmd`), para que el resumen no arrastre el JSON.
-  - **OpenCode**: `opencode run --format json`, leído línea por línea y traducido al formato JSON de Claude Code. Le indica el directorio de trabajo, porque OpenCode resuelve rutas relativas contra la raíz del repo git.
-  - **Cursor**: `cursor-agent -p --output-format stream-json --stream-partial-output --trust`, leído línea por línea. `--permission-mode plan` se traduce a `--mode plan`. Con `workspace-write`: en macOS/Linux `--sandbox enabled --force` (sandbox real); en Windows Cursor no tiene sandbox, así que usa `--force` (desactívalo con `SILKA_CURSOR_FORCE=0` y Cursor solo correrá lo que permita `~/.cursor/cli-config.json`).
-  - **Actividad en vivo**: cada paso de Cursor y OpenCode sale al momento por stderr (`→ read src/x.ts`, `→ $ npm test`, `✎ texto`). stdout queda en la línea final `{"type":"result",...}`, así el resumen del manager sigue corto.
-  - En Windows lee el `.cmd` de npm en el PATH para encontrar el `.exe` o `.js` real. Así el prompt llega intacto (saltos de línea, comillas, `&`, `%`) y sigue funcionando aunque el CLI se actualice y cambie de ruta.
-  - La salida cruda de la última corrida queda en `~/.config/silka/logs/last-<agente>.log` (y la anterior en `.1`), con tokens redactados. No se escribe dentro del repo.
-- `agent-rack.config.json` lo genera el setup con rutas absolutas locales (está en `.gitignore`). Hay un ejemplo en [`agent-rack.config.example.json`](agent-rack.config.example.json).
-- `.npmrc` mantiene desactivados los scripts de instalación por defecto. En Linux, el setup prueba el `node-pty` que usa agent-rack y recompila solo ese paquete cuando hace falta; no habilita los demás scripts.
-
-## Diagnóstico: `silka doctor`
-
-`silka doctor` revisa el entorno (Node, agent-rack y su config, carpeta de worktrees permitida, hubs y bridges
-vivos, CLIs de los agentes, worktrees huérfanos, registro de repos, tamaño de notas y logs). Por cada punto dice
-si está bien, qué falla y cómo arreglarlo. Solo lee: no arregla nada por su cuenta.
-
-```bash
-npm run -s silka -- doctor          # texto para la terminal
-npm run -s silka -- doctor --json   # JSON para el manager; sale con código 1 si hay alguna falla
-```
-
-## Configuración, modelos, skills y revisión
-
-Las reglas de enrutamiento y las skills viven en el repo. El registro de clientes, la configuración local y los logs se guardan aparte.
-
-| Qué | Comando | Archivo |
-|---|---|---|
-| Preparar la config de Silka (vista previa; `--apply` escribe solo en la carpeta de Silka) | `silka setup [--apply]` | `~/.config/silka/` |
-| Enrutar modelos por rol (planificar, implementar, revisar) y tamaño de tarea | `silka routing show` | `.silka/routing.json` |
-| Skills por rol (implementador, revisor, verificador) inyectadas con tope de tamaño | `silka skills ls` | `.silka/skills/<rol>/*.md` |
-| Memoria del proyecto: decisiones, aprendizajes y preferencias que se inyectan por alcance | `silka memory add\|ls` | `.silka/decisions.jsonl` |
-| Revisión automática acotada antes de la bandeja (desactivada por defecto) | `silka review ls` | `.silka/review.json` con `"enabled": true` |
-
-La revisión automática la hace un agente distinto del implementador, que solo lee el diff y la spec de la tarea y
-no puede escribir en el worktree. Un hallazgo grave sube el riesgo de la ficha a alto y la aprobación espera a que
-termine la revisión.
-
-Los agentes que lanza Silka no pueden crear otros agentes, no ven las demás tareas y no reciben `.env`, llaves ni
-`~/.ssh` (ver [Seguridad](#seguridad)).
+- Los agentes solo trabajan dentro de `allowedWorkspaces`, con la política `workspace-write` por defecto.
+- **Un worktree no es un sandbox.** Codex tiene el suyo. Cursor en Windows no tiene, y OpenCode depende de sus permisos ([detalles](docs/reference.md#cursor-policies)).
+- Los agentes no reciben archivos `.env`, claves ni `~/.ssh`, y se quitan las variables que parecen secretos.
+- El hub solo escucha en esta computadora y pide un token.
 
 ## Pruebas
 
 ```bash
-npm test                       # suite de Silka
-node scripts/e2e-delegation.mjs # hub local real, CLI sintético, sin inferencia
-npm run evals:smoke            # evaluación corta con modelo falso
+npm test                        # toda la suite, sin modelo
+npm run typecheck
+node scripts/e2e-delegation.mjs # hub real, agente simulado
+npm run e2e:worktree            # agente real: gasta tu cuota
 ```
-
-El ensayo de delegación verifica el transporte, la reanudación y los worktrees. No sustituye una corrida con un CLI real ni demuestra por sí solo que el sandbox del sistema impida escrituras fuera del worktree. `npm run e2e:worktree` prueba el ciclo con un agente real y requiere un CLI configurado.
-
-### Evals
-
-`evals/` contiene una suite pequeña de calidad con un piso de precisión que sale con código 1 si no se alcanza, de
-modo que sirve como puerta de merge. Por defecto usa un modelo falso y no necesita red ni gasta nada.
-
-```bash
-npm run evals           # suite completa
-npm run evals:smoke     # subconjunto que bloquea un pull request
-```
-
-Cómo se aplican y qué está implementado hoy frente a lo que viene después: [docs/evals.md](docs/evals.md). El
-benchmark de tokens del manager es otra cosa: [docs/benchmarks/README.md](docs/benchmarks/README.md).
 
 ## Problemas comunes
 
 | Síntoma | Solución |
 |---|---|
-| `The 'X' model is not supported when using Codex with a ChatGPT account` | `npm run setup -- --codex-model <modelo válido>` (por ejemplo `gpt-6.1-sol`). |
-| OpenCode: `API key has expired` o `requires more credits` | `opencode auth login`, o usa otro modelo con `--opencode-model`. |
-| OpenCode: `OpenCode X or newer is required to use the free tier` | `npm i -g opencode-ai@latest` |
+| Algo no arranca | `npm run -s silka -- doctor` dice qué falla y cómo arreglarlo. |
+| `The 'X' model is not supported when using Codex with a ChatGPT account` | `npm run setup -- --codex-model <modelo compatible>` |
+| OpenCode: `API key has expired` o `requires more credits` | `opencode auth login`, u otro modelo con `--opencode-model`. |
+| OpenCode: `OpenCode X or newer is required to use the free tier` | `npm i -g @opencode/cli@latest` |
+| OpenCode 2 escribe fuera del worktree | Poné `"*": "ask"` primero en `permission.external_directory` de tu `opencode.json`. |
 | Cursor: `Authentication required` | `cursor-agent login` |
-| La tarea se queda colgada (modelo con rate limit) | Baja `timeoutSeconds` o cambia de modelo. Revisa `~/.config/silka/logs/`. |
-| `workspace ... not allowed` | Agrega la carpeta con `npm run setup -- --workspace <dir>`. |
+| `workspace ... not allowed` | `npm run setup -- --workspace <carpeta>` |
 
-## Seguridad
+## Más
 
-- Por defecto la política es `workspace-write`. Codex la aplica con su sandbox. Un worktree separa ramas y cambios en Git, pero no es un sandbox. La protección efectiva de los demás CLIs depende del cliente y la plataforma; la tabla de Cursor detalla la diferencia.
+[Referencia](docs/reference.md) · [Arquitectura y decisiones](ARCHITECTURE.md) · [Requisitos](openspec/specs/) · [Cambios](CHANGELOG.md) · [Lo que viene después](FUTURE.md) · [Evals](evals/README.md)
 
-### Qué implica cada política para Cursor
-
-| Política | Cursor |
-|---|---|
-| `read-only` | `--mode plan`. No escribe. Sin `--force`. |
-| `workspace-write` | macOS/Linux: `--sandbox enabled --force` (sandbox real de Cursor). Windows: `--force` sin sandbox, porque en headless Cursor rechaza todo comando fuera de su allowlist (por defecto solo `ls`). `SILKA_CURSOR_FORCE=0` lo desactiva. |
-| `danger-full-access` | Añade `--force` (aprueba solo). Si el turno pide `--permission-mode plan`, gana `--mode plan` y no se usa `--force`. |
-
-- Los agentes solo pueden trabajar dentro de `allowedWorkspaces`. El bridge rechaza un workspace con `..` o fuera de esa lista.
-- agent-rack quita del entorno las variables que parecen secretos antes de lanzar cada agente. Cada CLI usa su propio login.
-
-## Licencia
-
-MIT. Incluye [agent-rack](https://github.com/lakpriya1s/agent-rack) como dependencia (MIT).
-El diseño original de la idea está en [`docs/project-proposal.md`](docs/project-proposal.md).
+Licencia MIT. [agent-rack](https://github.com/lakpriya1s/agent-rack) también es MIT.
