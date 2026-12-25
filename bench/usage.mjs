@@ -29,6 +29,7 @@ export function sessions(dir, since) {
 }
 /** The last word of the server about the quota: `{ primary, secondary }` with percent used and the end of the window. */
 export function quota() {
+  if (process.env.BENCH_CODEX) return {};
   for (const file of files(Date.now() - 7 * 86400000).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)) {
     const found = lines(file).findLast(d => d.payload?.rate_limits?.primary)?.payload.rate_limits;
     if (found) return Object.fromEntries(['primary', 'secondary'].map(k => [k, found[k] && { used: found[k].resets_at * 1000 < Date.now() ? 0 : found[k].used_percent, until: found[k].resets_at * 1000 }]));

@@ -3,11 +3,10 @@
 //     [--faults kill@15,hang@30,killall@50,dry@70]     each one at that minute; `dry` lasts until a turn met it
 //     [--simulated yes]     a rehearsal without a model: it spends nothing, and proves nothing about agents
 // At the end what the journal says has to match the disk: nothing lost, nothing started twice, nobody needed.
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { journalState } from '../test/journal-files.mjs';
-import { ensemble, git, repository } from './forms.mjs';
+import { CODEX, ensemble, git, repository } from './forms.mjs';
 import { plan } from './plan.mjs';
 import { score } from './score.mjs';
 import { covered, quota, sessions } from './usage.mjs';
@@ -23,7 +22,7 @@ const say = text => { const line = `${new Date().toTimeString().slice(0, 8)}  ${
 fs.mkdirSync(bin, { recursive: true });
 fs.copyFileSync(path.join(here, 'faulty-codex.mjs'), path.join(bin, 'codex.mjs'));
 const simulated = option('simulated') === 'yes';
-fs.writeFileSync(path.join(bin, 'real'), simulated ? path.join(here, 'simulated-codex.mjs') : path.join(path.dirname(execFileSync('where', ['codex'], { encoding: 'utf8' }).split(/\r?\n/)[0]), 'node_modules/@openai/codex/bin/codex.js'));
+fs.writeFileSync(path.join(bin, 'real'), simulated ? path.join(here, 'simulated-codex.mjs') : CODEX);
 const repo = repository(place, folder => {
   for (const task of chosen) {
     fs.cpSync(path.join(here, 'tasks', task, 'accept'), path.join(folder, task, 'accept'), { recursive: true });

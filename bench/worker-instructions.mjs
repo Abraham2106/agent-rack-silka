@@ -1,7 +1,7 @@
 // Takes one sentence at a time out of what a worker reads and looks at whether its commit gets worse.
 // Each turn is the real Luna in a linked worktree, with the sandbox and the access that the hub gives. It spends quota.
 //   node bench/worker-instructions.mjs <results.jsonl> <folder> [--times 2] [--list yes]
-import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -9,7 +9,7 @@ import { commitAccess } from '../src/silka/codex-commits.mjs';
 import { FINISH, workerTask } from '../src/silka/ensemble-workers.mjs';
 import { harnessFreeEnv } from '../src/silka/hub-config.mjs';
 import { signalProcessTree } from '../src/silka/proc.mjs';
-import { WRITER, git, repository } from './forms.mjs';
+import { CODEX, WRITER, git, repository } from './forms.mjs';
 import { quota } from './usage.mjs';
 
 const [, , out, dir, ...rest] = process.argv, option = (name, value) => { const i = rest.indexOf('--' + name); return i < 0 ? value : rest[i + 1]; };
@@ -42,7 +42,6 @@ if (!out || !dir) throw Error('Use: node bench/worker-instructions.mjs <results.
 
 const place = path.resolve(dir), repo = path.join(place, 'repo');
 if (!fs.existsSync(repo)) repository(place, folder => { fs.mkdirSync(path.join(folder, 'accept')); for (const [name, text] of Object.entries({ 'SPEC.md': SPEC, 'README.md': '# Ticket\n', 'package.json': '{ "type": "module" }\n', ...VISIBLE })) fs.writeFileSync(path.join(folder, name), text); });
-const CODEX = path.join(path.dirname(execFileSync('where', ['codex'], { encoding: 'utf8' }).split(/\r?\n/)[0]), 'node_modules/@openai/codex/bin/codex.js');
 const read = () => fs.existsSync(out) ? fs.readFileSync(out, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
 fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
 for (let n = 1; n <= Number(option('times', 2)); n++) for (const c of cases) {

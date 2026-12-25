@@ -2,7 +2,7 @@
 // Each turn is the real model with a frozen situation, read-only, in a small real repository. It spends quota, and runs one turn at a time.
 //   node bench/instructions.mjs <results.jsonl> <folder> [--times 2] [--list yes] [--only <text of a sentence>]
 // A sentence is only tried in the situations where it could matter. `whole` is the prompt as it is, `none` the one with the format only.
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { harnessFreeEnv } from '../src/silka/hub-config.mjs';
 import { signalProcessTree } from '../src/silka/proc.mjs';
 import { parseDecision, wakePrompt } from '../src/silka/runs/wake-store.mjs';
-import { DIRECTOR, git, repository } from './forms.mjs';
+import { CODEX, DIRECTOR, git, repository } from './forms.mjs';
 import { quota } from './usage.mjs';
 
 const [, , out, dir, ...rest] = process.argv, option = (name, value) => { const i = rest.indexOf('--' + name); return i < 0 ? value : rest[i + 1]; };
@@ -76,7 +76,7 @@ const found = new Map();
 for (const s of Object.values(SITUATIONS)) for (const text of sentences(promptOf(s))) found.set(text, whereOf(text).length ? whereOf(text) : ['start', 'order']);
 if (option('list')) { for (const [text, where] of found) console.log(`${where.join(',')}\t${text}`); process.exit(); }
 
-const env = Object.fromEntries(Object.entries(harnessFreeEnv(process.env)).filter(([k]) => !/^SILKA_/i.test(k))), CODEX = path.join(path.dirname(execFileSync('where', ['codex'], { encoding: 'utf8' }).split(/\r?\n/)[0]), 'node_modules/@openai/codex/bin/codex.js');
+const env = Object.fromEntries(Object.entries(harnessFreeEnv(process.env)).filter(([k]) => !/^SILKA_/i.test(k)));
 async function turn(prompt) {
   const child = spawn(process.execPath, [CODEX, 'exec', '--json', '--skip-git-repo-check', '--disable', 'multi_agent_v2', '-s', 'read-only', '-m', DIRECTOR, '-'], { cwd: repo, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let text = '', wrong = ''; child.stdout.on('data', d => { text += d; }); child.stderr.on('data', d => { wrong += d; }); child.stdin.end(prompt);

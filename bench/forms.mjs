@@ -12,7 +12,10 @@ import { signalProcessTree } from '../src/silka/proc.mjs';
 import { createProjectSessions } from '../src/silka/project-sessions.mjs';
 
 export const DIRECTOR = 'gpt-6.3-astra', WRITER = 'gpt-6-luna';
-const root = path.dirname(import.meta.dirname), CODEX = path.join(path.dirname(execFileSync('where', ['codex'], { encoding: 'utf8' }).split(/\r?\n/)[0]), 'node_modules/@openai/codex/bin/codex.js');
+const root = path.dirname(import.meta.dirname);
+/** The Codex of this machine. BENCH_CODEX puts another program in its place, to rehearse without quota. */
+export const CODEX = process.env.BENCH_CODEX ?? path.join(path.dirname(execFileSync('where', ['codex'], { encoding: 'utf8' }).split(/\r?\n/)[0]), 'node_modules/@openai/codex/bin/codex.js');
+if (process.env.BENCH_CODEX && process.argv.some(a => /bench[\\/]+results/.test(a))) throw Error('A rehearsal is not a result: write it somewhere else.');
 const DRY = /usage limit|rate limit|quota|too many requests/i;
 export const git = (cwd, ...args) => execFileSync('git', args, { cwd, windowsHide: true, encoding: 'utf8' }).trim();
 const clean = () => Object.fromEntries(Object.entries(harnessFreeEnv(process.env)).filter(([key]) => !/^SILKA_/i.test(key)));
@@ -43,7 +46,7 @@ export async function codex({ repo, place, prompt, minutes, sub = false, resume 
  * An ensemble where Astra directs and Luna writes, in a hub of its own. With `check` it goes on until one commit passes
  * and its coordinator wants nothing else. Without it, until the coordinator asks for nothing. `codexBin` stands before the real Codex.
  */
-export async function ensemble({ repo, place, name, request, purpose, doneWhen, limits, minutes, check, agents = 6, turns = 100, children, workerMinutes = minutes, codexBin }) {
+export async function ensemble({ repo, place, name, request, purpose, doneWhen, limits, minutes, check, agents = 6, turns = 100, children, workerMinutes = minutes, codexBin = process.env.BENCH_CODEX }) {
   const started = Date.now(), until = started + minutes * 60000, conf = path.join(place, 'conf'), data = path.join(place, 'wt');
   fs.mkdirSync(path.join(conf, 'AppData', 'Local'), { recursive: true });
   const projects = createProjectSessions({ directory: path.join(conf, 'delegation/shared'), roots: () => [{ alias: 'bench', root: repo }], resolveWorkspace: () => repo, ensureReady: async () => {} });
