@@ -7,11 +7,12 @@
  * `session` continues that worker instead of starting one. `after` names tasks that have to pass first.
  * `check` asks another agent, read-only, for an opinion on what that worker delivered, which is `commit`.
  * `checking` is the report of a delivery that the hub is checking by itself. It waits for the verdict, to be read with it.
+ * `unheard` is a commit whose check gave nothing: only the operator can bring its verdict now.
  * `given` are the messages of others that its prompt held.
  *
  * @typedef {{ task:string, name?:string, after?:string[], doneWhen?:string, session?:string, check?:string }} WorkerAsk
  * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', commit?:string, worker?:string, prompt?:string, given?:string[], launches?:number, retryAt?:number, startedAt?:number }} WorkerRequest
- * @typedef {{ turn:number, done:boolean, since:number, request?:string, late?:boolean, status?:string, commit?:string|null, ref?:string, outcome?:string, judged?:string|null, checking?:string }} WorkerRow
+ * @typedef {{ turn:number, done:boolean, since:number, request?:string, late?:boolean, status?:string, commit?:string|null, ref?:string, outcome?:string, judged?:string|null, checking?:string, unheard?:string }} WorkerRow
  * @typedef {{ maxTotal:number, turns:()=>number, canContinue:(sessionId:string)=>boolean, checker?:boolean }} WorkerLimits
  * @typedef {{ available:number, open:{request:string,name?:string,task:string,waitsFor?:string[]}[], more?:number, canContinue?:string[], canCheck?:string[], canSubmit?:string[], checking?:string[], named?:Record<string,string> }} WorkerFacts
  * @typedef {import('./wake-store.mjs').WakeState} WakeState
@@ -76,7 +77,7 @@ export function workerFacts(state, limits, submitted = new Set()) {
   const idle = done.map(([id]) => id).filter(id => !requests.some(r => r.session === id && unstarted(r))).slice(-LISTED).filter(limits.canContinue);
   const delivered = limits.checker ? done.filter(([, w]) => w.commit).map(([id]) => id).slice(-LISTED) : [];
   // Its verdict is still to come. A commit that its worker already replaced gets none.
-  const checking = Object.values(state.workers ?? {}).flatMap(w => w.done && w.commit && w.commit !== w.judged && submitted.has(w.commit) ? w.commit : []).slice(-LISTED);
+  const checking = Object.values(state.workers ?? {}).flatMap(w => w.done && w.commit && w.commit !== w.judged && w.commit !== w.unheard && submitted.has(w.commit) ? w.commit : []).slice(-LISTED);
   const canSubmit = Object.values(state.workers ?? {}).flatMap(w => w.done && w.commit && w.commit !== w.judged && !submitted.has(w.commit) ? w.commit : []).slice(-LISTED);
   const names = [...new Set(requests.flatMap(r => r.name ?? []))].slice(-2 * LISTED);
   return { available: Math.max(0, Math.min(limits.maxTotal - requests.length, turns)),
@@ -213,14 +214,14 @@ export function createWorkerStore(core, update) {
       });
     },
     /**
-     * The check that the hub started by itself gave nothing. The coordinator was not told of the delivery for it,
-     * so it has to hear this. The commit still has no verdict and waits for the operator.
+     * The check gave nothing. The coordinator waits for its verdict, so it has to hear this, once. The commit still has no verdict and waits for the operator.
      * @param {Ensemble} row @param {string} sessionId
      */
     unchecked(row, sessionId) {
       return update(row, (s, run, db) => {
         const worker = s.workers?.[sessionId];
-        if (!worker?.checking) return false;
+        if (!worker?.commit || worker.commit === worker.judged || worker.unheard === worker.commit) return false;
+        worker.unheard = worker.commit;
         delete worker.checking;
         core.append(db, run, { source: 'verifier', kind: 'verdict', ...(worker.request ? { replyTo: worker.request } : {}),
           text: JSON.stringify({ session: sessionId, turn: worker.turn, commit: worker.commit, outcome: 'not_run', reason: 'check-did-not-run' }) });

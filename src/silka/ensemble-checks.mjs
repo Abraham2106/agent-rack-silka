@@ -59,7 +59,7 @@ export function startCheck(authority, grant, run = runCheck) {
   const { sessions, unverified } = workers.summary(row);
   const root = ensembleProject(grant.project)?.root;
   for (const { sessionId, turn, status, commit } of root ? sessions : []) {
-    if (!commit || status !== 'completed' || !unverified.includes(commit)) continue;
+    if (!commit || status === 'running' || !unverified.includes(commit)) continue;
     const key = [sessionId, turn, commit].join();
     const { times, ended } = mine.tried.get(key) ?? { times: 0, ended: 0 };
     if (Date.now() - ended < AGAIN) continue;

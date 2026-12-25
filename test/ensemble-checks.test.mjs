@@ -1,5 +1,7 @@
 // The checks of a grant over real worktrees and the real verifier. Only the process that runs `silka verify` is replaced.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import { startCheck, validPlan } from '../src/silka/ensemble-checks.mjs';
 import { bad, fixture, good } from './worker-fixture.mjs';
@@ -46,6 +48,39 @@ test('a check that gives nothing is tried twice, and then it is for the operator
   for (let i = 0; i < 3; i++) { t.mock.timers.tick(31000); await again(); }
   assert.equal(runs, 2);
   assert.deepEqual(f.events('verdict').map(f.delivery).map(v => [v.commit, v.outcome, v.reason]), [[commit, 'not_run', 'check-did-not-run']], 'the coordinator is told once');
+});
+
+test('finished work of a turn that ran out of time is checked, and what waits for it starts', async t => {
+  const f = fixture(t, { workers: { maxActive: 2, timeoutMs: 5000, check: { tests: ['accept.mjs'] } } });
+  f.post('build it');
+  await f.answer({ workers: [{ name: 'a', task: 'A' }, { name: 'b', task: 'B', after: ['a'] }] });
+  const [slow] = f.running();
+  const commit = f.deliver(slow, good);
+  Object.assign(slow, { status: 'running', live: true, result: undefined });
+  await f.pass();
+  t.mock.timers.tick(5001);
+  await f.pass();
+  await f.pass();
+  assert.deepEqual(f.events('worker-finished').map(f.delivery).map(d => [d.reason, d.commit]), [['timeout', commit]]);
+  await startCheck(f.auth, f.grant, async args => f.verify(f.sessions.get(args[1]), args[2]));
+  await f.pass();
+  assert.deepEqual(f.events('verdict').map(f.delivery).map(v => v.outcome), ['passed']);
+  assert.equal(f.workers().length, 2);
+});
+
+test('the coordinator hears once that a commit it submitted got no verdict', async t => {
+  const f = fixture(t, { workers: { check: { tests: ['accept.mjs'] } } });
+  f.post('build it');
+  await f.answer({ workers: [{ task: 'A' }] });
+  const [a] = f.running();
+  const commit = f.deliver(a, good);
+  fs.writeFileSync(path.join(a.args.workspace, 'left.txt'), 'x');
+  await f.pass();
+  assert.equal(f.events('verification-request').length, 0, 'a worktree with loose files cannot be checked');
+  await f.answer({ submit: commit });
+  for (let i = 0; i < 4; i++) { await startCheck(f.auth, f.grant, async args => f.verify(a, args[2])); t.mock.timers.tick(31000); }
+  assert.deepEqual(f.events('verdict').map(f.delivery).map(v => v.reason), ['check-did-not-run']);
+  assert.equal((await f.settle({ note: 'read' })).workers.checking, undefined, 'no verdict is on its way');
 });
 
 test('a delivery that no test of the plan fits goes to the coordinator at once', async t => {

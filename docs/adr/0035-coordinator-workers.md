@@ -286,7 +286,8 @@ check at a time, and the verdict arrives like any other one. The coordinator use
 first. That cost one of its turns to ask for a check that the operator had already chosen, and a second
 one to read the result, while the tasks in `after` waited. Now one turn reads the delivery with its
 verdict, and a task that waited for that part starts without any turn. If the check gives nothing twice,
-the coordinator is told `check-did-not-run`. A commit that no test fits goes to it at once, and it can
+the coordinator is told `check-did-not-run`. How the turn ended does not matter: a commit of a turn that
+ran out of time is checked too, as long as its worktree is clean. A commit that no test fits goes to it at once, and it can
 still submit one. A test with `needs` runs only when the commit has
 those files, so a part can pass before the rest exists. Nothing else changes: the operator chooses
 the tests, a commit that changes one of them or a protected path waits for a person, and no agent

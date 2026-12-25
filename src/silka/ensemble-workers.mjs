@@ -224,7 +224,7 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
       const reason = known?.late ? 'timeout' : broken ? redactSecrets(session(entry)?.error ?? 'unknown').slice(0, 200)
         : info?.exitCode ? 'exit code ' + info.exitCode + (outOfUsage(info.summary) ? ', its account is out of usage' : '') : undefined;
       // The operator already chose the tests, so asking the coordinator first would only cost one of its turns.
-      const check = Boolean(plan && request && delivery.commit && status === 'completed' && !reason && fittingTests(plan, project.root, delivery.commit).length);
+      const check = Boolean(plan && request && delivery.commit && !delivery.uncommitted && fittingTests(plan, project.root, delivery.commit).length);
       store.finished(row, sessionId, { turn, request, status, commit: delivery.commit, check, text: JSON.stringify({ session: sessionId, status, turn,
         reason, ...(looked ? { checkOf: looked.check, checked: looked.commit } : delivery),
         ...(result && !broken ? { claims: looked ? { summary: clip(opinion(finalText ?? result.summary), OPINION, 'the rest was cut') }
@@ -261,7 +261,7 @@ export function recordedTurn(project, sessionId, commit) {
   const runs = createPersistentRuns({ directory: path.join(silkaConfigDir(), 'persistent-runs'), authorize: () => {} });
   const row = runs.findEnsemble(project);
   const known = row && runs.wakes.workers.summary(row).sessions.find(s => s.sessionId === sessionId);
-  return known?.status === 'completed' && known.commit === commit ? { status: known.status, turnCount: known.turn, exitCode: 0 } : null;
+  return known && known.status !== 'running' && known.commit === commit ? { status: known.status, turnCount: known.turn, exitCode: 0 } : null;
 }
 
 // Facts about the check, not a way to work: how to solve the task is the worker's (ADR-0011).

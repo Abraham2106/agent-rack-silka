@@ -74,7 +74,8 @@ export async function verifySession(directory, args, status) {
   }
   const snapshot = async () => {
     const info = await status(sessionId);
-    if (info.status !== 'completed' || (info.exitCode != null && info.exitCode !== 0)
+    // How the turn ended says nothing about a commit in a clean worktree: one that ran out of time can hold finished work.
+    if (!['completed', 'cancelled', 'failed', 'interrupted'].includes(info.status)
       || !Number.isSafeInteger(info.turnCount) || info.turnCount < 1) return null;
     const registry = read(path.join(directory, 'projects.json'));
     const ledger = read(path.join(directory, projectId + '.json'));
@@ -93,7 +94,7 @@ export async function verifySession(directory, args, status) {
 
   const startedAt = new Date().toISOString();
   const initial = await snapshot();
-  if (!initial) return { outcome: 'stale', reason: 'Expected a completed turn and a clean worktree at the supplied commit.' };
+  if (!initial) return { outcome: 'stale', reason: 'Expected a turn that ended and a clean worktree at the supplied commit.' };
   const { cwd, base, turn, artifact, criterionDigest, writes } = initial;
   const ref = randomUUID();
   const dir = path.join(directory, projectId, 'verification');
