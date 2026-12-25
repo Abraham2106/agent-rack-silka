@@ -11,3 +11,7 @@ Each one was confirmed by running the delivered code. "Hidden" says whether the 
 | | | `parseCsv` rejects a `"` inside a field that does not begin with one | yes |
 | | | the discount uses floating point: 8.2 % of 1500 gives 122, not 123 | no |
 | | | a customer named `constructor` throws, because the lookup reaches the prototype | no |
+| 03-durable-store | solo 1 | the lock of a dead process counts for ever when another program has its number now | no |
+| 03-durable-store | sub 1 (it started no subagent) | none found | |
+| 05-cron | solo 1 | a job that ends after a planned date, but before the late timer, is called for that date and not counted as skipped | no |
+| 05-cron | sub 2 (it started no subagent) | none found | |
