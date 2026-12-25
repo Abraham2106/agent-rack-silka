@@ -265,6 +265,10 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 - **WHEN** the coordinator names tasks and lists some of them in `after`
 - **THEN** the hub starts the waiting task only after every named one passed a check for its current commit, tells it those commits, and lets the coordinator drop a task whose work will never pass
 
+#### Scenario: The hub runs the checks of the operator (ensemble-checks.test.mjs)
+- **WHEN** the grant has `workers.check` and the coordinator submits a commit
+- **THEN** the hub runs `silka verify` for it with the tests that the operator listed and whose `needs` are in the commit, one at a time and at most twice without a result, and without that list only a person starts a check
+
 #### Scenario: Another agent checks a delivery (ensemble-checker.test.mjs)
 - **WHEN** the grant names a checker and the coordinator asks it about a finished worker
 - **THEN** the hub starts that agent read-only on the delivered commit, without the worker's own claims, and reports its whole answer, with every problem in whatever form it was written, as an opinion that neither passes nor fails the task

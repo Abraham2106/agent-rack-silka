@@ -267,6 +267,26 @@ coordinator. `workers.checking` lists those commits. One that its worker already
 is not there: the operator can no longer check it. Before this, two deliveries checked one
 after the other stopped the ensemble, because the answer to the first verdict was "I wait".
 
+## Checks that start by themselves
+
+A verdict needs `silka verify`, and a person had to run it for every delivery. In a run that ends in
+minutes, the ensemble waited for that person. The operator can write the checks in the grant:
+
+```json
+"workers": { "check": { "tests": ["test/all.test.mjs", { "file": "test/page.test.mjs", "needs": ["src/page.mjs"] }],
+  "protect": ["test"], "minutes": 2 } }
+```
+
+When the coordinator submits a commit, the hub runs `silka verify` with those tests, one check at a
+time, and the verdict arrives like any other one. A test with `needs` runs only when the commit has
+those files, so a part can pass before the rest exists. Nothing else changes: the operator chooses
+the tests, a commit that changes one of them or a protected path waits for a person, and no agent
+can add or change a check. A check that gives nothing twice is left for the operator.
+
+It is off by default for one reason: a check runs the delivered code with the permissions of the
+operator, outside the sandbox of its worker, and now nobody looks at it before. Use it where you
+would run that code without reading it first.
+
 ## An optional checker
 
 `"workers": { "checker": "claude" }` names an agent of the hub that can be held to

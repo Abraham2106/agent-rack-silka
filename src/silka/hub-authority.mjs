@@ -7,6 +7,7 @@ import { projectWorktreeExists } from './project-sessions.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 import { commitAccess, hasWorktreeConfig, installCommitAccess } from './codex-commits.mjs';
 import { prepareEnvironment } from './worker-environment.mjs';
+import { validPlan } from './ensemble-checks.mjs';
 import { coordinatorAgent, ensembleProject, hubIsFull } from './ensemble-workers.mjs';
 import { followUp } from './rack-conversations.mjs';
 import { continueTool, conversationTool, launchTool, nativePolicy } from './rack-launch-receipts.mjs';
@@ -15,7 +16,7 @@ import { stripSilkaMark } from './mark.mjs';
 
 /**
  * @typedef {{ id:string, project:string, parentId?:string, maxTurns:number, expiresAt:string, agent:string, mode:string, allowCodexCommits?:boolean, coordinator?:{agent?:string,maxAttempts?:number,timeoutMs?:number,workers?:WorkerGrant} }} Grant
- * @typedef {{ checker?:string, maxActive?:number, maxTotal?:number, timeoutMs?:number, acceptUnsandboxedAgentWorkspaceWriteRisk?:boolean }} WorkerGrant
+ * @typedef {{ checker?:string, check?:import('./ensemble-checks.mjs').CheckPlan, maxActive?:number, maxTotal?:number, timeoutMs?:number, acceptUnsandboxedAgentWorkspaceWriteRisk?:boolean }} WorkerGrant
  * @typedef {{ owner:string, digest:string, at:string, sessionId?:string }} Reservation
  * @typedef {{ version:1, reservations:Record<string,Reservation>, parents:Record<string,string|null> }} Ledger
  */
@@ -148,6 +149,7 @@ function assertWorkerLimits(workers) {
   const ranges = { maxActive: [1, 10], maxTotal: [1, 100], timeoutMs: [1000, 86400000] };
   if (!workers || typeof workers !== 'object' || Array.isArray(workers) || Object.entries(workers).some(([key, value]) => {
     if (key === 'checker') return typeof value !== 'string' || !value;
+    if (key === 'check') return !validPlan(value);
     const range = ranges[key];
     return range ? typeof value !== 'number' || !Number.isInteger(value) || value < range[0] || value > range[1]
       : key !== 'acceptUnsandboxedAgentWorkspaceWriteRisk' || typeof value !== 'boolean';

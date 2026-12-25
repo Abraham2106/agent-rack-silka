@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { answerWorkers, coordinatorAgent, ensembleProject, hubIsFull, MAX_LAUNCHES, outOfUsage, rackTimeout, reportWorkers, startWorkers } from './ensemble-workers.mjs';
+import { startCheck } from './ensemble-checks.mjs';
 import { createStoreWatchWake } from './watch-wake.mjs';
 import { claimHubOwnership, releaseHubOwnership } from './hub-owner.mjs';
 import { OUT_OF_USAGE, parseDecision, wakePrompt } from './runs/wake-store.mjs';
@@ -107,6 +108,9 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
   boundary('settled');
 }
 
+/** Nobody waits for it: a check takes minutes. @param {Rack} _ctx @param {Authority} authority @param {import('./hub-authority.mjs').Grant} grant */
+const checkNext = (_ctx, authority, grant) => { void startCheck(authority, grant); };
+
 /** @param {Rack} ctx @param {Authority} authority @param {(point:string)=>void} [boundary] */
 export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
   const grants = authority.grants.filter(g => g.coordinator);
@@ -124,7 +128,7 @@ export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
         if (stop.signal.aborted) break;
         // Somebody waits for an answer to a message. Deliveries come next, so that this wake reads them, and new workers last:
         // the coordinator has first call on a free session.
-        for (const step of [answerWorkers, reportWorkers, wakeOnce, startWorkers]) {
+        for (const step of [answerWorkers, reportWorkers, wakeOnce, startWorkers, checkNext]) {
           try { await step(ctx, authority, g, boundary); }
           catch (e) { console.error('Coordinator pass failed', step.name, g.id, e instanceof Error ? e.name + ': ' + e.message.slice(0, 120) : 'error'); }
         }
