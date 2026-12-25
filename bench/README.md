@@ -22,5 +22,8 @@ corrected with them in sight. Only a round with new tasks is.
 `bench/polyglot.mjs` runs a sample of the public Aider polyglot benchmark with its own procedure and image. The rule that chooses the
 sample is in the file and was committed before the first run.
 
+`bench/long.mjs` runs one ensemble for hours with faults on purpose. With `--simulated yes` a program stands in for the agents: that
+rehearses the faults without quota and says nothing about how well agents work.
+
 `bench/instructions.mjs` and `bench/worker-instructions.mjs` take one sentence at a time out of what a coordinator and a worker read, and
 look at whether its decision or its commit gets worse. A sentence that changes nothing is deleted.

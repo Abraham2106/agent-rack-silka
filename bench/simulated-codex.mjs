@@ -18,7 +18,8 @@ const line = prompt.split('\n').find(l => l.startsWith('{"epoch":'));
 if (line) {
   await delay(4000);
   const { epoch, workers, goal } = JSON.parse(line), folders = [...new Set(goal.tests.map(t => t.split('/')[0]))];
-  const waits = workers.open.length || workers.checking?.length || workers.ensembles?.open?.length, reply = { epoch, context: 'simulated' };
+  // What waits for a part that failed never starts alone: it is dropped, and everything is asked for again.
+  const stuck = workers.open.filter(r => r.waitsFor), waits = workers.open.length > stuck.length || workers.checking?.length || workers.ensembles?.open?.length, reply = { epoch, context: 'simulated' };
   const join = { name: 'join-' + epoch, task: 'Simulated: join the commits of the others.', after: folders.map(f => f + '-' + epoch) };
   if (goal.reached) reply.finished = true;
   else if (!waits && workers.ensembles && folders.length > 1) {
@@ -26,6 +27,7 @@ if (line) {
     reply.ensembles = folders.map(f => ({ name: f + '-' + epoch, purpose: 'Simulated: build ' + f, turns, agents: 1, tests: goal.tests.filter(t => t.startsWith(f + '/')) }));
     reply.workers = [join];
   } else if (!waits) reply.workers = [...folders.map(f => ({ name: f + '-' + epoch, task: `Simulated: build <${f}>` })), ...(folders.length > 1 ? [join] : [])];
+  if (reply.workers && stuck.length) reply.drop = stuck.map(r => r.name);
   await answer(JSON.stringify(reply));
 } else {
   await delay(SECONDS * 1000);

@@ -504,6 +504,8 @@ En la última, Silka ocupó unos 2 minutos y medio: 33 s para repartir, 91 s par
 
 La corrida **no se da por buena**. El padre leyó una frase del encargo como si le prohibiera pedir trabajo y perdió 15 minutos antes de unir las dos partes. Llegó a la meta 6 segundos antes del límite, sin tiempo de cerrar. La frase está corregida y la corrida se repite.
 
+Antes de repetirla se **ensayó sin modelo** (`--simulated yes`, 25 de diciembre): un Codex falso copia las soluciones de referencia, y todo lo demás es real. Se colgó el coordinador de un hijo, se quedó sin cuota un turno y el hub murió tres veces. En 17 minutos, el padre y los dos hijos llegaron a la meta sin perder commits, sin repetir pedidos y sin pedir ayuda. Dice que el recorrido aguanta esos fallos, no que los agentes trabajen bien. Los tres cortes del hub llegaron en 8 segundos, porque esperaban a que Silka soltara al agente colgado.
+
 ### Lo que Silka agrega a cada turno
 
 Medido con un Codex falso que contesta al instante, en un repositorio pequeño, 20 veces, el 25 de diciembre:
