@@ -486,9 +486,21 @@ El coordinador ya puede continuar a un trabajador, por ejemplo para corregir una
 
 Estas pruebas usan módulos pequeños. No prueban que reparta bien un trabajo difícil.
 
+### Una tarea pequeña: un agente solo y un ensemble
+
+El mismo encargo (un robot de formularios con siete partes y 40 pruebas), en la misma máquina, el 24 de diciembre. Una sola corrida de cada uno, así que son indicios y no promedios.
+
+| Quién | Tiempo | Las 40 pruebas | Dos pruebas agregadas después |
+|---|---|---|---|
+| Opus 5.6 solo, sin Silka | 16 min 2 s | pasan | pasan las dos |
+| Astra dirige, Luna escribe, repartido en partes | 20 min 36 s | pasan | falla una |
+| Astra dirige y le da todo a una Luna | 17 min 47 s | pasan | fallan las dos |
+
+En la última, Silka ocupó unos 2 minutos y medio: 33 s para repartir, 91 s para las pruebas y 28 s para decidir. Luna tenía casi todo escrito a los 5 minutos y medio. Gastó los 8 siguientes en un detalle del CSV y lo cerró con un caso especial que solo servía para la prueba. En una tarea de este tamaño, un ensemble no ahorra tiempo. Lo que decide el resultado es quién escribe y qué cubren las pruebas.
+
 ### Lo que falta, por importancia
 
-1. **El coordinador depende de una persona para verificar.** Pide trabajadores, y lo despiertan sus entregas y los veredictos (ADR-0035). Pero cada commit lo comprueba el operador con `silka verify`: `silka budget` muestra los que esperan.
+1. **Una prueba aprobada no dice que el trabajo esté bien.** El hub ya puede comprobar solo cada entrega con las pruebas que el operador escribe en el permiso (`workers.check`, apagado por defecto, ADR-0035). Lo que esas pruebas no cubren solo lo ve quien lea el código: el coordinador, un revisor con `checker` o el operador.
 2. **Un agente que da su identificador al final no se puede continuar si el hub muere en su primer turno.** Les pasa a OpenCode, a Cursor y a Claude Code con salida `json`. Codex lo da al empezar (ADR-0036).
 3. **Un trabajador de Codex solo puede hacer commits si el operador lo permite.** Sin commit no hay nada que verificar. La opción `allowCodexCommits` abre lo justo dentro de `.git` y viene apagada, porque un trabajador podría dañar los objetos guardados del repositorio (ADR-0035).
 4. **Un aviso de «necesita una persona» no sale de la máquina.** Queda en el diario, en el registro del hub y en `silka budget`.
