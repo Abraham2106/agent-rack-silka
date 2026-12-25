@@ -1,6 +1,6 @@
 # Silka evals
 
-How they apply and what is in this folder: [`docs/evals.md`](../docs/evals.md).
+The commands and what is in this folder.
 
 ## Commands
 
