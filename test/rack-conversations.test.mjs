@@ -112,10 +112,13 @@ test('a command that OpenCode left in the background does not keep a finished tu
 if (process.argv.includes('--help')) process.exit(0);
 const say = event => console.log(JSON.stringify({ sessionID: 'ses_open', ...event }));
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-say({ type: 'step_finish', part: { reason: 'tool-calls' } });
-await wait(2500); // A long command is silence too, and the turn goes on.
+say({ type: 'background_wait', jobs: [{ id: 'sh_1', kind: 'shell' }] });
+await wait(300); // It ended, and the agent goes on in silence for longer than the limit.
+say({ type: 'step_start', part: {} });
+await wait(2500);
 say({ type: 'text', part: { text: 'done' } });
 say({ type: 'step_finish', part: { reason: 'stop' } });
+say({ type: 'background_wait', jobs: [{ id: 'sh_2', kind: 'shell' }] });
 setInterval(() => {}, 1000);`);
   const ctx = await f.hub({ agents: { opencode: { name: 'opencode', command: process.execPath, args: [path.resolve('shims/agent-shim.mjs'), 'opencode'], transport: 'claude_stream_json',
     env: { OPENCODE_BIN: cli, AGENT_SHIM_NO_LOG: '1', SILKA_OPENCODE_QUIET_MS: '1000', SILKA_CONFIG_DIR: process.env.SILKA_CONFIG_DIR } } } });

@@ -23,7 +23,7 @@
 //    returns raw text with terminal noise.
 //
 // Variables opcionales: CODEX_BIN, OPENCODE_BIN, CURSOR_AGENT_BIN (ruta al binario/JS),
-// OPENCODE_DEFAULT_MODEL, SILKA_OPENCODE_QUIET_MS (how long OpenCode may stay open in silence after its final answer), AGENT_SHIM_NO_LOG=1, SILKA_CODEX_ESCALATION=0 (no Codex turn may ask to leave its sandbox).
+// OPENCODE_DEFAULT_MODEL, SILKA_OPENCODE_QUIET_MS (how long a finished OpenCode turn waits for what its agent left in the background), AGENT_SHIM_NO_LOG=1, SILKA_CODEX_ESCALATION=0 (no Codex turn may ask to leave its sandbox).
 
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -1558,21 +1558,24 @@ function runTranslated(spec) {
   let said = '';
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let quiet;
-  // `opencode run` waits for every command its agent left in the background. A test server never ends, so the
-  // turn would stay open until its limit, long after the final answer. If one that does end wakes the agent, its events stop this.
+  let ended = false;
+  // After its final answer, `opencode run` says `background_wait` and waits for every command its agent left in the
+  // background. A test server never ends, so the turn stayed open until its limit. One that does end wakes the agent, and that stops this.
   const endWhenQuiet = () => {
     quiet = setTimeout(() => {
-      if (child.exitCode === null) signalProcessTree(child.pid, { force: true });
+      if (child.exitCode !== null) return;
+      ended = true; // What OpenCode says while it is closed is not about the work.
+      signalProcessTree(child.pid, { force: true });
     }, Number(process.env.SILKA_OPENCODE_QUIET_MS) || 60000);
   };
   /** @type {(line: string) => void} */
   const feed = (line) => {
-    if (!line.trim()) return;
+    if (ended || !line.trim()) return;
     /** @type {StreamEvent} */
     let ev;
     try { ev = JSON.parse(line); } catch { return; }
     clearTimeout(quiet);
-    if (spec.kind === 'opencode' && ev.type === 'step_finish' && ev.part?.reason === 'stop') endWhenQuiet();
+    if (spec.kind === 'opencode' && ev.type === 'background_wait') endWhenQuiet();
     gate.observe(spec.kind === 'cursor' ? cursorToolPhase(ev) : opencodeToolPhase(ev));
     const lines = spec.kind === 'cursor' ? onCursorEvent(ev, state) : onOpencodeEvent(ev, state);
     publish(state, lines);

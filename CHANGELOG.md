@@ -32,8 +32,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   to ask for the check and another to read it, and a task that waits for that part starts as soon as it passes (ADR-0035).
 - Finished work is no longer lost when its turn ends badly. A commit from a turn that ran out of time could never be
   checked, and the ensemble waited for its verdict without end. A check that gives nothing twice is now always told.
-- An OpenCode turn ends one minute after its final answer. It stayed open until its limit when the agent had left a test
-  server in the background.
+- An OpenCode turn waits one minute, after its final answer, for what its agent left in the background. It stayed open
+  until its limit when that was a test server.
 - A coordinator can also continue one of its workers, for example to correct a delivery that failed its check. The
   worker keeps its conversation and its copy (ADR-0036).
 - A coordinator cannot drop a request in silence. When no worker is open, it has to ask for one, submit a commit, set
