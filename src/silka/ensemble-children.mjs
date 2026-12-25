@@ -74,13 +74,14 @@ export async function reportChildren(_ctx, authority, grant, boundary) {
     if (!own) continue;
     const child = authority.ensemble(own);
     // Its work is not needed any more.
-    if (state.reached || state.closed) children.close(row, id, 'its parent ended');
+    if (state.settled || state.closed) children.close(row, id, 'its parent ended');
     const s = workers.view(child);
     const used = guard.budget(own).tree[0];
     const running = Boolean(s.active) || Object.values(s.workers ?? {}).some(w => !w.done);
     const spent = !running && guard.budget(own).remaining < 1;
     const reason = s.closed ?? (s.blocked ? 'it needs a person: ' + s.blocked : spent ? 'it has no turns or no time left' : undefined);
-    if (!s.reached && !reason) continue;
+    // Its coordinator may still correct a commit that passed.
+    if (!s.settled && !reason) continue;
     children.finished(row, id, { status: s.reached ? 'completed' : 'stopped', commit: s.reached ?? null, passed: Boolean(s.reached), facts: { turnsUsed: used?.turns, turnsGiven: own.maxTurns,
       ...(s.reached ? {} : { reason, commits: Object.values(s.workers ?? {}).flatMap(w => w.commit ? [{ commit: w.commit, checked: w.judged === w.commit ? w.outcome : 'no' }] : []).slice(-20) }) } });
     boundary('child-reported');

@@ -210,7 +210,7 @@ An enabled strict hub SHALL retain a frozen journal range and a unique epoch per
 
 #### Scenario: An ensemble works until its goal is reached (ensemble-persist.test.mjs)
 - **WHEN** a grant has `persist`, and its coordinator keeps failing or asks for nothing while no commit passed every check
-- **THEN** a person is told once, the hub keeps trying after growing waits, and it rests when one commit passed every check; an exhausted or expired grant still stops it
+- **THEN** a person is told once, the hub keeps trying after growing waits, and it rests when one commit passed every check and its coordinator, who heard that verdict, asks for nothing more; an exhausted or expired grant still stops it
 
 #### Scenario: More messages than one prompt can carry (ensemble-supervisor.test.mjs)
 - **WHEN** the pending messages, one single message or the charter would exceed the prompt limit

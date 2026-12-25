@@ -76,6 +76,32 @@ test('it is woken while the goal is not reached, and rests when one commit passe
   assert.equal(f.state().active, undefined);
 });
 
+test('it does not end before its coordinator heard the verdict, and a correction takes the place of what passed', async t => {
+  const f = setup(t);
+  f.post('build it');
+  await f.settle({ workers: [{ task: 'A' }] });
+  await f.pass();
+  await f.pass();
+  const [a] = f.running();
+  const first = f.deliver(a, good);
+  await f.pass();
+  await check(f);
+  await f.pass();
+  assert.deepEqual([f.state().reached, f.state().settled], [first, undefined], 'it only passed what the tests cover');
+  await f.answer({ workers: [{ task: 'n can be a text too', session: a.id }] });
+  assert.equal(f.state().settled, undefined);
+  const second = f.deliver(f.running()[0], { 'feature.mjs': good['feature.mjs'].replace('Math.max(0, n)', 'Math.max(0, Number(n))') });
+  await f.pass();
+  await check(f);
+  await f.settle({ note: 'done' });
+  for (let i = 0; i < 3; i++) await f.pass();
+  assert.deepEqual(f.events('goal-reached').map(e => e.text), [first, second]);
+  assert.deepEqual(f.events('goal-settled').map(e => e.text), [second]);
+  f.post('one more thing');
+  await f.pass();
+  assert.equal(f.state().settled, undefined, 'somebody wrote, so it is not at rest');
+});
+
 test('a hub does not start with persist and no checks', t => {
   assert.throws(() => fixture(t, { coordinator: { persist: true } }), /workers\.check/);
 });

@@ -317,7 +317,11 @@ An ensemble that runs for days meets failures that nobody is there to solve. Wit
 - The goal is that one commit passes every test of `check`. The prompt says whether it is reached. While
   it is not, and nothing runs and no alarm is set, the hub wakes the coordinator: at once, and then after growing waits
   until it asks for work again. The third time in a row it also tells a person.
-- When it is reached, the journal says `goal-reached` with the commit, and the ensemble rests until somebody writes to it.
+- When it is reached, the journal says `goal-reached` with the commit. The coordinator then hears the verdict, and it may ask for a
+  correction: a later commit that passes every test takes the place of the first. When it asks for nothing more, the journal says
+  `goal-settled` and the ensemble rests until somebody writes to it. A child ensemble ends there too. Until 2026-12-25 whoever waited for
+  the result took the first commit. In two of two real runs the coordinator had written that it would review the commit against the
+  request, it was stopped before it could, and tests that nobody had shown it found defects.
 
 The operator still decides how much this can cost: the turns, the expiry and a pause stop it as before. It is off by
 default because a coordinator that says that it cannot go on may be right, and every wake costs a turn.

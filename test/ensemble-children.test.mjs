@@ -75,6 +75,9 @@ test('a child gets the whole request and a part of its parent, and its checked c
   await f.round();
   await f.check('a');
   assert.equal(f.of('a').reached, commit);
+  assert.equal(f.of('a').closed, undefined, 'its coordinator may still correct it');
+  await f.say('a', { note: 'I read it' });
+  await f.round();
   assert.match(f.auth.runs.wakes.state(row), /^ended: completed/);
   assert.equal(f.of('root').reached, undefined, 'it passed only one of the two checks');
   assert.equal(budget(f.at('root')).remaining, 20 - budget(f.at('root')).tree[0].turns, 'what it did not spend is back');
@@ -170,8 +173,12 @@ test('three levels work, and no deeper than the grant says', async t => {
   const commit = f.deliver(f.writing('deep')[0], goodA);
   await f.round();
   await f.check('deep');
+  await f.say('deep', { note: 'I read it' });
+  await f.round();
   await f.round();
   assert.equal(f.of('a').reached, commit, 'its only check passed one level below');
+  await f.say('a', { note: 'so did I' });
+  await f.round();
   assert.equal(f.of('root').workers[f.at('a').id].judged, commit);
   assert.equal(f.auth.guard.budget(f.at('root')).tree[0].turns, f.launches.length);
 });
@@ -184,6 +191,8 @@ test('a child that covers every check is the goal of its parent', async t => {
   const commit = f.deliver(f.writing('all')[0], { ...goodA, ...goodB });
   await f.round();
   await f.check('all');
+  await f.say('all', { note: 'I read it' });
+  await f.round();
   assert.equal(f.of('root').reached, commit);
   assert.equal(f.said('root', 'goal-reached').length, 1);
 });

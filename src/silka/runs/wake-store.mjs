@@ -10,7 +10,7 @@ import { assertWriter } from './writer-lineage.mjs';
 /**
  * @typedef {{ epoch:number, context:string, routes?:import('./shadow.mjs').Route[], workers?:import('./worker-store.mjs').WorkerAsk[], decide?:string|string[], note?:string, submit?:string|string[], drop?:string[], wakeAt?:string, ensembles?:(import('./child-store.mjs').ChildAsk|import('./child-store.mjs').ChildOrder)[] }} Decision
  * @typedef {{ epoch:number, operation:string, from:number, end:number, held?:string[], attempt:number, messages:import('../persistent-runs.mjs').PersistentEventView[], started:number, alarm?:number, goal?:Goal, workers?:import('./worker-store.mjs').WorkerFacts, launches?:number, waits?:number, sessionId?:string, decision?:Decision }} Batch
- * @typedef {{ epoch:number, cursor:number, held?:string[], context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, failing?:string, dry?:import('./worker-store.mjs').Dry, reached?:string, idle?:{ times:number, at:number }, paused?:string[], closed?:string, rejected?:string, answer?:string, agent?:string, tell?:string[], history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
+ * @typedef {{ epoch:number, cursor:number, held?:string[], context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, failing?:string, dry?:import('./worker-store.mjs').Dry, reached?:string, settled?:string, idle?:{ times:number, at:number }, paused?:string[], closed?:string, rejected?:string, answer?:string, agent?:string, tell?:string[], history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
  * @typedef {{ reached:string|false, tests:string[] }} Goal what the operator checks, all of it on one commit
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
  */
@@ -41,7 +41,7 @@ const WORKER_INSTRUCTIONS = 'You may ask the hub for workers with optional worke
 // Only for a grant with `children`. It takes the place of the routes.
 const CHILD_INSTRUCTIONS = 'You may also ask for child ensembles with optional ensembles: [{name:"short-name",purpose:"what it has to achieve and all it needs to know",turns:20,agents:3,tests:["file"]}]. Each has a coordinator like you and its own workers. It gets the whole request of the operator and your purpose, but not this conversation. Its turns and agents come out of yours: workers.ensembles says how many you can give, and what it does not spend comes back. It ends when one commit passes its tests, which are files of workers.ensembles.tests (all of them if you name none). That commit comes to you like the one of a worker, and after works with its name in both directions. doneWhen, limits (added to yours) and after are optional. To a child of workers.ensembles.open you can also send {name:"its-name",do:"tell",text:"..."}, or do:"pause", "resume" or "close". A child costs more turns than a worker for the same work. It can pay off for a part that needs its own division and corrections, a narrower scope or independence on purpose.';
 // Only for a grant with `persist`.
-const GOAL_INSTRUCTIONS = 'goal.tests are the checks of the operator. goal.reached is the commit that passed all of them, or false. While it is false the work is not finished, and the hub wakes you again when nothing is running.';
+const GOAL_INSTRUCTIONS = 'goal.tests are the checks of the operator. goal.reached is the commit that passed all of them, or false. While it is false the work is not finished, and the hub wakes you again when nothing is running. A later commit that passes all of them takes its place. The ensemble ends with that commit when you ask for nothing more.';
 
 /**
  * Escaping covers every quote and backslash, so this is never less than what
@@ -234,6 +234,12 @@ export function createWakeStore(core, completionTarget) {
           messages.push(v);
         }
         if (!messages.length && !alarm) {
+          // Its coordinator heard the verdict and wants nothing else. Before that the commit only passes what the tests cover.
+          if (s.reached && s.settled !== s.reached && !s.wakeAt && !awaitsWorkers(s) && !workers?.checking?.length) {
+            s.settled = s.reached;
+            core.append(db, run, { source: 'hub', kind: 'goal-settled', text: s.reached });
+            return true;
+          }
           // Nothing runs, nothing is on its way and the goal is not reached: without this, nobody would go on.
           if (!goal || goal.reached || !s.epoch || s.wakeAt || awaitsWorkers(s) || workers?.checking?.length) return false;
           if (!s.idle) {
@@ -255,6 +261,7 @@ export function createWakeStore(core, completionTarget) {
         s.epoch = epoch;
         s.active = { epoch, operation: randomUUID(), from: s.cursor, end, ...(held.length ? { held } : {}), messages, attempt: 1, started: now, alarm, workers, ...(goal ? { goal } : {}) };
         if (alarm) delete s.wakeAt;
+        delete s.settled;
         return true;
       });
     },

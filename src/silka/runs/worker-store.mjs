@@ -264,10 +264,10 @@ export function createWorkerStore(core, update) {
         return true;
       });
     },
-    /** One commit passed every check of the operator. @param {Ensemble} row @param {string} commit */
+    /** One commit passed every check of the operator. The last one is the result: a correction comes later. @param {Ensemble} row @param {string} commit */
     reached(row, commit) {
       return update(row, (s, run, db) => {
-        if (s.reached) return false;
+        if (s.reached === commit) return false;
         s.reached = commit;
         delete s.idle;
         core.append(db, run, { source: 'hub', kind: 'goal-reached', text: commit });
@@ -284,7 +284,7 @@ export function createWorkerStore(core, update) {
         if (!worker || worker.ref === ref) return false;
         worker.ref = ref;
         if (!verdict) return true;
-        if (verdict.outcome === 'withdrawn' && verdict.commit === s.reached) delete s.reached;
+        if (verdict.outcome === 'withdrawn' && verdict.commit === s.reached) { delete s.reached; delete s.settled; }
         worker.outcome = verdict.outcome;
         worker.judged = verdict.commit;
         delete worker.checking;
