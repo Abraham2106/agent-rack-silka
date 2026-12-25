@@ -28,6 +28,12 @@ test('AW-05 the short defaults of agent-rack are replaced, and what the user wro
   assert.deepEqual(effectiveAgentRackConfig(own).security, { defaultTimeoutSeconds: 60, sessionRetentionMinutes: 1440, requireSseAuth: true });
 });
 
+test('AW-06 the port is written, because the hub keeps its conversations and receipts in a folder named after it', () => {
+  const { port, ...without } = user;
+  assert.equal(effectiveAgentRackConfig(without).port, port);
+  assert.equal(effectiveAgentRackConfig({ ...user, port: 9100 }).port, 9100);
+});
+
 test('AW-03 the worktree of any task is within an allowed path of the effective config', () => {
   const eff = effectiveAgentRackConfig(user);
   const wt = path.resolve(worktreePath(process.cwd(), 'tk-cualquiera'));

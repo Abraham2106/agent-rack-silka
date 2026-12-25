@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DashboardRemoteClient } from 'agent-rack/dist/cli/dashboard/remoteClient.js';
+import { DEFAULT_SSE_PORT } from 'agent-rack/dist/config/schema.js';
 import { tokenFilePath } from 'agent-rack/dist/security/auth.js';
 import { startQueueDispatcher } from './dispatch.mjs';
 import { startMergeSupervisor } from './merge/supervisor.mjs';
@@ -218,6 +219,9 @@ export function silkaWorktreesRoot() {
  * worktree ("is not within allowedWorkspaces") and no isolated task can start.
  * Only that folder is added; nothing else is opened. If it was already allowed, nothing changes.
  *
+ * The port is always written: the hub names the folder of its conversations and receipts after it,
+ * and every hub without one shared a folder called "undefined".
+ *
  * It also replaces two defaults of Rack that are too short for real work: a turn ended
  * after 10 minutes, and a finished session was forgotten after an hour. What the user
  * wrote always wins.
@@ -227,7 +231,7 @@ export function effectiveAgentRackConfig(config) {
   const allowed = Array.isArray(config?.allowedWorkspaces) ? config.allowedWorkspaces : [];
   const wt = silkaWorktreesRoot();
   const covered = allowed.some((w) => normPath(wt) === normPath(w) || normPath(wt).startsWith(`${normPath(w)}/`));
-  return { ...config, allowedWorkspaces: covered ? allowed : [...allowed, wt],
+  return { ...config, port: config?.port ?? DEFAULT_SSE_PORT, allowedWorkspaces: covered ? allowed : [...allowed, wt],
     security: { defaultTimeoutSeconds: 2700, sessionRetentionMinutes: 1440, ...config?.security } };
 }
 
