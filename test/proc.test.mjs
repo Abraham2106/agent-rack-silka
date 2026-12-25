@@ -55,7 +55,8 @@ test('many agents share one reading of the processes, and another takes over whe
   t.after(() => { for (const a of agents) a.kill(); });
   await Promise.all(agents.map(a => once(a.stdout, 'data')));
   const last = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return undefined; } };
-  const until = async ok => { for (let i = 0; i < 150; i++) { const v = last(); if (v && ok(v)) return v; await new Promise(resolve => setTimeout(resolve, 100)); } return assert.fail('no such table'); };
+  // On a full machine a table counts as fresh for up to 30 seconds, and only then another one takes over.
+  const until = async ok => { for (let i = 0; i < 380; i++) { const v = last(); if (v && ok(v)) return v; await new Promise(resolve => setTimeout(resolve, 100)); } return assert.fail('no such table'); };
   // Who asks is one of them, and the others have no PowerShell of their own.
   const shellsOf = v => v.table.filter(row => agents.some(a => a.pid === row.ppid));
   const settled = await until(v => shellsOf(v).length === 1 && shellsOf(v)[0].ppid === v.by);
