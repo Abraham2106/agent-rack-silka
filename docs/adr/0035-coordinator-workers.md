@@ -287,6 +287,13 @@ It is off by default for one reason: a check runs the delivered code with the pe
 operator, outside the sandbox of its worker, and now nobody looks at it before. Use it where you
 would run that code without reading it first.
 
+## What a passed check does not say
+
+In a race, a worker spent eight minutes on one test and ended with a special case that passed it. The
+simplest input still gave a wrong answer, and Ctrl+C did nothing. All forty tests passed, and the
+coordinator finished without opening the code. The hub now tells it what a verdict covers. It is a
+fact and not a step: the coordinator decides whether to read the commit or to ask for a checker.
+
 ## An optional checker
 
 `"workers": { "checker": "claude" }` names an agent of the hub that can be held to
