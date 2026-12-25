@@ -328,6 +328,11 @@ An ensemble that runs for days meets failures that nobody is there to solve. Wit
 The operator still decides how much this can cost: the turns, the expiry and a pause stop it as before. It is off by
 default because a coordinator that says that it cannot go on may be right, and every wake costs a turn.
 
+The prompt began with `Coordinate one read-only turn. … Do not launch other agents.` In two real runs the coordinator took that for a
+ban on asking for work: it left known defects without a correction, and a parent did not join the commits of its two children for fifteen
+minutes, because "this turn is read-only and prohibits launching agents". The first sentence now says what is true: it cannot change
+files, and the hub does what its answer asks for.
+
 ## What a passed check does not say
 
 In a race, a worker spent eight minutes on one test and ended with a special case that passed it. The

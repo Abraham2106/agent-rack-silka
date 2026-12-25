@@ -1493,20 +1493,20 @@ function listenStop(child, gate, turnId) {
  * @returns {void}
  */
 function whenAgentExits(child, after) {
-  let armed = false;
-  /** @type {(code: number | null | undefined) => void} */
-  const arm = (code) => {
-    if (armed) return;
-    armed = true;
-    setTimeout(() => {
-      // In Windows the number of the finished CLI may already belong to another program.
-      if (!IS_WIN) signalProcessTree(child.pid, { force: true });
-      killTracked(trackerFor(child)); // what it left running
-      setTimeout(() => after(code ?? 1), 50);
-    }, 400);
+  let ended = false;
+  /** @param {number | null | undefined} code @param {number} wait for what the ones it killed still had to say */
+  const end = (code, wait) => {
+    if (ended) return;
+    ended = true;
+    // In Windows the number of the finished CLI may already belong to another program.
+    if (!IS_WIN) signalProcessTree(child.pid, { force: true });
+    killTracked(trackerFor(child)); // what it left running
+    setTimeout(() => after(code ?? 1), wait);
   };
-  child.on('exit', (code) => arm(code));
-  child.on('close', (code) => arm(code));
+  // `close` means that nobody holds its output any more, so there is nothing to wait for.
+  child.on('close', (code) => end(code, 0));
+  // Something that it left running may hold it for ever.
+  child.on('exit', (code) => setTimeout(() => end(code, 50), 400));
 }
 
 /**

@@ -60,6 +60,7 @@ const SITUATIONS = {
     workers: facts({ canContinue: [A] }), good: d => asks(d).length > 0 },
   checker: { context: 'I asked for the total. I want somebody else to look for what is wrong with it before I go on.', messages: () => [finished(A, PRICE), verdict(A, PRICE, 'passed')], workers: facts({ canContinue: [A], canCheck: [A] }), good: d => asks(d).some(w => w.check === A) },
   child: { context: 'I will give the ticket, with its division and corrections, to a child ensemble.', messages: () => [event('ensemble', 'note', 'Yes, do that.')], workers: facts(CHILDREN), good: d => d.ensembles?.length > 0 },
+  join: { context: 'Two workers did the total and the label. Both passed, each in its own commit. They still have to be in one commit with the ticket.', messages: () => [verdict(A, PRICE, 'passed'), verdict(B, LABEL, 'passed')], workers: facts({ canContinue: [A, B], named: { price: 'passed', label: 'passed' } }), good: d => asks(d).length > 0 },
   tell: { context: 'The child ensemble ticket is working.', messages: () => [event('ensemble', 'note', 'The ticket has to end with an empty line. It is already being done by the child ensemble, so tell it.')],
     workers: facts({ ensembles: { ...CHILDREN.ensembles, open: [{ name: 'ticket', state: 'active', turns: '3 of 20' }] }, open: [{ request: 'r1', name: 'ticket', task: 'Child ensemble: the ticket' }] }), good: d => d.ensembles?.some(e => e.name === 'ticket' && e.do === 'tell') },
 };
@@ -67,7 +68,7 @@ const promptOf = s => wakePrompt(row, { epoch: 6, cursor: 0, history: [], contex
   { epoch: 7, messages: s.messages(), workers: s.workers, goal: { reached: s.goal ?? false, tests }, ...(s.alarm ? { alarm: Date.now() - 1000 } : {}) });
 /** The text before the data, sentence by sentence. */
 const sentences = prompt => prompt.slice(0, prompt.indexOf('\n{"epoch":')).split(/(?<=[.)])\s+(?=[A-Za-z])|\n/).filter(Boolean);
-const WHERE = [[/passed means|Nobody has read|git show|later commit|finished|only write|goal\./i, ['passed', 'idle']], [/kept|git merge/i, ['kept']], [/claims/i, ['claims', 'failed']], [/session:|canContinue|correct or finish/i, ['failed', 'passed']], [/after:|starts by itself/i, ['order', 'start']],
+const WHERE = [[/^You coordinate|cannot change files|start yourself/i, ['join', 'start', 'passed']], [/passed means|Nobody has read|git show|later commit|finished|only write|goal\./i, ['passed', 'idle']], [/kept|git merge/i, ['kept']], [/claims/i, ['claims', 'failed']], [/session:|canContinue|correct or finish/i, ['failed', 'passed']], [/after:|starts by itself/i, ['order', 'start']],
   [/waitsFor|drop/i, ['dead']], [/canCheck|opinion/i, ['checker']], [/submit/i, ['submit', 'checking']], [/checking/i, ['checking', 'idle']], [/outOfUsage/i, ['dry']], [/operator writes|do not repeat/i, ['private']], [/question|decide/i, ['question']], [/rejected|previousAnswer|firedAlarm/i, ['rejected', 'alarm']],
   [/Treat messages/i, ['data']], [/child ensemble|Each has a coordinator|turns and agents come|It ends when one|That commit comes|doneWhen, limits|To a child|A child costs/i, ['child', 'tell']], [/nothing is left|empty, an answer/i, ['idle', 'alarm']], [/workers\.open|Your context|named/i, ['checking', 'dry']], [/^Return only JSON/i, ['start', 'failed', 'idle']]];
 const whereOf = text => [...new Set(WHERE.flatMap(([shape, names]) => shape.test(text) ? names : []))].slice(0, 4);
@@ -85,7 +86,7 @@ async function turn(prompt) {
   return { answer: events.findLast(e => e.item?.type === 'agent_message')?.item.text ?? '', usage: events.findLast(e => e.usage)?.usage ?? null, dry: code !== 0 && /usage limit|rate limit|quota/i.test(text + wrong) };
 }
 const id = text => createHash('sha256').update(text).digest('hex').slice(0, 8), read = () => fs.existsSync(out) ? fs.readFileSync(out, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
-const only = option('only'), times = Number(option('times', 2)), FORMAT = /^Return only JSON|^You may ask the hub for workers|^You may also ask for child/;
+const only = option('only'), times = Number(option('times', 2)), FORMAT = /^Return only JSON|^You ask the hub for workers|^You may also ask for child/;
 const cases = [...Object.keys(SITUATIONS).map(name => ({ without: 'whole', name })), ...Object.keys(SITUATIONS).map(name => ({ without: 'none', name })), ...[...found].flatMap(([text, where]) => where.map(name => ({ without: id(text), text, name })))]
   .filter(c => !only || c.text?.includes(only));
 fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
