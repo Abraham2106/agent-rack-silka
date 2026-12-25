@@ -318,8 +318,10 @@ An ensemble that runs for days meets failures that nobody is there to solve. Wit
   it is not, and nothing runs and no alarm is set, the hub wakes the coordinator: at once, and then after growing waits
   until it asks for work again. The third time in a row it also tells a person.
 - When it is reached, the journal says `goal-reached` with the commit. The coordinator then hears the verdict, and it may ask for a
-  correction: a later commit that passes every test takes the place of the first. When it asks for nothing more, the journal says
-  `goal-settled` and the ensemble rests until somebody writes to it. A child ensemble ends there too. Until 2026-12-25 whoever waited for
+  correction: a later commit that passes every test takes the place of the first. It ends when the coordinator answers `finished: true`: the journal says
+  `goal-settled` and the ensemble rests until somebody writes to it. A child ensemble ends there too. A coordinator that asks for nothing
+  and does not say it is woken once more, and only a second silence counts as the end. In a real run it wrote five defects in its context,
+  one of which a hidden test found, asked nobody to correct them, and that silence was taken for the end. Until 2026-12-25 whoever waited for
   the result took the first commit. In two of two real runs the coordinator had written that it would review the commit against the
   request, it was stopped before it could, and tests that nobody had shown it found defects.
 

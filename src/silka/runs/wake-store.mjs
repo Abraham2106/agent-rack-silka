@@ -8,9 +8,9 @@ import { awaitsWorkers, createWorkerStore, submittedCommits, waitsFor, usageWait
 import { assertWriter } from './writer-lineage.mjs';
 
 /**
- * @typedef {{ epoch:number, context:string, routes?:import('./shadow.mjs').Route[], workers?:import('./worker-store.mjs').WorkerAsk[], decide?:string|string[], note?:string, submit?:string|string[], drop?:string[], wakeAt?:string, ensembles?:(import('./child-store.mjs').ChildAsk|import('./child-store.mjs').ChildOrder)[] }} Decision
+ * @typedef {{ epoch:number, context:string, routes?:import('./shadow.mjs').Route[], workers?:import('./worker-store.mjs').WorkerAsk[], decide?:string|string[], note?:string, submit?:string|string[], drop?:string[], finished?:boolean, wakeAt?:string, ensembles?:(import('./child-store.mjs').ChildAsk|import('./child-store.mjs').ChildOrder)[] }} Decision
  * @typedef {{ epoch:number, operation:string, from:number, end:number, held?:string[], attempt:number, messages:import('../persistent-runs.mjs').PersistentEventView[], started:number, alarm?:number, goal?:Goal, workers?:import('./worker-store.mjs').WorkerFacts, launches?:number, waits?:number, sessionId?:string, decision?:Decision }} Batch
- * @typedef {{ epoch:number, cursor:number, held?:string[], context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, failing?:string, dry?:import('./worker-store.mjs').Dry, reached?:string, settled?:string, idle?:{ times:number, at:number }, paused?:string[], closed?:string, rejected?:string, answer?:string, agent?:string, tell?:string[], history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
+ * @typedef {{ epoch:number, cursor:number, held?:string[], context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, failing?:string, dry?:import('./worker-store.mjs').Dry, reached?:string, finished?:string, settled?:string, idle?:{ times:number, at:number }, paused?:string[], closed?:string, rejected?:string, answer?:string, agent?:string, tell?:string[], history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
  * @typedef {{ reached:string|false, tests:string[] }} Goal what the operator checks, all of it on one commit
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
  */
@@ -41,7 +41,7 @@ const WORKER_INSTRUCTIONS = 'You may ask the hub for workers with optional worke
 // Only for a grant with `children`. It takes the place of the routes.
 const CHILD_INSTRUCTIONS = 'You may also ask for child ensembles with optional ensembles: [{name:"short-name",purpose:"what it has to achieve and all it needs to know",turns:20,agents:3,tests:["file"]}]. Each has a coordinator like you and its own workers. It gets the whole request of the operator and your purpose, but not this conversation. Its turns and agents come out of yours: workers.ensembles says how many you can give, and what it does not spend comes back. It ends when one commit passes its tests, which are files of workers.ensembles.tests (all of them if you name none). That commit comes to you like the one of a worker, and after works with its name in both directions. doneWhen, limits (added to yours) and after are optional. To a child of workers.ensembles.open you can also send {name:"its-name",do:"tell",text:"..."}, or do:"pause", "resume" or "close". A child costs more turns than a worker for the same work. It can pay off for a part that needs its own division and corrections, a narrower scope or independence on purpose.';
 // Only for a grant with `persist`.
-const GOAL_INSTRUCTIONS = 'goal.tests are the checks of the operator. goal.reached is the commit that passed all of them, or false. While it is false the work is not finished, and the hub wakes you again when nothing is running. A later commit that passes all of them takes its place. The ensemble ends with that commit when you ask for nothing more.';
+const GOAL_INSTRUCTIONS = 'goal.tests are the checks of the operator. goal.reached is the commit that passed all of them, or false. While it is false the work is not finished, and the hub wakes you again when nothing is running. A later commit that passes all of them takes its place. Once it is reached, the ensemble ends when you answer with finished:true. What you only write in context or in a note is asked of nobody: a defect that you know of needs a worker.';
 
 /**
  * Escaping covers every quote and backslash, so this is never less than what
@@ -126,9 +126,9 @@ export function parseDecision(text, epoch, count = 0, explain = () => {}, offer 
   // One fence around the whole answer is formatting. Anything else around it is prose.
   try { d = JSON.parse(/^```(?:json)?([\s\S]*)```$/i.exec(text.trim())?.[1] ?? text); } catch { d = null; }
   if (!d || typeof d !== 'object' || Array.isArray(d)) return reject('the answer is not a single JSON object');
-  const unknown = Object.keys(d).find(key => !['epoch','context','note','submit','wakeAt','routes', ...(offer ? ['workers', 'drop', 'decide'] : []), ...(offer?.ensembles ? ['ensembles'] : [])].includes(key));
+  const unknown = Object.keys(d).find(key => !['epoch','context','note','submit','wakeAt','routes', ...(offer ? ['workers', 'drop', 'decide', 'finished'] : []), ...(offer?.ensembles ? ['ensembles'] : [])].includes(key));
   if (unknown !== undefined) return reject('unknown field' + (/^\w{1,40}$/.test(unknown) ? ` "${unknown}"` : ''));
-  for (const key of ['note','submit','wakeAt','routes','workers','drop','decide','ensembles']) if (d[key] === null) delete d[key];
+  for (const key of ['note','submit','wakeAt','routes','workers','drop','decide','ensembles','finished']) if (d[key] === null) delete d[key];
   if (d.epoch !== epoch) return reject('epoch is not the number in the prompt');
   if (typeof d.context !== 'string' || !d.context.trim()) return reject('context must be nonempty text');
   if (!validRoutes(d.routes, count)) return reject('routes must name distinct messages of this batch with message, request and reason');
@@ -139,6 +139,7 @@ export function parseDecision(text, epoch, count = 0, explain = () => {}, offer 
   const canSubmit = new Set(offer?.canSubmit);
   // Nobody can check any other commit, so its verdict would never wake the coordinator.
   if (offer && delivered && d.submit !== undefined && !submitted.every(/** @param {string} v */ v => canSubmit.has(v) || delivered.has(v))) return reject('submit has a commit that no worker delivered, or that its worker already replaced: use workers.canSubmit');
+  if (d.finished !== undefined && typeof d.finished !== 'boolean') return reject('finished must be true or false');
   if (d.wakeAt !== undefined && (typeof d.wakeAt !== 'string' || !Number.isFinite(Date.parse(d.wakeAt)))) return reject('wakeAt must be an ISO time');
   const open = offer?.open ?? [];
   const idle = open.filter(r => r.waitsFor);
@@ -153,7 +154,7 @@ export function parseDecision(text, epoch, count = 0, explain = () => {}, offer 
   if (problem) return reject(problem);
   // A model can write that it asked for a worker and not ask. With nothing open, no later message would show it.
   // A commit that already had its verdict gets no other one, so sending it again brings nothing.
-  const acts = d.workers?.length || d.ensembles?.length || d.note || d.wakeAt || (d.submit !== undefined && submitted.some(/** @param {string} v */ v => canSubmit.has(v) || delivered?.get(v)));
+  const acts = d.workers?.length || d.ensembles?.length || d.note || d.wakeAt || d.finished || (d.submit !== undefined && submitted.some(/** @param {string} v */ v => canSubmit.has(v) || delivered?.get(v)));
   // A verdict that is still to come wakes it too, like the report of a worker.
   if (offer && open.length === idle.length && !offer.checking?.length && !alarm && !acts) return reject('no worker is open and the answer asks for nothing, ' + (idle.length ? 'and a task with waitsFor does not start alone, ' : '') + 'so the work would stop: use workers, submit or wakeAt, or say in a note that nothing is left to do');
   return d;
@@ -234,14 +235,15 @@ export function createWakeStore(core, completionTarget) {
           messages.push(v);
         }
         if (!messages.length && !alarm) {
-          // Its coordinator heard the verdict and wants nothing else. Before that the commit only passes what the tests cover.
-          if (s.reached && s.settled !== s.reached && !s.wakeAt && !awaitsWorkers(s) && !workers?.checking?.length) {
+          // Its coordinator heard the verdict and said that it finished. Before that the commit only passes what the tests cover.
+          // Silence is not that word: one coordinator wrote five defects in its context and asked nobody. It is asked once more, and then silence is enough.
+          if (s.reached && (s.finished === s.reached || s.idle?.times) && s.settled !== s.reached && !s.wakeAt && !awaitsWorkers(s) && !workers?.checking?.length) {
             s.settled = s.reached;
             core.append(db, run, { source: 'hub', kind: 'goal-settled', text: s.reached });
             return true;
           }
-          // Nothing runs, nothing is on its way and the goal is not reached: without this, nobody would go on.
-          if (!goal || goal.reached || !s.epoch || s.wakeAt || awaitsWorkers(s) || workers?.checking?.length) return false;
+          // Nothing runs, nothing is on its way and nobody said that it is the end: without this, nobody would go on.
+          if (!goal || s.settled || !s.epoch || s.wakeAt || awaitsWorkers(s) || workers?.checking?.length) return false;
           if (!s.idle) {
             s.idle = { times: 0, at: now };
           }
@@ -327,6 +329,8 @@ export function createWakeStore(core, completionTarget) {
           s.cursor = b.end;
           s.held = b.held;
           if (d.workers?.length || d.ensembles?.length) delete s.idle;
+          // About the commit that its prompt named, not one that passed since.
+          if (d.finished && s.reached && s.reached === b.goal?.reached) s.finished = s.reached;
           delete s.failing;
           delete s.retryAt;
           delete s.rejected;

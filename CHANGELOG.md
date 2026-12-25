@@ -46,7 +46,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   notice until it succeeds. `silka approve` records that a person accepted a commit, a mission that waits for that leaves
   its place to another, and `silka ensembles stats` shows what each accepted commit took (ADR-0040).
 - An ensemble with `persist` no longer ends the moment that a commit passes its checks. Its coordinator hears the verdict first, and
-  a correction that also passes takes the place of that commit (`goal-settled` in the journal, ADR-0035).
+  a correction that also passes takes the place of that commit. It ends when the coordinator answers `finished: true`; silence only
+  counts the second time in a row (`goal-settled` in the journal, ADR-0035).
 - Claude Code can be continued when the hub died in its first turn: the hub gives it the id of its conversation (ADR-0036).
 - The run journal appends each change to a log instead of rewriting one file: with 10,000 events a change takes 6 ms and
   not 422. A directory that only has `runs.json` keeps that format, and `SILKA_RUN_STORE=file|log` still decides (ADR-0038).

@@ -145,6 +145,19 @@ export function orderChildren(core, db, row, s, list) {
 }
 
 /**
+ * One commit passed every check of the operator. The last one is the result, because a correction comes later.
+ * It goes in one write with its verdict: a hub that died between both would never say that the goal is reached.
+ * @param {Core} core @param {Db} db
+ * @param {import('../persistent-runs.mjs').PersistentRun} run @param {WakeState} s @param {string} commit
+ */
+export function reachGoal(core, db, run, s, commit) {
+  if (s.reached === commit) return;
+  s.reached = commit;
+  delete s.idle;
+  core.append(db, run, { source: 'hub', kind: 'goal-reached', text: commit });
+}
+
+/**
  * @param {Core} core
  * @param {(row:Ensemble, change:(state:WakeState,run:import('../persistent-runs.mjs').PersistentRun,db:Db)=>boolean)=>WakeState} update
  */
@@ -178,9 +191,9 @@ export function createChildStore(core, update) {
     },
     /**
      * The child ended, whatever the reason: it spends nothing more and its parent hears it once.
-     * @param {Ensemble} row @param {string} id @param {{ status:string, commit:string|null, passed:boolean, facts:Record<string,unknown> }} end
+     * @param {Ensemble} row @param {string} id @param {{ status:string, commit:string|null, passed:boolean, goal?:boolean, facts:Record<string,unknown> }} end `goal` when its checks are all those of its parent
      */
-    finished(row, id, { status, commit, passed, facts }) {
+    finished(row, id, { status, commit, passed, goal, facts }) {
       return update(row, (s, run, db) => {
         const mine = s.workers?.[id];
         if (!mine || mine.done) return false;
@@ -191,6 +204,7 @@ export function createChildStore(core, update) {
         delete mine.paused;
         core.append(db, run, { source: 'worker', kind: 'worker-finished', ...reply, text: JSON.stringify({ session: id, ensemble: name, status, turn: 1, commit, ...facts }) });
         if (passed) core.append(db, run, { source: 'verifier', kind: 'verdict', ...reply, text: JSON.stringify({ session: id, turn: 1, commit, outcome: 'passed' }) });
+        if (goal && commit) reachGoal(core, db, run, s, commit);
         return true;
       });
     },

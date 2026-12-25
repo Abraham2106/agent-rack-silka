@@ -1,4 +1,4 @@
-import { childFacts, NAME } from './child-store.mjs';
+import { childFacts, NAME, reachGoal } from './child-store.mjs';
 
 /**
  * What the coordinator asked for and what the hub saw of every worker. A request
@@ -264,19 +264,9 @@ export function createWorkerStore(core, update) {
         return true;
       });
     },
-    /** One commit passed every check of the operator. The last one is the result: a correction comes later. @param {Ensemble} row @param {string} commit */
-    reached(row, commit) {
-      return update(row, (s, run, db) => {
-        if (s.reached === commit) return false;
-        s.reached = commit;
-        delete s.idle;
-        core.append(db, run, { source: 'hub', kind: 'goal-reached', text: commit });
-        return true;
-      });
-    },
     /**
      * @param {Ensemble} row @param {string} sessionId @param {string} ref the check already looked at
-     * @param {{outcome:string, commit:string|null, text:string}} [verdict] absent when that check says nothing new
+     * @param {{outcome:string, commit:string|null, text:string, goal?:boolean}} [verdict] absent when that check says nothing new. With `goal` that commit passed every check of the operator
      */
     checked(row, sessionId, ref, verdict) {
       return update(row, (s, run, db) => {
@@ -284,11 +274,12 @@ export function createWorkerStore(core, update) {
         if (!worker || worker.ref === ref) return false;
         worker.ref = ref;
         if (!verdict) return true;
-        if (verdict.outcome === 'withdrawn' && verdict.commit === s.reached) { delete s.reached; delete s.settled; }
+        if (verdict.outcome === 'withdrawn' && verdict.commit === s.reached) { delete s.reached; delete s.settled; delete s.finished; }
         worker.outcome = verdict.outcome;
         worker.judged = verdict.commit;
         delete worker.checking;
         core.append(db, run, { source: 'verifier', kind: 'verdict', text: verdict.text, ...(worker.request ? { replyTo: worker.request } : {}) });
+        if (verdict.goal && verdict.commit) reachGoal(core, db, run, s, verdict.commit);
         return true;
       });
     },

@@ -82,10 +82,10 @@ export async function reportChildren(_ctx, authority, grant, boundary) {
     const reason = s.closed ?? (s.blocked ? 'it needs a person: ' + s.blocked : spent ? 'it has no turns or no time left' : undefined);
     // Its coordinator may still correct a commit that passed.
     if (!s.settled && !reason) continue;
-    children.finished(row, id, { status: s.reached ? 'completed' : 'stopped', commit: s.reached ?? null, passed: Boolean(s.reached), facts: { turnsUsed: used?.turns, turnsGiven: own.maxTurns,
+    children.finished(row, id, { status: s.reached ? 'completed' : 'stopped', commit: s.reached ?? null, passed: Boolean(s.reached),
+      goal: Boolean(s.reached) && plannedFiles(plan).every(file => plannedFiles(own.coordinator?.workers?.check).includes(file)), facts: { turnsUsed: used?.turns, turnsGiven: own.maxTurns,
       ...(s.reached ? {} : { reason, commits: Object.values(s.workers ?? {}).flatMap(w => w.commit ? [{ commit: w.commit, checked: w.judged === w.commit ? w.outcome : 'no' }] : []).slice(-20) }) } });
     boundary('child-reported');
     authority.quiet(own);
-    if (s.reached && plannedFiles(plan).every(file => plannedFiles(own.coordinator?.workers?.check).includes(file))) workers.reached(row, s.reached);
   }
 }

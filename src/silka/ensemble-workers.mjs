@@ -329,9 +329,8 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
     const verdict = current && (outcome === 'passed' || outcome === 'failed') ? outcome
       : refused ? 'not_run' : known.outcome === 'passed' ? 'withdrawn' : undefined;
     const judged = typeof commit === 'string' ? commit : known.commit ?? null;
-    store.checked(row, sessionId, ref, verdict ? { outcome: verdict, commit: judged,
+    store.checked(row, sessionId, ref, verdict ? { outcome: verdict, commit: judged, goal: verdict === 'passed' && grant.coordinator?.persist === true && ranAll(ref),
       text: JSON.stringify({ session: sessionId, turn: known.turn, commit: judged, outcome: verdict, ...(refused ? { reason } : {}), ...((verdict === 'failed' || refused) && failures ? { failures, ...(moreFailures ? { moreFailures } : {}) } : {}) }) } : undefined);
-    if (verdict === 'passed' && judged && grant.coordinator?.persist && ranAll(ref)) store.reached(row, judged);
   }
 }
 
