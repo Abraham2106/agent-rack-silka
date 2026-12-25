@@ -59,13 +59,13 @@ const receipts = path.join(team.conf, 'launch-receipts/authority'), turns = fs.r
 const states = Object.values(db.coordinators), workers = states.flatMap(s => Object.values(s.workers ?? {})), delivered = Object.values(db.events).filter(e => e.view.kind === 'worker-finished').map(e => JSON.parse(e.view.text));
 const commits = [...new Set(delivered.flatMap(d => [d.commit, d.kept]).filter(Boolean))];
 const exists = commit => { try { git(repo, 'cat-file', '-e', commit + '^{commit}'); return true; } catch { return false; } };
-// A request belongs to one session, and a session never has the same turn twice.
-const asked = states.flatMap(s => (s.requests ?? []).filter(r => r.worker ?? r.session).map(r => r.id)), pairs = turns.map(t => t.sessionId + ' ' + (t.turn ?? 1));
+// A request belongs to one worker, and Codex itself never recorded more turns than Silka launched.
+const asked = states.flatMap(s => (s.requests ?? []).filter(r => r.state === 'launched').map(r => r.id));
 const own = sessions(place, started), hours = (Date.now() - started) / 3600000, hidden = [];
 for (const task of chosen) { const r = await score(task, path.join(result.folder, task)); hidden.push({ task, passed: r.passed, total: r.total, failed: r.failed }); }
 const report = { end, hours: Math.round(hours * 100) / 100, revision: git(path.dirname(here), 'rev-parse', 'HEAD'), faults: done, met: met(), ensembles: states.length, workers: workers.length, turns: turns.length,
-  children: Object.values(db.ensembles).filter(e => e.id !== team.row.id).map(e => ({ name: e.name, wholeRequest: e.charter.originalRequest === request, ended: db.coordinators[e.id]?.closed ?? null, reached: db.coordinators[e.id]?.reached ?? null, turns: turns.filter(t => t.grantId === e.id).length })),
-  lostCommits: commits.filter(c => !exists(c)), startedTwice: { requests: asked.length - new Set(asked).size, turns: pairs.length - new Set(pairs).size }, needsPerson: Object.values(db.events).filter(e => e.view.kind === 'needs-human').map(e => e.view.text),
+  children: Object.values(db.ensembles).filter(e => e.id !== team.row.id).map(e => ({ name: e.name, wholeRequest: e.charter.originalRequest === request, ended: db.coordinators[e.id]?.closed ?? null, reached: db.coordinators[e.id]?.reached ?? null, wakes: db.coordinators[e.id]?.history.length ?? 0, workers: Object.keys(db.coordinators[e.id]?.workers ?? {}).length })),
+  lostCommits: commits.filter(c => !exists(c)), startedTwice: { requests: asked.length - new Set(asked).size, turns: Math.max(0, own.flatMap(s => s.turns).length - turns.length) }, turnsCodexRecorded: own.flatMap(s => s.turns).length, needsPerson: Object.values(db.events).filter(e => e.view.kind === 'needs-human').map(e => e.view.text),
   blocked: states.filter(s => s.blocked).map(s => s.blocked), settled: db.coordinators[team.row.id]?.settled ?? null, outsideAgents: Math.round((Date.now() - started - covered(own.flatMap(s => s.turns))) / 1000), hidden,
   tokens: Object.fromEntries([...new Set(own.map(s => s.model))].map(m => [m, own.filter(s => s.model === m).reduce((a, s) => ({ input: a.input + s.input, cached: a.cached + s.cached, output: a.output + s.output }), { input: 0, cached: 0, output: 0 })])), quota: quota() };
 fs.writeFileSync(path.join(place, 'report.json'), JSON.stringify(report, null, 2));
