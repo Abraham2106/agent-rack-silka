@@ -501,7 +501,7 @@ En la última, Silka ocupó unos 2 minutos y medio: 33 s para repartir, 91 s par
 ### Lo que falta, por importancia
 
 1. **Una prueba aprobada no dice que el trabajo esté bien.** El hub ya puede comprobar solo cada entrega con las pruebas que el operador escribe en el permiso (`workers.check`, apagado por defecto, ADR-0035). Lo que esas pruebas no cubren solo lo ve quien lea el código: el coordinador, un revisor con `checker` o el operador.
-2. **Un agente que da su identificador al final no se puede continuar si el hub muere en su primer turno.** Les pasa a OpenCode, a Cursor y a Claude Code con salida `json`. Codex lo da al empezar (ADR-0036).
+2. **Un agente que da su identificador al final no se puede continuar si el hub muere en su primer turno.** Le pasa a Claude Code con salida `json`. Codex, OpenCode y Cursor lo dan al empezar (ADR-0036).
 3. **Un trabajador de Codex solo puede hacer commits si el operador lo permite.** Sin commit no hay nada que verificar. La opción `allowCodexCommits` abre lo justo dentro de `.git` y viene apagada, porque un trabajador podría dañar los objetos guardados del repositorio (ADR-0035).
 4. **Un aviso de «necesita una persona» no sale de la máquina.** Queda en el diario, en el registro del hub y en `silka budget`.
 5. **Los turnos no se reparten por hijo.** Un hijo puede gastar los de otro. Los agentes activos y el total solo se limitan para los trabajadores que pide un coordinador (6.5).
