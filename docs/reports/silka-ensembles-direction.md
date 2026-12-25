@@ -514,7 +514,7 @@ Medido con un Codex falso que contesta al instante, en un repositorio pequeño, 
 | Ahora | 1467 ms | 1524 ms |
 | Abrir y cerrar un proceso de Node, sin Silka | 115 ms | 122 ms |
 
-Además, Codex tarda por su cuenta unos 3,1 s en empezar y 1,9 s en cerrar.
+Parte de ese tiempo no lo espera nadie, porque Silka trabaja mientras Codex abre y cierra: por su cuenta, Codex tarda unos 3,1 s en empezar y 1,9 s en cerrar. Con un Codex falso que tarda eso, lo que de verdad se espera por Silka es 467 ms antes (percentil 95: 503) y 197 ms después (206). Son dos procesos que hay que abrir y dos lecturas de Git.
 
 ### Lo que faltaba
 
