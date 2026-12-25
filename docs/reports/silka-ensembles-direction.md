@@ -498,6 +498,24 @@ El mismo encargo (un robot de formularios con siete partes y 40 pruebas), en la 
 
 En la última, Silka ocupó unos 2 minutos y medio: 33 s para repartir, 91 s para las pruebas y 28 s para decidir. Luna tenía casi todo escrito a los 5 minutos y medio. Gastó los 8 siguientes en un detalle del CSV y lo cerró con un caso especial que solo servía para la prueba. En una tarea de este tamaño, un ensemble no ahorra tiempo. Lo que decide el resultado es quién escribe y qué cubren las pruebas.
 
+### Un padre con dos hijos, en vivo
+
+25 de diciembre, con Astra en los tres ensembles y Luna de trabajadora (`bench/long.mjs`, revisión `0655aa1`, 45 minutos). El hub murió dos veces a mitad del trabajo. No se perdió ningún commit, no se repitió ningún lanzamiento y los dos hijos terminaron solos, con el pedido entero del operador.
+
+La corrida **no se da por buena**. El padre leyó una frase del encargo como si le prohibiera pedir trabajo y perdió 15 minutos antes de unir las dos partes. Llegó a la meta 6 segundos antes del límite, sin tiempo de cerrar. La frase está corregida y la corrida se repite.
+
+### Lo que Silka agrega a cada turno
+
+Medido con un Codex falso que contesta al instante, en un repositorio pequeño, 20 veces, el 25 de diciembre:
+
+| | Mediana | Percentil 95 |
+|---|---|---|
+| Al empezar el día | 2427 ms | 2575 ms |
+| Ahora | 1467 ms | 1524 ms |
+| Abrir y cerrar un proceso de Node, sin Silka | 115 ms | 122 ms |
+
+Además, Codex tarda por su cuenta unos 3,1 s en empezar y 1,9 s en cerrar.
+
 ### Lo que faltaba
 
 La lista del 24 de diciembre tenía nueve puntos. Así quedó cada uno.

@@ -65,6 +65,11 @@ export async function ensemble({ repo, place, name, request, purpose, doneWhen, 
     env: { ...clean(), HOME: conf, USERPROFILE: conf, SILKA_CONFIG: config, SILKA_CONFIG_DIR: conf, SILKA_DATA_DIR: data, SILKA_AUTHORITY_POLICY: policy } });
   let hub = start();
   let state, events = [], views = [], dry = false;
+  const look = () => {
+    const db = journalState(path.join(conf, 'persistent-runs'));
+    state = db.coordinators?.[row.id]; events = db.runs[row.rootRunId].events.map(id => db.events[id]); views = events.map(e => e.view); dry ||= Boolean(state?.dry);
+    return db;
+  };
   const idle = () => state?.epoch > 0 && !state.active && !state.wakeAt && !state.requests?.some(r => ['waiting', 'launching'].includes(r.state)) && Object.values(state.workers ?? {}).every(w => w.done)
     && events.slice(state.cursor).every(({ view }) => ['coordinator', 'hub'].includes(view.source));
   return { post, row, conf, data,
@@ -75,13 +80,12 @@ export async function ensemble({ repo, place, name, request, purpose, doneWhen, 
       await gone;
       hub = start();
     },
-    /** Until it ends, its time does or it cannot go on. @param {(db:object, state:object)=>Promise<void>|void} [look] on each look at the journal */
-    async wait(look) {
+    /** Until it ends, its time does or it cannot go on. @param {(db:object, state:object)=>Promise<void>|void} [each] on each look at the journal */
+    async wait(each) {
       for (; Date.now() < until; await delay(300)) {
         if (hub.exitCode !== null) return 'failed';
-        let db; try { db = journalState(path.join(conf, 'persistent-runs')); } catch { continue; }
-        state = db.coordinators?.[row.id]; events = db.runs[row.rootRunId].events.map(id => db.events[id]); views = events.map(e => e.view); dry ||= Boolean(state?.dry);
-        await look?.(db, state);
+        let db; try { db = look(); } catch { continue; }
+        await each?.(db, state);
         if (check ? state?.settled : idle()) return 'done';
         if (state?.blocked) return state.reached ? 'done' : 'failed';
       }
@@ -89,6 +93,8 @@ export async function ensemble({ repo, place, name, request, purpose, doneWhen, 
     },
     /** The files of its best commit, in a folder of their own. */
     result(folder) {
+      // What was decided after the last look counts too.
+      for (let i = 0; i < 20; i++) try { look(); break; } catch { /* The hub is writing it. */ }
       const passed = views.filter(v => v.kind === 'verdict').map(v => JSON.parse(v.text)).filter(v => v.outcome === 'passed').at(-1)?.commit;
       const delivered = views.filter(v => v.kind === 'worker-finished').map(v => JSON.parse(v.text)).filter(v => v.commit && !v.checkOf).at(-1)?.commit;
       const commit = state?.reached || passed || delivered, tree = path.join(folder, 'tree');
