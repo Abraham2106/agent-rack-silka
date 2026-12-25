@@ -22,6 +22,7 @@ import {
 import { createRunSyncLoop } from '../src/silka/run-sync-loop.mjs';
 import { FALLBACK_POLL_MS, createCoalescingWake } from '../src/silka/watch-wake.mjs';
 import { createMemoryTelemetrySink } from '../src/silka/telemetry.mjs';
+import { journalBytes } from './journal-files.mjs';
 
 // TRIAGE-A2-FLAGS per-suite opt-in: this file exercises the autosync loop
 // and the sync CLI handler, so it enables both flags for its own process.
@@ -53,7 +54,8 @@ function tempRoot(t, prefix) {
 }
 
 function hashFile(file) {
-  return fs.existsSync(file) ? sha(fs.readFileSync(file)) : null;
+  const bytes = journalBytes(file);
+  return bytes.length ? sha(bytes) : null;
 }
 
 function makeRuns(root, sub, nodeId) {
@@ -70,7 +72,7 @@ function makeRuns(root, sub, nodeId) {
       sessionId: sid, turn: 1, status: 'completed', evidence: { observed: { exitCode: 0 } },
     }),
   });
-  return { runs, directory, file: path.join(directory, 'runs.json') };
+  return { runs, directory, file: directory };
 }
 
 async function startServer(t, runs, { token = TOKEN, nodeId, tls } = {}) {

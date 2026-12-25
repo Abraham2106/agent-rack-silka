@@ -9,6 +9,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
 import { createRunTools } from '../src/silka/run-connector.mjs';
 import { registerDelegationTools } from '../src/silka/delegation-bridge.mjs';
+import { journalState } from './journal-files.mjs';
 
 const projectSessionId = '00000000-0000-4000-8000-000000000001';
 const sessionId = '00000000-0000-4000-8000-000000000002';
@@ -43,7 +44,7 @@ function fixture(t) {
     },
   });
   const snapshot = () => {
-    const db = JSON.parse(fs.readFileSync(path.join(directory, 'runs.json'), 'utf8'));
+    const db = journalState(directory);
     return {
       events: Object.keys(db.events).length,
       operations: Object.keys(db.operations).length,

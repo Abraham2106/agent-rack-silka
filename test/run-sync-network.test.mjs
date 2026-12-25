@@ -19,6 +19,7 @@ import {
   createSyncServer, fetchSyncPacket, pushSyncPacket, remoteFailover,
   DEFAULT_MAX_BODY_BYTES,
 } from '../src/silka/run-sync-server.mjs';
+import { journalBytes } from './journal-files.mjs';
 
 // TRIAGE-A2-FLAGS per-suite opt-in: this file exercises the sync feature
 // surface (CLI verbs + MCP extras), so it enables SILKA_RUN_SYNC for its
@@ -39,7 +40,8 @@ function tempRoot(t, prefix) {
 }
 
 function hashFile(file) {
-  return fs.existsSync(file) ? sha(fs.readFileSync(file)) : null;
+  const bytes = journalBytes(file);
+  return bytes.length ? sha(bytes) : null;
 }
 
 function makeRuns(root, sub, nodeId, { actor = 'alice', observeImpl } = {}) {
@@ -56,7 +58,7 @@ function makeRuns(root, sub, nodeId, { actor = 'alice', observeImpl } = {}) {
       sessionId: sid, turn: 1, status: 'completed', evidence: { observed: { exitCode: 0 } },
     })),
   });
-  return { runs, directory, file: path.join(directory, 'runs.json') };
+  return { runs, directory, file: directory };
 }
 
 async function startServer(t, runs, { token = TOKEN, nodeId, maxBodyBytes, host } = {}) {
@@ -587,7 +589,7 @@ test('CLI serve/pull: serve refuses without SILKA_SYNC_TOKEN, serves until abort
   } finally {
     if (previousToken !== undefined) process.env.SILKA_SYNC_TOKEN = previousToken;
   }
-  assert.equal(fs.existsSync(d.file), false);
+  assert.equal(hashFile(d.file), null);
 
   // Pull through the bridge-shaped connect fake: writer_state drives failover.
   const e = makeRuns(root, 'node-e', 'node-e');

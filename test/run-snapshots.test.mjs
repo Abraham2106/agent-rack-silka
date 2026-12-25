@@ -25,6 +25,7 @@ import { registerDelegationTools } from '../src/silka/delegation-bridge.mjs';
 import {
   snapshotRun, forkRun, replayRun, replaySteps, diffRunStates,
 } from '../src/silka/run-snapshots.mjs';
+import { journalBytes, journalState } from './journal-files.mjs';
 
 const projectSessionId = '00000000-0000-4000-8000-000000000001';
 const otherProject = '00000000-0000-4000-8000-000000000003';
@@ -125,8 +126,8 @@ function harness(t) {
     assert.equal(seen.state, 'terminal', `advance cp${index} on ${runId}`);
     return seen.eventId;
   };
-  const readDb = () => JSON.parse(fs.readFileSync(path.join(runsDirectory, 'runs.json'), 'utf8'));
-  const dbBytes = () => fs.readFileSync(path.join(runsDirectory, 'runs.json'), 'utf8');
+  const readDb = () => journalState(runsDirectory);
+  const dbBytes = () => journalBytes(runsDirectory).toString();
 
   // Drive the source mission through cp0 delegate+publish (receipt0 durable
   // and published, no decision yet).

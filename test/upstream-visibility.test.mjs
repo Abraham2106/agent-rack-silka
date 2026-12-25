@@ -14,6 +14,7 @@ import { rackSnapshot, formatRackSnapshot } from '../src/silka/rack-view.mjs';
 import { rackDashboardHtml } from '../src/silka/rack-dashboard.mjs';
 import { deriveRunState } from '../src/silka/run-snapshots.mjs';
 import { exportRun, importRun } from '../src/silka/run-sync.mjs';
+import { journalState } from './journal-files.mjs';
 
 const project = '00000000-0000-4000-8000-0000000000aa';
 const sessionId = '00000000-0000-4000-8000-0000000000bb';
@@ -208,7 +209,7 @@ test('T5 back-compat: legacy store without tokensReported loads; reported receip
   const bind = { runId, projectSessionId: project, sessionId, turn: 1 };
   legacy.set({ turn: 1, status: 'completed', evidence: { observed: { exitCode: 0 } } });
   const legacyResult = await aRuns.observe(bind);
-  const onDisk = JSON.parse(fs.readFileSync(path.join(root, 'a', 'runs.json'), 'utf8'));
+  const onDisk = journalState(path.join(root, 'a'));
   const storedEvents = Object.values(onDisk.events ?? onDisk.journal ?? {});
   const storedText = JSON.stringify(onDisk);
   assert.doesNotMatch(storedText, /tokensReported/, 'legacy fixture on disk carries no tokensReported');

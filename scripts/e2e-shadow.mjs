@@ -10,6 +10,7 @@ import { createProjectSessions } from '../src/silka/project-sessions.mjs';
 import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
 import { signalProcessTree } from '../src/silka/proc.mjs';
 import { writeDurableJson } from '../src/silka/lock.mjs';
+import { journalState } from '../test/journal-files.mjs';
 
 if (process.argv[2] !== '--live' || !process.argv[3]) throw Error('Use --live <new isolated directory>');
 const dir = path.resolve(process.argv[3]);
@@ -94,8 +95,8 @@ try {
     expiresAt: new Date(started + 900000).toISOString(), mode: 'read-only', agent: 'codex',
     coordinator: { maxAttempts: 1, timeoutMs: 300000 } }] });
   const env = { ...process.env, SILKA_CONFIG: config, SILKA_CONFIG_DIR: dir, SILKA_DATA_DIR: path.join(dir, 'data'),
-    SILKA_AUTHORITY_POLICY: policy, SILKA_RUN_STORE: 'file' };
-  const read = () => JSON.parse(fs.readFileSync(path.join(runsDir, 'runs.json'), 'utf8'));
+    SILKA_AUTHORITY_POLICY: policy };
+  const read = () => journalState(runsDir);
   const budget = { tree: [{ id: row.id }], remaining: 2 };
   const post = (key, text) => runs.ensembleBoard(row, ['post', key, 'question', text], budget).eventId;
   const ids = cases.map(([brief], i) => post('plan-' + i, brief));

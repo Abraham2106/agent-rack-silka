@@ -24,6 +24,7 @@ import { createRunTools } from '../src/silka/run-connector.mjs';
 import { runSyncCommand } from '../src/silka/run-sync-command.mjs';
 import { A2A_KINDS } from '../src/silka/a2a-protocol.mjs';
 import { NODE_ID_PATTERN } from '../src/silka/run-sync.mjs';
+import { journalBytes, journalState } from './journal-files.mjs';
 
 const FLAG_NAMES = [
   'SILKA_RUN_SYNC', 'SILKA_RUN_AUTOSYNC', 'SILKA_RUN_A2A', 'SILKA_RUN_MEMORY',
@@ -92,8 +93,8 @@ function fixture(t) {
     projectSessionIdProp: { type: 'string', pattern: '^[0-9a-f-]{36}$' },
     sessionIdProp: { type: 'string', pattern: '^[A-Za-z0-9_-]{8,128}$' },
   });
-  const storeFile = path.join(process.env.SILKA_CONFIG_DIR, 'persistent-runs', 'runs.json');
-  const storeDb = () => (fs.existsSync(storeFile) ? JSON.parse(fs.readFileSync(storeFile, 'utf8')) : null);
+  const storeFile = path.join(process.env.SILKA_CONFIG_DIR, 'persistent-runs');
+  const storeDb = () => (journalBytes(storeFile).length ? journalState(storeFile) : null);
   const runRecord = (runId) => storeDb()?.runs?.[runId] ?? null;
   const openAndSend = async (runTools, extra = {}) => {
     const opened = await runTools.actions.get('silka_run_open')({ projectSessionId, ...extra });

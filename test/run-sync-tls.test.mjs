@@ -20,6 +20,7 @@ import { runSyncCommand } from '../src/silka/run-sync-command.mjs';
 import {
   createSyncServer, fetchSyncPacket, pushSyncPacket, validateSyncBaseUrl,
 } from '../src/silka/run-sync-server.mjs';
+import { journalBytes } from './journal-files.mjs';
 
 // TRIAGE-A2-FLAGS per-suite opt-in (see run-sync-network.test.mjs).
 process.env.SILKA_RUN_SYNC = '1';
@@ -68,7 +69,8 @@ function tempRoot(t, prefix) {
 }
 
 function hashFile(file) {
-  return fs.existsSync(file) ? sha(fs.readFileSync(file)) : null;
+  const bytes = journalBytes(file);
+  return bytes.length ? sha(bytes) : null;
 }
 
 function openssl(args) {
@@ -130,7 +132,7 @@ function makeRuns(root, sub, nodeId, { actor = 'alice' } = {}) {
       sessionId: sid, turn: 1, status: 'completed', evidence: { observed: { exitCode: 0 } },
     }),
   });
-  return { runs, directory, file: path.join(directory, 'runs.json') };
+  return { runs, directory, file: directory };
 }
 
 async function waitFor(predicate, what, timeoutMs = 20000) {
@@ -612,7 +614,7 @@ test('CLI serve/pull TLS: serve refuses non-loopback without tls and with --inse
       ),
       (err) => err.code === 'E_POLICY' && /loopback/i.test(err.message),
     );
-    assert.equal(fs.existsSync(c.file), false, 'refused insecure LAN pull writes nothing');
+    assert.equal(hashFile(c.file), null, 'refused insecure LAN pull writes nothing');
     assert.ok(warnings.some((w) => /WARNING/.test(w) && /insecure/i.test(w)),
       'insecure pull must warn loudly on stderr channel');
 
@@ -623,7 +625,7 @@ test('CLI serve/pull TLS: serve refuses non-loopback without tls and with --inse
         { runs: d.runs, token: TOKEN, print, warn }),
       (err) => err.code === 'E_POLICY',
     );
-    assert.equal(fs.existsSync(d.file), false);
+    assert.equal(hashFile(d.file), null);
   } finally {
     controller.abort();
     serveSummary = await servePromise;

@@ -19,6 +19,7 @@ import {
 } from '../src/silka/task-envelope.mjs';
 import { loadRouting, resolveRouting } from '../src/silka/routing.mjs';
 import { automaticMemoryEnabled } from '../src/silka/tasks/recipe.mjs';
+import { journalBytes } from './journal-files.mjs';
 
 const projectSessionId = '00000000-0000-4000-8000-000000000001';
 const NEW_FORMAT = 'JSON result only: {"summary":"","files":[],"tests":[],"blockers":[]} (self-edit candidate).';
@@ -42,7 +43,7 @@ function fixture(t) {
     selfEditWorkspaceFor: (id) => (id === projectSessionId ? workspace : undefined),
     memoryWorkspaceFor: (id) => (id === projectSessionId ? workspace : undefined),
   });
-  const storeFile = () => fs.readFileSync(path.join(directory, 'runs.json'), 'utf8');
+  const storeFile = () => journalBytes(directory).toString();
   return { directory, workspace, sink, make, storeFile };
 }
 const proposePrompt = (runs, runId, extra = {}) => runs.proposeSelfEdit({

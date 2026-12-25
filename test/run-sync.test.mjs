@@ -22,6 +22,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { registerDelegationTools } from '../src/silka/delegation-bridge.mjs';
 import { createRunTools } from '../src/silka/run-connector.mjs';
+import { journalBytes } from './journal-files.mjs';
 
 const projectSessionId = '00000000-0000-4000-8000-000000000001';
 const wrongProject = '00000000-0000-4000-8000-000000000003';
@@ -115,8 +116,8 @@ function harness(t) {
   return {
     root, dirs, delivery, sinks, now, advance: (ms) => { clockMs += ms; },
     makeRuns, makeSup, publisher, creates, createsFor, completeCheckpoint, decisionFor, sessionForKey,
-    checkpoints, storeFile: (node) => path.join(dirs[node], 'runs.json'),
-    storeBytes: (node) => fs.readFileSync(path.join(dirs[node], 'runs.json')),
+    checkpoints,
+    storeBytes: (node) => journalBytes(dirs[node]),
   };
 }
 
@@ -367,7 +368,7 @@ test('T5 idempotent import is a no-op second time; tampered packets refuse hash 
   tamperedText.events[0].view.text = 'note to sync!';
   const cRuns1 = h.makeRuns('c');
   assert.throws(() => importRun(cRuns1, tamperedText, { nodeId: 'node-c', now: h.now }), { code: 'E_CONFLICT' });
-  assert.equal(fs.existsSync(h.storeFile('c')), false, 'tampered import creates no store file');
+  assert.equal(h.storeBytes('c').length, 0, 'tampered import creates no store file');
 
   // Tamper 2: foreign project packet (hashes recomputed honestly for the wrong
   // project) fails unavailable in a store that does not authorize it.
@@ -378,7 +379,7 @@ test('T5 idempotent import is a no-op second time; tampered packets refuse hash 
   foreign.sync.eventsHash = eventsHashOf(foreign.events);
   const cRuns2 = h.makeRuns('c');
   assert.throws(() => importRun(cRuns2, foreign, { nodeId: 'node-c', now: h.now }), { code: 'E_NOT_FOUND' });
-  assert.equal(fs.existsSync(h.storeFile('c')), false);
+  assert.equal(h.storeBytes('c').length, 0);
 });
 
 test('T5b tampered receipt exitCode refuses (canonical stateHash), decision claims survive exactly once', async (t) => {
@@ -398,7 +399,7 @@ test('T5b tampered receipt exitCode refuses (canonical stateHash), decision clai
   tampered.events[runtimeIdx].receipt.exitCode = 99;
   const bRuns = h.makeRuns('b');
   assert.throws(() => importRun(bRuns, tampered, { nodeId: 'node-b', now: h.now }), { code: 'E_CONFLICT' });
-  assert.equal(fs.existsSync(h.storeFile('b')), false);
+  assert.equal(h.storeBytes('b').length, 0);
 
   // Honest packet imports; the decision claim is one-time on B too: a different
   // decision for the same receipt conflicts, the identical one replays.
@@ -429,7 +430,7 @@ test('T6 roles: viewer import/failover refused per matrix, coordinator OK, forei
   // Viewer import into a fresh store: refused, zero writes (no run, no file).
   const bobB = h.makeRuns('b', 'bob');
   assert.throws(() => importRun(bobB, packet, { nodeId: 'node-b', now: h.now }), { code: 'E_FORBIDDEN' });
-  assert.equal(fs.existsSync(h.storeFile('b')), false);
+  assert.equal(h.storeBytes('b').length, 0);
   assert.throws(() => bobB.inbox({ runId }), { code: 'E_NOT_FOUND' });
 
   // Coordinator import OK; grants carry over (no legacy laundering).

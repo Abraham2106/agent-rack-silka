@@ -19,7 +19,7 @@ import { assertUuid, fail, hash, input, recordOf, token, unavailable } from './r
  * @typedef {{ seq: number, snapshotFile: string, logFile: string }} CompactionStepInfo
  * @typedef {string|{ backend?: string, compactionThresholdBytes?: number, onCompactionStep?: (step: string, info: CompactionStepInfo) => void, cache?: boolean }} RunStoreOption
  * @typedef {{ directory: string, authorize: (projectSessionId: string) => void, actor: string|null|undefined, now: () => string, localNodeId: string|null, runStore?: RunStoreOption, onChange?: ChangeListener }} StoreCoreOptions
- * @typedef {{ directory: string, authorize: (projectSessionId: string) => void, actor: string|null|undefined, now: () => string, localNodeId: string|null, tx: (<T>(fn: (db: StoreDb) => { value: T, changed?: boolean }) => T), runOf: (db: StoreDb, id: string) => StoreRun, append: (db: StoreDb, run: StoreRun, view: { source: string } & Record<string, unknown>, receipt?: { binding: { adapter: string } }) => string, once: (<T>(db: StoreDb, id: string, method: string, operation: string|undefined, args: unknown, apply: () => { value: T, changed?: boolean }) => { value: T, changed?: boolean }), subscribe: (listener: ChangeListener) => () => void, runStoreSeq: () => number|null }} StoreCore
+ * @typedef {{ directory: string, authorize: (projectSessionId: string) => void, actor: string|null|undefined, now: () => string, localNodeId: string|null, tx: (<T>(fn: (db: StoreDb) => { value: T, changed?: boolean }, alone?: boolean) => T), runOf: (db: StoreDb, id: string) => StoreRun, append: (db: StoreDb, run: StoreRun, view: { source: string } & Record<string, unknown>, receipt?: { binding: { adapter: string } }) => string, once: (<T>(db: StoreDb, id: string, method: string, operation: string|undefined, args: unknown, apply: () => { value: T, changed?: boolean }) => { value: T, changed?: boolean }), subscribe: (listener: ChangeListener) => () => void, runStoreSeq: () => number|null, peek: () => StoreDb }} StoreCore
  */
 
 /** @type {Map<string, Set<ChangeListener>>} */
@@ -87,10 +87,11 @@ export function createStoreCore({ directory, authorize, actor, now, localNodeId,
   /**
    * @template T
    * @param {(db: StoreDb) => { value: T, changed?: boolean }} fn
+   * @param {boolean} [alone] run once and under the lock, because it also writes outside the store
    * @returns {T}
    */
-  function tx(fn) {
-    return store.transact(fn);
+  function tx(fn, alone = false) {
+    return store.transact(fn, alone);
   }
   /** @param {StoreDb} db @param {string} id @returns {StoreRun} */
   function runOf(db, id) {
@@ -142,7 +143,7 @@ export function createStoreCore({ directory, authorize, actor, now, localNodeId,
   }
   /** @returns {number|null} */
   function runStoreSeq() {
-    return store.load().seq;
+    return store.seq();
   }
-  return { directory, authorize, actor, now, localNodeId, tx, runOf, append, once, subscribe, runStoreSeq };
+  return { directory, authorize, actor, now, localNodeId, tx, runOf, append, once, subscribe, runStoreSeq, peek: store.peek };
 }

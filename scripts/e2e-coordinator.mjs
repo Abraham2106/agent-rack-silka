@@ -13,6 +13,7 @@ import { startEnsembleSupervisor } from '../src/silka/ensemble-supervisor.mjs';
 import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
 import { createProjectSessions } from '../src/silka/project-sessions.mjs';
 import { signalProcessTree } from '../src/silka/proc.mjs';
+import { journalState } from '../test/journal-files.mjs';
 
 const child = process.argv[2] === 'host';
 const dir = child ? process.env.SILKA_CONFIG_DIR : fs.mkdtempSync(path.join(os.tmpdir(), 'silka-wake-'));
@@ -81,8 +82,7 @@ if (child) {
     const row = runs.openEnsemble(project, charter);
     write(policy, { grants: [{ id: row.id, project: project.projectSessionId, agent: 'codex', mode: 'read-only',
       expiresAt: new Date(Date.now() + 600000).toISOString(), maxTurns: 20, coordinator: { timeoutMs: 45000 } }] });
-    const journal = path.join(runsDir, 'runs.json');
-    const state = () => read(journal).coordinators[row.id];
+    const state = () => journalState(runsDir).coordinators[row.id];
     const launched = path.join(dir, 'actual.jsonl');
     fs.writeFileSync(worker, [
       'import fs from "node:fs";',
@@ -128,7 +128,7 @@ if (child) {
     assert.equal(fs.readdirSync(receipts).filter(f => f.endsWith('.json')).length, history.length);
     const successes = history.filter(h => h.result === 'completed');
     assert.ok(successes.every((h,i) => epochs.includes(h.epoch) && h.from === (successes[i-1]?.end ?? 0)));
-    assert.deepEqual(Object.values(read(journal).events).filter(e => e.view.source === 'coordinator').map(e => e.view.text),
+    assert.deepEqual(Object.values(journalState(runsDir).events).filter(e => e.view.source === 'coordinator').map(e => e.view.text),
       points.map(point => 'ack ' + point));
     console.log('PASS', points.length, 'ranges,', epochs.length, 'distinct process epochs,', history.length, 'receipts');
   } finally {

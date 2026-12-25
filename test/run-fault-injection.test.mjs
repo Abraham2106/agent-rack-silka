@@ -8,6 +8,7 @@ import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
 import { createMissionSupervisor } from '../src/silka/mission-supervisor.mjs';
 import { runFollowupPass } from '../src/silka/run-followup.mjs';
 import { watchCompletion, githubCompletionPublisher } from '../src/silka/project-completion.mjs';
+import { journalState } from './journal-files.mjs';
 
 // Named fault-injection tests for the persistent-run loop. Temp dirs and
 // fakes only; no network, no gh. Faults:
@@ -433,6 +434,8 @@ test('M1 exhaustive bounded model check: no double-post reachable in the publish
 });
 
 test('F4a: corrupt runs.json fails closed with E_STATE and is never silently reset or modified', async (t) => {
+  process.env.SILKA_RUN_STORE = 'file'; // run-store-log.test.mjs breaks the other format
+  t.after(() => { delete process.env.SILKA_RUN_STORE; });
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-fault-f4a-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const sessions = { map: new Map([[sessionId, { status: 'completed', turnCount: 1, exitCode: 0 }]]) };
@@ -558,6 +561,5 @@ test('F5: concurrent acceptDecision + supervisor passes yield exactly one accept
   assert.equal(items.filter((x) => x.decision).length, 1, 'exactly one acceptance event');
   assert.equal(world.createsByKey.get(cpKey(runId, 0)), 1);
   assert.equal(world.createsByKey.get(cpKey(runId, 1)), 1, 'exactly one next delegation');
-  assert.equal(Object.values(JSON.parse(fs.readFileSync(
-    path.join(world.runsDirectory, 'runs.json'), 'utf8')).followups).filter((r) => r.runId === runId).length, 2);
+  assert.equal(Object.values(journalState(world.runsDirectory).followups).filter((r) => r.runId === runId).length, 2);
 });

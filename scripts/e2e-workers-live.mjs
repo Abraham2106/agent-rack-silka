@@ -12,6 +12,7 @@ import { writeDurableJson } from '../src/silka/lock.mjs';
 import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
 import { signalProcessTree } from '../src/silka/proc.mjs';
 import { createProjectSessions } from '../src/silka/project-sessions.mjs';
+import { journalState } from '../test/journal-files.mjs';
 
 const [, , live, target, ...claudeArgs] = process.argv;
 if (live !== '--live' || !target) throw Error('Use --live <new isolated directory> [arguments for claude, such as --model <model>]');
@@ -65,14 +66,14 @@ try {
     expiresAt: new Date(started + 1800000).toISOString(), coordinator: { maxAttempts: 2, timeoutMs: 180000,
       workers: { maxActive: 2, maxTotal: 3, timeoutMs: 300000, acceptUnsandboxedAgentWorkspaceWriteRisk: true } } }] });
   const env = { ...harnessFreeEnv(process.env), SILKA_CONFIG: config, SILKA_CONFIG_DIR: dir, SILKA_DATA_DIR: path.join(dir, 'data'),
-    SILKA_AUTHORITY_POLICY: policy, SILKA_RUN_STORE: 'file' };
+    SILKA_AUTHORITY_POLICY: policy };
   const startHub = () => {
     const fd = fs.openSync(path.join(dir, 'hub.log'), 'a');
     hub = spawn(process.execPath, [cli, 'hub'], { cwd: root, env, stdio: ['ignore', fd, fd], windowsHide: true, detached: process.platform !== 'win32' });
     fs.closeSync(fd);
   };
   const look = () => {
-    const db = JSON.parse(fs.readFileSync(path.join(runsDir, 'runs.json'), 'utf8'));
+    const db = journalState(runsDir);
     const views = db.runs[row.rootRunId].events.map(id => db.events[id].view);
     const of = kind => views.filter(v => v.kind === kind);
     return { state: db.coordinators?.[row.id], submitted: of('verification-request').map(v => v.text),
@@ -109,7 +110,7 @@ try {
     assert.ok(['passed', 'failed'].includes(outcome), run.stdout + run.stderr);
   }
   const { state, verdicts, finished } = await waitFor('the wake that reads both verdicts', s => s.verdicts.length === 2 && !s.state.active
-    && s.state.cursor >= JSON.parse(fs.readFileSync(path.join(runsDir, 'runs.json'), 'utf8')).runs[row.rootRunId].events.length - 1);
+    && s.state.cursor >= journalState(runsDir).runs[row.rootRunId].events.length - 1);
   await delay(1500);
   assert.deepEqual(verdicts.map(v => [v.commit, v.outcome]).sort(), log.checks.map(c => [c.commit, c.outcome]).sort());
   assert.ok(log.checks.every(c => c.outcome === 'passed'), 'both deliveries pass their test');

@@ -130,7 +130,7 @@ export function parseDecision(text, epoch, count = 0, explain = () => {}, offer 
   if (!validRoutes(d.routes, count)) return reject('routes must name distinct messages of this batch with message, request and reason');
   if (d.note !== undefined && (typeof d.note !== 'string' || !d.note.trim())) return reject('note must be nonempty text');
   // Several workers can deliver before one wake.
-  const submitted = offer && Array.isArray(d.submit) && d.submit.length <= 12 ? d.submit : [d.submit];
+  const submitted = offer && Array.isArray(d.submit) ? d.submit : [d.submit];
   if (d.submit !== undefined && !submitted.every(/** @param {unknown} v */ v => typeof v === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v))) return reject('submit must be a full commit hash');
   const canSubmit = new Set(offer?.canSubmit);
   // Nobody can check any other commit, so its verdict would never wake the coordinator.
@@ -161,14 +161,16 @@ export function createWakeStore(core, completionTarget) {
    * @param {(state:WakeState,run:import('../persistent-runs.mjs').PersistentRun,db:import('../persistent-runs.mjs').PersistentDb)=>boolean} change
    */
   function update(row, change) {
-    return core.tx(db => {
+    core.tx(db => {
       const run = core.runOf(db, row.rootRunId);
       if (run.projectId !== row.projectSessionId || db.ensembles[run.projectId]?.id !== row.id) throw Error('Wrong ensemble.');
       assertWriter(run, core.localNodeId);
       const state = db.coordinators[row.id] ??= fresh();
       const changed = change(state, run, db);
-      return { value: globalThis.structuredClone(state), changed };
+      return { value: undefined, changed };
     });
+    // What is in the journal, without a copy: nobody changes it outside a transaction.
+    return /** @type {WakeState} */ (core.peek().coordinators?.[row.id] ?? fresh());
   }
   /** @param {import('../persistent-runs.mjs').PersistentDb} db @param {import('../persistent-runs.mjs').PersistentRun} run @param {string} text */
   function alert(db, run, text) {
@@ -200,7 +202,7 @@ export function createWakeStore(core, completionTarget) {
         const free = () => PROMPT_LIMIT - RETRY_ROOM - size(wakePrompt(row, s, { epoch, messages: [], alarm, workers, goal }));
         let end = s.cursor;
         let room = 0;
-        for (; end < run.events.length && messages.length < 12; end++) {
+        for (; end < run.events.length; end++) {
           const event = db.events[run.events[end] ?? ''];
           if (!event) throw Error('Missing wake event.');
           const v = event.view;

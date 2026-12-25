@@ -73,9 +73,27 @@ export function hasUsage(state, agent, agentOf, now) {
   return !first.length || first.some(w => now - w.since >= ALIVE);
 }
 
-/** Commits somebody asked the operator to check. @param {import('../persistent-runs.mjs').PersistentDb} db @param {string[]} events */
-export const submittedCommits = (db, events) => new Set(events.map(id => db.events[id]?.view)
-  .filter(v => v?.kind === 'verification-request').map(v => v?.text ?? ''));
+/** @type {Map<string, {seen:number, last:string|undefined, commits:Set<string>}>} */
+const asked = new Map();
+
+/**
+ * Commits somebody asked the operator to check. A run only grows, so each look reads what is new.
+ * @param {import('../persistent-runs.mjs').PersistentDb} db @param {string[]} events
+ */
+export function submittedCommits(db, events) {
+  const run = events[0] ?? '';
+  let known = asked.get(run);
+  // The last event can be another one: a transaction that ran again, or another copy of the journal.
+  if (!known || known.seen > events.length || events[known.seen - 1] !== known.last) known = { seen: 0, last: undefined, commits: new Set() };
+  const commits = new Set(known.commits);
+  for (const id of events.slice(known.seen)) {
+    const view = db.events[id]?.view;
+    if (view?.kind === 'verification-request') commits.add(view.text ?? '');
+  }
+  if (asked.size > 1000) asked.clear();
+  asked.set(run, { seen: events.length, last: events.at(-1), commits });
+  return new Set(commits);
+}
 
 /**
  * Every commit that can have a verdict, and whether that one is still to come: what each worker
@@ -131,7 +149,7 @@ export function workerAskProblem(asks, { available, open, canContinue = [], canC
   // Only what is already there can be waited for, so two tasks of one answer cannot wait for each other.
   const earlier = new Set(Object.keys(known));
   for (const { name, after } of asks) {
-    if (after !== undefined && (!Array.isArray(after) || !after.length || after.length > 8 || !after.every(other => earlier.has(other)))) {
+    if (after !== undefined && (!Array.isArray(after) || !after.length || new Set(after).size !== after.length || !after.every(other => earlier.has(other)))) {
       return 'after must list names of workers.named or of earlier tasks in the list';
     }
     if (name) earlier.add(name);

@@ -21,6 +21,7 @@ import {
 import { exportRun, importRun, failoverRun } from '../src/silka/run-sync.mjs';
 import { registerDelegationTools } from '../src/silka/delegation-bridge.mjs';
 import { createRunTools } from '../src/silka/run-connector.mjs';
+import { journalBytes } from './journal-files.mjs';
 
 const projectSessionId = '00000000-0000-4000-8000-000000000001';
 const target = { projectSessionId, repo: 'fixture/repo', pr: 7, wakeOnMessages: true };
@@ -72,7 +73,7 @@ function fixture(t, { nodeId = null, directory = null } = {}) {
   return {
     root, directory: root, makeRuns, makeChannel, delegate, receiptFor, creates, sessions, byKey,
     advance: (ms) => { clockMs += ms; }, nowIso: () => now(), nowMs: () => clockMs,
-    storeBytes: () => fs.readFileSync(path.join(root, 'runs.json')),
+    storeBytes: () => journalBytes(root),
   };
 }
 

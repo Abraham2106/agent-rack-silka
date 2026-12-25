@@ -14,6 +14,7 @@ import {
 } from '../src/silka/safety-policy.mjs';
 import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
 import { createMemoryTelemetrySink, createTelemetryEmitter } from '../src/silka/telemetry.mjs';
+import { journalBytes } from './journal-files.mjs';
 
 const projectA = '00000000-0000-4000-8000-000000000001';
 const projectB = '00000000-0000-4000-8000-000000000002';
@@ -322,7 +323,7 @@ test('T4 audit: every decision reaches telemetry + containment audit with codes 
     projectSessionId: projectA, runId, actionKind: 'spend', targetKey: secretTarget, ttlMs: 60_000,
   });
   const serialized = JSON.stringify(fx.sink.events)
-    + fs.readFileSync(path.join(fx.directory, 'runs.json'), 'utf8')
+    + journalBytes(fx.directory).toString()
     + fs.readFileSync(auditFile(), 'utf8');
   assert.equal(serialized.includes(secretTarget), false);
   assert.equal(serialized.includes('supersecretvalue'), false);

@@ -387,7 +387,8 @@ test('both watch loops keep waiting for a check and find it on the fallback poll
     onPass: ({ state }) => {
       states.push(state);
       if (state === 'waiting-worker' && states.length === 1) w.completeCheckpoint(0);
-      else if (state === 'waiting-verification') verification.outcome = 'passed';
+      // The store tells its last write some milliseconds late. Only then does the check end.
+      else if (state === 'waiting-verification') setTimeout(() => { verification.outcome = 'passed'; }, 300);
     } });
   assert.equal(remote.state, 'complete');
   assert.deepEqual(states.filter((s, i) => s !== states[i - 1]), expected);

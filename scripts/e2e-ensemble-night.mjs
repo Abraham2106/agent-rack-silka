@@ -17,6 +17,7 @@ import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
 import { signalProcessTree } from '../src/silka/proc.mjs';
 import { createProjectSessions } from '../src/silka/project-sessions.mjs';
 import { modules, testSource } from './ensemble-night-modules.mjs';
+import { journalBytes, journalState } from '../test/journal-files.mjs';
 
 const usage = 'Use --live <new isolated directory> [--agent claude|codex|opencode] [--minutes <1-480>] [--load-of <1-480>] [--model <model>]. It spends real usage, and the machine must not sleep.';
 const options = new Map();
@@ -41,7 +42,7 @@ const repo = path.join(dir, 'sample');
 const receiptDir = path.join(dir, 'launch-receipts/authority');
 const files = { report: path.join(dir, 'report.json'), processes: path.join(dir, 'processes.jsonl'), agent: path.join(dir, 'agent.mjs'),
   output: path.join(dir, 'hub-output.log'), config: path.join(dir, 'rack.json'), policy: path.join(dir, 'policy.json'),
-  journal: path.join(dir, 'persistent-runs', 'runs.json') };
+  journal: path.join(dir, 'persistent-runs') };
 const started = Date.now();
 const span = minutes * 60000;
 const deadline = started + span + GRACE;
@@ -191,7 +192,7 @@ async function survey(newHub) {
 async function measure() {
   const alive = await survey();
   const megabytes = pid => Math.round((alive.find(p => p.pid === pid)?.kilobytes ?? 0) / 1024);
-  log.samples.push({ seconds: seconds(), journalBytes: fs.statSync(files.journal).size, hubMb: megabytes(hub.pid), rackMb: megabytes(read(runtime).pid),
+  log.samples.push({ seconds: seconds(), journalBytes: journalBytes(files.journal).length, hubMb: megabytes(hub.pid), rackMb: megabytes(read(runtime).pid),
     processes: alive.length });
 }
 
@@ -238,7 +239,7 @@ let runs;
 let base;
 /** One consistent look at the journal and at what the coordinator said in it. */
 async function look() {
-  const db = await steady(() => read(files.journal));
+  const db = await steady(() => journalState(files.journal));
   const views = db.runs[row.rootRunId].events.map((id, index) => ({ ...db.events[id].view, index }));
   const reports = kind => views.filter(view => view.kind === kind).map(view => ({ ...JSON.parse(view.text), index: view.index, replyTo: view.replyTo }));
   const claims = views.filter(view => view.source === 'coordinator' && view.kind === 'note').flatMap(({ text, index }) => text.split('\n').flatMap(raw => {
@@ -311,7 +312,7 @@ async function prepare() {
   const projects = createProjectSessions({ directory: path.join(dir, 'delegation/shared'),
     roots: () => [{ alias: 'sample', root: repo }], resolveWorkspace: () => repo, ensureReady: async () => {} });
   const project = await projects.open({ workspace: 'sample', name: 'Night' }, 'silka-ensemble');
-  runs = createPersistentRuns({ directory: path.dirname(files.journal), authorize: () => {}, actor: 'operator' });
+  runs = createPersistentRuns({ directory: files.journal, authorize: () => {}, actor: 'operator' });
   runs.setup({ projectSessionId: project.projectSessionId });
   row = runs.openEnsemble(project, { workspace: 'sample', name: project.name,
     originalRequest: 'Write the small ES modules that the operator requests one by one, each in its own file at the root of the repository.',
@@ -350,7 +351,7 @@ async function prepare() {
       workers: { maxActive: 2, maxTotal: Math.min(100, 3 * count + 2), timeoutMs: 600000, acceptUnsandboxedAgentWorkspaceWriteRisk: !codex } } }] });
   env = { ...Object.fromEntries(Object.entries(harnessFreeEnv(process.env)).filter(([key]) => !/^SILKA_/i.test(key))),
     HOME: dir, USERPROFILE: dir, SILKA_CONFIG: files.config, SILKA_CONFIG_DIR: dir, SILKA_DATA_DIR: path.join(dir, 'data'),
-    SILKA_AUTHORITY_POLICY: files.policy, SILKA_RUN_STORE: 'file' };
+    SILKA_AUTHORITY_POLICY: files.policy };
 }
 
 async function live() {

@@ -84,7 +84,7 @@ import { budgetStateOf, markBudgetPausedInTx, emitBudgetMarking } from './runs/s
  * @typedef {import('./runs/approvals.mjs').ApprovalRow & { requestKey: string, requestedByClaimed?: string|null }} PersistentApprovalRow
  * @typedef {{ key: string, projectSessionId: string, runId: string, eventId: string, artifactRef: string|null, cachedAt: string, expiresAt: string|null }} PersistentSemanticCacheRow
  * @typedef {{ coordinators: Record<string, import('./runs/wake-store.mjs').WakeState>, ensembles: Record<string, import('./runs/ensemble-methods.mjs').Ensemble>, setups: Record<string, { runId: string, eventId: string }>, runs: Record<string, PersistentRun>, events: Record<string, PersistentEventRecord>, followups: Record<string, PersistentFollowup>, operations: Record<string, PersistentOperation>, attempts: Record<string, PersistentAttempt>, variants: Record<string, PersistentVariantRow>, grants: Record<string, PersistentGrantRow>, presence: Record<string, PresenceRow>, memory: Record<string, PersistentMemoryRow>, selfEdits: Record<string, PersistentSelfEditRow>, selfEditConfig: Record<string, Record<string, PersistentSelfEditConfigEntry>>, approvals: Record<string, PersistentApprovalRow>, semanticCache: Record<string, PersistentSemanticCacheRow> }} PersistentDb
- * @typedef {{ directory: string, authorize: (projectSessionId: string) => void, actor: string|null|undefined, now: () => string, localNodeId: string|null, tx: (<T>(fn: (db: PersistentDb) => { value: T, changed?: boolean }) => T), runOf: (db: PersistentDb, id: string) => PersistentRun, append: (db: PersistentDb, run: PersistentRun, view: PersistentAppendView, receipt?: { binding: { adapter: string } }) => string, once: (<T>(db: PersistentDb, id: string, method: string, operation: string|undefined, args: unknown, apply: () => { value: T, changed?: boolean }) => { value: T, changed?: boolean }), subscribe: (listener: () => void) => () => void, runStoreSeq: () => number|null }} PersistentCore
+ * @typedef {{ directory: string, authorize: (projectSessionId: string) => void, actor: string|null|undefined, now: () => string, localNodeId: string|null, tx: (<T>(fn: (db: PersistentDb) => { value: T, changed?: boolean }) => T), txAlone: (<T>(fn: (db: PersistentDb) => { value: T, changed?: boolean }) => T), runOf: (db: PersistentDb, id: string) => PersistentRun, append: (db: PersistentDb, run: PersistentRun, view: PersistentAppendView, receipt?: { binding: { adapter: string } }) => string, once: (<T>(db: PersistentDb, id: string, method: string, operation: string|undefined, args: unknown, apply: () => { value: T, changed?: boolean }) => { value: T, changed?: boolean }), subscribe: (listener: () => void) => () => void, runStoreSeq: () => number|null, peek: () => PersistentDb }} PersistentCore
  * @typedef {{ projectSessionId: string, repo: string, pr: number, wakeOnMessages?: boolean, connector?: string, connectorOptions?: unknown }} PersistentCompletionTarget
  * @typedef {{ state?: string, status: string, sessionId?: string, turn?: number|null, evidence?: { observed?: { exitCode?: unknown } }|null }} ObservedInfo
  * @typedef {{ version: string|null, revision: string|null }} BuildIdentity
@@ -249,6 +249,15 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
   function txPersistent(fn) {
     return storeCore.tx((db) => fn(/** @type {PersistentDb} */ (db)));
   }
+  /**
+   * For what also writes outside the store: it runs once, and the whole of it under the lock.
+   * @template T
+   * @param {(db: PersistentDb) => { value: T, changed?: boolean }} fn
+   * @returns {T}
+   */
+  function txAlone(fn) {
+    return storeCore.tx((db) => fn(/** @type {PersistentDb} */ (db)), true);
+  }
   /** @param {PersistentDb} db @param {string} id @returns {PersistentRun} */
   function runOfPersistent(db, id) {
     return storeCore.runOf(db, id);
@@ -289,6 +298,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     now: storeCore.now,
     localNodeId: storeCore.localNodeId,
     tx: txPersistent,
+    txAlone,
+    peek: () => /** @type {PersistentDb} */ (storeCore.peek()),
     runOf: runOfPersistent,
     append: appendPersistent,
     once: oncePersistent,
@@ -661,6 +672,8 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
     subscribe(listener) {
       return core.subscribe(listener);
     },
+    /** Only to compare identities; see run-store.mjs. */
+    peek: () => storeCore.peek(),
     // Durable log sequence of this store (log backend only; null for the
     // file backend, which has no sequence). Read-only recovery load.
     runStoreSeq() {
@@ -2418,7 +2431,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const startedAt = emit.enabled ? performance.now() : 0;
       /** @type {{ projectSessionId: string, eventId: string|null }|undefined} */
       let createdInfo;
-      const value = core.tx((db) => {
+      const value = core.txAlone((db) => {
         const run = core.runOf(db, runId);
         if (run.projectId !== projectSessionId) throw unavailable();
         /** @type {PersistentEventRecord|undefined} */
@@ -2637,7 +2650,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const startedAt = emit.enabled ? performance.now() : 0;
       /** @type {{ projectSessionId: string, eventId: string|null }|undefined} */
       let marked;
-      const value = core.tx((db) => {
+      const value = core.txAlone((db) => {
         const row = recordOf(db.memory, factId);
         if (!row) throw unavailable();
         authorize(row.projectSessionId);
@@ -2680,7 +2693,7 @@ export function createPersistentRuns({ directory, authorize, observe, observeOpe
       const startedAt = emit.enabled ? performance.now() : 0;
       /** @type {{ created: boolean, eventId: string|null }|undefined} */
       let outcome;
-      const value = core.tx((db) => {
+      const value = core.txAlone((db) => {
         const run = core.runOf(db, runId);
         const records = /** @type {PersistentEventRecord[]} */ (run.events.map((id) => recordOf(db.events, id)).filter(Boolean));
         const stateHash = hash([runId, run.projectId, records.map((r) => [

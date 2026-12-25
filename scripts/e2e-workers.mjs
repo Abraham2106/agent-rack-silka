@@ -16,6 +16,7 @@ import { hubOwnerAlive } from '../src/silka/hub-owner.mjs';
 import { pidAlive } from '../src/silka/lock.mjs';
 import { signalProcessTree } from '../src/silka/proc.mjs';
 import { connectProjectClient } from '../src/silka/project-reconnect.mjs';
+import { journalState } from '../test/journal-files.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cliFile = path.join(root, 'src/silka/cli.mjs');
@@ -27,7 +28,7 @@ const policy = path.join(dir, 'policy.json');
 const agent = path.join(dir, 'agent.mjs');
 const hubLog = path.join(dir, 'hub-output.log');
 const configDir = path.join(dir, 'config');
-const journal = path.join(configDir, 'persistent-runs', 'runs.json');
+const journal = path.join(configDir, 'persistent-runs');
 // One line per process that really started, one per worker that finished, and a
 // flag that keeps a worker running until the hub has been killed.
 const files = { processes: path.join(dir, 'processes.jsonl'), ended: path.join(dir, 'ended.jsonl'), hold: path.join(dir, 'hold') };
@@ -133,7 +134,7 @@ const dead = new Set();
 
 /** One consistent look at the journal, in the order the events were written. */
 function look() {
-  const db = read(journal);
+  const db = journalState(journal);
   const views = db.runs[ensemble.rootRunId].events.map(id => db.events[id].view);
   const reports = kind => views.filter(view => view.kind === kind)
     .map(({ text, ...view }) => ({ ...JSON.parse(text), ...view }));

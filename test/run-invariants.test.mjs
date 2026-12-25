@@ -9,6 +9,7 @@ import { createDelegation } from '../src/silka/delegation.mjs';
 import { createMissionSupervisor } from '../src/silka/mission-supervisor.mjs';
 import { runFollowupPass } from '../src/silka/run-followup.mjs';
 import { watchCompletion, publishRunMessage } from '../src/silka/project-completion.mjs';
+import { journalState } from './journal-files.mjs';
 
 // MISSION-PERSISTENT-AGENTS.md section 3 invariants, checked as properties.
 // Hand-rolled seeded generators only (mulberry32 + small op builders); every
@@ -139,7 +140,7 @@ function missionWorld(directory) {
   // Lock-free snapshot of the durable store, for assertion/drive reads only.
   // Mutations still go through the real locked API.
   const readDb = () => {
-    try { return JSON.parse(fs.readFileSync(path.join(runsDirectory, 'runs.json'), 'utf8')); }
+    try { return journalState(runsDirectory); }
     catch { return { runs: {}, events: {}, followups: {} }; }
   };
   return { runsDirectory, deliveryDirectory, sessions, byKey, createsByKey, artifacts,
@@ -448,7 +449,7 @@ test('Invariant 5 property: delivery, receipt and verification never upgrade eac
       // Was a runtime receipt for this event already durable when posted?
       // (Lock-free durable read; posting itself is the publisher's job.)
       try {
-        const db = JSON.parse(fs.readFileSync(path.join(world.directory, 'runs.json'), 'utf8'));
+        const db = journalState(world.directory);
         const rid = runIdOf(eventId);
         receiptPresentAtPost.set(body, Boolean(rid)
           && (db.runs[rid]?.events ?? []).some((id) => id === eventId && db.events[id]?.view?.source === 'runtime'));

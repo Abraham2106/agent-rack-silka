@@ -12,6 +12,7 @@ import { createPersistentRuns } from '../src/silka/persistent-runs.mjs';
 import { signalProcessTree } from '../src/silka/proc.mjs';
 import { writeDurableJson } from '../src/silka/lock.mjs';
 import { harnessFreeEnv } from '../src/silka/hub-config.mjs';
+import { journalState } from '../test/journal-files.mjs';
 
 const usage = 'Use --live <new isolated directory> [--agent codex|claude] [--model <model>] [--minutes <1-480>]';
 if (process.argv[2] !== '--live' || !process.argv[3]) throw Error(usage);
@@ -72,7 +73,7 @@ try {
     expiresAt: new Date(started + span + 1800000).toISOString(), mode: 'read-only', agent,
     coordinator: { maxAttempts: 2, timeoutMs: 300000 } }] });
   const env = { ...harnessFreeEnv(process.env), SILKA_CONFIG: config, SILKA_CONFIG_DIR: dir, SILKA_DATA_DIR: path.join(dir, 'data'),
-    SILKA_AUTHORITY_POLICY: policy, SILKA_RUN_STORE: 'file' };
+    SILKA_AUTHORITY_POLICY: policy };
   const startHub = () => {
     const fd = fs.openSync(path.join(dir,'hub.log'),'a');
     hub = spawn(process.execPath, [path.join(root,'src/silka/cli.mjs'), 'hub'], { cwd: root, env, stdio: ['ignore',fd,fd],
@@ -81,7 +82,7 @@ try {
     log.hub = hub.pid;
   };
   startHub();
-  const read = () => JSON.parse(fs.readFileSync(path.join(runsDir, 'runs.json'), 'utf8'));
+  const read = () => journalState(runsDir);
   let expected = '';
   let last = Date.now();
   const check = () => {
