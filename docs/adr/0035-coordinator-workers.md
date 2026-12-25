@@ -83,7 +83,8 @@ The hub reports to the journal, and those events wake the coordinator:
 - `verdict` (source `verifier`), when the operator's check (ADR-0012) of that
   delivery ends: `session`, `turn`, `commit` and `outcome`: `passed`, `failed`,
   `not_run` when the delivery itself prevents the check (it changed the named test,
-  or it is empty) or the check ran out of time, or `withdrawn` when a later attempt removed a pass. A failure
+  or it is empty), when no test ran to its end (`no-tests` or `incomplete-run`: often the delivered
+  code ended the process) or when the check ran out of time, or `withdrawn` when a later attempt removed a pass. A failure
   also has `failures`: the first three tests that failed, each with its file, name
   and message. In the first real run with a coordinator, `failed` alone cost it a
   turn of four minutes to guess the cause. The delivery runs inside those tests, so

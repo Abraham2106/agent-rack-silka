@@ -36,6 +36,7 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   answer was discarded too, and three of them stopped the ensemble. The prompt now lists those commits as `checking`.
 - A coordinator can submit only what a worker delivered. A made-up commit was accepted, and the ensemble waited without
   end for its verdict (ADR-0035).
+- A coordinator is told when a delivery ends the process of its own tests. The check gave `not_run` and nobody heard of it.
 - A grant can name a `checker`: the coordinator may ask that agent, read-only and in its own copy, what is wrong with
   a delivery. Its answer is an opinion and never a verdict (ADR-0035). The coordinator reads all of it: the first real
   checks named the line and the input of every defect, and only "one defect found" arrived.

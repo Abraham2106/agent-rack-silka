@@ -39,7 +39,8 @@ const REFUSALS = new Set(['E_BUDGET_EXHAUSTED', 'E_POLICY', 'E_APPROVAL_REQUIRED
 
 // Why a check gave no result and the coordinator has to know. The rest are mistakes of the operator.
 // A slow test and one that never ends look the same, so a timeout names the test and judges nothing.
-const TOLD = new Set(['no-delivery', 'needs-human-review', 'timeout']);
+// Delivered code that ends the process leaves no test behind, like a file of the operator without tests.
+const TOLD = new Set(['no-delivery', 'needs-human-review', 'timeout', 'no-tests', 'incomplete-run']);
 
 /** Rack ends every session on its own, after ten minutes by default. The hub's limit has to come first. @param {number} timeoutMs */
 export const rackTimeout = timeoutMs => Math.ceil(timeoutMs / 1000) + 60;

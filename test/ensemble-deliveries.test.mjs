@@ -234,6 +234,21 @@ test('an unread receipt of a session older than the watch still wakes', async t 
   assert.equal(f.state().active.messages[0].source, 'runtime');
 });
 
+test('a delivery that ends the process of its tests wakes the coordinator', async t => {
+  const f = fixture(t);
+  f.post('work');
+  await f.answer({ workers: [{ task: 'a' }] });
+  const [a] = f.running();
+  const commit = f.deliver(a, { ...good, 'feature.mjs': 'process.exit(0);\n' + good['feature.mjs'] });
+  await f.pass();
+  await f.answer({ submit: commit });
+  await f.verify(a, commit);
+  const told = await f.answer({ note: 'seen' });
+  assert.equal(told.workers.checking, undefined, 'nobody waits for it any more');
+  const { outcome, reason } = f.delivery(f.events('verdict')[0]);
+  assert.deepEqual([outcome, reason], ['not_run', 'no-tests']);
+});
+
 test('only a commit that a worker delivered can be submitted', async t => {
   const f = fixture(t);
   f.post('work');
