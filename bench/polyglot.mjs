@@ -1,7 +1,7 @@
 // A sample of the Aider polyglot benchmark, chosen by a fixed rule before any run. It spends real quota and needs Docker with
 // the image of the benchmark itself:  docker build -f benchmark/Dockerfile -t aider-benchmark .   (in a copy of Aider-AI/aider)
 //   node bench/polyglot.mjs <polyglot-benchmark folder> <results.jsonl> <folder> [--forms silka,solo] [--count 30] [--minutes 15]
-//   node bench/polyglot.mjs <polyglot-benchmark folder> --check [--count 30]     the example solutions have to pass, without any agent
+//   node bench/polyglot.mjs <polyglot-benchmark folder> --check [--count 30] [--only text]     the example solutions have to pass, without any agent
 // The procedure is the one of Aider: the agent gets the text and the files to change, not the tests. If the tests fail it sees
 // what they printed and has one more try. The score is what passes by then.
 import { spawnSync } from 'node:child_process';
@@ -20,7 +20,7 @@ const say = text => console.log(new Date().toTimeString().slice(0, 8) + '  ' + t
 
 const every = fs.readdirSync(source).filter(l => fs.existsSync(path.join(source, l, 'exercises/practice'))).flatMap(l => fs.readdirSync(path.join(source, l, 'exercises/practice')).map(name => `${l}/exercises/practice/${name}`));
 const key = name => createHash('sha256').update('silka polyglot 1 ' + name).digest('hex');
-const sample = every.sort((a, b) => key(a) < key(b) ? -1 : 1).slice(0, Number(option('count', 30)));
+const sample = every.sort((a, b) => key(a) < key(b) ? -1 : 1).slice(0, Number(option('count', 30))).filter(name => name.includes(option('only', '')));
 
 /** What the agent may change, as `benchmark.py` decides it. */
 function exercise(name) {
@@ -33,12 +33,13 @@ function exercise(name) {
 }
 
 const COMMANDS = { '.py': 'pytest', '.rs': 'cargo test -- --include-ignored', '.go': 'go test ./...', '.js': '/aider/benchmark/npm-test.sh', '.cpp': '/aider/benchmark/cpp-test.sh', '.java': './gradlew test' };
-/** The original exercise with these files in it, tested in the container. Empty when it passes. @param {(file:string)=>string} at */
-function errors(name, at) {
+/** The original exercise with these files in it, tested in the container. Empty when it passes. @param {(file:string)=>string} at @param {string} [manifest] */
+function errors(name, at, manifest) {
   const { from, tests, solution } = exercise(name), folder = fs.mkdtempSync(path.join(os.tmpdir(), 'polyglot-'));
   try {
     fs.cpSync(from, folder, { recursive: true, filter: f => path.basename(f) !== '.meta' });
     for (const file of solution) if (fs.existsSync(at(file))) fs.copyFileSync(at(file), path.join(folder, file));
+    if (manifest) fs.copyFileSync(manifest, path.join(folder, 'Cargo.toml'));
     for (const file of tests.filter(f => f.endsWith('.java'))) fs.writeFileSync(path.join(folder, file), fs.readFileSync(path.join(folder, file), 'utf8').replace(/@Disabled\([^)]*\)\s*\n/g, ''));
     const command = COMMANDS[tests.map(f => path.extname(f)).find(e => COMMANDS[e])], place = path.basename(name);
     const r = spawnSync('docker', ['run', '--rm', '--memory=6g', '-v', folder + ':/in:ro', 'aider-benchmark', 'bash', '-c',
@@ -53,8 +54,10 @@ if (rest.includes('--check')) {
   let bad = 0;
   for (const name of sample) {
     const { from, solution, examples } = exercise(name);
+    // An example in Rust can use a library that its own manifest names. The agent is told to use none.
+    const manifest = [path.join(from, '.meta/Cargo-example.toml')].find(f => fs.existsSync(f));
     // The examples keep the extension of the file that they stand for.
-    const text = errors(name, file => path.join(from, examples.filter(e => path.extname(e) === path.extname(file)).find((e, _i, all) => all.length === 1 || path.basename(e) === path.basename(file)) ?? examples[solution.indexOf(file)] ?? 'none'));
+    const text = errors(name, file => path.join(from, examples.filter(e => path.extname(e) === path.extname(file)).find((e, _i, all) => all.length === 1 || path.basename(e) === path.basename(file)) ?? examples[solution.indexOf(file)] ?? 'none'), manifest);
     say(`${name} ${text ? 'FAILS' : 'passes'}`);
     if (text) { bad += 1; console.log(text.slice(-600)); }
   }
