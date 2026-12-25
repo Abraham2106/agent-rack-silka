@@ -1,5 +1,5 @@
 // One ensemble with several tasks and faults on purpose, until its goal is reached. It spends real quota.
-//   node bench/long.mjs <new folder> [--tasks 01,02] [--minutes 180] [--agents 2] [--children yes] [--turns 200] [--worker-minutes 15]
+//   node bench/long.mjs <new folder> [--tasks 01,02] [--minutes 180] [--agents 2] [--children yes] [--turns 200] [--worker-minutes 15] [--purpose text]
 //     [--faults kill@15,hang@30,killall@50,dry@70]     each one at that minute; `dry` lasts until a turn met it
 // At the end what the journal says has to match the disk: nothing lost, nothing started twice, nobody needed.
 import { execFileSync } from 'node:child_process';
@@ -30,7 +30,7 @@ const repo = repository(place, folder => {
   fs.writeFileSync(path.join(folder, 'package.json'), '{ "type": "module" }\n');
 });
 const request = `Each folder of this repository has a SPEC.md. Build everything that each one describes, in the src/ of its folder. The tests of accept/ are only a few examples. The work is judged with other tests of the same texts, which nobody shows you. Change only those src/. The result is one commit with all of it.`;
-const team = await ensemble({ repo, place, name: 'long', request, purpose: 'How to divide and do the work is yours to decide.', doneWhen: 'Everything of every SPEC.md is in one commit.', limits: 'Change only the src/ of each folder.',
+const team = await ensemble({ repo, place, name: 'long', request, purpose: option('purpose', 'How to divide and do the work is yours to decide.'), doneWhen: 'Everything of every SPEC.md is in one commit.', limits: 'Change only the src/ of each folder.',
   minutes: Number(option('minutes', 180)), agents: Number(option('agents', 2)), turns: Number(option('turns', 200)), children: option('children') === 'yes', workerMinutes: Number(option('worker-minutes', 15)), codexBin: path.join(bin, 'codex.mjs'),
   check: { protect: chosen.flatMap(t => [t + '/accept', t + '/SPEC.md']).concat('package.json'), minutes: 10, tests: chosen.flatMap(t => plan(t).map(c => ({ file: t + '/' + c.file, needs: c.needs.map(n => t + '/' + n) }))) } });
 say(`started with ${chosen.length} tasks, quota ${JSON.stringify(quota())}`);
@@ -64,6 +64,7 @@ const asked = states.flatMap(s => (s.requests ?? []).filter(r => r.worker ?? r.s
 const own = sessions(place, started), hours = (Date.now() - started) / 3600000, hidden = [];
 for (const task of chosen) { const r = await score(task, path.join(result.folder, task)); hidden.push({ task, passed: r.passed, total: r.total, failed: r.failed }); }
 const report = { end, hours: Math.round(hours * 100) / 100, revision: git(path.dirname(here), 'rev-parse', 'HEAD'), faults: done, met: met(), ensembles: states.length, workers: workers.length, turns: turns.length,
+  children: Object.values(db.ensembles).filter(e => e.id !== team.row.id).map(e => ({ name: e.name, wholeRequest: e.charter.originalRequest === request, ended: db.coordinators[e.id]?.closed ?? null, reached: db.coordinators[e.id]?.reached ?? null, turns: turns.filter(t => t.grantId === e.id).length })),
   lostCommits: commits.filter(c => !exists(c)), startedTwice: { requests: asked.length - new Set(asked).size, turns: pairs.length - new Set(pairs).size }, needsPerson: Object.values(db.events).filter(e => e.view.kind === 'needs-human').map(e => e.view.text),
   blocked: states.filter(s => s.blocked).map(s => s.blocked), settled: db.coordinators[team.row.id]?.settled ?? null, outsideAgents: Math.round((Date.now() - started - covered(own.flatMap(s => s.turns))) / 1000), hidden,
   tokens: Object.fromEntries([...new Set(own.map(s => s.model))].map(m => [m, own.filter(s => s.model === m).reduce((a, s) => ({ input: a.input + s.input, cached: a.cached + s.cached, output: a.output + s.output }), { input: 0, cached: 0, output: 0 })])), quota: quota() };
