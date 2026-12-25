@@ -1,6 +1,6 @@
 // One ensemble with several tasks and faults on purpose, until its goal is reached. It spends real quota.
 //   node bench/long.mjs <new folder> [--tasks 01,02] [--minutes 180] [--agents 2] [--children yes] [--turns 200] [--worker-minutes 15] [--purpose text]
-//     [--faults kill@15,hang@30,killall@50,dry@70]     each one at that minute; `dry` lasts until a turn met it
+//     [--faults kill@15,hang@30,killall@50,dry@70]     each one at that minute, or `kill@check` during the next check; `dry` lasts until a turn met it
 //     [--simulated yes]     a rehearsal without a model: it spends nothing, and proves nothing about agents
 // At the end what the journal says has to match the disk: nothing lost, nothing started twice, nobody needed.
 import fs from 'node:fs';
@@ -15,7 +15,7 @@ const here = import.meta.dirname, [, , dir, ...rest] = process.argv;
 if (!dir || fs.existsSync(dir)) throw Error('Use: node bench/long.mjs <new folder> [options]');
 const option = (name, value) => { const i = rest.indexOf('--' + name); return i < 0 ? value : rest[i + 1]; };
 const every = fs.readdirSync(path.join(here, 'tasks')).sort(), chosen = option('tasks', every.join(',')).split(',').map(t => every.find(e => e.startsWith(t)) ?? t);
-const faults = option('faults', '').split(',').filter(Boolean).map(f => { const [how, minute] = f.split('@'); return { how, at: Number(minute) * 60000 }; }).sort((a, b) => a.at - b.at);
+const faults = option('faults', '').split(',').filter(Boolean).map(f => { const [how, minute] = f.split('@'); return { how, at: minute === 'check' ? 0 : Number(minute) * 60000, check: minute === 'check' }; }).sort((a, b) => a.at - b.at);
 const place = path.resolve(dir), bin = path.join(place, 'codex'), fault = path.join(bin, 'fault'), started = Date.now();
 const say = text => { const line = `${new Date().toTimeString().slice(0, 8)}  ${text}`; console.log(line); fs.appendFileSync(path.join(place, 'said.log'), line + '\n'); };
 
@@ -41,7 +41,8 @@ const hanging = () => met().some(m => { try { return m.how === 'hang' && process
 const done = [];
 let told = 0, seen = '';
 const end = await team.wait(async (db, state) => {
-  if (faults.length && Date.now() - started >= faults[0].at && !fs.existsSync(fault) && !hanging()) {
+  const kinds = Object.values(db.events).map(e => e.view.kind), checking = kinds.filter(k => k === 'verification-request').length > kinds.filter(k => k === 'verdict').length;
+  if (faults.length && Date.now() - started >= faults[0].at && (!faults[0].check || checking) && !fs.existsSync(fault) && !hanging()) {
     const { how } = faults.shift();
     say('fault: ' + how);
     done.push({ how, at: new Date().toISOString() });
