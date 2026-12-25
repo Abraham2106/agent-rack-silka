@@ -3,6 +3,7 @@
 // (ADR-0036). Keep that id on disk and rebuild the session when a follow-up asks for it.
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { AgentSession, SessionManager } from 'agent-rack/dist/engine/session.js';
 import { applyExecutionPolicy } from 'agent-rack/dist/security/policy.js';
 import { validateWorkspacePath } from 'agent-rack/dist/security/workspace.js';
@@ -49,10 +50,9 @@ function prune(dir) {
   }
 }
 
-/** @param {SessionManager} manager @param {AgentSession} session */
-function remember(manager, session) {
+/** @param {SessionManager} manager @param {AgentSession} session @param {unknown} [conversation] */
+function remember(manager, session, conversation = conversationOf(session)) {
   const { agentConfig, agentId: agent, baseRunOptions, controller } = session;
-  const conversation = conversationOf(session);
   // A review runs under a stricter policy than its record could restore.
   if (typeof conversation !== 'string' || !conversation || !baseRunOptions || session.kind !== 'task'
     || controller.adapter.capabilities.followUp !== 'resume' || session.status === 'cancelling' || session.status === 'cancelled') return;
@@ -127,6 +127,21 @@ function restore(manager, id, saved) {
   return session;
 }
 
+/**
+ * Claude Code with `--output-format json` says its id only at the end, but it accepts one. Only the program itself:
+ * the transport also serves wrappers, which would refuse the argument.
+ * @param {AgentSession} session @returns {string|undefined}
+ */
+function nameConversation({ agentConfig, controller: { adapter } }) {
+  if (agentConfig.transport !== 'claude_stream_json' || path.parse(agentConfig.command).name.toLowerCase() !== 'claude' || adapter.capabilities.followUp !== 'resume') return undefined;
+  const id = randomUUID();
+  adapter.getCLIArgs = (prompt, mode) => {
+    const args = Object.getPrototypeOf(adapter).getCLIArgs.call(adapter, prompt, mode);
+    return [...args.slice(0, -1), '--session-id', id, ...args.slice(-1)];
+  };
+  return id;
+}
+
 const { sendToSession, cancelSession, deleteSession } = SessionManager.prototype;
 /** @type {(this: SessionManager, session: AgentSession, prompt: string, resume: boolean) => void} */
 const trackRun = Reflect.get(SessionManager.prototype, 'trackRun');
@@ -134,6 +149,7 @@ const trackRun = Reflect.get(SessionManager.prototype, 'trackRun');
 Reflect.set(SessionManager.prototype, 'trackRun', /** @type {typeof trackRun} */ (function (session, prompt, resume) {
   const { adapter } = session.controller;
   const field = ID_FIELD[session.agentConfig.transport];
+  const given = resume ? undefined : nameConversation(session);
   if (field && !resume) {
     // The id arrives with the first lines. Waiting for the end would lose the turn a crash interrupts.
     adapter.parseChunk = chunk => {
@@ -147,7 +163,12 @@ Reflect.set(SessionManager.prototype, 'trackRun', /** @type {typeof trackRun} */
   }
   trackRun.call(this, session, prompt, resume);
   if (resume) remember(this, session);
-  void Reflect.get(this, 'runPromises').get(session.id)?.then(() => remember(this, session));
+  if (given) remember(this, session, given);
+  void Reflect.get(this, 'runPromises').get(session.id)?.then(() => {
+    // It ended without saying that id, so it never opened that conversation.
+    if (given && !conversationOf(session)) forget(this, session.id);
+    remember(this, session);
+  });
 }));
 
 SessionManager.prototype.sendToSession = function (id, message) {

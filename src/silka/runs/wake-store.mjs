@@ -10,7 +10,7 @@ import { assertWriter } from './writer-lineage.mjs';
 /**
  * @typedef {{ epoch:number, context:string, routes?:import('./shadow.mjs').Route[], workers?:import('./worker-store.mjs').WorkerAsk[], decide?:string|string[], note?:string, submit?:string|string[], drop?:string[], wakeAt?:string, ensembles?:(import('./child-store.mjs').ChildAsk|import('./child-store.mjs').ChildOrder)[] }} Decision
  * @typedef {{ epoch:number, operation:string, from:number, end:number, held?:string[], attempt:number, messages:import('../persistent-runs.mjs').PersistentEventView[], started:number, alarm?:number, goal?:Goal, workers?:import('./worker-store.mjs').WorkerFacts, launches?:number, waits?:number, sessionId?:string, decision?:Decision }} Batch
- * @typedef {{ epoch:number, cursor:number, held?:string[], context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, failing?:string, dry?:import('./worker-store.mjs').Dry, reached?:string, idle?:{ times:number, at:number }, paused?:string[], closed?:string, rejected?:string, answer?:string, agent?:string, history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
+ * @typedef {{ epoch:number, cursor:number, held?:string[], context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, failing?:string, dry?:import('./worker-store.mjs').Dry, reached?:string, idle?:{ times:number, at:number }, paused?:string[], closed?:string, rejected?:string, answer?:string, agent?:string, tell?:string[], history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
  * @typedef {{ reached:string|false, tests:string[] }} Goal what the operator checks, all of it on one commit
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
  */
@@ -181,9 +181,12 @@ export function createWakeStore(core, completionTarget) {
     // What is in the journal, without a copy: nobody changes it outside a transaction.
     return /** @type {WakeState} */ (core.peek().coordinators?.[row.id] ?? fresh());
   }
-  /** @param {import('../persistent-runs.mjs').PersistentDb} db @param {import('../persistent-runs.mjs').PersistentRun} run @param {string} text */
-  function alert(db, run, text) {
-    queueDotMessage(db, run, core.append(db, run, { source: 'coordinator', kind: 'needs-human', to: 'dot', text }), completionTarget);
+  /** @param {import('../persistent-runs.mjs').PersistentDb} db @param {import('../persistent-runs.mjs').PersistentRun} run @param {WakeState} state @param {string} text */
+  function alert(db, run, state, text) {
+    const id = core.append(db, run, { source: 'coordinator', kind: 'needs-human', to: 'dot', text });
+    queueDotMessage(db, run, id, completionTarget);
+    // Without a command of the operator nobody takes them, and only the last ones would still say something.
+    state.tell = [...state.tell ?? [], id].slice(-20);
   }
   return {
     workers: createWorkerStore(core, update),
@@ -240,7 +243,7 @@ export function createWakeStore(core, completionTarget) {
           const times = s.idle.times + 1;
           s.idle = { times, at: now + usageWait(times) };
           // It keeps trying, but by now a person may see what is missing.
-          if (times === 3) alert(db, run, 'goal-not-reached: the coordinator asks for nothing and no commit passed every check');
+          if (times === 3) alert(db, run, s, 'goal-not-reached: the coordinator asks for nothing and no commit passed every check');
         }
         if (!messages.length) room = free();
         const held = addQuiet(messages, quiet, v => {
@@ -343,10 +346,10 @@ export function createWakeStore(core, completionTarget) {
           }
           if (blocked) {
             s.blocked = action.fail;
-            alert(db, run, why);
+            alert(db, run, s, why);
           } else if (!stopped) {
             if (tired) s.failing = action.fail;
-            if (tired && b.attempt === maxAttempts) alert(db, run, why + ' (the hub keeps trying)');
+            if (tired && b.attempt === maxAttempts) alert(db, run, s, why + ' (the hub keeps trying)');
             s.retryAt = now + (waiting ? usageWait(waits) : tired ? usageWait(b.attempt - maxAttempts + 1) : 1000 * b.attempt);
             s.active = { ...b, waits, attempt: b.attempt + (waiting ? 0 : 1), operation: randomUUID(), epoch: ++s.epoch,
               started: s.retryAt, launches: undefined, sessionId: undefined, decision: undefined };
@@ -406,6 +409,22 @@ export function createWakeStore(core, completionTarget) {
     /** @param {Ensemble} row */
     halted(row) {
       return core.tx(db => ({ value: isStopped(db.coordinators?.[row.id] ?? fresh(), core.runOf(db, row.rootRunId)) }));
+    },
+    /** The oldest notice that no person heard yet. @param {Ensemble} row @returns {{ id:string, at:string, text:string }|undefined} */
+    untold(row) {
+      const db = core.peek();
+      const id = db.coordinators?.[row.id]?.tell?.[0];
+      const event = id === undefined ? undefined : db.events[id];
+      return id === undefined ? undefined : { id, at: event?.at ?? '', text: event?.view.text ?? '' };
+    },
+    /** @param {Ensemble} row @param {string} id */
+    told(row, id) {
+      update(row, s => {
+        const left = s.tell?.filter(other => other !== id) ?? [];
+        if (left.length === (s.tell?.length ?? 0)) return false;
+        if (left.length) s.tell = left; else delete s.tell;
+        return true;
+      });
     },
     /** Whether a needs-human event leaves the journal. @param {Ensemble} row */
     notifies: row => completionTarget?.wakeOnMessages === true && completionTarget.projectSessionId === row.projectSessionId,

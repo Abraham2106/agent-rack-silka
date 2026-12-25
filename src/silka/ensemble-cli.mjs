@@ -9,6 +9,10 @@ export const help = [
   'spawn <key> <task> [--board new]', 'wait <key> <wake-condition>',
   'submit <key> <full-commit>', 'budget',
 ];
+/** What the board says are words, never a verdict. A rule is only proposed there: the operator makes it one in the charter. @type {Record<string, string>} */
+const CLAIMS = { note: 'unchecked note', question: 'question', decision: 'unchecked decision', rule: 'proposed rule' };
+/** @param {{source:string, kind?:string}} view */
+const named = view => (['ensemble', 'worker'].includes(view.source) && CLAIMS[view.kind ?? '']) || (view.kind ?? view.source);
 const bad = () => Object.assign(new Error('Invalid ensemble command. See silka help.'), { code: 'E_INPUT' });
 /** @typedef {{tree:{id:string,turns:number,own:number,children:number,maxTurns:number,expiresAt:string}[],remaining:number,mode:string,state?:string}} Budget */
 /** @typedef {import('./runs/ensemble-methods.mjs').Ensemble} Ensemble */
@@ -44,13 +48,13 @@ export function createBoard(core) {
       if (cmd === 'search' && argv.length <= 2) {
         const q = key?.toLowerCase() ?? '';
         return { value: { items: events.filter(e => [e.view.eventId,e.view.text,e.view.kind].some(v => v?.toLowerCase().includes(q)))
-          .map(({ view }) => ({ id: view.eventId, title: (view.kind ?? view.source) + ' ' + (view.text ?? '').split('\n')[0]?.slice(0, 80) })) } };
+          .map(({ view }) => ({ id: view.eventId, title: named(view) + ' ' + (view.text ?? '').split('\n')[0]?.slice(0, 80) })) } };
       }
       if (cmd === 'open' && argv.length === 2) {
         if (key === 'charter') return { value: { ...row, prefix: marker } };
         const event = events.find(e => e.view.eventId === key);
         if (!event) throw Object.assign(new Error('Unknown board record.'), { code: 'E_NOT_FOUND' });
-        return { value: { ...event } };
+        return { value: { ...event, says: named(event.view) } };
       }
       assertRole(db, run, callerOf(undefined, core.actor), 'editor');
       assertWriter(run, core.localNodeId);

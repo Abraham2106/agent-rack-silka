@@ -73,6 +73,31 @@ function looksLikeTestSupport(file, tests) {
 }
 
 /**
+ * What a verdict is tied to: a turn that ended and a clean worktree at that commit. Null when it is something else.
+ * @param {string} directory @param {string} projectId @param {string} sessionId @param {string} commit
+ * @param {(sessionId:string)=>Promise<{status:string,turnCount:number}>} status
+ */
+async function readDelivery(directory, projectId, sessionId, commit, status) {
+  const info = await status(sessionId);
+  // How the turn ended says nothing about a commit in a clean worktree: one that ran out of time can hold finished work.
+  if (!['completed', 'cancelled', 'failed', 'interrupted'].includes(info.status)
+    || !Number.isSafeInteger(info.turnCount) || info.turnCount < 1) return null;
+  const registry = read(path.join(directory, 'projects.json'));
+  const ledger = read(path.join(directory, projectId + '.json'));
+  if (registry.version !== 1 || ledger.version !== 1) return null;
+  const project = registry.projects.find(/** @param {{id:string}} p */ p => p.id === projectId);
+  const entries = Object.values(ledger.entries).filter(e => e.sessionId === sessionId);
+  const entry = entries[0];
+  if (!project || entries.length !== 1 || !/^[a-f0-9]{64}$/.test(entry.criterionDigest)) return null;
+  const artifact = projectArtifactIdentity(project, entry);
+  const cwd = entry.worktreePath;
+  if (!artifact || git(cwd, 'rev-parse', 'HEAD') !== commit
+    || git(cwd, 'status', '--porcelain', '--untracked-files=all')) return null;
+  return { cwd, base: entry.baseCommit ?? project.baseCommit, turn: info.turnCount, artifact,
+    criterionDigest: entry.criterionDigest, writes: entry.access === 'workspace-write' };
+}
+
+/**
  * @param {string} directory Shared delegation directory.
  * @param {string[]} args
  * @param {(id:string)=>Promise<{status:string,turnCount:number,exitCode?:number|null}>} status
@@ -94,25 +119,7 @@ export async function verifySession(directory, args, status) {
     || !checkable(files, protect) || !(minutes >= 1 && minutes <= 60)) {
     throw new Error('Usage: silka verify <projectId> <sessionId> <full-commit> <test-file>... [--protect <path>]... [--minutes <1-60>]');
   }
-  const snapshot = async () => {
-    const info = await status(sessionId);
-    // How the turn ended says nothing about a commit in a clean worktree: one that ran out of time can hold finished work.
-    if (!['completed', 'cancelled', 'failed', 'interrupted'].includes(info.status)
-      || !Number.isSafeInteger(info.turnCount) || info.turnCount < 1) return null;
-    const registry = read(path.join(directory, 'projects.json'));
-    const ledger = read(path.join(directory, projectId + '.json'));
-    if (registry.version !== 1 || ledger.version !== 1) return null;
-    const project = registry.projects.find(/** @param {{id:string}} p */ p => p.id === projectId);
-    const entries = Object.values(ledger.entries).filter(e => e.sessionId === sessionId);
-    const entry = entries[0];
-    if (!project || entries.length !== 1 || !/^[a-f0-9]{64}$/.test(entry.criterionDigest)) return null;
-    const artifact = projectArtifactIdentity(project, entry);
-    const cwd = entry.worktreePath;
-    if (!artifact || git(cwd, 'rev-parse', 'HEAD') !== commit
-      || git(cwd, 'status', '--porcelain', '--untracked-files=all')) return null;
-    return { cwd, base: entry.baseCommit ?? project.baseCommit, turn: info.turnCount, artifact,
-      criterionDigest: entry.criterionDigest, writes: entry.access === 'workspace-write' };
-  };
+  const snapshot = () => readDelivery(directory, projectId, sessionId, commit, status);
 
   const startedAt = new Date().toISOString();
   const initial = await snapshot();
@@ -183,6 +190,33 @@ export async function verifySession(directory, args, status) {
       const texts = [record, { ...binding, ...verdict }, { ...binding, ...verdict, failures: undefined }].map(r => JSON.stringify(r));
       writeAtomic(current, texts.find(text => Buffer.byteLength(text) <= MAX_VERIFICATION_BYTES) ?? texts.at(-1) ?? '');
     }
+    return record;
+  });
+}
+
+/**
+ * A person read the commit and accepts it. The gate opens as with a check, and the record says that nothing ran.
+ * @param {string} directory @param {string[]} args @param {(sessionId:string)=>Promise<{status:string,turnCount:number}>} status
+ */
+export async function approveSession(directory, args, status) {
+  const [projectId = '', sessionId = '', commit = '', ...reason] = args;
+  const note = reason.join(' ').trim();
+  if (![projectId, sessionId].every(id => /^[\w-]{8,128}$/.test(id)) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) || !note || note.length > 500) {
+    throw new Error('Usage: silka approve <projectId> <sessionId> <full-commit> <why>');
+  }
+  const delivery = await readDelivery(directory, projectId, sessionId, commit, status);
+  if (!delivery) return { outcome: 'stale', reason: 'Expected a turn that ended and a clean worktree at the supplied commit.' };
+  const { turn, artifact, criterionDigest } = delivery;
+  const ref = randomUUID();
+  const dir = path.join(directory, projectId, 'verification');
+  const current = path.join(dir, sessionId + '.json');
+  const at = new Date().toISOString();
+  const record = { version: 1, sessionId, turn, artifact, criterionDigest, source: 'human', ref, commit, executor: 'operator',
+    outcome: 'passed', reason: note, command: null, exitCode: null, testsRun: 0, outputHash: null, startedAt: at, finishedAt: at };
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return withFileLock(current + '.lock', () => {
+    writeAtomic(path.join(dir, 'attempts', ref + '.json'), JSON.stringify(record));
+    writeAtomic(current, JSON.stringify(record));
     return record;
   });
 }

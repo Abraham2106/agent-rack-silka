@@ -355,6 +355,10 @@ The hub SHALL keep what resumes a conversation on disk, without prompts, answers
 - **WHEN** the session was cancelled or deleted, its process is alive, its agent is gone or the policy became stricter
 - **THEN** nothing starts and the session stays forgotten
 
+#### Scenario: The agent says its id only at the end (rack-conversations.test.mjs)
+- **WHEN** the hub dies during the first turn of Claude Code
+- **THEN** the conversation goes on with the id that the hub gave it, and one that ended without opening it cannot be continued
+
 ### Requirement: FR-PR-24 A coordinator continues its workers
 A coordinator decision MAY name one of the idle workers the prompt offered instead of asking for a new one. The hub SHALL send that follow-up once under one operation, one charge and one receipt, within the same limits as a new worker, and SHALL report the turn as the answer to that request.
 
@@ -399,3 +403,18 @@ The number of agents SHALL be limited by the grant, the free memory and the proc
 #### Scenario: The journal has two formats (run-snapshots.test.mjs, run-draft.test.mjs)
 - **WHEN** a directory has only `runs.json`
 - **THEN** it stays in that format, a new directory uses the log, and `SILKA_RUN_STORE` decides otherwise
+
+### Requirement: FR-PR-27 A person hears what an ensemble needs and can answer it
+The hub SHALL give each needs-human record to the command that the operator set, without a shell, until it succeeds. The approval of a person SHALL name one exact commit, SHALL NOT claim that a test ran and SHALL NOT count as the goal of an ensemble. What an agent writes on the board SHALL be shown as unchecked.
+
+#### Scenario: The command fails or the hub restarts (ensemble-notify.test.mjs)
+- **WHEN** the command ends with an error, does not exist, or the hub dies before it ends
+- **THEN** the notice stays pending and is sent again later with the same id, and one that arrived is not repeated
+
+#### Scenario: A person approves a commit (verifier-record.test.mjs)
+- **WHEN** the operator approves the commit of a turn that ended, and later its worktree changes
+- **THEN** the gate opens with `source: human` and no command, and it closes again after the change
+
+#### Scenario: A mission waits for a person (mission-scheduler.test.mjs, T3b)
+- **WHEN** a mission waits for verification and another is ready
+- **THEN** its place is free for the other one

@@ -41,6 +41,7 @@ function printHelp() {
   silka project watch-missions --config <file> [--once] [--telemetry <file>]   (profile missions:[{runId,checkpoints,priority?,wake?}]; fair multi-mission scheduler over ONE wake gate, priority/wake discovered from the run records; loops until every mission is terminal unless --once)
   silka project watch-completion <projectSessionId> <sessionId> --config <file> --repo <owner/name> --pr <n> --state <file> [--run <runId>] [--turn <n> | --message <msg_id>]
   silka ensembles [--json]   (who is in each ensemble, its tasks, messages and notes; reads the local journal and changes nothing)
+  silka ensembles stats [--json]   (deliveries that failed their check, turns for each accepted commit and how often a person was needed)
   silka ensembles serve [--port <n>]   (the same as a live page with the flow, the team board and the time, on 127.0.0.1)
   silka rack --config <file> [--json] [--watch] [--interval <ms>]   (live rack snapshot: missions, state, load, reported-token cost, traces; --watch re-renders on store wake with a labeled safety-net poll)
   silka rack --html <file> --config <file> [--interval <ms>]   (write a static, self-contained HTML dashboard from the current snapshot; point-in-time, no server needed to view)
@@ -62,6 +63,7 @@ function printHelp() {
   silka plan status <planId> [workspace]
   silka task ls [workspace]
   silka verify <projectId> <sessionId> <full-commit> <test-file>... [--protect <path>]... [--minutes <1-60>]
+  silka approve <projectId> <sessionId> <full-commit> <why>   (a person read that commit and accepts it; the record says that no test ran)
   silka task verify <id> [workspace]
   silka workspace run|stop|ls|archive <task> [name] [--workspace dir]   (recipe from silka.json)
   silka review ls [workspace]
@@ -291,15 +293,15 @@ ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` of ${cat.tota
     }
     throw new Error('Usage: silka plan status <planId> [workspace]');
   }
-  if (cmd === 'verify') {
+  if (cmd === 'verify' || cmd === 'approve') {
     const { withClient } = await import('./hub.mjs');
     const { silkaConfigDir } = await import('./paths.mjs');
     const { join } = await import('node:path');
-    const { verifySession } = await import('./verifier.mjs');
+    const { approveSession, verifySession } = await import('./verifier.mjs');
     const { recordedTurn } = await import('./ensemble-workers.mjs');
     await withClient(async client => {
       const [project = '', , commit = ''] = argv.slice(1);
-      const result = await verifySession(join(silkaConfigDir(), 'delegation', 'shared'), argv.slice(1), sessionId =>
+      const result = await (cmd === 'approve' ? approveSession : verifySession)(join(silkaConfigDir(), 'delegation', 'shared'), argv.slice(1), sessionId =>
         client.getSessionStatus(sessionId).catch(e => {
           const known = /not found/.test(String(e?.message)) ? recordedTurn(project, sessionId, commit) : null;
           if (known) return known;

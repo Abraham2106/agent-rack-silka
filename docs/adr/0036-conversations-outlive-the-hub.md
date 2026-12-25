@@ -70,9 +70,11 @@ after 15 minutes.
 
 ## Limits
 
-- An agent that says its id only when it ends, such as Claude Code with
-  `--output-format json`, cannot be continued if the hub dies during its first turn.
-  Codex says it at the start, and so do OpenCode and Cursor through the Silka shim.
+- An agent that says its id only when it ends cannot be continued if the hub dies during its first turn.
+  Codex says it at the start, and so do OpenCode and Cursor through the Silka shim. Claude Code with
+  `--output-format json` does not, so since 2026-12-25 the hub gives it one with `--session-id`. Checked with
+  Claude Code 2.1.358: killed 9 seconds into its first turn without printing anything, it then remembered a word of
+  that turn. A wrapper of `claude` still gets no argument, because it could refuse it.
 - Continuing needs the CLI to still have the conversation.
 - The final answer of a forgotten session is not recovered.
 - A receipt comes before its process. If the hub dies between the two, that turn never

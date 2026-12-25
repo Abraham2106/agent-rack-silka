@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { verifySession } from '../src/silka/verifier.mjs';
+import { approveSession, verifySession } from '../src/silka/verifier.mjs';
 import { branchName, worktreePath } from '../src/silka/tasks/worktree.mjs';
 import { criterionDigest, delegationEvidence, readTrustedVerification } from '../src/silka/evidence.mjs';
 import { projectArtifactIdentity } from '../src/silka/project-sessions.mjs';
@@ -57,6 +57,7 @@ export function deliveredSession(t, { base = {}, links = {}, delivery, access } 
   return {
     cwd, entry, git, info, sessionId, verificationDir,
     check: (...args) => verifySession(dir, [id, sessionId, git(cwd, 'rev-parse', 'HEAD'), ...args], async () => info),
+    approve: (...why) => approveSession(dir, [id, sessionId, git(cwd, 'rev-parse', 'HEAD'), ...why], async () => info),
     // What silka_delegation_status would report about the stored record.
     verification: () => delegationEvidence({ info, entry, changes: { available: true }, result: null,
       readVerification: sid => readTrustedVerification(verificationDir, sid),

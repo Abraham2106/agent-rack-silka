@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { redactSecrets } from '../redact.mjs';
 import { ensembleMap } from './ensemble-map.mjs';
+import { ensembleStats } from './ensemble-stats.mjs';
 import { ensembleParts } from './ensemble-parts.mjs';
 
 /**
@@ -35,6 +36,14 @@ export function createEnsembleMethods(core) {
           return { ...map, ...ensembleParts(map, events, db.coordinators?.[row.id]) };
         });
         return { value: maps.sort((a, b) => b.createdAt.localeCompare(a.createdAt)) };
+      });
+    },
+    /** What each one cost and gave, the newest first. */
+    ensembleStats() {
+      const db = /** @type {import('../persistent-runs.mjs').PersistentDb} */ (core.peek());
+      return Object.values(db.ensembles).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(row => {
+        core.authorize(row.projectSessionId);
+        return ensembleStats(core, db, row);
       });
     },
     /** @param {string} projectSessionId */

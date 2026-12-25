@@ -9,6 +9,7 @@ import { createPersistentRuns } from './persistent-runs.mjs';
 import { commitAccess, hasWorktreeConfig, installCommitAccess } from './codex-commits.mjs';
 import { prepareEnvironment } from './worker-environment.mjs';
 import { validPlan } from './ensemble-checks.mjs';
+import { validCommand } from './ensemble-notify.mjs';
 import { childGrant } from './ensemble-children.mjs';
 import { coordinatorAgent, DEFAULT_ACTIVE, ensembleProject, hubIsFull } from './ensemble-workers.mjs';
 import { followUp } from './rack-conversations.mjs';
@@ -190,8 +191,9 @@ function assertWorkerLimits(workers) {
 export function installAuthority(ctx, policy) {
   const base = silkaConfigDir();
   const shared = path.join(base, 'delegation', 'shared');
-  /** @type {Grant[]} */
-  const grants = read(policy).grants;
+  /** @type {{ grants:Grant[], notify?:string[] }} */
+  const { grants, notify } = read(policy);
+  if (notify !== undefined && !validCommand(notify)) throw Error('notify has to be a command: a list with the program and its arguments. See ADR-0040.');
   if (grants.some(grant => grant.asked !== undefined)) throw Error('Only the hub marks the grants that a coordinator asked for.');
   const runs = createPersistentRuns({ directory: path.join(base, 'persistent-runs'), authorize: () => {} });
   /** @param {Grant} grant */
@@ -378,7 +380,7 @@ export function installAuthority(ctx, policy) {
     if (made.has(ctx.config.security)) makeRoom(ctx, grants);
     hooks.adopt?.(grant);
   };
-  return { adopt, quiet, runs, guard, grants, launch, launched, admit, ensemble, safetyProfile, hooks };
+  return { adopt, quiet, runs, guard, grants, launch, launched, admit, ensemble, safetyProfile, hooks, notify };
 }
 
 // What the example configuration of Rack writes. It says nothing about these ensembles.

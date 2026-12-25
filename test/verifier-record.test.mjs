@@ -70,3 +70,17 @@ test('a long audit and an older record both still open the gate', async t => {
     JSON.stringify({ version, sessionId, turn, artifact, criterionDigest, source, ref, commit, outcome }));
   assert.equal(s.verification(), 'passed');
 });
+
+test('a person can accept a commit, and the record does not pretend that a test ran', async t => {
+  const s = deliveredSession(t, { access: 'workspace-write', delivery: { 'src/app.mjs': 'export default 1;' } });
+  assert.equal(s.verification(), 'not_verified');
+  const record = await s.approve('I read it and', 'it does what I asked');
+  assert.deepEqual([record.outcome, record.source, record.reason, record.testsRun, record.command], ['passed', 'human', 'I read it and it does what I asked', 0, null]);
+  assert.equal(s.verification(), 'passed');
+  assert.deepEqual(s.attempt(record.ref), record);
+
+  await assert.rejects(s.approve(), /<why>/);
+  fs.writeFileSync(path.join(s.cwd, 'src/app.mjs'), 'changed later');
+  assert.equal((await s.approve('again')).outcome, 'stale', 'only what is in the commit');
+  assert.equal(s.verification(), 'not_verified');
+});

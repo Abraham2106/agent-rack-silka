@@ -352,7 +352,7 @@ test('T3 backpressure: maxConcurrent=1 blocks the second mission until the slot 
   assert.equal(passes, 0);
 });
 
-test('T3b a mission waiting for its check keeps its slot but never takes the turn of a running worker', async () => {
+test('T3b a mission waiting for its check leaves its slot and never takes the turn of a running worker', async () => {
   const clock = makeClock();
   const fixedC = '00000000-0000-4000-8000-0000000000a3';
   const passes = [];
@@ -370,12 +370,14 @@ test('T3b a mission waiting for its check keeps its slot but never takes the tur
 
   const discovery = await schedulerFor([fixedA, fixedB]).tick();
   assert.equal(discovery.runId, fixedB, 'only the running worker has a completion to discover');
-  assert.equal(discovery.activeCount, 2);
-  const blocked = await schedulerFor([fixedA, fixedB, fixedC], { maxConcurrent: 2 }).tick();
+  assert.equal(discovery.activeCount, 1);
+  const blocked = await schedulerFor([fixedA, fixedB, fixedC], { maxConcurrent: 1 }).tick();
   assert.deepEqual([blocked.reason, blocked.holderRunId], ['max-concurrent', fixedB]);
   const alone = await schedulerFor([fixedA]).tick();
   assert.deepEqual([alone.state, alone.pass.state, alone.allTerminal], ['waiting', 'waiting-verification', false]);
-  assert.deepEqual(passes, [fixedB, fixedB, fixedA]);
+  const admitted = await schedulerFor([fixedA, fixedB, fixedC], { maxConcurrent: 2 }).tick();
+  assert.deepEqual([admitted.state, admitted.runId], ['selected', fixedC], 'a person may take days, and nothing of A runs meanwhile');
+  assert.deepEqual(passes, [fixedB, fixedB, fixedA, fixedC]);
 });
 
 test('T4 cron trigger: pure next-fire/matching, fires exactly at the minute in the integration mission, invalid cron rejected by name', async (t) => {

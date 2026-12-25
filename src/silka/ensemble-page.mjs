@@ -54,16 +54,22 @@ export function workerActivity(projectId, sessionId) {
   return readConversation(sessionId, { tasks: cwd ? readStore(cwd).tasks.map(turn => ({ ...turn, sessionId })) : [] });
 }
 
-/** Reads every ensemble of this computer on each call. Looking must not create a store. */
-export function ensembleReader() {
+/** The journal of this computer. Looking must not create it. */
+export function openJournal() {
   const directory = path.join(silkaConfigDir(), 'persistent-runs');
   /** @type {ReturnType<typeof createPersistentRuns>|undefined} */
   let runs;
-  return () => {
-    if (!runs && fs.existsSync(directory)) runs = createPersistentRuns({ directory, authorize: () => {}, actor: 'viewer' });
-    return runs?.ensembleMaps() ?? [];
-  };
+  return () => runs ??= fs.existsSync(directory) ? createPersistentRuns({ directory, authorize: () => {}, actor: 'viewer' }) : undefined;
 }
+
+/** Reads every ensemble of this computer on each call. */
+export function ensembleReader() {
+  const journal = openJournal();
+  return () => journal()?.ensembleMaps() ?? [];
+}
+
+/** @param {import('./runs/ensemble-stats.mjs').EnsembleStats[]} rows */
+export const statsText = rows => rows.map(s => `${s.name}  ${s.accepted} commits passed, ${s.failedChecks} checks failed after a delivery (${s.deliveries} delivered)  ${s.turns} turns${s.turnsPerAccepted === null ? '' : ', ' + s.turnsPerAccepted + ' for each commit that passed'}  a person: called ${s.toldPerson}, wrote ${s.fromPerson}`).join('\n') || 'No ensemble is registered here.';
 
 /** What a command does, for who does not read commands. The first that fits. @type {[RegExp, string][]} */
 const KINDS = [[/^edit\b/i, 'edit'], [/^(?:write|create|add)\b/i, 'create'], [/^node --check/i, 'syntax'], [/^(?:node --test|npm (?:run )?test|npx )/i, 'test'], [/^node\b/i, 'code'], [/^npm/i, 'script'],
@@ -177,10 +183,16 @@ export function ensembleServer({ maps = ensembleReader(), port = 0 } = {}) {
   };
 }
 
-const USAGE = 'Usage: silka ensembles [--json]  |  silka ensembles serve [--port <n>]';
+const USAGE = 'Usage: silka ensembles [--json]  |  silka ensembles stats [--json]  |  silka ensembles serve [--port <n>]';
 
 /** @param {string[]} argv @param {{ print?:(text:string)=>void, signal?:AbortSignal }} [deps] */
 export async function ensemblesCli(argv, { print = console.log, signal } = {}) {
+  if (argv[0] === 'stats') {
+    if (argv.length > 2 || (argv[1] !== undefined && argv[1] !== '--json')) throw Error(USAGE);
+    const rows = openJournal()()?.ensembleStats() ?? [];
+    print(argv[1] ? JSON.stringify(rows) : statsText(rows));
+    return;
+  }
   if (argv[0] !== 'serve') {
     if (argv.length > 1 || (argv.length && argv[0] !== '--json')) throw Error(USAGE);
     const maps = ensembleReader()();

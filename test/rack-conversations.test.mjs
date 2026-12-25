@@ -253,3 +253,43 @@ test('a second turn never shows the answer of the first one as its own', async t
   await assert.rejects(settled(ctx, id), /timed out after 1 seconds/);
   assert.deepEqual([info(ctx, id).status, info(ctx, id).summary], ['failed', 'Agent execution timed out after 1 seconds.']);
 });
+
+// Says its id only when it ends, like Claude Code with `--output-format json`.
+const QUIET = `
+const args = process.argv.slice(2);
+const at = name => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+const id = at('--resume') ?? at('--session-id') ?? 'its-own';
+if (args.at(-1) === 'wait') await new Promise(resolve => setTimeout(resolve, 20000));
+if (args.at(-1) === 'fail') process.exit(1);
+console.log(JSON.stringify({ type: 'result', result: 'answer in ' + id, session_id: id }));`;
+
+test('Claude Code can go on when the hub died in its first turn, and a wrapper of it gets no argument', async t => {
+  const f = await fixture(t);
+  fs.writeFileSync(path.join(f.dir, 'quiet.mjs'), QUIET);
+  const command = path.join(f.dir, process.platform === 'win32' ? 'claude.cmd' : 'claude');
+  fs.writeFileSync(command, process.platform === 'win32' ? `@"${process.execPath}" "%~dp0quiet.mjs" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${path.join(f.dir, 'quiet.mjs')}" "$@"\n`, { mode: 0o755 });
+  const entry = { name: 'Claude Code', command, args: ['-p'], transport: 'claude_stream_json' };
+  const agents = { claude: entry, wrapper: { ...entry, command: process.execPath, args: [path.join(f.dir, 'quiet.mjs')] } };
+  const first = await f.hub({ agents });
+  const { id } = first.sessionManager.createSession('claude', 'wait', f.dir);
+  await until(() => fs.existsSync(f.saved(id)));
+  const { conversation, pid } = f.record(id);
+  assert.match(conversation, /^[a-f0-9-]{36}$/);
+  assert.ok(pid, 'while it runs');
+  // The hub dies: nobody writes how it ended.
+  const record = fs.readFileSync(f.saved(id), 'utf8');
+  await first.sessionManager.shutdown();
+  fs.writeFileSync(f.saved(id), record);
+
+  const second = await f.hub({ agents });
+  assert.deepEqual(followUp(second.sessionManager, id), { agentId: 'claude', turnCount: 1 });
+  second.sessionManager.sendToSession(id, 'go on');
+  assert.equal((await settled(second, id)).summary, 'answer in ' + conversation);
+
+  const failed = second.sessionManager.createSession('claude', 'fail', f.dir);
+  await settled(second, failed.id);
+  await until(() => !fs.existsSync(f.saved(failed.id)));
+  assert.equal(followUp(second.sessionManager, failed.id), undefined, 'it never opened a conversation');
+  const wrapper = second.sessionManager.createSession('wrapper', 'one', f.dir);
+  assert.equal((await settled(second, wrapper.id)).summary, 'answer in its-own');
+});

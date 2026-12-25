@@ -434,7 +434,8 @@ export function createMissionScheduler(deps = {}) {
       if (!ev.isCandidate && ev.mission.state.readySince) patch.readySince = null;
       if (Object.keys(patch).length) await adapter.update(ev.mission.runId, patch);
     }
-    const activeCount = evals.filter((ev) => ev.peek.active && !ev.peek.terminal).length;
+    // One that waits for verification has no worker running, so it leaves its place to another.
+    const activeCount = evals.filter((ev) => ev.peek.active && !ev.peek.terminal && ev.peek.state !== 'waiting-verification').length;
     const allTerminal = evals.length > 0 && evals.every((ev) => ev.peek.terminal);
     /** @type {TickBase} */
     const base = { checked: evals.length, statCalls, activeCount, allTerminal };

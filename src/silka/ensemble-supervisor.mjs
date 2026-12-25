@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { answerWorkers, coordinatorAgent, DEFAULT_ACTIVE, ensembleProject, hubIsFull, lookNow, MAX_LAUNCHES, others, outOfUsage, rackTimeout, reportWorkers, startWorkers } from './ensemble-workers.mjs';
 import { reportChildren, startChildren } from './ensemble-children.mjs';
 import { startCheck } from './ensemble-checks.mjs';
+import { tellPerson } from './ensemble-notify.mjs';
 import { createCoalescingWake, createStoreWatchWake } from './watch-wake.mjs';
 import { claimHubOwnership, releaseHubOwnership } from './hub-owner.mjs';
 import { OUT_OF_USAGE, parseDecision, wakePrompt } from './runs/wake-store.mjs';
@@ -219,6 +220,9 @@ export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
     // Its place may also serve another ensemble.
     for (let check; (check = startCheck(own, grant));) void check.finally(() => { for (const { wake } of each) wake.notify(); });
   };
+  /** Nobody waits for it either. @type {(ctx:Rack, authority:Authority, grant:Grant)=>void} */
+  const tell = (own, all, grant) => void tellPerson(own, all, grant)?.then(() => again(grant))
+    .catch(e => { console.error('Notice failed', grant.id, e instanceof Error ? e.message.slice(0, 120) : 'error'); });
   /** @param {(typeof each)[number]} one */
   const loop = async one => {
     const { grant, wake } = one;
@@ -226,7 +230,7 @@ export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
     while (!stop.signal.aborted) {
       // Somebody waits for an answer to a message. Deliveries come next, so that this wake reads them, and new workers last:
       // the coordinator has first call on a free session.
-      for (const step of [answerWorkers, reportWorkers, reportChildren, wakeInTurn, startChildren, startWorkers, checkNext]) {
+      for (const step of [answerWorkers, reportWorkers, reportChildren, wakeInTurn, startChildren, startWorkers, checkNext, tell]) {
         if (stop.signal.aborted) break;
         try { await step(ctx, authority, grant, boundary); }
         catch (e) { console.error('Coordinator pass failed', step.name, grant.id, e instanceof Error ? e.name + ': ' + e.message.slice(0, 120) : 'error'); }
