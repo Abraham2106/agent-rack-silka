@@ -6,11 +6,12 @@
  *
  * `session` continues that worker instead of starting one. `after` names tasks that have to pass first.
  * `check` asks another agent, read-only, for an opinion on what that worker delivered, which is `commit`.
+ * `checking` is the report of a delivery that the hub is checking by itself. It waits for the verdict, to be read with it.
  * `given` are the messages of others that its prompt held.
  *
  * @typedef {{ task:string, name?:string, after?:string[], doneWhen?:string, session?:string, check?:string }} WorkerAsk
  * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', commit?:string, worker?:string, prompt?:string, given?:string[], launches?:number, retryAt?:number, startedAt?:number }} WorkerRequest
- * @typedef {{ turn:number, done:boolean, since:number, request?:string, late?:boolean, status?:string, commit?:string|null, ref?:string, outcome?:string, judged?:string|null }} WorkerRow
+ * @typedef {{ turn:number, done:boolean, since:number, request?:string, late?:boolean, status?:string, commit?:string|null, ref?:string, outcome?:string, judged?:string|null, checking?:string }} WorkerRow
  * @typedef {{ maxTotal:number, turns:()=>number, canContinue:(sessionId:string)=>boolean, checker?:boolean }} WorkerLimits
  * @typedef {{ available:number, open:{request:string,name?:string,task:string,waitsFor?:string[]}[], more?:number, canContinue?:string[], canCheck?:string[], canSubmit?:string[], checking?:string[], named?:Record<string,string> }} WorkerFacts
  * @typedef {import('./wake-store.mjs').WakeState} WakeState
@@ -180,15 +181,16 @@ export function createWorkerStore(core, update) {
     },
     /**
      * The event and the mark commit together: a restart neither repeats nor loses a delivery.
-     * @param {Ensemble} row @param {string} sessionId @param {{turn:number, request?:string, status:string, commit:string|null, text:string}} delivery
+     * @param {Ensemble} row @param {string} sessionId @param {{turn:number, request?:string, status:string, commit:string|null, check?:boolean, text:string}} delivery
      */
-    finished(row, sessionId, { turn, request: requestId, status, commit, text }) {
+    finished(row, sessionId, { turn, request: requestId, status, commit, check, text }) {
       return update(row, (s, run, db) => {
         const workers = s.workers ??= {};
         const old = workers[sessionId];
         if (old?.done && old.turn === turn) return false;
-        core.append(db, run, { source: 'worker', kind: 'worker-finished', text, ...(requestId ? { replyTo: requestId } : {}) });
-        workers[sessionId] = { turn, done: true, since: Date.parse(core.now()), status, commit, ...(requestId ? { request: requestId } : {}) };
+        const report = core.append(db, run, { source: 'worker', kind: 'worker-finished', text, ...(requestId ? { replyTo: requestId } : {}) });
+        if (check && commit) core.append(db, run, { source: 'hub', kind: 'verification-request', text: commit });
+        workers[sessionId] = { turn, done: true, since: Date.parse(core.now()), status, commit, ...(check && commit ? { checking: report } : {}), ...(requestId ? { request: requestId } : {}) };
         launched(s, requestId, sessionId);
         return true;
       });
@@ -205,7 +207,23 @@ export function createWorkerStore(core, update) {
         if (!verdict) return true;
         worker.outcome = verdict.outcome;
         worker.judged = verdict.commit;
+        delete worker.checking;
         core.append(db, run, { source: 'verifier', kind: 'verdict', text: verdict.text, ...(worker.request ? { replyTo: worker.request } : {}) });
+        return true;
+      });
+    },
+    /**
+     * The check that the hub started by itself gave nothing. The coordinator was not told of the delivery for it,
+     * so it has to hear this. The commit still has no verdict and waits for the operator.
+     * @param {Ensemble} row @param {string} sessionId
+     */
+    unchecked(row, sessionId) {
+      return update(row, (s, run, db) => {
+        const worker = s.workers?.[sessionId];
+        if (!worker?.checking) return false;
+        delete worker.checking;
+        core.append(db, run, { source: 'verifier', kind: 'verdict', ...(worker.request ? { replyTo: worker.request } : {}),
+          text: JSON.stringify({ session: sessionId, turn: worker.turn, commit: worker.commit, outcome: 'not_run', reason: 'check-did-not-run' }) });
         return true;
       });
     },

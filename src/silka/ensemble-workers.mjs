@@ -18,6 +18,7 @@ import { named, waitsFor } from './runs/worker-store.mjs';
 import { createSafetyAssertion } from './safety-policy.mjs';
 import { gitRun } from './tasks/git.mjs';
 import { answerWorker } from './worker-context.mjs';
+import { fittingTests } from './verifier.mjs';
 import { workerBrowser } from './worker-environment.mjs';
 import { answerMail, mailbox } from './worker-mail.mjs';
 
@@ -195,7 +196,7 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
   const project = entries.length ? ensembleProject(grant.project) : undefined;
   if (!project) return;
   const delegation = workerDelegation(ctx, authority, grant, project);
-  const { timeoutMs = WORKER_TIMEOUT } = grant.coordinator?.workers ?? {};
+  const { timeoutMs = WORKER_TIMEOUT, check: plan } = grant.coordinator?.workers ?? {};
   for (const [key, entry] of entries) {
     const sessionId = /** @type {string} */ (entry.sessionId);
     const known = state.workers?.[sessionId];
@@ -222,7 +223,9 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
       const broken = info?.status === 'failed';
       const reason = known?.late ? 'timeout' : broken ? redactSecrets(session(entry)?.error ?? 'unknown').slice(0, 200)
         : info?.exitCode ? 'exit code ' + info.exitCode + (outOfUsage(info.summary) ? ', its account is out of usage' : '') : undefined;
-      store.finished(row, sessionId, { turn, request, status, commit: delivery.commit, text: JSON.stringify({ session: sessionId, status, turn,
+      // The operator already chose the tests, so asking the coordinator first would only cost one of its turns.
+      const check = Boolean(plan && request && delivery.commit && status === 'completed' && !reason && fittingTests(plan, project.root, delivery.commit).length);
+      store.finished(row, sessionId, { turn, request, status, commit: delivery.commit, check, text: JSON.stringify({ session: sessionId, status, turn,
         reason, ...(looked ? { checkOf: looked.check, checked: looked.commit } : delivery),
         ...(result && !broken ? { claims: looked ? { summary: clip(opinion(finalText ?? result.summary), OPINION, 'the rest was cut') }
           : { summary: result.summary, tests: result.tests.slice(0, 4), blockers: result.blockers.slice(0, 4) } } : {}) }) });

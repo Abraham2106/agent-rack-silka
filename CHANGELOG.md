@@ -28,6 +28,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   wrapped in a code block no longer blocks it for good, and only one hub can coordinate a configuration directory.
 - A coordinator can ask for workers, and the hub launches them within the limits of the grant. Every delivery and
   every verdict of `silka verify` wakes it, also after a crash of the hub. Opt in per grant (ADR-0035).
+- With `workers.check` in the grant, the hub checks a delivery when it arrives. The coordinator no longer spends one turn
+  to ask for the check and another to read it, and a task that waits for that part starts as soon as it passes (ADR-0035).
 - A coordinator can also continue one of its workers, for example to correct a delivery that failed its check. The
   worker keeps its conversation and its copy (ADR-0036).
 - A coordinator cannot drop a request in silence. When no worker is open, it has to ask for one, submit a commit, set

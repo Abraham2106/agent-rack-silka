@@ -3,8 +3,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { ensembleProject } from './ensemble-workers.mjs';
-import { gitRun } from './tasks/git.mjs';
-import { checkable } from './verifier.mjs';
+import { checkable, fittingTests } from './verifier.mjs';
 
 /**
  * A test with `needs` runs only when the commit has all those files, so that a part can pass before the rest exists.
@@ -55,18 +54,19 @@ export function startCheck(authority, grant, run = runCheck) {
   const mine = known.get(grant.id) ?? { busy: false, tried: new Map() };
   known.set(grant.id, mine);
   if (mine.busy) return undefined;
-  const { sessions, unverified } = authority.runs.wakes.workers.summary(authority.ensemble(grant));
+  const { workers } = authority.runs.wakes;
+  const row = authority.ensemble(grant);
+  const { sessions, unverified } = workers.summary(row);
   const root = ensembleProject(grant.project)?.root;
   for (const { sessionId, turn, status, commit } of root ? sessions : []) {
     if (!commit || status !== 'completed' || !unverified.includes(commit)) continue;
     const key = [sessionId, turn, commit].join();
     const { times, ended } = mine.tried.get(key) ?? { times: 0, ended: 0 };
-    if (times >= TRIES || Date.now() - ended < AGAIN) continue;
+    if (Date.now() - ended < AGAIN) continue;
+    if (times >= TRIES) { workers.unchecked(row, sessionId); continue; }
     mine.tried.set(key, { times: times + 1, ended: Date.now() });
-    const listed = gitRun(String(root), ['ls-tree', '-r', '--name-only', '-z', commit]);
-    const files = new Set(listed.stdout.split('\0'));
-    const tests = plan.tests.flatMap(test => typeof test === 'string' ? test : test.needs.every(file => files.has(file)) ? test.file : []);
-    if (!listed.ok || !tests.length) { console.error('No check of the grant fits', commit.slice(0, 8), 'and the operator has to run it'); continue; }
+    const tests = fittingTests(plan, String(root), commit);
+    if (!tests.length) { console.error('No check of the grant fits', commit.slice(0, 8), 'and the operator has to run it'); continue; }
     mine.busy = true;
     return run([grant.project, sessionId, commit, ...tests, ...(plan.protect ?? []).flatMap(file => ['--protect', file]), '--minutes', String(plan.minutes ?? 2)])
       .finally(() => { mine.busy = false; mine.tried.set(key, { times: times + 1, ended: Date.now() }); });

@@ -6,7 +6,7 @@ import { bad, fixture, good } from './worker-fixture.mjs';
 
 const plan = { tests: ['accept.mjs', { file: 'page.test.mjs', needs: ['feature.mjs', 'page.mjs'] }], protect: ['accept.mjs'], minutes: 3 };
 
-test('the hub checks what the coordinator submits, with the tests of the operator, one at a time', async t => {
+test('the hub checks each delivery when it arrives, with the tests of the operator, one at a time', async t => {
   const f = fixture(t, { workers: { maxActive: 2, check: plan } });
   f.post('build it');
   await f.answer({ workers: [{ name: 'a', task: 'A' }, { name: 'b', task: 'B' }] });
@@ -18,9 +18,8 @@ test('the hub checks what the coordinator submits, with the tests of the operato
   const gate = new Promise(resolve => { release = resolve; });
   const run = async args => { asked.push(args); await gate; return f.verify(f.sessions.get(args[1]), args[2]); };
   const next = () => startCheck(f.auth, f.grant, run);
-  assert.equal(next(), undefined, 'nobody submitted it');
-
-  await f.answer({ submit: [one, two] });
+  assert.equal(f.launches.filter(l => l.mode === 'read-only').length, 1, 'no turn only to ask for the check or to read half of the news');
+  assert.deepEqual(f.events('verification-request').map(e => [e.source, e.text]), [[ 'hub', one], ['hub', two]]);
   const first = next();
   assert.equal(next(), undefined, 'one at a time');
   release();
@@ -30,6 +29,8 @@ test('the hub checks what the coordinator submits, with the tests of the operato
   assert.deepEqual(asked.map(args => args.slice(1)), [[a.id, one], [b.id, two]].map(of => [...of, 'accept.mjs', '--protect', 'accept.mjs', '--minutes', '3']), 'the page does not exist yet');
   assert.deepEqual(f.events('verdict').map(f.delivery).map(v => [v.commit, v.outcome]), [[one, 'failed'], [two, 'passed']]);
   assert.equal(next(), undefined, 'each has its verdict');
+  const { messages } = await f.settle({ note: 'read' });
+  assert.deepEqual(messages.map(m => m.kind).sort(), ['verdict', 'verdict', 'worker-finished', 'worker-finished'], 'one turn reads each delivery with its verdict');
 });
 
 test('a check that gives nothing is tried twice, and then it is for the operator', async t => {
@@ -38,14 +39,34 @@ test('a check that gives nothing is tried twice, and then it is for the operator
   await f.answer({ workers: [{ task: 'A' }] });
   const commit = f.deliver(f.running()[0], good);
   await f.pass();
-  await f.answer({ submit: commit });
   let runs = 0;
   const again = () => startCheck(f.auth, f.grant, async () => { runs += 1; });
   await again();
   assert.equal(again(), undefined, 'its verdict may be on the way');
   for (let i = 0; i < 3; i++) { t.mock.timers.tick(31000); await again(); }
   assert.equal(runs, 2);
-  assert.equal(f.events('verdict').length, 0);
+  assert.deepEqual(f.events('verdict').map(f.delivery).map(v => [v.commit, v.outcome, v.reason]), [[commit, 'not_run', 'check-did-not-run']], 'the coordinator is told once');
+});
+
+test('a delivery that no test of the plan fits goes to the coordinator at once', async t => {
+  const f = fixture(t, { workers: { check: { tests: [{ file: 'accept.mjs', needs: ['page.mjs'] }] } } });
+  f.post('build it');
+  await f.answer({ workers: [{ task: 'A' }] });
+  f.deliver(f.running()[0], good);
+  await f.pass();
+  assert.equal(f.events('verification-request').length, 0);
+  assert.deepEqual((await f.settle({ note: 'read' })).messages.map(m => m.kind), ['worker-finished']);
+});
+
+test('what waits for a part starts as soon as it passes, without a turn of the coordinator', async t => {
+  const f = fixture(t, { workers: { maxActive: 2, check: { tests: ['accept.mjs'] } } });
+  f.post('build it');
+  await f.answer({ workers: [{ name: 'a', task: 'A' }, { name: 'b', task: 'B', after: ['a'] }] });
+  f.deliver(f.running()[0], good);
+  await f.pass();
+  await startCheck(f.auth, f.grant, async args => f.verify(f.sessions.get(args[1]), args[2]));
+  await f.pass();
+  assert.equal(f.workers().length, 2);
 });
 
 test('a plan that is not clear stops the hub', t => {

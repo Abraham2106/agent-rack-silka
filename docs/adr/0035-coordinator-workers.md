@@ -281,8 +281,13 @@ minutes, the ensemble waited for that person. The operator can write the checks 
   "protect": ["test"], "minutes": 2 } }
 ```
 
-When the coordinator submits a commit, the hub runs `silka verify` with those tests, one check at a
-time, and the verdict arrives like any other one. A test with `needs` runs only when the commit has
+When a worker of the coordinator delivers a commit, the hub runs `silka verify` with those tests, one
+check at a time, and the verdict arrives like any other one. The coordinator used to submit each commit
+first. That cost one of its turns to ask for a check that the operator had already chosen, and a second
+one to read the result, while the tasks in `after` waited. Now one turn reads the delivery with its
+verdict, and a task that waited for that part starts without any turn. If the check gives nothing twice,
+the coordinator is told `check-did-not-run`. A commit that no test fits goes to it at once, and it can
+still submit one. A test with `needs` runs only when the commit has
 those files, so a part can pass before the rest exists. Nothing else changes: the operator chooses
 the tests, a commit that changes one of them or a protected path waits for a person, and no agent
 can add or change a check. A check that gives nothing twice is left for the operator.
