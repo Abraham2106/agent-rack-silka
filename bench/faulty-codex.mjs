@@ -9,7 +9,7 @@ const here = import.meta.dirname, fault = path.join(here, 'fault'), log = path.j
 const real = fs.readFileSync(path.join(here, 'real'), 'utf8').trim();
 let what = '';
 try { what = fs.readFileSync(fault, 'utf8').trim(); } catch { /* None now. */ }
-const note = how => fs.appendFileSync(log, JSON.stringify({ at: new Date().toISOString(), how, cwd: process.cwd() }) + '\n');
+const note = how => fs.appendFileSync(log, JSON.stringify({ at: new Date().toISOString(), how, pid: process.pid, cwd: process.cwd() }) + '\n');
 if (what === 'dry') {
   note('dry');
   process.stderr.write("You've hit your usage limit. Try again later.\n");

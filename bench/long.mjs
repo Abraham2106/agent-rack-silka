@@ -1,6 +1,7 @@
 // One ensemble with several tasks and faults on purpose, until its goal is reached. It spends real quota.
 //   node bench/long.mjs <new folder> [--tasks 01,02] [--minutes 180] [--agents 2] [--children yes] [--turns 200] [--worker-minutes 15] [--purpose text]
 //     [--faults kill@15,hang@30,killall@50,dry@70]     each one at that minute; `dry` lasts until a turn met it
+//     [--simulated yes]     a rehearsal without a model: it spends nothing, and proves nothing about agents
 // At the end what the journal says has to match the disk: nothing lost, nothing started twice, nobody needed.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -21,7 +22,8 @@ const say = text => { const line = `${new Date().toTimeString().slice(0, 8)}  ${
 
 fs.mkdirSync(bin, { recursive: true });
 fs.copyFileSync(path.join(here, 'faulty-codex.mjs'), path.join(bin, 'codex.mjs'));
-fs.writeFileSync(path.join(bin, 'real'), path.join(path.dirname(execFileSync('where', ['codex'], { encoding: 'utf8' }).split(/\r?\n/)[0]), 'node_modules/@openai/codex/bin/codex.js'));
+const simulated = option('simulated') === 'yes';
+fs.writeFileSync(path.join(bin, 'real'), simulated ? path.join(here, 'simulated-codex.mjs') : path.join(path.dirname(execFileSync('where', ['codex'], { encoding: 'utf8' }).split(/\r?\n/)[0]), 'node_modules/@openai/codex/bin/codex.js'));
 const repo = repository(place, folder => {
   for (const task of chosen) {
     fs.cpSync(path.join(here, 'tasks', task, 'accept'), path.join(folder, task, 'accept'), { recursive: true });
@@ -35,10 +37,12 @@ const team = await ensemble({ repo, place, name: 'long', request, purpose: optio
   check: { protect: chosen.flatMap(t => [t + '/accept', t + '/SPEC.md']).concat('package.json'), minutes: 10, tests: chosen.flatMap(t => plan(t).map(c => ({ file: t + '/' + c.file, needs: c.needs.map(n => t + '/' + n) }))) } });
 say(`started with ${chosen.length} tasks, quota ${JSON.stringify(quota())}`);
 const met = () => fs.existsSync(path.join(bin, 'faults.jsonl')) ? fs.readFileSync(path.join(bin, 'faults.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
+/** The hung agent is still there. Another fault now would end it, and nobody would see if Silka does. */
+const hanging = () => met().some(m => { try { return m.how === 'hang' && process.kill(m.pid, 0); } catch { return false; } });
 const done = [];
 let told = 0, seen = '';
 const end = await team.wait(async (db, state) => {
-  if (faults.length && Date.now() - started >= faults[0].at && !fs.existsSync(fault)) {
+  if (faults.length && Date.now() - started >= faults[0].at && !fs.existsSync(fault) && !hanging()) {
     const { how } = faults.shift();
     say('fault: ' + how);
     done.push({ how, at: new Date().toISOString() });
@@ -63,7 +67,7 @@ const exists = commit => { try { git(repo, 'cat-file', '-e', commit + '^{commit}
 const asked = states.flatMap(s => (s.requests ?? []).filter(r => r.state === 'launched').map(r => r.id));
 const own = sessions(place, started), hours = (Date.now() - started) / 3600000, hidden = [];
 for (const task of chosen) { const r = await score(task, path.join(result.folder, task)); hidden.push({ task, passed: r.passed, total: r.total, failed: r.failed }); }
-const report = { end, hours: Math.round(hours * 100) / 100, revision: git(path.dirname(here), 'rev-parse', 'HEAD'), faults: done, met: met(), ensembles: states.length, workers: workers.length, turns: turns.length,
+const report = { ...(simulated ? { simulated } : {}), end, hours: Math.round(hours * 100) / 100, revision: git(path.dirname(here), 'rev-parse', 'HEAD'), faults: done, met: met(), ensembles: states.length, workers: workers.length, turns: turns.length,
   children: Object.values(db.ensembles).filter(e => e.id !== team.row.id).map(e => ({ name: e.name, wholeRequest: e.charter.originalRequest === request, ended: db.coordinators[e.id]?.closed ?? null, reached: db.coordinators[e.id]?.reached ?? null, wakes: db.coordinators[e.id]?.history.length ?? 0, workers: Object.keys(db.coordinators[e.id]?.workers ?? {}).length })),
   lostCommits: commits.filter(c => !exists(c)), startedTwice: { requests: asked.length - new Set(asked).size, turns: Math.max(0, own.flatMap(s => s.turns).length - turns.length) }, turnsCodexRecorded: own.flatMap(s => s.turns).length, needsPerson: Object.values(db.events).filter(e => e.view.kind === 'needs-human').map(e => e.view.text),
   blocked: states.filter(s => s.blocked).map(s => s.blocked), settled: db.coordinators[team.row.id]?.settled ?? null, outsideAgents: Math.round((Date.now() - started - covered(own.flatMap(s => s.turns))) / 1000), hidden,
