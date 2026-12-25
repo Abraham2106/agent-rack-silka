@@ -1,4 +1,7 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { silkaConfigDir } from './paths.mjs';
 
 /**
  * Windows never clears the parent of an orphan and gives the number of a finished process to a new one.
@@ -34,6 +37,75 @@ export function addDescendants(table, known) {
 }
 
 /**
+ * One table of processes for all the agents of this configuration. Each reading in a PowerShell of its own took a second of
+ * a processor, every 2.5 seconds and for each agent. Now one of them asks a PowerShell that stays open and leaves the
+ * answer in a file, and the others read the file. When that one ends, the next that finds the file old takes its place.
+ * @param {number} intervalMs
+ */
+function processTable(intervalMs) {
+  const file = path.join(silkaConfigDir(), 'process-table.json');
+  /** @type {import('node:child_process').ChildProcessByStdio<import('node:stream').Writable, import('node:stream').Readable, null> | undefined} */
+  let shell;
+  let text = '';
+  /** @type {{ at: number, done: (table: ProcessRow[]) => void } | undefined} */
+  let asked;
+  const close = () => { shell?.stdin.destroy(); shell = undefined; asked = undefined; text = ''; };
+  /** What another agent left there lately. @returns {{ at: number, by: number, table: ProcessRow[] } | undefined} */
+  const others = () => {
+    try {
+      const last = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return last.by !== process.pid && Date.now() - last.at < Math.max(intervalMs * 2, 3000) /* the first answer takes a second */ && Array.isArray(last.table) ? last : undefined;
+    } catch { return undefined; }
+  };
+  const open = () => {
+    // It ends by itself when nobody holds its input, also if this process is killed.
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `while ($null -ne [Console]::In.ReadLine()) {
+Get-CimInstance -Query 'select ProcessId,ParentProcessId,CreationDate from Win32_Process' | Where-Object CreationDate | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $(${BORN})" }
+'end' }`], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    shell = child;
+    child.on('error', () => { if (shell === child) close(); });
+    child.on('exit', () => { if (shell === child) close(); });
+    child.stdin.on('error', () => {});
+    child.unref();
+    /** @type {{ unref?: () => void }} */ (child.stdin).unref?.();
+    /** @type {{ unref?: () => void }} */ (child.stdout).unref?.();
+    child.stdout.on('data', chunk => {
+      if (shell !== child) return;
+      text += chunk;
+      if (!/^end\r?\n/m.test(text) || !asked) return;
+      const { at, done } = asked, table = text.split(/\r?\n/).map(line => line.trim().split(/\s+/).map(Number))
+        .filter(([pid]) => pid).map(([pid = 0, ppid = 0, born = 0]) => ({ pid, ppid, born }));
+      text = '';
+      asked = undefined;
+      done(table);
+      // Two that ask in step never see the table of the other in `read`, only here. The one with the lower number stays.
+      if ((others()?.by ?? Infinity) < process.pid) { close(); return; }
+      try {
+        fs.writeFileSync(`${file}.${process.pid}`, JSON.stringify({ at, by: process.pid, table }));
+        fs.renameSync(`${file}.${process.pid}`, file);
+      } catch { /* Somebody is reading it. The next one replaces it. */ }
+    });
+  };
+  return {
+    close,
+    /** @param {number} after a table that is older says nothing about this agent @param {(table: ProcessRow[]) => void} done */
+    read(after, done) {
+      const last = others();
+      if (last && (!shell || last.by < process.pid)) {
+        close();
+        if (last.at >= after) done(last.table);
+        return;
+      }
+      if (asked && Date.now() - asked.at > 15_000) close();
+      if (asked) return;
+      if (!shell) open();
+      asked = { at: Date.now(), done };
+      shell?.stdin.write('\n');
+    },
+  };
+}
+
+/**
  * Windows: `start /b` and similar leave the tree when their parent dies. While the agent runs, write down
  * each descendant that appears, to close the orphans at the end. In macOS/Linux the process group is enough.
  * @param {number | undefined} rootPid @param {{ intervalMs?: number }} [opts] @returns {DescendantTracker}
@@ -44,10 +116,8 @@ export function trackDescendants(rootPid, { intervalMs = 2500 } = {}) {
   const root = Number(rootPid);
   if (process.platform !== 'win32' || !root) return { seen, stop() {} };
   const started = Date.now();
-  const poll = () => powershell(`Get-CimInstance Win32_Process | Where-Object CreationDate | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $(${BORN})" }`, (error, stdout) => {
-    if (error) return;
-    const table = stdout.split(/\r?\n/).map(line => line.trim().split(/\s+/).map(Number))
-      .filter(([pid]) => pid).map(([pid = 0, ppid = 0, born = 0]) => ({ pid, ppid, born }));
+  const processes = processTable(intervalMs);
+  const poll = () => processes.read(started, table => {
     // The caller has just started the root. If it already ended, its children are still younger than this.
     if (!seen.has(root)) seen.set(root, table.find(row => row.pid === root && Math.abs(row.born - started) < 5000)?.born ?? started - 1000);
     addDescendants(table, seen);
@@ -55,7 +125,7 @@ export function trackDescendants(rootPid, { intervalMs = 2500 } = {}) {
   poll();
   const timer = setInterval(poll, intervalMs);
   timer.unref?.();
-  return { seen, stop() { clearInterval(timer); } };
+  return { seen, stop() { clearInterval(timer); processes.close(); } };
 }
 
 /**

@@ -47,7 +47,7 @@ import { redactSecrets } from '../src/silka/redact.mjs';
 import { beginTurn, finishTurn, oneLine } from '../src/silka/state.mjs';
 import { createTurnLog } from '../src/silka/transcript.mjs';
 import { noteModelError } from '../src/silka/models.mjs';
-import { agentEnv } from '../src/silka/hub-config.mjs';
+import { agentEnv } from '../src/silka/agent-env.mjs';
 import { taskIdFromWorktree } from '../src/silka/containment.mjs';
 
 export { redactSecrets };

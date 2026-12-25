@@ -45,6 +45,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
 - An ensemble that needs a person can say so outside this machine: `notify` in the policy file is a command that receives each
   notice until it succeeds. `silka approve` records that a person accepted a commit, a mission that waits for that leaves
   its place to another, and `silka ensembles stats` shows what each accepted commit took (ADR-0040).
+- On Windows all the running agents share one watcher of their processes. Before, each agent started a PowerShell every 2.5 seconds that
+  took a second of a processor. The shim also adds 1.4 seconds to a turn and not 2.3, and files with accents in their name are tracked.
 - The prompt of a coordinator no longer sounds like a ban on asking for work, and the shim of the agents does not wait 450 ms after an
   agent whose output is already closed.
 - An ensemble with `persist` no longer ends the moment that a commit passes its checks. Its coordinator hears the verdict first, and

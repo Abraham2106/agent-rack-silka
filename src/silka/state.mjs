@@ -38,9 +38,28 @@ function tasksFile(workspace) {
 const excludedWorkspaces = new Set();
 
 /**
+ * What `git rev-parse --git-common-dir` says, without a process: this runs twice in each turn of an agent.
+ * @param {string} dir absolute @returns {string|undefined}
+ */
+function commonGitDir(dir) {
+  for (let at = dir; ; at = path.dirname(at)) {
+    const dot = path.join(at, '.git');
+    const stat = fs.statSync(dot, { throwIfNoEntry: false });
+    if (stat?.isDirectory()) return dot;
+    if (stat) {
+      const target = /^gitdir: (.+)$/m.exec(fs.readFileSync(dot, 'utf8'))?.[1]?.trim();
+      if (!target) return undefined;
+      const own = path.resolve(at, target), common = path.join(own, 'commondir');
+      return fs.existsSync(common) ? path.resolve(own, fs.readFileSync(common, 'utf8').trim()) : own;
+    }
+    if (path.dirname(at) === at) return undefined;
+  }
+}
+
+/**
  * Keep workspace-local Silka state out of `git status`: ensure the repo's
- * local exclude file (resolved via --git-common-dir, so linked worktrees
- * share the main repo's exclude) contains a `.silka/` line, once per
+ * local exclude file (linked worktrees share the one of the main repo)
+ * contains a `.silka/` line, once per
  * process per workspace. Mirrors tasks/worktree.mjs excludeSilkaDir.
  * Best-effort and silent: never fail a task write because this failed.
  * @param {string} workspace @returns {boolean}
@@ -49,9 +68,8 @@ export function ensureSilkaExcluded(workspace) {
   try {
     const resolved = path.resolve(String(workspace ?? ''));
     if (!resolved || excludedWorkspaces.has(resolved)) return excludedWorkspaces.has(resolved);
-    const common = git(resolved, ['rev-parse', '--git-common-dir']);
-    if (!common.ok || !common.out.trim()) return false;
-    const gitDir = path.resolve(resolved, common.out.trim());
+    const gitDir = commonGitDir(resolved);
+    if (!gitDir) return false;
     const file = path.join(gitDir, 'info', 'exclude');
     const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
     if (/^\/?\.silka\/?\s*$/m.test(current)) {
@@ -215,33 +233,39 @@ function hashFile(file) {
   }
 }
 
-/** @param {string | null | undefined} text @returns {FileMap} */
-function parsePorcelain(text) {
+// Fields before the path in each kind of line of `--porcelain=v2`.
+/** @type {Record<string, number>} */
+const FIELDS = { 1: 8, 2: 9, u: 10, '?': 1 };
+
+/** @param {string} text @returns {RepoInfo & {files: FileMap}} */
+function parseStatus(text) {
   /** @type {FileMap} */
   const files = {};
-  for (const line of String(text || '').split('\n')) {
-    if (line.length < 4) continue;
-    let file = line.slice(3);
-    const arrow = file.lastIndexOf(' -> ');
-    if (arrow >= 0) file = file.slice(arrow + 4);
-    file = file.replaceAll('\\', '/').replace(/^"+|"+$/g, '');
+  let branch = 'HEAD', head = '';
+  for (const line of text.split('\n')) {
+    if (line.startsWith('# branch.oid ')) head = line.slice(13).replace('(initial)', '');
+    if (line.startsWith('# branch.head ')) branch = line.slice(14).replace('(detached)', 'HEAD');
+    const skip = FIELDS[line[0] ?? ''];
+    if (!skip || line[1] !== ' ') continue;
+    const parts = line.split(' ');
+    // A rename has its old name after a tab.
+    const file = (parts.slice(skip).join(' ').split('\t')[0] ?? '').replaceAll('\\', '/').replace(/^"+|"+$/g, '');
     if (!file || file.endsWith('/')) continue;
     if (file === '.silka' || file.startsWith('.silka/') || file === '.git' || file.startsWith('.git/') || file.startsWith('graphify-out/')) continue;
-    files[file] = { code: line.slice(0, 2) };
+    files[file] = { code: line[0] === '?' ? '??' : String(parts[1]).replaceAll('.', ' ') };
   }
-  return files;
+  return { branch, head, files };
 }
 
-/** @param {string} workspace @returns {(RepoInfo & {files: FileMap}) | null} */
+/** One process says all of it. @param {string} workspace @returns {(RepoInfo & {files: FileMap}) | null} */
 export function captureFiles(workspace) {
-  const info = repoInfo(workspace);
-  if (!info) return null;
-  const status = git(workspace, ['status', '--porcelain=v1', '-uall']);
-  const files = status.ok ? parsePorcelain(status.out) : {};
-  for (const [rel, row] of Object.entries(files)) {
+  const status = git(workspace, ['-c', 'core.quotePath=false', 'status', '--porcelain=v2', '--branch', '-uall']);
+  if (!status.ok) return null;
+  const found = parseStatus(status.out);
+  for (const [rel, row] of Object.entries(found.files)) {
     row.hash = hashFile(path.join(workspace, rel));
   }
-  return { ...info, files };
+  return found;
 }
 
 /** @param {FileMap | null | undefined} before @param {FileMap | null | undefined} after @returns {string[]} */
@@ -312,10 +336,9 @@ function taskFiles(task) {
     .filter((file) => !String(file).startsWith('.silka/') && !String(file).startsWith('.git/') && !String(file).startsWith('graphify-out/'));
 }
 
-/** @param {string} workspace @param {{excludeId?: string, excludeTasks?: boolean}} [opts] @returns {string} */
-export function formatBlock(workspace, { excludeId, excludeTasks = false } = {}) {
+/** @param {string} workspace @param {{excludeId?: string, excludeTasks?: boolean, repo?: RepoInfo | null}} [opts] `repo` when the caller has just read it @returns {string} */
+export function formatBlock(workspace, { excludeId, excludeTasks = false, repo = repoInfo(workspace) } = {}) {
   const store = readStore(workspace);
-  const repo = repoInfo(workspace);
   const since = new Date(Date.now() - TWO_HOURS).toISOString();
   // SEC-16: a task does not see the status of other tasks (excludeTasks - without "ongoing" or completed).
   const tasks = excludeTasks ? [] : (store.tasks || []);
@@ -388,7 +411,7 @@ export function beginTurn({ workspace, agent, from, prompt }) {
     store.tasks.push(task);
     writeStore(dir, store);
   });
-  const block = formatBlock(dir, { excludeId: id });
+  const block = formatBlock(dir, { excludeId: id, repo: snap });
   const body = String(prompt ?? '')
     .replaceAll(HEADER, 'Project status (quoted text)')
     .replaceAll(LEGACY_HEADER, 'Project status (quoted text)');
