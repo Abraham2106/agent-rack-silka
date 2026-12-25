@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { deliveredSession } from './verifier-fixture.mjs';
 
@@ -28,6 +29,14 @@ test('a record says what ran, who ran it, when and with which output', async t =
   const again = await s.check(good, 'test/two.test.mjs');
   assert.notEqual(again.ref, record.ref);
   assert.equal(again.outputHash, record.outputHash);
+});
+
+test('the copy of a check that died with its hub does not stay for ever', async t => {
+  const s = deliveredSession(t, { access: 'workspace-write', delivery: { 'src/app.mjs': 'export default 1;' } });
+  const [old, recent] = [4, 1].map(hours => { const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-check-')), at = new Date(Date.now() - hours * 3600000); fs.writeFileSync(path.join(copy, 'file'), ''); fs.utimesSync(copy, at, at); return copy; });
+  t.after(() => fs.rmSync(recent, { recursive: true, force: true }));
+  assert.equal((await s.check(good)).outcome, 'passed');
+  assert.deepEqual([old, recent].map(copy => fs.existsSync(copy)), [false, true], 'the recent one may be of a check that still runs');
 });
 
 test('the operator can give slow tests more minutes, within an hour', async t => {

@@ -102,6 +102,17 @@ async function readDelivery(directory, projectId, sessionId, commit, status) {
     criterionDigest: entry.criterionDigest, writes: entry.access === 'workspace-write' };
 }
 
+const COPY = 'silka-check-';
+/** A check that died with its hub leaves its copy of the repository. None runs for more than an hour, so an older one is nobody's. */
+function sweepCopies() {
+  const root = os.tmpdir();
+  for (const name of fs.readdirSync(root)) {
+    if (!name.startsWith(COPY)) continue;
+    const copy = path.join(root, name);
+    try { if (Date.now() - fs.statSync(copy).mtimeMs > 3 * 3600000) fs.rmSync(copy, { recursive: true, force: true }); } catch { /* Another check removed it, or something still holds it. */ }
+  }
+}
+
 /**
  * @param {string} directory Shared delegation directory.
  * @param {string[]} args
@@ -139,7 +150,8 @@ export async function verifySession(directory, args, status) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lock = current + '.lock';
   withFileLock(lock, () => writeAtomic(current, JSON.stringify(pending)));
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'silka-check-'));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), COPY));
+  sweepCopies();
   /** @type {{ outcome: string, reason?: string, failures?: import('./tasks/verify.mjs').CheckFailure[], moreFailures?: number }} */
   let result;
   /** @type {string[]} */
