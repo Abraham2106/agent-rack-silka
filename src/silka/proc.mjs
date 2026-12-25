@@ -54,7 +54,9 @@ function processTable(intervalMs) {
   const others = () => {
     try {
       const last = JSON.parse(fs.readFileSync(file, 'utf8'));
-      return last.by !== process.pid && Date.now() - last.at < Math.max(intervalMs * 2, 3000) /* the first answer takes a second */ && Array.isArray(last.table) ? last : undefined;
+      // On a busy machine a reading takes seconds. More readings at once would only make it slower.
+      const late = Math.max(intervalMs * 2, 3000) + 3 * (Number(last.took) || 0);
+      return last.by !== process.pid && Date.now() - last.at < Math.min(late, 30_000) && Array.isArray(last.table) ? last : undefined;
     } catch { return undefined; }
   };
   const open = () => {
@@ -81,7 +83,7 @@ Get-CimInstance -Query 'select ProcessId,ParentProcessId,CreationDate from Win32
       // Two that ask in step never see the table of the other in `read`, only here. The one with the lower number stays.
       if ((others()?.by ?? Infinity) < process.pid) { close(); return; }
       try {
-        fs.writeFileSync(`${file}.${process.pid}`, JSON.stringify({ at, by: process.pid, table }));
+        fs.writeFileSync(`${file}.${process.pid}`, JSON.stringify({ at, took: Date.now() - at, by: process.pid, table }));
         fs.renameSync(`${file}.${process.pid}`, file);
       } catch { /* Somebody is reading it. The next one replaces it. */ }
     });
