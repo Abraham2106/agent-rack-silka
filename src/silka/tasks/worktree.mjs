@@ -64,17 +64,21 @@ export function excludeSilkaDir(repoRoot) {
   }
 }
 
+/** @type {Set<string>} commits without a file to hide */
+const clean = new Set();
+
 /**
  * SEC-17: removes from the worktree the versioned files matching the denial list. Git
  * flags them `skip-worktree`, so they do not show as deleted in the task diff or get
  * committed at merge. Untracked ones (e.g. `.env` ignored) do not reach the worktree.
  * Return the hidden paths.
  */
-/** @param {string} wt @param {readonly string[]} [patterns] @returns {string[]} */
-export function hideDeniedFiles(wt, patterns = DEFAULT_SECRET_DENYLIST) {
+/** @param {string} wt @param {readonly string[]} [patterns] @param {() => void} [none] called when Git listed the files and none has to hide @returns {string[]} */
+export function hideDeniedFiles(wt, patterns = DEFAULT_SECRET_DENYLIST, none = () => {}) {
   const listed = gitRun(wt, ['ls-files', '-z'], { repoRoot: wt });
   if (!listed.ok) return [];
   const hidden = deniedFiles(listed.stdout.split('\0').filter(Boolean), patterns);
+  if (!hidden.length) none();
   for (const file of hidden) {
     gitRun(wt, ['update-index', '--skip-worktree', '--', file], { repoRoot: wt });
     try { fs.rmSync(path.join(wt, file), { force: true }); } catch { /* It's gone. */ }
@@ -95,7 +99,9 @@ export function createTaskWorktree(repoRoot, taskId, baseCommit, { denylist = DE
   const r = gitRun(repoRoot, ['worktree', 'add', '-b', branch, wt, baseCommit], { repoRoot });
   if (!r.ok) throw new Error(r.stderr || r.stdout || 'git worktree add failed');
   if (excludeState) excludeSilkaDir(repoRoot);
-  const hiddenSecrets = hideDeniedFiles(wt, denylist);
+  // A new copy has exactly the files of its commit, so one look at each commit is enough.
+  const key = JSON.stringify([repoRoot, baseCommit, denylist]);
+  const hiddenSecrets = clean.has(key) ? [] : hideDeniedFiles(wt, denylist, () => clean.add(key));
   return { worktreePath: wt, branch, baseCommit, hiddenSecrets };
 }
 

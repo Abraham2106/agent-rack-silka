@@ -10,7 +10,7 @@ import { silkaConfigDir } from './paths.mjs';
 export const MAILBOX = 'SILKA_MAILBOX';
 const ASK = /^[a-f0-9-]{36}\.ask$/;
 const MAX_BYTES = 16384;
-// In one pass of the hub, which looks about every second.
+// In one pass of the hub.
 const MAX_ASKS = 10;
 const REPLY_MS = 20000;
 
@@ -32,7 +32,7 @@ export function askHub(box, argv, ms = REPLY_MS) {
       if (error) throw Object.assign(Error(error), { code: 'E_INPUT' });
       return value;
     }
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
   }
   fs.rmSync(file + '.ask', { force: true });
   throw Error(`the hub did not answer in ${ms / 1000} seconds`);

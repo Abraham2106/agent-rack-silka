@@ -8,6 +8,7 @@ import { claimHubOwnership, releaseHubOwnership } from './hub-owner.mjs';
 import { OUT_OF_USAGE, parseDecision, wakePrompt } from './runs/wake-store.mjs';
 import { deliveredCommits } from './runs/worker-store.mjs';
 import { silkaConfigDir } from './paths.mjs';
+import { mailbox } from './worker-mail.mjs';
 import { followUp } from './rack-conversations.mjs';
 import { redactSecrets } from './redact.mjs';
 import { plannedFiles } from './verifier.mjs';
@@ -110,8 +111,31 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
   boundary('settled');
 }
 
-/** Nobody waits for it: a check takes minutes. @param {Rack} _ctx @param {Authority} authority @param {import('./hub-authority.mjs').Grant} grant */
-const checkNext = (_ctx, authority, grant) => { void startCheck(authority, grant); };
+/**
+ * What changes outside the journal: a turn that ended and a message of a worker. Without this each one waited
+ * for the next look, up to a second later.
+ * @param {Rack} ctx @param {boolean} mail @param {()=>void} notify @returns {()=>void} stops it
+ */
+function watchWorkers(ctx, mail, notify) {
+  const manager = ctx.sessionManager;
+  const trackRun = Reflect.get(Object(manager), 'trackRun');
+  if (typeof trackRun === 'function') {
+    Reflect.set(manager, 'trackRun', /** @this {unknown} @param {{id:string}} session @param {unknown[]} rest */ function (session, ...rest) {
+      const value = trackRun.call(this, session, ...rest);
+      Reflect.get(manager, 'runPromises')?.get(session.id)?.finally(notify);
+      return value;
+    });
+  }
+  if (!mail) return () => {};
+  try {
+    const box = path.dirname(mailbox('any'));
+    fs.mkdirSync(box, { recursive: true, mode: 0o700 });
+    const watcher = fs.watch(box, { recursive: true }, (_event, name) => { if (name === null || name.endsWith('.ask')) notify(); });
+    // The look of every second still finds the messages.
+    watcher.on('error', () => watcher.close());
+    return () => watcher.close();
+  } catch { return () => {}; }
+}
 
 /** @param {Rack} ctx @param {Authority} authority @param {(point:string)=>void} [boundary] */
 export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
@@ -124,6 +148,10 @@ export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
   }
   const watch = createStoreWatchWake({ directory: path.join(silkaConfigDir(), 'persistent-runs') });
   const stop = new AbortController();
+  const notify = () => watch.wake.notify();
+  const unwatch = watchWorkers(ctx, grants.some(g => g.allowCodexCommits), notify);
+  /** Nobody waits for it: a check takes minutes. @type {(ctx:Rack, authority:Authority, grant:Grant)=>void} */
+  const checkNext = (_ctx, own, grant) => { void startCheck(own, grant)?.finally(notify); };
   const loop = async () => {
     while (!stop.signal.aborted) {
       for (const g of grants) {
@@ -140,5 +168,5 @@ export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
   };
   // Hold the lease until a pass in flight ends, or the next hub would overlap it.
   void loop().finally(() => releaseHubOwnership(LEASE));
-  return () => { stop.abort(); watch.close(); };
+  return () => { stop.abort(); unwatch(); watch.close(); };
 }

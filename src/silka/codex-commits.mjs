@@ -6,6 +6,7 @@ import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { pathsEqual } from './paths.mjs';
 import { gitRun } from './tasks/git.mjs';
+import { gitFolders } from './tasks/git-files.mjs';
 import { workerArgs, workerEnv } from './worker-environment.mjs';
 
 /**
@@ -33,8 +34,9 @@ export const hasWorktreeConfig = root => ask(root, ['config', '--type=bool', '--
  * @returns {CommitAccess|undefined} undefined when it cannot be given
  */
 export function commitAccess(root, worktree, branch) {
-  const common = ask(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  const own = ask(worktree, ['rev-parse', '--absolute-git-dir']);
+  const slashes = (/** @type {string|undefined} */ folder) => folder?.replaceAll('\\', '/');
+  const common = slashes(gitFolders(root)?.common) ?? ask(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const own = slashes(gitFolders(worktree)?.own) ?? ask(worktree, ['rev-parse', '--absolute-git-dir']);
   if (!common || !own || !pathsEqual(path.dirname(own), path.join(common, 'worktrees'))
     || !branch.startsWith('silka/') || hasWorktreeConfig(root)) return undefined;
   // Git replaces a branch through a new file beside it, so it needs the folder and not the file.

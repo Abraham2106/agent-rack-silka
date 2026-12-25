@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { silkaConfigDir } from '../paths.mjs';
+import { headCommit } from './git-files.mjs';
 
 /** Vacuum directory outside the rep for chore.hooksPath (SEC-06).
  * @returns {string}
@@ -56,6 +57,8 @@ export function findGitRoot(start) {
 
 /** @param {string} repoRoot @returns {string} */
 export function currentCommit(repoRoot) {
+  const known = headCommit(repoRoot);
+  if (known) return known;
   const r = gitRun(repoRoot, ['rev-parse', 'HEAD'], { repoRoot });
   if (!r.ok) throw new Error(r.stderr || 'git rev-parse failed');
   return r.stdout.trim();

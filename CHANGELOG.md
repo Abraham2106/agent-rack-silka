@@ -30,6 +30,8 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   every verdict of `silka verify` wakes it, also after a crash of the hub. Opt in per grant (ADR-0035).
 - With `workers.check` in the grant, the hub checks a delivery when it arrives. The coordinator no longer spends one turn
   to ask for the check and another to read it, and a task that waits for that part starts as soon as it passes (ADR-0035).
+- The hub starts and collects workers in about half the time: it reads what Git keeps in small files instead of starting
+  Git (21 processes became 4 for three workers), and it reacts when a turn, a check or a message ends, not a second later.
 - Workers whose account runs out of usage wait and go on by themselves, in the same conversation and copy. It used to be
   a failed delivery: a coordinator spent seven workers in two minutes on an account that was empty, and gave up.
 - `coordinator.persist` keeps an ensemble going until one commit passes every check of the grant. Failures that time can

@@ -568,6 +568,23 @@ test('one configuration directory has one coordinator and a dead owner is replac
   assert.equal(fs.existsSync(lease), false);
 });
 
+test('the end of a turn is looked at once, not at the next second', async t => {
+  const h = hub(t);
+  t.mock.timers.reset();
+  let end;
+  const manager = Object.assign(h.ctx.sessionManager, { runPromises: new Map(), trackRun(session) { this.runPromises.set(session.id, new Promise(resolve => { end = resolve; })); } });
+  let looks = 0;
+  const { runs } = h.authority;
+  const stop = startEnsembleSupervisor(h.ctx, { ...h.authority, grants: h.authority.grants, runs: { ...runs, findEnsemble: id => { looks++; return runs.findEnsemble(id); } } });
+  t.after(stop);
+  manager.trackRun({ id: 'one' });
+  const next = async () => { const from = looks, start = performance.now(); while (looks === from && performance.now() - start < 5000) await delay(5); return performance.now() - start; };
+  await next();
+  await delay(100);
+  end();
+  assert.ok(await next() < 600);
+});
+
 test('child boards requested by command are counted apart from graded decisions', t => {
   const { directory, project, row, runs, post } = fixture(t, 'file');
   post('task');

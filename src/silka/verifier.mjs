@@ -27,13 +27,21 @@ export const checkable = (files, protect) => files.length > 0 && [...files, ...p
 /** @param {import('./ensemble-checks.mjs').CheckPlan} [plan] */
 export const plannedFiles = plan => (plan?.tests ?? []).map(test => typeof test === 'string' ? test : test.file);
 
+/** @type {Map<string, Set<string>>} the files of a commit never change */
+const trees = new Map();
+
 /**
  * The tests of the plan that this commit has all the files for. None when Git cannot read it.
  * @param {import('./ensemble-checks.mjs').CheckPlan} plan @param {string} root @param {string} commit
  */
 export function fittingTests(plan, root, commit) {
-  const listed = gitRun(root, ['ls-tree', '-r', '--name-only', '-z', commit]);
-  const files = new Set(listed.ok ? listed.stdout.split('\0') : []);
+  let files = trees.get(commit);
+  if (!files) {
+    const listed = gitRun(root, ['ls-tree', '-r', '--name-only', '-z', commit]);
+    files = new Set(listed.ok ? listed.stdout.split('\0') : []);
+    if (trees.size > 50) trees.clear();
+    if (files.size) trees.set(commit, files);
+  }
   return files.size ? plan.tests.flatMap(test => typeof test === 'string' ? test : test.needs.every(file => files.has(file)) ? test.file : []) : [];
 }
 

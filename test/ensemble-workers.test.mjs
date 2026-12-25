@@ -272,7 +272,7 @@ test('a finished or scheduled work may stay quiet, and so may a coordinator with
 });
 
 test('the hub refuses limits with a mistake and an unsandboxed writer nobody accepted', t => {
-  for (const workers of [{ maxActive: 0 }, { maxTotal: 101 }, { timeoutMs: 10 }, { maxTotl: 3 }, { acceptUnsandboxedAgentWorkspaceWriteRisk: 'yes' }]) {
+  for (const workers of [{ maxActive: 0 }, { maxTotal: 10001 }, { timeoutMs: 10 }, { maxTotl: 3 }, { acceptUnsandboxedAgentWorkspaceWriteRisk: 'yes' }]) {
     assert.throws(() => fixture(t, { workers }), /Invalid coordinator worker limits/);
     t.mock.timers.reset();
   }

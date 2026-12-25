@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { withFileLock, writeAtomic } from './lock.mjs';
 import { currentCommit, findGitRoot, gitRun } from './tasks/git.mjs';
+import { branchTip, gitFolders, headBranch } from './tasks/git-files.mjs';
 import { branchName, createTaskWorktree, hideDeniedFiles, isValidWorktree, worktreePath } from './tasks/worktree.mjs';
 import { redactSecrets } from './redact.mjs';
 import { pathsEqual } from './paths.mjs';
@@ -183,8 +184,9 @@ export function prepareProjectWorktree(project, key) {
   // Killed before HEAD was written, `git worktree add` leaves the branch, maybe
   // registered and locked, and at most a directory holding only `.git`. Those
   // block every retry. A branch that moved off the base is somebody's work.
-  const tip = gitRun(project.root, ['rev-parse', '--verify', '--quiet', 'refs/heads/' + branch], { repoRoot: project.root });
-  if (tip.stdout.trim() === project.baseCommit
+  const known = branchTip(project.root, 'refs/heads/' + branch);
+  const tip = known === undefined ? gitRun(project.root, ['rev-parse', '--verify', '--quiet', 'refs/heads/' + branch], { repoRoot: project.root }).stdout.trim() : known;
+  if (tip === project.baseCommit
     && (!exists || fs.readdirSync(expectedPath).every((name) => name === '.git'))) {
     // Not recursive on purpose: it can only remove Git's link file and an empty directory.
     fs.rmSync(path.join(expectedPath, '.git'), { force: true });
@@ -225,6 +227,8 @@ export function projectWorktreeExists(project, task) {
     // spelling may differ from the real path without the worktree being wrong.
     if (fs.realpathSync(t.worktreePath) !== fs.realpathSync(worktreePath(project.root, t.taskId))
       || !isValidWorktree(t.worktreePath)) return false;
+    const [main, linked] = [gitFolders(project.root), gitFolders(t.worktreePath)];
+    if (main && linked) return headBranch(t.worktreePath) === 'refs/heads/' + t.branch && fs.realpathSync(main.common) === fs.realpathSync(linked.common);
     const args = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
     const rootCommon = gitRun(project.root, args, { repoRoot: project.root });
     const info = gitRun(t.worktreePath, [...args, '--symbolic-full-name', 'HEAD'], { repoRoot: project.root });

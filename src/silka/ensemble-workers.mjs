@@ -16,7 +16,7 @@ import { clip } from './runs/wake-store.mjs';
 import { CLI, requestKey } from './runs/worker-messages.mjs';
 import { hasUsage, named, waitsFor } from './runs/worker-store.mjs';
 import { createSafetyAssertion } from './safety-policy.mjs';
-import { gitRun } from './tasks/git.mjs';
+import { currentCommit, gitRun } from './tasks/git.mjs';
 import { answerWorker } from './worker-context.mjs';
 import { fittingTests, plannedFiles } from './verifier.mjs';
 import { workerBrowser } from './worker-environment.mjs';
@@ -94,8 +94,9 @@ function ledgerEntries(id) {
  * @param {Rack} ctx @param {Authority} authority @param {Grant} grant @param {ProjectRecord} project
  * @param {string} [request] the follow-up to send, which is also its operation
  * @param {string} [agent] who starts, when it is not the agent of the grant
+ * @param {(changes:ReturnType<typeof projectChanges>)=>void} [looked] gets the changes that a status found
  */
-function workerDelegation(ctx, authority, grant, project, request, agent = grant.agent) {
+function workerDelegation(ctx, authority, grant, project, request, agent = grant.agent, looked = undefined) {
   const directory = path.join(silkaConfigDir(), 'delegation', 'shared');
   return createDelegation({
     file: path.join(directory, project.id + '.json'),
@@ -105,7 +106,7 @@ function workerDelegation(ctx, authority, grant, project, request, agent = grant
     selectAgent: () => ({ agent }),
     stamp: prompt => stampPrompt(prompt, Math.max(1, Number(process.env.SILKA_MAX_DEPTH) || 1), 'silka-ensemble'),
     prepareTask: key => prepareProjectWorktree(project, key),
-    taskChanges: entry => projectChanges(project, entry),
+    taskChanges: entry => { const changes = projectChanges(project, entry); looked?.(changes); return changes; },
     validateTask: entry => projectWorktreeExists(project, entry),
     assertSafetyAllowed: createSafetyAssertion({ projectSessionId: project.id, profile: authority.safetyProfile(grant, agent) }),
     // One that already left its receipt only has to be recorded, even if nothing could continue it now.
@@ -170,16 +171,15 @@ function keepWork(cwd, session) {
 
 /**
  * What the hub can see in the worktree, whatever the worker says about it.
- * @param {ProjectRecord} project @param {DelegationEntry} entry
+ * @param {ProjectRecord} project @param {DelegationEntry} entry @param {ReturnType<typeof projectChanges>} [changes] when somebody looked just now
  */
-function observedDelivery(project, entry) {
-  const changes = projectChanges(project, entry);
+function observedDelivery(project, entry, changes = projectChanges(project, entry)) {
   if (!changes.available || typeof entry.worktreePath !== 'string') return { commit: null };
-  const head = gitRun(entry.worktreePath, ['rev-parse', 'HEAD']);
   const status = gitRun(entry.worktreePath, ['status', '--porcelain', '--untracked-files=all']);
-  const commit = head.stdout.trim();
+  let commit = null;
+  try { commit = currentCommit(entry.worktreePath); } catch { /* The report says that there is no commit. */ }
   const kept = status.ok && status.stdout.trim() && entry.sessionId ? keepWork(entry.worktreePath, entry.sessionId) : undefined;
-  return { commit: head.ok && commit !== changes.baseCommit ? commit : null, uncommitted: !status.ok || status.stdout.trim() !== '', ...(kept ? { kept } : {}),
+  return { commit: commit !== changes.baseCommit ? commit : null, uncommitted: !status.ok || status.stdout.trim() !== '', ...(kept ? { kept } : {}),
     files: changes.files.slice(0, 10), fileCount: changes.fileCount };
 }
 
@@ -198,7 +198,9 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
   const links = new Map((state.requests ?? []).map(r => [delegationKey(requestKey(r.id)), r.id]));
   const project = entries.length ? ensembleProject(grant.project) : undefined;
   if (!project) return;
-  const delegation = workerDelegation(ctx, authority, grant, project);
+  /** @type {ReturnType<typeof projectChanges>|undefined} */
+  let seen;
+  const delegation = workerDelegation(ctx, authority, grant, project, undefined, undefined, changes => { seen = changes; });
   const { timeoutMs = WORKER_TIMEOUT, check: plan } = grant.coordinator?.workers ?? {};
   for (const [key, entry] of entries) {
     const sessionId = /** @type {string} */ (entry.sessionId);
@@ -220,9 +222,10 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
       continue;
     }
     if (!known?.done || known.turn !== turn) {
+      seen = undefined;
       const { status, result, finalText } = await delegation.status({ sessionId });
       /** @type {{commit:string|null, uncommitted?:boolean, kept?:string, files?:string[], fileCount?:number}} */
-      const delivery = looked ? { commit: null } : observedDelivery(project, entry);
+      const delivery = looked ? { commit: null } : observedDelivery(project, entry, seen);
       // Rack failed the turn itself, so what it still holds are the words of an earlier one.
       const broken = info?.status === 'failed';
       const reason = known?.late ? 'timeout' : broken ? redactSecrets(session(entry)?.error ?? 'unknown').slice(0, 200)
