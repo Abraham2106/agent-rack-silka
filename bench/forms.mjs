@@ -30,7 +30,7 @@ export function repository(place, fill) {
 /** Codex in one process, with or without subagents. `resume` goes on with its last conversation of this folder. */
 export async function codex({ repo, place, prompt, minutes, sub = false, resume = false }) {
   const log = fs.openSync(path.join(place, 'codex.log'), 'a');
-  const args = ['exec', ...(resume ? ['resume', '--last'] : ['-s', 'workspace-write']), '--json', '--skip-git-repo-check', sub ? '--enable' : '--disable', 'multi_agent_v2', '-m', DIRECTOR, ...(resume ? ['-c', 'sandbox_mode="workspace-write"'] : []), prompt];
+  const args = ['exec', ...(resume ? ['resume', '--last'] : ['-s', 'workspace-write']), '--json', '--skip-git-repo-check', ...(sub ? ['--enable', 'multi_agent_v2'] : ['--disable', 'multi_agent_v2', '--disable', 'multi_agent']), '-m', DIRECTOR, ...(resume ? ['-c', 'sandbox_mode="workspace-write"'] : []), prompt];
   const child = spawn(process.execPath, [CODEX, ...args], { cwd: repo, env: clean(), stdio: ['ignore', log, log], windowsHide: true });
   const ended = new Promise(resolve => { child.on('exit', resolve); }), late = delay(minutes * 60000, 'late', { ref: false });
   const how = await Promise.race([ended, late]);
