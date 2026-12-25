@@ -49,7 +49,7 @@ test('a check that gives nothing is tried twice, and then it is for the operator
 });
 
 test('a plan that is not clear stops the hub', t => {
-  assert.throws(() => fixture(t, { workers: { check: { tests: [] } } }), /Invalid coordinator worker limits/);
+  assert.throws(() => fixture(t, { workers: { check: { tests: ['accept.mjs'], protect: ['test/'] } } }), /Invalid workers\.check.*without one at the end/);
 });
 
 test('only a grant with a clear plan starts checks', t => {
@@ -57,5 +57,5 @@ test('only a grant with a clear plan starts checks', t => {
   assert.equal(startCheck(auth, grant), undefined);
   assert.equal(validPlan(plan), true);
   for (const wrong of [null, [], {}, { tests: [] }, { tests: ['--minutes'] }, { tests: ['a.mjs'], minutes: 90 }, { tests: ['a.mjs'], protect: 'a' }, { tests: ['a.mjs'], shell: 'x' },
-    { tests: [{ file: 'a.mjs' }] }, { tests: [{ file: 'a.mjs', needs: ['b'], command: 'x' }] }]) assert.equal(validPlan(wrong), false, JSON.stringify(wrong));
+    { tests: ['a.test.ts'] }, { tests: ['a.mjs'], protect: ['test/'] }, { tests: ['../a.mjs'] }, { tests: [null] }, { tests: [{ file: 'a.mjs', needs: ['src/'] }] }, { tests: [{ file: 'a.mjs' }] }, { tests: [{ file: 'a.mjs', needs: ['b'], command: 'x' }] }]) assert.equal(validPlan(wrong), false, JSON.stringify(wrong));
 });

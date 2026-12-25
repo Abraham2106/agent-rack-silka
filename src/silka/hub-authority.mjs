@@ -149,7 +149,10 @@ function assertWorkerLimits(workers) {
   const ranges = { maxActive: [1, 10], maxTotal: [1, 100], timeoutMs: [1000, 86400000] };
   if (!workers || typeof workers !== 'object' || Array.isArray(workers) || Object.entries(workers).some(([key, value]) => {
     if (key === 'checker') return typeof value !== 'string' || !value;
-    if (key === 'check') return !validPlan(value);
+    if (key === 'check') {
+      if (!validPlan(value)) throw Error('Invalid workers.check: tests are .js, .mjs or .cjs files, and every path is relative, with / and without one at the end. See ADR-0035.');
+      return false;
+    }
     const range = ranges[key];
     return range ? typeof value !== 'number' || !Number.isInteger(value) || value < range[0] || value > range[1]
       : key !== 'acceptUnsandboxedAgentWorkspaceWriteRisk' || typeof value !== 'boolean';

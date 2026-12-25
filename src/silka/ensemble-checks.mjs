@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { ensembleProject } from './ensemble-workers.mjs';
 import { gitRun } from './tasks/git.mjs';
+import { checkable } from './verifier.mjs';
 
 /**
  * A test with `needs` runs only when the commit has all those files, so that a part can pass before the rest exists.
@@ -20,15 +21,17 @@ const cli = path.join(import.meta.dirname, 'cli.mjs');
 /** @type {Map<string, { busy:boolean, tried:Map<string, { times:number, ended:number }> }>} one check at a time for each grant */
 const known = new Map();
 
-/** @param {unknown} value */
-const names = value => Array.isArray(value) && value.every(name => typeof name === 'string' && /^[\w.][\w./-]*$/.test(name));
+/** @param {unknown} value @returns {value is string[]} */
+const names = value => Array.isArray(value) && value.every(name => typeof name === 'string');
 
 /** @param {unknown} plan @returns {boolean} */
 export function validPlan(plan) {
   if (!plan || typeof plan !== 'object' || Array.isArray(plan) || Object.keys(plan).some(key => !['tests', 'protect', 'minutes'].includes(key))) return false;
   const { tests, protect = [], minutes = 2 } = /** @type {Record<string, unknown>} */ (plan);
   return Array.isArray(tests) && tests.length > 0 && names(protect) && typeof minutes === 'number' && minutes >= 1 && minutes <= 60
-    && tests.every(test => names([typeof test === 'string' ? test : test?.file]) && (typeof test === 'string' || (names(test.needs) && Object.keys(test).length === 2)));
+    && tests.every(test => typeof test === 'string' || (test && names([test.file]) && names(test.needs) && Object.keys(test).length === 2))
+    // The verifier refuses anything else each time, and nobody would see it.
+    && tests.every(test => checkable([typeof test === 'string' ? test : test.file], [...protect, ...(typeof test === 'string' ? [] : test.needs)]));
 }
 
 /**

@@ -286,6 +286,7 @@ time, and the verdict arrives like any other one. A test with `needs` runs only 
 those files, so a part can pass before the rest exists. Nothing else changes: the operator chooses
 the tests, a commit that changes one of them or a protected path waits for a person, and no agent
 can add or change a check. A check that gives nothing twice is left for the operator.
+The hub does not start with a path that `silka verify` would refuse, such as `test/` or a `.ts` file.
 
 It is off by default for one reason: a check runs the delivered code with the permissions of the
 operator, outside the sandbox of its worker, and now nobody looks at it before. Use it where you

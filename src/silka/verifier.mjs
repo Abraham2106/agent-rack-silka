@@ -21,6 +21,9 @@ const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 /** @param {string} file */
 const plainPath = file => /^[\w.][\w./-]*$/.test(file) && !file.split('/').some(p => !p || p === '..' || p === '.');
 
+/** What a check can run and protect. A grant is held to the same when the hub starts. @param {string[]} files @param {string[]} protect */
+export const checkable = (files, protect) => files.length > 0 && [...files, ...protect].every(plainPath) && files.every(file => /\.[cm]?js$/.test(file));
+
 const toolingFiles = new Set(['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock',
   'pnpm-lock.yaml', 'bun.lock', 'bun.lockb', '.npmrc']);
 const testDirectories = new Set(['test', 'tests', '__tests__']);
@@ -55,8 +58,8 @@ export async function verifySession(directory, args, status) {
     else files.push(/** @type {string} */ (rest[i]));
   }
   if (!projectId || !sessionId || !commit || ![projectId, sessionId].every(id => /^[\w-]{8,128}$/.test(id))
-    || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) || !files.length
-    || ![...files, ...protect].every(plainPath) || !files.every(file => /\.[cm]?js$/.test(file)) || !(minutes >= 1 && minutes <= 60)) {
+    || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)
+    || !checkable(files, protect) || !(minutes >= 1 && minutes <= 60)) {
     throw new Error('Usage: silka verify <projectId> <sessionId> <full-commit> <test-file>... [--protect <path>]... [--minutes <1-60>]');
   }
   const snapshot = async () => {
