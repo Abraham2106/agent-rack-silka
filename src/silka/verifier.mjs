@@ -24,6 +24,9 @@ const plainPath = file => /^[\w.][\w./-]*$/.test(file) && !file.split('/').some(
 /** What a check can run and protect. A grant is held to the same when the hub starts. @param {string[]} files @param {string[]} protect */
 export const checkable = (files, protect) => files.length > 0 && [...files, ...protect].every(plainPath) && files.every(file => /\.[cm]?js$/.test(file));
 
+/** @param {import('./ensemble-checks.mjs').CheckPlan} [plan] */
+export const plannedFiles = plan => (plan?.tests ?? []).map(test => typeof test === 'string' ? test : test.file);
+
 /**
  * The tests of the plan that this commit has all the files for. None when Git cannot read it.
  * @param {import('./ensemble-checks.mjs').CheckPlan} plan @param {string} root @param {string} commit

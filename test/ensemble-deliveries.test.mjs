@@ -104,9 +104,10 @@ test('uncommitted work and a failed exit are visible, and never look like a deli
   assert.deepEqual([seen.status, seen.reason, seen.commit, seen.uncommitted, seen.files], ['failed', 'exit code 7', null, true, ['half.txt']]);
 });
 
-test('while the account is out of usage no other worker starts, and the lost one says why', async t => {
+const out = session => Object.assign(session, { status: 'completed', live: false, result: { exitCode: 1 }, summary: 'Free usage limit reached. Connect a provider to keep going.' });
+
+test('while the account of the coordinator is out of usage no worker starts, and what stopped goes on by itself', async t => {
   const f = fixture(t, { workers: { maxActive: 1 } });
-  const out = session => Object.assign(session, { status: 'completed', live: false, result: { exitCode: 1 }, summary: "You've hit your usage limit. Try again at 1:10 PM." });
   f.post('work');
   await f.answer({ workers: [{ task: 'a' }, { task: 'b' }] });
   const [a] = f.running();
@@ -120,7 +121,70 @@ test('while the account is out of usage no other worker starts, and the lost one
   assert.equal(f.delivery(f.events('worker-finished')[0]).reason, 'exit code 1, its account is out of usage');
   t.mock.timers.tick(5 * 60000);
   await f.pass();
-  assert.deepEqual(f.running().map(s => /\nb\n/.test(s.args.prompt)), [true]);
+  assert.equal(f.running().length, 1);
+});
+
+test('workers whose account is empty wait and go on where they were, without a turn of the coordinator', async t => {
+  const f = fixture(t, { workers: { maxActive: 3, maxTotal: 3 } });
+  f.post('work');
+  await f.answer({ workers: [{ name: 'a', task: 'A' }, { name: 'b', task: 'B' }, { name: 'c', task: 'C' }] });
+  const three = f.running();
+  write(path.join(three[0].args.workspace, 'half.txt'), 'half');
+  const wakes = () => f.launches.length - f.workers().length;
+  const before = [wakes(), f.turns()];
+  three.forEach(out);
+  for (let i = 0; i < 4; i++) await f.pass();
+  assert.deepEqual([wakes(), f.turns()], before, 'waiting costs nothing');
+  assert.match(f.auth.runs.wakes.state(f.row), /^workers out of usage, next try at /);
+
+  // Still empty: one try finds out for all of them, and the next wait is longer.
+  t.mock.timers.tick(5 * 60000 + 1);
+  await f.pass();
+  await f.pass();
+  assert.equal(f.running().length, 1);
+  t.mock.timers.tick(20000);
+  out(f.running()[0]);
+  await f.pass();
+  t.mock.timers.tick(6 * 60000);
+  await f.pass();
+  assert.equal(f.running().length, 0);
+  assert.equal(f.turns(), before[1] + 1);
+
+  // It is back: once the first one works, the others start.
+  t.mock.timers.tick(5 * 60000);
+  await f.pass();
+  const [first] = f.running();
+  t.mock.timers.tick(91000);
+  await f.pass();
+  assert.equal(f.running().length, 3);
+  assert.deepEqual(new Set(f.running().map(s => s.id)), new Set(three.map(s => s.id)), 'the same conversations and copies');
+  assert.match(f.sends.at(-1).message, /no usage left/);
+  const commit = f.deliver(first, good);
+  await f.pass();
+  await f.pass();
+  assert.equal(f.state().dry, undefined);
+  const { workers } = await f.settle({ note: 'ok' });
+  assert.deepEqual([workers.available, workers.open.length, workers.outOfUsageUntil], [0, 2, undefined], 'a new try is not a new worker');
+  assert.equal(f.delivery(f.events('worker-finished').at(-1)).commit, commit);
+});
+
+test('an empty account loses no work when nobody can continue the conversation, and the operator can end the wait', async t => {
+  const f = fixture(t);
+  f.post('work');
+  await f.answer({ workers: [{ task: 'A' }] });
+  const [a] = f.running();
+  write(path.join(a.args.workspace, 'half.txt'), 'half');
+  const { controller } = a;
+  controller.adapter = {};
+  out(a);
+  await f.pass();
+  const { kept } = f.delivery(f.events('worker-finished')[0]);
+  assert.equal(f.running().length, 0);
+  f.auth.runs.wakes.unblock(f.row);
+  await f.pass();
+  const [next] = f.running();
+  assert.notEqual(next.id, a.id);
+  assert.ok(next.args.prompt.includes('git merge --no-edit ' + kept));
 });
 
 test('a worker the operator started is reported on every turn it ends, and history stays silent', async t => {

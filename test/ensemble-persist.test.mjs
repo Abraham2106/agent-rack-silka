@@ -1,0 +1,81 @@
+// A team that has to go on until one commit passes every check of the operator (ADR-0035, `persist`).
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { startCheck } from '../src/silka/ensemble-checks.mjs';
+import { bad, fixture, good } from './worker-fixture.mjs';
+
+const setup = (t, extra = {}) => fixture(t, { workers: { check: { tests: ['accept.mjs'] } }, coordinator: { persist: true, maxAttempts: 2, ...extra } });
+const check = f => startCheck(f.auth, f.grant, async args => f.verify(f.sessions.get(args[1]), args[2]));
+const crash = f => Object.assign(f.sessions.get(f.state().active.sessionId), { status: 'failed', live: false, result: { exitCode: 1 }, summary: 'network error' });
+
+test('a coordinator that keeps failing tells a person once and goes on when the cause is gone', async t => {
+  const f = setup(t);
+  f.post('work');
+  for (let i = 0; i < 6; i++) {
+    await f.pass();
+    crash(f);
+    await f.pass();
+    assert.equal(f.state().blocked, undefined);
+    if (i === 2) assert.match(f.auth.runs.wakes.state(f.row), /^failing: failed, next try at /);
+    t.mock.timers.tick(60 * 60000);
+  }
+  assert.equal(f.events('needs-human').length, 1);
+  const { messages } = await f.settle({ note: 'back' });
+  assert.deepEqual(messages.map(m => m.text), ['work'], 'nothing was lost');
+  await f.pass();
+  await f.pass();
+  assert.equal(f.state().failing, undefined);
+});
+
+test('what the operator refused still stops it', async t => {
+  const f = setup(t);
+  f.post('work');
+  await f.pass();
+  t.mock.timers.tick(2 * 86400000); // The grant expired.
+  crash(f);
+  await f.pass();
+  t.mock.timers.tick(5000);
+  await f.pass();
+  assert.equal(f.state().blocked, 'E_BUDGET_EXHAUSTED');
+});
+
+test('it is woken while the goal is not reached, and rests when one commit passed every check', async t => {
+  const f = setup(t);
+  f.post('build it');
+  await f.answer({ note: 'I give up' });
+  const first = await f.settle({ workers: [{ task: 'A' }] });
+  assert.deepEqual([first.messages, first.goal], [[], { reached: false, tests: ['accept.mjs'] }], 'woken at once');
+  await f.pass();
+  await f.pass();
+  const [a] = f.running();
+  await f.pass();
+  assert.equal(f.state().active, undefined, 'a worker is running, so nobody has to be woken');
+
+  f.deliver(a, bad);
+  await f.pass();
+  await check(f);
+  await f.answer({ note: 'it failed and I stop' });
+  await f.settle({ note: 'still nothing' });
+  await f.pass();
+  for (let i = 0; i < 3; i++) await f.pass();
+  assert.equal(f.state().active, undefined, 'the next time it waits longer');
+  t.mock.timers.tick(5 * 60000 + 1);
+  await f.answer({ workers: [{ task: 'fix', session: a.id }] });
+
+  const commit = f.deliver(f.running()[0], good);
+  await f.pass();
+  await check(f);
+  await f.pass();
+  assert.deepEqual(f.events('goal-reached').map(e => e.text), [commit]);
+  const last = await f.settle({ note: 'done' });
+  assert.equal(last.messages.length, 2, 'the delivery and its verdict');
+  await f.pass();
+  await f.pass();
+  t.mock.timers.tick(5 * 3600000);
+  for (let i = 0; i < 3; i++) await f.pass();
+  assert.equal(f.state().active, undefined);
+});
+
+test('a hub does not start with persist and no checks', t => {
+  assert.throws(() => fixture(t, { coordinator: { persist: true } }), /workers\.check/);
+});

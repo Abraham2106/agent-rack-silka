@@ -14,11 +14,11 @@ import { launchTool } from './rack-launch-receipts.mjs';
 import { redactSecrets } from './redact.mjs';
 import { clip } from './runs/wake-store.mjs';
 import { CLI, requestKey } from './runs/worker-messages.mjs';
-import { named, waitsFor } from './runs/worker-store.mjs';
+import { hasUsage, named, waitsFor } from './runs/worker-store.mjs';
 import { createSafetyAssertion } from './safety-policy.mjs';
 import { gitRun } from './tasks/git.mjs';
 import { answerWorker } from './worker-context.mjs';
-import { fittingTests } from './verifier.mjs';
+import { fittingTests, plannedFiles } from './verifier.mjs';
 import { workerBrowser } from './worker-environment.mjs';
 import { answerMail, mailbox } from './worker-mail.mjs';
 
@@ -48,6 +48,9 @@ export const rackTimeout = timeoutMs => Math.ceil(timeoutMs / 1000) + 60;
 
 /** Who thinks can be another agent than who writes. @param {Grant} grant */
 export const coordinatorAgent = grant => grant.coordinator?.agent ?? grant.agent;
+
+/** Whoever checks can have another account than whoever writes. @param {Grant} grant @param {{check?:string}} [request] */
+const agentOf = (grant, request) => request?.check ? grant.coordinator?.workers?.checker ?? grant.agent : grant.agent;
 
 /** @param {string} status */
 const isLive = status => status === 'running' || status === 'cancelling';
@@ -218,14 +221,23 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
     }
     if (!known?.done || known.turn !== turn) {
       const { status, result, finalText } = await delegation.status({ sessionId });
+      /** @type {{commit:string|null, uncommitted?:boolean, kept?:string, files?:string[], fileCount?:number}} */
       const delivery = looked ? { commit: null } : observedDelivery(project, entry);
       // Rack failed the turn itself, so what it still holds are the words of an earlier one.
       const broken = info?.status === 'failed';
       const reason = known?.late ? 'timeout' : broken ? redactSecrets(session(entry)?.error ?? 'unknown').slice(0, 200)
         : info?.exitCode ? 'exit code ' + info.exitCode + (outOfUsage(info.summary) ? ', its account is out of usage' : '') : undefined;
       // The operator already chose the tests, so asking the coordinator first would only cost one of its turns.
+      // Its account has nothing left, and time solves that. Work that is already in a clean commit is a delivery like any other.
+      const dry = request && !known?.late && info?.exitCode && outOfUsage(info.summary) ? agentOf(grant, looked) : undefined;
+      const left = delivery.kept ?? delivery.commit;
+      const again = !dry || (delivery.commit && !delivery.uncommitted) ? undefined
+        : !looked && followUp(ctx.sessionManager, sessionId) ? { session: sessionId }
+          // Files that could not be saved are only in that copy, so somebody has to look.
+          : delivery.uncommitted && !delivery.kept ? undefined : left ? { from: left } : {};
+      if (request && !dry && !broken && !known?.late && !info?.exitCode && info) store.usable(row, agentOf(grant, looked));
       const check = Boolean(plan && request && delivery.commit && !delivery.uncommitted && fittingTests(plan, project.root, delivery.commit).length);
-      store.finished(row, sessionId, { turn, request, status, commit: delivery.commit, check, text: JSON.stringify({ session: sessionId, status, turn,
+      store.finished(row, sessionId, { turn, request, status, commit: delivery.commit, check, dry, again, text: JSON.stringify({ session: sessionId, status, turn,
         reason, ...(looked ? { checkOf: looked.check, checked: looked.commit } : delivery),
         ...(result && !broken ? { claims: looked ? { summary: clip(opinion(finalText ?? result.summary), OPINION, 'the rest was cut') }
           : { summary: result.summary, tests: result.tests.slice(0, 4), blockers: result.blockers.slice(0, 4) } } : {}) }) });
@@ -233,6 +245,12 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
       continue;
     }
     reportVerdict(sessionId, entry, known);
+  }
+
+  /** An operator can check less than the plan by hand, so the record of this very check decides. @param {string} ref */
+  function ranAll(ref) {
+    const { files = [], protect = [] } = JSON.parse(fs.readFileSync(path.join(checks, 'attempts', ref + '.json'), 'utf8'));
+    return plannedFiles(plan).every(file => files.includes(file)) && (plan?.protect ?? []).every(file => protect.includes(file));
   }
 
   /** @param {string} sessionId @param {DelegationEntry} entry @param {import('./runs/worker-store.mjs').WorkerRow} known */
@@ -249,6 +267,7 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
     const judged = typeof commit === 'string' ? commit : known.commit ?? null;
     store.checked(row, sessionId, ref, verdict ? { outcome: verdict, commit: judged,
       text: JSON.stringify({ session: sessionId, turn: known.turn, commit: judged, outcome: verdict, ...(refused ? { reason } : {}), ...((verdict === 'failed' || refused) && failures ? { failures, ...(moreFailures ? { moreFailures } : {}) } : {}) }) } : undefined);
+    if (verdict === 'passed' && judged && grant.coordinator?.persist && ranAll(ref)) store.reached(row, judged);
   }
 }
 
@@ -281,8 +300,9 @@ function workerTask({ charter }, task, mode, browser) {
 }
 
 /** The conversation already holds the work, the request and the limits. @param {import('./runs/worker-store.mjs').WorkerRequest} request @param {string} mode */
-function nextMessage({ task, doneWhen }, mode) {
-  return ['The coordinator reviewed your work. Continue it here, under the same limits:', task, ...(doneWhen ? ['Accept when: ' + doneWhen] : []),
+function nextMessage({ task, doneWhen, again }, mode) {
+  return [again ? 'Your last turn stopped because its account had no usage left. It has now. What you did is still in your copy. Your task was:'
+    : 'The coordinator reviewed your work. Continue it here, under the same limits:', task, ...(doneWhen ? ['Accept when: ' + doneWhen] : []),
     ...(mode === 'read-only' ? [] : FINISH)].join('\n');
 }
 
@@ -331,9 +351,9 @@ function checkTask({ charter }, state, { task, check, commit }) {
  * The commits this task waited for. The worker merges them, so that a conflict is its work and not the hub's.
  * @param {import('./runs/wake-store.mjs').WakeState} state @param {import('./runs/worker-store.mjs').WorkerRequest} request
  */
-function passedParts(state, { after = [] }) {
-  return after.length ? ['Your copy does not have these parts yet. They passed their checks, and your task builds on them. Bring them in first:',
-    ...after.map(name => `git merge --no-edit ${named(state, name).commit}  (${name})`)] : [];
+function passedParts(state, { after = [], from }) {
+  return [...(from ? ['Another worker began this task and could not finish it. Start from what it left, which nobody checked: git merge --no-edit ' + from] : []), ...(after.length ? ['Your copy does not have these parts yet. They passed their checks, and your task builds on them. Bring them in first:',
+    ...after.map(name => `git merge --no-edit ${named(state, name).commit}  (${name})`)] : [])];
 }
 
 /**
@@ -355,8 +375,13 @@ export async function startWorkers(ctx, authority, grant, boundary) {
   if (!project) return;
   const delegation = workerDelegation(ctx, authority, grant, project);
   let active = Object.values(workers).filter(w => !w.done).length;
+  /** @type {Set<string>} agents that already got their one try after a wait */
+  const tried = new Set();
+  const workerAgent = (/** @type {import('./runs/worker-store.mjs').WorkerRow} */ w) => agentOf(grant, requests.find(r => r.id === w.request));
   for (const whole of due) {
     const request = shown(whole);
+    const agent = agentOf(grant, whole);
+    if (tried.has(agent) || !hasUsage(state, agent, workerAgent, Date.now())) continue;
     if (active >= (limits.maxActive ?? 2) || hubIsFull(ctx)) return;
     const budget = authority.guard.budget(grant);
     if (request.state === 'waiting' && budget.remaining < 2) {
@@ -379,6 +404,7 @@ export async function startWorkers(ctx, authority, grant, boundary) {
       } else await delegation.delegate({ workspace: 'shared-project', role: 'implement', access: grant.mode, idempotencyKey: requestKey(request.id),
         task, acceptance: request.doneWhen ?? row.charter.doneWhen });
       active++;
+      if (state.dry?.[agent] && !Object.values(workers).some(w => !w.done && w.since >= (state.dry?.[agent]?.until ?? 0) && workerAgent(w) === agent)) tried.add(agent);
     } catch (e) {
       const { code = '', message = '' } = /** @type {{code?:string,message?:string}} */ (e);
       if (code === 'E_HALTED') return;

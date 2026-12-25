@@ -9,12 +9,15 @@
  * `checking` is the report of a delivery that the hub is checking by itself. It waits for the verdict, to be read with it.
  * `unheard` is a commit whose check gave nothing: only the operator can bring its verdict now.
  * `given` are the messages of others that its prompt held.
+ * `again` is a task the hub asks for by itself, because the account of its agent ran out of usage: the coordinator did not
+ * spend it. `from` is what the earlier try left, when nobody can continue that conversation.
  *
  * @typedef {{ task:string, name?:string, after?:string[], doneWhen?:string, session?:string, check?:string }} WorkerAsk
- * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', commit?:string, worker?:string, prompt?:string, given?:string[], launches?:number, retryAt?:number, startedAt?:number }} WorkerRequest
+ * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', commit?:string, worker?:string, prompt?:string, given?:string[], launches?:number, retryAt?:number, startedAt?:number, again?:boolean, from?:string }} WorkerRequest
  * @typedef {{ turn:number, done:boolean, since:number, request?:string, late?:boolean, status?:string, commit?:string|null, ref?:string, outcome?:string, judged?:string|null, checking?:string, unheard?:string }} WorkerRow
  * @typedef {{ maxTotal:number, turns:()=>number, canContinue:(sessionId:string)=>boolean, checker?:boolean }} WorkerLimits
- * @typedef {{ available:number, open:{request:string,name?:string,task:string,waitsFor?:string[]}[], more?:number, canContinue?:string[], canCheck?:string[], canSubmit?:string[], checking?:string[], named?:Record<string,string> }} WorkerFacts
+ * @typedef {{ available:number, open:{request:string,name?:string,task:string,waitsFor?:string[]}[], more?:number, canContinue?:string[], canCheck?:string[], canSubmit?:string[], checking?:string[], outOfUsageUntil?:string, named?:Record<string,string> }} WorkerFacts
+ * @typedef {Record<string, { waits:number, until:number }>} Dry the agents whose account has nothing left, and when to try again
  * @typedef {import('./wake-store.mjs').WakeState} WakeState
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
  */
@@ -52,6 +55,24 @@ export const waitsFor = (state, r) => r.state === 'waiting' ? (r.after ?? []).fi
  */
 export const awaitsWorkers = state => Boolean(state.requests?.some(r => unstarted(r) && !waitsFor(state, r).length)) || Object.values(state.workers ?? {}).some(w => !w.done);
 
+// An account that has nothing left says so in seconds. A turn that lasts longer than this is working.
+const ALIVE = 90000;
+/** Minutes before each new try. An account can be out for hours, and every try costs one turn. @param {number} waits */
+export const usageWait = waits => Math.min(60, 5 * 2 ** (waits - 1)) * 60000;
+
+/**
+ * Whether a worker of this agent can start. After a wait only one goes first, so that an account that is still
+ * out costs one turn and not one for each task.
+ * @param {WakeState} state @param {string} agent @param {(w:WorkerRow)=>string} agentOf @param {number} now
+ */
+export function hasUsage(state, agent, agentOf, now) {
+  const dry = state.dry?.[agent];
+  if (!dry) return true;
+  if (now < dry.until) return false;
+  const first = Object.values(state.workers ?? {}).filter(w => !w.done && w.since >= dry.until && agentOf(w) === agent);
+  return !first.length || first.some(w => now - w.since >= ALIVE);
+}
+
 /** Commits somebody asked the operator to check. @param {import('../persistent-runs.mjs').PersistentDb} db @param {string[]} events */
 export const submittedCommits = (db, events) => new Set(events.map(id => db.events[id]?.view)
   .filter(v => v?.kind === 'verification-request').map(v => v?.text ?? ''));
@@ -80,12 +101,14 @@ export function workerFacts(state, limits, submitted = new Set()) {
   const checking = Object.values(state.workers ?? {}).flatMap(w => w.done && w.commit && w.commit !== w.judged && w.commit !== w.unheard && submitted.has(w.commit) ? w.commit : []).slice(-LISTED);
   const canSubmit = Object.values(state.workers ?? {}).flatMap(w => w.done && w.commit && w.commit !== w.judged && !submitted.has(w.commit) ? w.commit : []).slice(-LISTED);
   const names = [...new Set(requests.flatMap(r => r.name ?? []))].slice(-2 * LISTED);
-  return { available: Math.max(0, Math.min(limits.maxTotal - requests.length, turns)),
+  const until = Math.max(0, ...Object.values(state.dry ?? {}).map(d => d.until));
+  return { available: Math.max(0, Math.min(limits.maxTotal - requests.filter(r => !r.again).length, turns)),
     open: open.slice(0, LISTED).map(r => {
       const missing = waitsFor(state, r);
       return { request: r.id, ...(r.name ? { name: r.name } : {}), task: r.task.slice(0, TITLE), ...(missing.length ? { waitsFor: missing } : {}) };
     }),
     ...(open.length > LISTED ? { more: open.length - LISTED } : {}), ...(idle.length ? { canContinue: idle } : {}), ...(delivered.length ? { canCheck: delivered } : {}), ...(canSubmit.length ? { canSubmit } : {}), ...(checking.length ? { checking } : {}),
+    ...(until ? { outOfUsageUntil: new Date(until).toISOString() } : {}),
     ...(names.length ? { named: Object.fromEntries(names.map(name => [name, named(state, name).state])) } : {}) };
 }
 
@@ -182,17 +205,53 @@ export function createWorkerStore(core, update) {
     },
     /**
      * The event and the mark commit together: a restart neither repeats nor loses a delivery.
-     * @param {Ensemble} row @param {string} sessionId @param {{turn:number, request?:string, status:string, commit:string|null, check?:boolean, text:string}} delivery
+     * `dry` is the agent whose account ran out of usage in this turn. `again` starts the task again when it is back: in
+     * the same conversation, or `from` what is left of it. The coordinator has nothing to decide then, so it is not woken.
+     * @param {Ensemble} row @param {string} sessionId @param {{turn:number, request?:string, status:string, commit:string|null, check?:boolean, text:string, dry?:string, again?:{session?:string, from?:string}}} delivery
      */
-    finished(row, sessionId, { turn, request: requestId, status, commit, check, text }) {
+    finished(row, sessionId, { turn, request: requestId, status, commit, check, text, dry, again }) {
       return update(row, (s, run, db) => {
         const workers = s.workers ??= {};
         const old = workers[sessionId];
         if (old?.done && old.turn === turn) return false;
-        const report = core.append(db, run, { source: 'worker', kind: 'worker-finished', text, ...(requestId ? { replyTo: requestId } : {}) });
+        const now = Date.parse(core.now());
+        const agent = dry ?? '';
+        const wait = s.dry?.[agent];
+        // Several workers find the same empty account at once. Only a try after the wait makes the next wait longer.
+        if (dry && (!wait || wait.until <= now)) {
+          const waits = wait && old && now - old.since < ALIVE ? wait.waits + 1 : 1;
+          s.dry = { ...s.dry, [dry]: { waits, until: now + usageWait(waits) } };
+        }
+        const asked = again && s.requests?.find(r => r.id === requestId);
+        const report = core.append(db, run, { source: asked ? 'hub' : 'worker', kind: 'worker-finished', text, ...(requestId ? { replyTo: requestId } : {}) });
         if (check && commit) core.append(db, run, { source: 'hub', kind: 'verification-request', text: commit });
         workers[sessionId] = { turn, done: true, since: Date.parse(core.now()), status, commit, ...(check && commit ? { checking: report } : {}), ...(requestId ? { request: requestId } : {}) };
         launched(s, requestId, sessionId);
+        if (asked) {
+          const { task, name, after, doneWhen, check: checkOf, commit: checked } = asked;
+          const id = core.append(db, run, { source: 'hub', kind: 'worker-request', replyTo: asked.id, text: task });
+          s.requests?.push({ id, task, ...(name ? { name } : {}), ...(after ? { after } : {}), ...(doneWhen ? { doneWhen } : {}),
+            ...(checkOf ? { check: checkOf, commit: checked } : {}), ...again, again: true, state: 'waiting' });
+        }
+        return true;
+      });
+    },
+    /** A worker of this agent ended with an answer, so its account works. @param {Ensemble} row @param {string} agent */
+    usable(row, agent) {
+      return update(row, s => {
+        if (!s.dry?.[agent] || s.dry[agent].until > Date.parse(core.now())) return false;
+        delete s.dry[agent];
+        if (!Object.keys(s.dry).length) delete s.dry;
+        return true;
+      });
+    },
+    /** One commit passed every check of the operator. @param {Ensemble} row @param {string} commit */
+    reached(row, commit) {
+      return update(row, (s, run, db) => {
+        if (s.reached) return false;
+        s.reached = commit;
+        delete s.idle;
+        core.append(db, run, { source: 'hub', kind: 'goal-reached', text: commit });
         return true;
       });
     },
@@ -206,6 +265,7 @@ export function createWorkerStore(core, update) {
         if (!worker || worker.ref === ref) return false;
         worker.ref = ref;
         if (!verdict) return true;
+        if (verdict.outcome === 'withdrawn' && verdict.commit === s.reached) delete s.reached;
         worker.outcome = verdict.outcome;
         worker.judged = verdict.commit;
         delete worker.checking;

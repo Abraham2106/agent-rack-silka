@@ -3,13 +3,14 @@ import { redactSecrets } from '../redact.mjs';
 import { validRoutes } from './shadow.mjs';
 import { queueDotMessage } from './store-core.mjs';
 import { addQuiet, createWorkerMessages, decideProblem, isQuiet } from './worker-messages.mjs';
-import { awaitsWorkers, createWorkerStore, submittedCommits, waitsFor, workerAskProblem, workerFacts } from './worker-store.mjs';
+import { awaitsWorkers, createWorkerStore, submittedCommits, waitsFor, usageWait, workerAskProblem, workerFacts } from './worker-store.mjs';
 import { assertWriter } from './writer-lineage.mjs';
 
 /**
  * @typedef {{ epoch:number, context:string, routes?:import('./shadow.mjs').Route[], workers?:import('./worker-store.mjs').WorkerAsk[], decide?:string|string[], note?:string, submit?:string|string[], drop?:string[], wakeAt?:string }} Decision
- * @typedef {{ epoch:number, operation:string, from:number, end:number, held?:string[], attempt:number, messages:import('../persistent-runs.mjs').PersistentEventView[], started:number, alarm?:number, workers?:import('./worker-store.mjs').WorkerFacts, launches?:number, waits?:number, sessionId?:string, decision?:Decision }} Batch
- * @typedef {{ epoch:number, cursor:number, held?:string[], context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, paused?:string[], rejected?:string, answer?:string, agent?:string, history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
+ * @typedef {{ epoch:number, operation:string, from:number, end:number, held?:string[], attempt:number, messages:import('../persistent-runs.mjs').PersistentEventView[], started:number, alarm?:number, goal?:Goal, workers?:import('./worker-store.mjs').WorkerFacts, launches?:number, waits?:number, sessionId?:string, decision?:Decision }} Batch
+ * @typedef {{ epoch:number, cursor:number, held?:string[], context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, failing?:string, dry?:import('./worker-store.mjs').Dry, reached?:string, idle?:{ times:number, at:number }, paused?:string[], rejected?:string, answer?:string, agent?:string, history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
+ * @typedef {{ reached:string|false, tests:string[] }} Goal what the operator checks, all of it on one commit
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
  */
 
@@ -33,7 +34,9 @@ const INSTRUCTIONS = [
   'When present: rejected says why your previousAnswer could not be used: correct that and return the whole answer again instead of starting over, firedAlarm is the alarm that caused this turn, and pendingAlarm is still set unless you return a new wakeAt.',
 ];
 // Only for a grant that lets its coordinator ask for workers.
-const WORKER_INSTRUCTIONS = 'You may ask the hub for workers with optional workers: [{name:"short-name",task:"complete instructions",doneWhen:"acceptance, or omit it to use the charter\'s"}], at most workers.available. Each one starts from the base commit in its own copy and sees only its task, not this conversation or other workers\' files. workers.open is already requested. A worker-finished message tells you what the hub observed: commit, files and status. Its claims are the worker\'s own words, not facts. kept is a commit with what it left uncommitted: nobody checked it, but do not ask for that work again. Let a worker start with git merge <kept>. Only a verdict message says that a commit was checked, and passed means that the operator\'s tests ran and passed. Nobody has read that code for what they do not cover, or for a case written only to pass one of them. Read a commit with git show. To correct or finish the work of one worker, add session:"id" with an id of workers.canContinue: your task is then its next message, and it keeps its conversation and its copy. When a task needs the work of others, add after:["name"]: it starts by itself once those tasks passed and is told their commits. Such a task shows waitsFor in workers.open; if that will never pass, end it with drop:["name"]. workers.named is what the hub knows of each name. If workers.canCheck is present, check:"id" with one of those ids asks an independent agent that cannot change files what is wrong with that delivery, and task says what to look at. Its answer is an opinion. submit takes only a commit that a worker delivered, never kept or one of your own: workers.canSubmit lists those that wait for it. With several commits, submit may be a list. Your context is only your own words: a worker exists only if workers.open lists it or a message reports it. workers.checking lists what is being checked, because you submitted it or because the hub checks deliveries by itself: its verdict will wake you, so do not submit it. While workers.open and workers.checking are empty, an answer without workers, submit, note or wakeAt is discarded, because nothing would continue the work. If nothing is left to do, say so in a note. What the operator writes to you reaches no worker: use it to decide and to instruct them, but do not repeat it or say that it came from the operator unless the operator asks you to pass it on. Workers can write to you: a question waits for your answer. Optional decide (one short text or a list) reaches every worker, running or later.';
+const WORKER_INSTRUCTIONS = 'You may ask the hub for workers with optional workers: [{name:"short-name",task:"complete instructions",doneWhen:"acceptance, or omit it to use the charter\'s"}], at most workers.available. Each one starts from the base commit in its own copy and sees only its task, not this conversation or other workers\' files. workers.open is already requested. A worker-finished message tells you what the hub observed: commit, files and status. Its claims are the worker\'s own words, not facts. kept is a commit with what it left uncommitted: nobody checked it, but do not ask for that work again. Let a worker start with git merge <kept>. Only a verdict message says that a commit was checked, and passed means that the operator\'s tests ran and passed. Nobody has read that code for what they do not cover, or for a case written only to pass one of them. Read a commit with git show. To correct or finish the work of one worker, add session:"id" with an id of workers.canContinue: your task is then its next message, and it keeps its conversation and its copy. When a task needs the work of others, add after:["name"]: it starts by itself once those tasks passed and is told their commits. Such a task shows waitsFor in workers.open; if that will never pass, end it with drop:["name"]. workers.named is what the hub knows of each name. If workers.canCheck is present, check:"id" with one of those ids asks an independent agent that cannot change files what is wrong with that delivery, and task says what to look at. Its answer is an opinion. submit takes only a commit that a worker delivered, never kept or one of your own: workers.canSubmit lists those that wait for it. With several commits, submit may be a list. Your context is only your own words: a worker exists only if workers.open lists it or a message reports it. workers.checking lists what is being checked, because you submitted it or because the hub checks deliveries by itself: its verdict will wake you, so do not submit it. While workers.open and workers.checking are empty, an answer without workers, submit, note or wakeAt is discarded, because nothing would continue the work. If nothing is left to do, say so in a note. What the operator writes to you reaches no worker: use it to decide and to instruct them, but do not repeat it or say that it came from the operator unless the operator asks you to pass it on. Workers can write to you: a question waits for your answer. Optional decide (one short text or a list) reaches every worker, running or later. workers.outOfUsageUntil means that the account of the workers has nothing left: the hub starts their open tasks again by itself, so do not ask for them again.';
+// Only for a grant with `persist`.
+const GOAL_INSTRUCTIONS = 'goal.tests are the checks of the operator. goal.reached is the commit that passed all of them, or false. While it is false the work is not finished, and the hub wakes you again when nothing is running.';
 
 /**
  * Escaping covers every quote and backslash, so this is never less than what
@@ -52,8 +55,6 @@ export function clip(text, keep, where) {
 const PAUSE = 'silka stop';
 /** The account of the agent has nothing left for now. Time solves it, so it is not a failed attempt. */
 export const OUT_OF_USAGE = 'out-of-usage';
-/** Minutes before each new try. An account can be out for hours, and every try costs one turn. @param {number} waits */
-const usageWait = waits => Math.min(60, 5 * 2 ** (waits - 1)) * 60000;
 /** @returns {WakeState} */
 const fresh = () => ({ epoch: 0, cursor: 0, context: '', history: [] });
 /** @param {WakeState} state @param {import('../persistent-runs.mjs').PersistentRun} run */
@@ -80,13 +81,13 @@ function shrink(keep, make, fits) {
  * Long copies give way in order: charter fields, messages and only then the
  * context. Stored records stay whole. The text depends on stored state alone,
  * so relaunching an operation keeps the digest it was reserved with.
- * @param {Ensemble} row @param {WakeState} state @param {Pick<Batch,'epoch'|'messages'|'alarm'|'workers'>} batch
+ * @param {Ensemble} row @param {WakeState} state @param {Pick<Batch,'epoch'|'messages'|'alarm'|'workers'|'goal'>} batch
  */
-export function wakePrompt(row, state, { epoch, messages, alarm, workers }) {
+export function wakePrompt(row, state, { epoch, messages, alarm, workers, goal }) {
   const { answer } = state;
   const previousAnswer = answer && shrink(answer.length, keep => clip(answer, keep, 'the rest did not fit'), text => size(JSON.stringify(text)) < ANSWER_ROOM);
   /** @param {Ensemble['charter']} charter @param {string} context @param {Batch['messages']} sent */
-  const render = (charter, context, sent) => [...INSTRUCTIONS, ...(workers ? [WORKER_INSTRUCTIONS] : []), JSON.stringify({ epoch, charter, context, workers,
+  const render = (charter, context, sent) => [...INSTRUCTIONS, ...(workers ? [WORKER_INSTRUCTIONS] : []), ...(goal ? [GOAL_INSTRUCTIONS] : []), JSON.stringify({ epoch, charter, context, workers, goal,
     rejected: state.rejected, previousAnswer,
     firedAlarm: alarm && new Date(alarm).toISOString(),
     pendingAlarm: state.wakeAt && new Date(state.wakeAt).toISOString(),
@@ -169,11 +170,18 @@ export function createWakeStore(core, completionTarget) {
       return { value: globalThis.structuredClone(state), changed };
     });
   }
+  /** @param {import('../persistent-runs.mjs').PersistentDb} db @param {import('../persistent-runs.mjs').PersistentRun} run @param {string} text */
+  function alert(db, run, text) {
+    queueDotMessage(db, run, core.append(db, run, { source: 'coordinator', kind: 'needs-human', to: 'dot', text }), completionTarget);
+  }
   return {
     workers: createWorkerStore(core, update),
     messages: createWorkerMessages(core, update),
-    /** @param {Ensemble} row @param {import('./worker-store.mjs').WorkerLimits} [limits] present when it may ask for workers */
-    prepare(row, limits) {
+    /**
+     * @param {Ensemble} row @param {import('./worker-store.mjs').WorkerLimits} [limits] present when it may ask for workers
+     * @param {string[]} [tests] the checks that one commit has to pass before the work can rest; only with `persist`
+     */
+    prepare(row, limits, tests) {
       return update(row, (s, run, db) => {
         const now = Date.parse(core.now());
         if (isStopped(s, run) || s.active || s.blocked || (s.retryAt ?? 0) > now) return false;
@@ -181,6 +189,7 @@ export function createWakeStore(core, completionTarget) {
         if (limits && limits.turns() < 2 && awaitsWorkers(s)) return false;
         const alarm = s.wakeAt && s.wakeAt <= now ? s.wakeAt : undefined;
         const epoch = s.epoch + 1;
+        const goal = tests && { reached: s.reached ?? /** @type {const} */ (false), tests };
         // Frozen with the batch: a relaunch has to repeat the same prompt.
         const workers = limits && workerFacts(s, limits, submittedCommits(db, run.events));
         /** @type {Batch['messages']} */
@@ -188,7 +197,7 @@ export function createWakeStore(core, completionTarget) {
         // What earlier batches had no place for. The cursor has already passed it.
         const unread = new Set(Object.values(s.workers ?? {}).flatMap(w => w.checking ?? []));
         const quiet = (s.held ?? []).flatMap(id => db.events[id]?.view ?? []);
-        const free = () => PROMPT_LIMIT - RETRY_ROOM - size(wakePrompt(row, s, { epoch, messages: [], alarm, workers }));
+        const free = () => PROMPT_LIMIT - RETRY_ROOM - size(wakePrompt(row, s, { epoch, messages: [], alarm, workers, goal }));
         let end = s.cursor;
         let room = 0;
         for (; end < run.events.length && messages.length < 12; end++) {
@@ -209,7 +218,18 @@ export function createWakeStore(core, completionTarget) {
           room -= needs;
           messages.push(v);
         }
-        if (!messages.length && !alarm) return false;
+        if (!messages.length && !alarm) {
+          // Nothing runs, nothing is on its way and the goal is not reached: without this, nobody would go on.
+          if (!goal || goal.reached || !s.epoch || s.wakeAt || awaitsWorkers(s) || workers?.checking?.length) return false;
+          if (!s.idle) {
+            s.idle = { times: 0, at: now };
+          }
+          if (s.idle.at > now) return false;
+          const times = s.idle.times + 1;
+          s.idle = { times, at: now + usageWait(times) };
+          // It keeps trying, but by now a person may see what is missing.
+          if (times === 3) alert(db, run, 'goal-not-reached: the coordinator asks for nothing and no commit passed every check');
+        }
         if (!messages.length) room = free();
         const held = addQuiet(messages, quiet, v => {
           const needs = size(JSON.stringify(v));
@@ -218,13 +238,13 @@ export function createWakeStore(core, completionTarget) {
           return true;
         }, run.events);
         s.epoch = epoch;
-        s.active = { epoch, operation: randomUUID(), from: s.cursor, end, ...(held.length ? { held } : {}), messages, attempt: 1, started: now, alarm, workers };
+        s.active = { epoch, operation: randomUUID(), from: s.cursor, end, ...(held.length ? { held } : {}), messages, attempt: 1, started: now, alarm, workers, ...(goal ? { goal } : {}) };
         if (alarm) delete s.wakeAt;
         return true;
       });
     },
-    /** @param {Ensemble} row @param {Batch} batch @param {{sessionId?:string,agent?:string,decision?:Decision,relaunch?:boolean,fail?:string,reason?:string,answer?:string,commit?:boolean}} action @param {number} maxAttempts */
-    step(row, batch, action, maxAttempts) {
+    /** @param {Ensemble} row @param {Batch} batch @param {{sessionId?:string,agent?:string,decision?:Decision,relaunch?:boolean,fail?:string,reason?:string,answer?:string,commit?:boolean}} action @param {number} maxAttempts @param {boolean} [persist] never gives up on what time can solve */
+    step(row, batch, action, maxAttempts, persist = false) {
       return update(row, (s, run, db) => {
         const b = s.active;
         if (!b || b.operation !== batch.operation || b.epoch !== batch.epoch || s.epoch !== batch.epoch) throw Error('Stale coordinator epoch.');
@@ -279,6 +299,8 @@ export function createWakeStore(core, completionTarget) {
           s.context = d.context;
           s.cursor = b.end;
           s.held = b.held;
+          if (d.workers?.length) delete s.idle;
+          delete s.failing;
           delete s.retryAt;
           delete s.rejected;
           delete s.answer;
@@ -293,7 +315,10 @@ export function createWakeStore(core, completionTarget) {
           }
           const waits = (b.waits ?? 0) + (action.fail === OUT_OF_USAGE ? 1 : 0);
           const waiting = waits > (b.waits ?? 0);
-          const blocked = !stopped && !waiting && (b.attempt >= maxAttempts || action.fail.startsWith('E_'));
+          const refused = action.fail.startsWith('E_');
+          const tired = !stopped && !waiting && !refused && b.attempt >= maxAttempts;
+          const blocked = !stopped && !waiting && (refused || (tired && !persist));
+          const why = action.fail + (action.reason ? ': ' + action.reason : '');
           if (blocked || stopped) {
             // The cursor keeps the messages, but only the batch knows about its alarm.
             if (b.alarm) s.wakeAt = b.alarm;
@@ -301,11 +326,11 @@ export function createWakeStore(core, completionTarget) {
           }
           if (blocked) {
             s.blocked = action.fail;
-            const eventId = core.append(db, run, { source: 'coordinator', kind: 'needs-human', to: 'dot',
-              text: action.fail + (action.reason ? ': ' + action.reason : '') });
-            queueDotMessage(db, run, eventId, completionTarget);
+            alert(db, run, why);
           } else if (!stopped) {
-            s.retryAt = now + (waiting ? usageWait(waits) : 1000 * b.attempt);
+            if (tired) s.failing = action.fail;
+            if (tired && b.attempt === maxAttempts) alert(db, run, why + ' (the hub keeps trying)');
+            s.retryAt = now + (waiting ? usageWait(waits) : tired ? usageWait(b.attempt - maxAttempts + 1) : 1000 * b.attempt);
             s.active = { ...b, waits, attempt: b.attempt + (waiting ? 0 : 1), operation: randomUUID(), epoch: ++s.epoch,
               started: s.retryAt, launches: undefined, sessionId: undefined, decision: undefined };
           }
@@ -321,11 +346,14 @@ export function createWakeStore(core, completionTarget) {
      */
     unblock(row) {
       return update(row, (s, run, db) => {
-        if (s.active?.waits && s.retryAt) {
+        const now = Date.parse(core.now());
+        const waiting = Object.values(s.dry ?? {}).filter(d => d.until > now);
+        for (const d of waiting) d.until = now;
+        if ((s.active?.waits || s.failing) && s.retryAt) {
           delete s.retryAt;
           return true;
         }
-        if (!s.blocked) return false;
+        if (!s.blocked) return waiting.length > 0;
         core.append(db, run, { source: 'coordinator', kind: 'unblocked', text: s.blocked });
         delete s.blocked;
         return true;
@@ -354,10 +382,15 @@ export function createWakeStore(core, completionTarget) {
     /** What the operator has to know when nothing advances. @param {Ensemble} row */
     state(row) {
       return core.tx(/** @returns {{value:string}} */ db => {
-        const { blocked, paused, active, retryAt = 0 } = db.coordinators?.[row.id] ?? {};
+        const { blocked, paused, active, failing, dry = {}, retryAt = 0 } = db.coordinators?.[row.id] ?? {};
+        const now = Date.parse(core.now());
+        const until = Math.max(0, ...Object.values(dry).map(d => d.until));
+        const at = (/** @type {number} */ time) => ', next try at ' + new Date(time).toISOString();
         return { value: paused?.length ? 'paused' : core.runOf(db, row.rootRunId).halted ? 'halted'
           : blocked ? 'blocked: ' + blocked
-            : active?.waits && retryAt > Date.parse(core.now()) ? 'out of usage, next try at ' + new Date(retryAt).toISOString() : 'active' };
+            : active?.waits && retryAt > now ? 'out of usage' + at(retryAt)
+              : failing && retryAt > now ? 'failing: ' + failing + at(retryAt)
+                : until > now ? 'workers out of usage' + at(until) : 'active' };
       });
     },
     /** @param {Ensemble} row */

@@ -204,6 +204,14 @@ An enabled strict hub SHALL retain a frozen journal range and a unique epoch per
 - **WHEN** a turn ends because the account of the agent has no usage left
 - **THEN** the same messages are tried again after a growing wait of at most one hour, without a used attempt, no worker starts meanwhile, and the operator can see the wait and end it
 
+#### Scenario: The account of the workers runs out of usage (ensemble-deliveries.test.mjs)
+- **WHEN** workers end because their account has no usage left and they have no clean commit
+- **THEN** the coordinator is not woken, one worker tries first after a growing wait of at most one hour, and each task goes on in its own conversation, or from what it left, without counting as a new worker
+
+#### Scenario: An ensemble works until its goal is reached (ensemble-persist.test.mjs)
+- **WHEN** a grant has `persist`, and its coordinator keeps failing or asks for nothing while no commit passed every check
+- **THEN** a person is told once, the hub keeps trying after growing waits, and it rests when one commit passed every check; an exhausted or expired grant still stops it
+
 #### Scenario: More messages than one prompt can carry (ensemble-supervisor.test.mjs)
 - **WHEN** the pending messages, one single message or the charter would exceed the prompt limit
 - **THEN** the rest stay pending, only the prompt copy is cut with a marker, and the stored records stay whole

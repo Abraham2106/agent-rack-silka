@@ -58,7 +58,7 @@ other error. That is a wait, not a failed attempt: the same range is tried again
 after 5, 10, 20 and 40 minutes and then every hour, and no worker starts in the
 meantime. Every try costs one turn, so the turn limit and the expiry still end it.
 `silka budget` shows the time of the next try and `silka resume` ends the wait. The
-line is recognized by its words. An unknown message still blocks after `maxAttempts`.
+line is recognized by its words. An unknown message still blocks after `maxAttempts`, unless the grant has `persist` (ADR-0035).
 
 Only a zero-exit completed session with a valid current-epoch decision can
 settle. The hub saves the decision before applying it. Output events, cursor

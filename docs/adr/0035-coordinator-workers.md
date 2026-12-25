@@ -298,6 +298,30 @@ It is off by default for one reason: a check runs the delivered code with the pe
 operator, outside the sandbox of its worker, and now nobody looks at it before. Use it where you
 would run that code without reading it first.
 
+## When the account of the workers is empty
+
+Asking for another worker does not help then, and the coordinator did it seven times in two minutes. The hub
+now waits by itself, 5, 10, 20 and 40 minutes and then every hour. After each wait one worker goes first: if
+it lasts ninety seconds, or ends well, the others follow. Each one continues its own conversation, and when that is not possible
+another one starts from what it left. The coordinator is not woken and `maxTotal` does not count these tries,
+but each one costs a turn. A clean commit is a delivery like any other. `silka budget` shows the wait and
+`silka resume` ends it. The checker has its own account, so it waits apart.
+
+## Work until the goal is reached
+
+An ensemble that runs for days meets failures that nobody is there to solve. With `"persist": true` in
+`coordinator`, which needs `workers.check`:
+
+- A coordinator that fails `maxAttempts` times tells a person once and keeps trying, with the same waits. Before,
+  a network that was down for some seconds stopped it for good.
+- The goal is that one commit passes every test of `check`. The prompt says whether it is reached. While
+  it is not, and nothing runs and no alarm is set, the hub wakes the coordinator: at once, and then after growing waits
+  until it asks for work again. The third time in a row it also tells a person.
+- When it is reached, the journal says `goal-reached` with the commit, and the ensemble rests until somebody writes to it.
+
+The operator still decides how much this can cost: the turns, the expiry and a pause stop it as before. It is off by
+default because a coordinator that says that it cannot go on may be right, and every wake costs a turn.
+
 ## What a passed check does not say
 
 In a race, a worker spent eight minutes on one test and ended with a special case that passed it. The

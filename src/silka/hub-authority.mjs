@@ -15,7 +15,7 @@ import { evaluateSafetyPolicy } from './safety-policy.mjs';
 import { stripSilkaMark } from './mark.mjs';
 
 /**
- * @typedef {{ id:string, project:string, parentId?:string, maxTurns:number, expiresAt:string, agent:string, mode:string, allowCodexCommits?:boolean, coordinator?:{agent?:string,maxAttempts?:number,timeoutMs?:number,workers?:WorkerGrant} }} Grant
+ * @typedef {{ id:string, project:string, parentId?:string, maxTurns:number, expiresAt:string, agent:string, mode:string, allowCodexCommits?:boolean, coordinator?:{agent?:string,maxAttempts?:number,timeoutMs?:number,persist?:boolean,workers?:WorkerGrant} }} Grant
  * @typedef {{ checker?:string, check?:import('./ensemble-checks.mjs').CheckPlan, maxActive?:number, maxTotal?:number, timeoutMs?:number, acceptUnsandboxedAgentWorkspaceWriteRisk?:boolean }} WorkerGrant
  * @typedef {{ owner:string, digest:string, at:string, sessionId?:string }} Reservation
  * @typedef {{ version:1, reservations:Record<string,Reservation>, parents:Record<string,string|null> }} Ledger
@@ -146,7 +146,7 @@ export function createAuthority(dir, grants, launched = () => false) {
 /** A typo must not leave a limit at its default. @param {WorkerGrant} workers */
 function assertWorkerLimits(workers) {
   /** @type {Record<string, [number, number]>} */
-  const ranges = { maxActive: [1, 10], maxTotal: [1, 100], timeoutMs: [1000, 86400000] };
+  const ranges = { maxActive: [1, 10], maxTotal: [1, 10000], timeoutMs: [1000, 86400000] };
   if (!workers || typeof workers !== 'object' || Array.isArray(workers) || Object.entries(workers).some(([key, value]) => {
     if (key === 'checker') return typeof value !== 'string' || !value;
     if (key === 'check') {
@@ -192,6 +192,9 @@ export function installAuthority(ctx, policy) {
         || maxAttempts < 1 || maxAttempts > 10 || !Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 3600000) {
         throw Error('Invalid coordinator limits.');
       }
+      const { persist = false, workers } = grant.coordinator;
+      // Without checks nobody could say that the goal was reached, and it would never rest.
+      if (typeof persist !== 'boolean' || (persist && !workers?.check)) throw Error('coordinator.persist needs workers.check, which says when the goal is reached. See ADR-0035.');
       if (!Object.hasOwn(ctx.config.agents, coordinatorAgent(grant))) throw Error('The hub has no such coordinator agent.');
       if (nativePolicy(ctx, coordinatorAgent(grant), 'read-only').refused) throw Error('The coordinator agent cannot enforce read-only.');
       if (grant.coordinator.workers !== undefined) assertWorkerLimits(grant.coordinator.workers);

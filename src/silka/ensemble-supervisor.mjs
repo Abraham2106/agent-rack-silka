@@ -10,6 +10,7 @@ import { deliveredCommits } from './runs/worker-store.mjs';
 import { silkaConfigDir } from './paths.mjs';
 import { followUp } from './rack-conversations.mjs';
 import { redactSecrets } from './redact.mjs';
+import { plannedFiles } from './verifier.mjs';
 
 /**
  * @typedef {NonNullable<ReturnType<typeof import('./hub-authority.mjs').installAuthority>>} Authority
@@ -25,17 +26,17 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
   const { runs, launch, guard } = authority;
   const row = runs.findEnsemble(grant.project);
   if (!row || row.id !== grant.id || !grant.coordinator) throw Error('Invalid coordinator registration.');
-  const { maxAttempts = 3, timeoutMs = 900000, workers } = grant.coordinator;
+  const { maxAttempts = 3, timeoutMs = 900000, persist = false, workers } = grant.coordinator;
   const store = runs.wakes;
   const state = store.prepare(row, workers && { maxTotal: workers.maxTotal ?? 10, checker: Boolean(workers.checker), turns: () => guard.budget(grant).remaining,
-    canContinue: id => Boolean(followUp(ctx.sessionManager, id)) });
+    canContinue: id => Boolean(followUp(ctx.sessionManager, id)) }, persist ? plannedFiles(workers?.check) : undefined);
   const b = state.active;
   if (!b || (state.retryAt ?? 0) > Date.now()) return;
   const receipts = path.join(silkaConfigDir(), 'launch-receipts', 'authority');
   const file = path.join(receipts, b.operation + '.json');
   /** @param {string} code @param {string} [reason] @param {string} [answer] */
   const fail = (code, reason, answer) => {
-    const next = store.step(row, b, { fail: code, reason, answer }, maxAttempts);
+    const next = store.step(row, b, { fail: code, reason, answer }, maxAttempts, persist);
     if (next.blocked) {
       console.error('Ensemble requires operator review', row.id, next.blocked,
         store.notifies(row) ? '' : '(recorded in the run journal only: this hub has no completion destination)');

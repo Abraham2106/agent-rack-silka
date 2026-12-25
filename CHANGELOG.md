@@ -30,6 +30,10 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   every verdict of `silka verify` wakes it, also after a crash of the hub. Opt in per grant (ADR-0035).
 - With `workers.check` in the grant, the hub checks a delivery when it arrives. The coordinator no longer spends one turn
   to ask for the check and another to read it, and a task that waits for that part starts as soon as it passes (ADR-0035).
+- Workers whose account runs out of usage wait and go on by themselves, in the same conversation and copy. It used to be
+  a failed delivery: a coordinator spent seven workers in two minutes on an account that was empty, and gave up.
+- `coordinator.persist` keeps an ensemble going until one commit passes every check of the grant. Failures that time can
+  solve no longer block it, and it is woken when nothing runs and the goal is not reached. `maxTotal` accepts up to 10000.
 - Finished work is no longer lost when its turn ends badly. A commit from a turn that ran out of time could never be
   checked, and the ensemble waited for its verdict without end. A check that gives nothing twice is now always told.
 - An OpenCode turn waits one minute, after its final answer, for what its agent left in the background. It stayed open
