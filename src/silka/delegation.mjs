@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { criterionDigest, delegationEvidence, settledVerification } from './evidence.mjs';
+import { readShared, wroteShared } from './json-cache.mjs';
 import { withFileLock, writeAtomic } from './lock.mjs';
 import { redactSecrets } from './redact.mjs';
 import { pathKey, pathsEqual } from './paths.mjs';
@@ -79,7 +80,7 @@ function request(raw) {
 /** @param {string} file @returns {LedgerState} */
 function readLedger(file) {
   try {
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const data = structuredClone(readShared(file));
     if (data.version !== 1 || !data.entries || Array.isArray(data.entries) || typeof data.entries !== 'object') {
       throw fail('E_STATE', 'The delegation register is not valid.');
     }
@@ -227,7 +228,11 @@ export function createDelegation({ file, sharedFile = null, launchPollMs = 100, 
     return withFileLock(targetFile + '.lock', () => {
       const state = readLedger(targetFile);
       const result = change(state.entries);
-      if (result.write) writeAtomic(targetFile, JSON.stringify(state) + '\n');
+      if (result.write) {
+        const text = JSON.stringify(state);
+        writeAtomic(targetFile, text + '\n');
+        wroteShared(targetFile, JSON.parse(text));
+      }
       return result.value;
     });
   };

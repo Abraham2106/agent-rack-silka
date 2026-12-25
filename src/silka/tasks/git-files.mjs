@@ -14,6 +14,9 @@ function read(file) {
   }
 }
 
+/** @type {Map<string, { key:string, shared:string|undefined, folders:{ own:string, common:string } }>} */
+const found = new Map();
+
 /**
  * @param {string} root the top folder of a checkout, main or linked
  * @returns {{ own:string, common:string }|undefined} its Git folder, and the one it shares with the other checkouts
@@ -23,8 +26,14 @@ export function gitFolders(root) {
   if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR) return undefined;
   try {
     const link = path.join(root, '.git');
+    const stat = fs.statSync(link, { bigint: true });
+    // The same file or folder leads to the same Git folder. Where that one says that the rest is, a worker can change.
+    const key = [stat.dev, stat.ino, stat.birthtimeNs, stat.isDirectory() ? '' : stat.mtimeNs].join();
+    const known = found.get(root);
+    // Git can move the branches of a repository to the other format at any time.
+    if (known?.key === key && read(path.join(known.folders.own, 'commondir')) === known.shared) return fs.existsSync(path.join(known.folders.common, 'reftable')) ? undefined : known.folders;
     let own = link;
-    if (!fs.statSync(link).isDirectory()) {
+    if (!stat.isDirectory()) {
       const target = /^gitdir: (.+)$/.exec(read(link) ?? '')?.[1];
       if (!target) return undefined;
       own = path.resolve(root, target);
@@ -33,6 +42,8 @@ export function gitFolders(root) {
     const common = shared ? path.resolve(own, shared) : own;
     // Branches in another format are not in files that can be read here.
     if (!fs.existsSync(path.join(own, 'HEAD')) || !fs.existsSync(path.join(common, 'objects')) || fs.existsSync(path.join(common, 'reftable'))) return undefined;
+    if (found.size > 5000) found.clear();
+    found.set(root, { key, shared, folders: { own, common } });
     return { own, common };
   } catch { return undefined; }
 }

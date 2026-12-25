@@ -17,7 +17,7 @@ they were:
   "workers": { "maxActive": 2, "maxTotal": 10, "timeoutMs": 3600000 } }
 ```
 
-- `maxActive`: workers of this ensemble running at once (1 to 10, default 2).
+- `maxActive`: workers of this ensemble running at once (default 15, no fixed ceiling: the machine has its own).
 - `maxTotal`: requests the coordinator may make in its whole life, new workers and
   follow-ups together (1 to 100, default 10). It stops a loop that makes them one by one.
 - `timeoutMs`: how long one worker turn may run before the hub cancels it

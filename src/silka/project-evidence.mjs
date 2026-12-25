@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { gitRun } from './tasks/git.mjs';
+import { gitRun, gitSoon } from './tasks/git.mjs';
 
 /** @typedef {{ files: string[], added: number, removed: number }} ObservedDiff */
 
@@ -15,13 +15,31 @@ const untracked = (cwd) => {
 
 // One machine-readable diff gives both names and counts. Avoid separate
 // --stat and --name-only processes, and distinguish failures from empty diffs.
+/** @param {string | undefined} base */
+const numstat = (base) => /** @type {string[]} */ (['diff', '--no-ext-diff', '--no-textconv', '--numstat', '-z', base, '--']);
+
 /** @param {string | undefined} cwd @param {string | undefined} base @returns {ObservedDiff | null} */
 export function observedDiff(cwd, base) {
-  const d = git(cwd, ['diff', '--no-ext-diff', '--no-textconv', '--numstat', '-z', base, '--']);
+  const d = git(cwd, numstat(base));
   if (!d.ok) return null;
   const u = untracked(cwd);
-  if (!u) return null;
-  const rows = d.stdout.split('\0');
+  return u && readDiff(d.stdout, u);
+}
+
+/**
+ * The same and whether something is not committed, with two processes at once and without stopping the hub.
+ * @param {string} cwd @param {string} base @returns {Promise<{ diff: ObservedDiff, dirty: boolean } | { failed: string }>}
+ */
+export async function observedState(cwd, base) {
+  const [d, s] = await Promise.all([gitSoon(cwd, numstat(base)), gitSoon(cwd, ['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all'])]);
+  if (!d.ok || !s.ok) return { failed: (d.ok ? s : d).stderr.trim().slice(0, 200) || 'git ended with ' + (d.ok ? s : d).status };
+  const diff = readDiff(d.stdout, s.stdout.split('\0').flatMap((row) => row.startsWith('?? ') && row.slice(3) !== '.silka/tasks.json' ? row.slice(3) : []));
+  return diff ? { diff, dirty: s.stdout !== '' } : { failed: 'unknown answer of git diff' };
+}
+
+/** @param {string} stdout @param {string[]} u the files that Git does not know @returns {ObservedDiff | null} */
+function readDiff(stdout, u) {
+  const rows = stdout.split('\0');
   /** @type {Set<string>} */
   const files = new Set();
   let added = 0, removed = 0;

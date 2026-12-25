@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { aside } from './aside.mjs';
 import { withFileLock, writeAtomic } from './lock.mjs';
 import { currentCommit, findGitRoot, gitRun } from './tasks/git.mjs';
 import { branchTip, gitFolders, headBranch } from './tasks/git-files.mjs';
 import { branchName, createTaskWorktree, hideDeniedFiles, isValidWorktree, worktreePath } from './tasks/worktree.mjs';
 import { redactSecrets } from './redact.mjs';
 import { pathsEqual } from './paths.mjs';
-import { observedDiff, worktreeArtifactIdentity } from './project-evidence.mjs';
+import { observedDiff, observedState, worktreeArtifactIdentity } from './project-evidence.mjs';
 
 const projectIdPattern = /^[0-9a-f-]{36}$/;
 const sourcePattern = /^[a-z0-9_.:-]{1,100}$/i;
@@ -154,12 +155,41 @@ export function createProjectSessions({ directory, roots, resolveWorkspace, ensu
   };
 }
 
+/** Copies that were made whole and that no agent has got yet, with what was found in them. @type {Map<string, { hiddenSecrets:string[] }>} */
+const whole = new Map();
+
+/** @param {ProjectRecord} project @param {string} key */
+const copyOf = (project, key) => {
+  const taskId = 'shared-' + project.id.replaceAll('-', '').slice(0, 12) + '-' + key.slice(0, 24);
+  return { taskId, wt: worktreePath(project.root, taskId), branch: branchName(taskId) };
+};
+
+/**
+ * Makes the copy of a worker before its launch, so that several are made at once and the hub does not stop.
+ * It never fails: what it leaves undone, `prepareProjectWorktree` does or repairs.
+ * @param {ProjectRecord} project @param {string} key
+ */
+export async function warmProjectWorktree(project, key) {
+  const { taskId, wt } = copyOf(project, key);
+  if (whole.has(wt) || fs.existsSync(wt)) return;
+  const made = await aside(import.meta.url, 'makeCopy', project, taskId).catch(() => undefined);
+  if (made) whole.set(wt, made);
+}
+
+/** For the thread of `warmProjectWorktree`. @param {ProjectRecord} project @param {string} taskId */
+export function makeCopy(project, taskId) {
+  const { hiddenSecrets, ...copy } = createTaskWorktree(project.root, taskId, project.baseCommit, { excludeState: false });
+  // The antivirus looks at each new file when it is read first, and the hub is about to read these.
+  if (!projectWorktreeExists(project, { taskId, ...copy })) throw Error('The new copy is not valid.');
+  return { hiddenSecrets };
+}
+
 /**
  * @param {ProjectRecord} project @param {string} key
  * @returns {{ taskId: string, worktreePath: string, branch: string, baseCommit?: string, hiddenSecrets?: string[] }}
  */
 export function prepareProjectWorktree(project, key) {
-  const taskId = 'shared-' + project.id.replaceAll('-', '').slice(0, 12) + '-' + key.slice(0, 24);
+  const { taskId, wt: expectedPath, branch } = copyOf(project, key);
   // Idempotent: a launch that failed definitively after preparing (e.g. the
   // hub never received the create) cleared its reservation but left this
   // worktree behind; the retry under the same key must reuse it, not die
@@ -169,8 +199,11 @@ export function prepareProjectWorktree(project, key) {
   // only, not a clean tree: the worktree's own .silka/ state may dirty it.)
   // An existing-but-invalid path with files in it still falls through to
   // createTaskWorktree's error — nothing is deleted there.
-  const expectedPath = worktreePath(project.root, taskId);
-  const branch = branchName(taskId);
+  const made = whole.get(expectedPath);
+  if (made) {
+    whole.delete(expectedPath);
+    return { taskId, worktreePath: expectedPath, branch, baseCommit: project.baseCommit, ...made };
+  }
   const exists = fs.existsSync(expectedPath);
   let headMatchesBase = false;
   if (exists) {
@@ -219,16 +252,19 @@ function finishWorktree(project, wt) {
   hideDeniedFiles(wt);
 }
 
+/** The files are only asked when the names differ. @param {string} a @param {string} b */
+const samePlace = (a, b) => path.resolve(a) === path.resolve(b) || fs.realpathSync(a) === fs.realpathSync(b);
+
 /** @param {ProjectRecord} project @param {ProjectTaskInput} task @returns {boolean} */
 export function projectWorktreeExists(project, task) {
   const t = /** @type {RequiredProjectTask} */ (task);
   try {
     // Both sides realpath'd: a junctioned SILKA_DATA_DIR makes the stored
     // spelling may differ from the real path without the worktree being wrong.
-    if (fs.realpathSync(t.worktreePath) !== fs.realpathSync(worktreePath(project.root, t.taskId))
-      || !isValidWorktree(t.worktreePath)) return false;
+    if (!samePlace(t.worktreePath, worktreePath(project.root, t.taskId))) return false;
     const [main, linked] = [gitFolders(project.root), gitFolders(t.worktreePath)];
-    if (main && linked) return headBranch(t.worktreePath) === 'refs/heads/' + t.branch && fs.realpathSync(main.common) === fs.realpathSync(linked.common);
+    if (main && linked) return headBranch(t.worktreePath) === 'refs/heads/' + t.branch && samePlace(main.common, linked.common);
+    if (!isValidWorktree(t.worktreePath)) return false;
     const args = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
     const rootCommon = gitRun(project.root, args, { repoRoot: project.root });
     const info = gitRun(t.worktreePath, [...args, '--symbolic-full-name', 'HEAD'], { repoRoot: project.root });
@@ -248,10 +284,32 @@ export function projectChanges(project, task) {
   const t = /** @type {RequiredProjectTask} */ (task);
   if (!projectWorktreeExists(project, task)) return { available: false };
   const baseCommit = typeof task.baseCommit === 'string' ? task.baseCommit : project.baseCommit;
-  const diff = observedDiff(t.worktreePath, baseCommit);
+  return changesOf(t.branch, baseCommit, observedDiff(t.worktreePath, baseCommit));
+}
+
+/**
+ * The same and what else a delivery needs. It runs in another thread.
+ * @param {ProjectRecord} project @param {ProjectTaskInput} task
+ * @returns {Promise<{ changes: ReturnType<typeof projectChanges>, dirty: boolean, commit?: string, failed?: string }>} failed: the copy is there and Git could not look at it
+ */
+export async function lookAtProject(project, task) {
+  const t = /** @type {RequiredProjectTask} */ (task);
+  if (!projectWorktreeExists(project, task)) return { changes: { available: false }, dirty: true, ...(fs.existsSync(t.worktreePath) ? { failed: 'its copy is not on its branch' } : {}) };
+  const baseCommit = typeof task.baseCommit === 'string' ? task.baseCommit : project.baseCommit;
+  const state = await observedState(t.worktreePath, baseCommit);
+  return 'failed' in state ? { changes: { available: false }, dirty: true, failed: state.failed }
+    : { changes: changesOf(t.branch, baseCommit, state.diff), dirty: state.dirty, commit: currentCommit(t.worktreePath) };
+}
+
+/** @param {ProjectRecord} project @param {ProjectTaskInput} task @returns {ReturnType<typeof lookAtProject>} */
+export const projectState = (project, task) => aside(import.meta.url, 'lookAtProject', project, task)
+  .catch(e => ({ changes: { available: false }, dirty: true, failed: String(e?.message) }));
+
+/** @param {string} branch @param {string} baseCommit @param {ReturnType<typeof observedDiff>} diff @returns {ReturnType<typeof projectChanges>} */
+function changesOf(branch, baseCommit, diff) {
   if (!diff) return { available: false };
   return {
-    available: true, branch: t.branch, baseCommit,
+    available: true, branch, baseCommit,
     files: diff.files.slice(0, 30).map((file) => redactSecrets(file).slice(0, 180)),
     fileCount: diff.files.length, added: diff.added, removed: diff.removed,
   };

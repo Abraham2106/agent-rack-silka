@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { answerWorkers, coordinatorAgent, ensembleProject, hubIsFull, MAX_LAUNCHES, outOfUsage, rackTimeout, reportWorkers, startWorkers } from './ensemble-workers.mjs';
+import { answerWorkers, coordinatorAgent, ensembleProject, hubIsFull, lookNow, MAX_LAUNCHES, others, outOfUsage, rackTimeout, reportWorkers, startWorkers } from './ensemble-workers.mjs';
 import { startCheck } from './ensemble-checks.mjs';
-import { createStoreWatchWake } from './watch-wake.mjs';
+import { createCoalescingWake, createStoreWatchWake } from './watch-wake.mjs';
 import { claimHubOwnership, releaseHubOwnership } from './hub-owner.mjs';
 import { OUT_OF_USAGE, parseDecision, wakePrompt } from './runs/wake-store.mjs';
 import { deliveredCommits } from './runs/worker-store.mjs';
@@ -17,6 +17,8 @@ import { plannedFiles } from './verifier.mjs';
  * @typedef {NonNullable<ReturnType<typeof import('./hub-authority.mjs').installAuthority>>} Authority
  * @typedef {import('./hub-authority.mjs').Grant} Grant
  * @typedef {import('agent-rack').AgentMCPServerContext} Rack
+ * @typedef {import('./runs/wake-store.mjs').Ensemble} Ensemble
+ * @typedef {{ active?: { sessionId?: string }, workers?: Record<string, unknown> }} Known what this module compares of a coordinator
  */
 
 // Hub ownership is per port. This record covers the whole configuration directory.
@@ -29,7 +31,7 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
   if (!row || row.id !== grant.id || !grant.coordinator) throw Error('Invalid coordinator registration.');
   const { maxAttempts = 3, timeoutMs = 900000, persist = false, workers } = grant.coordinator;
   const store = runs.wakes;
-  const state = store.prepare(row, workers && { maxTotal: workers.maxTotal ?? 10, checker: Boolean(workers.checker), turns: () => guard.budget(grant).remaining,
+  const state = store.prepare(row, workers && { maxTotal: workers.maxTotal ?? 10000, checker: Boolean(workers.checker), turns: () => guard.budget(grant).remaining,
     canContinue: id => Boolean(followUp(ctx.sessionManager, id)) }, persist ? plannedFiles(workers?.check) : undefined);
   const b = state.active;
   if (!b || (state.retryAt ?? 0) > Date.now()) return;
@@ -64,6 +66,8 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
     if (!fs.existsSync(file) && hubIsFull(ctx)) return;
     const project = ensembleProject(row.projectSessionId);
     if (!project) { fail('E_PROJECT'); return; }
+    await others();
+    if (store.halted(row)) return;
     const prompt = wakePrompt(row, state, b);
     const payload = { agent: coordinatorAgent(grant), mode: 'read-only', project: grant.project, workspace: project.root, prompt, operation: b.operation };
     const digest = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
@@ -114,7 +118,7 @@ export async function wakeOnce(ctx, authority, grant, boundary) {
 /**
  * What changes outside the journal: a turn that ended and a message of a worker. Without this each one waited
  * for the next look, up to a second later.
- * @param {Rack} ctx @param {boolean} mail @param {()=>void} notify @returns {()=>void} stops it
+ * @param {Rack} ctx @param {boolean} mail @param {(about:string)=>void} notify gets the session or the project @returns {()=>void} stops it
  */
 function watchWorkers(ctx, mail, notify) {
   const manager = ctx.sessionManager;
@@ -122,7 +126,7 @@ function watchWorkers(ctx, mail, notify) {
   if (typeof trackRun === 'function') {
     Reflect.set(manager, 'trackRun', /** @this {unknown} @param {{id:string}} session @param {unknown[]} rest */ function (session, ...rest) {
       const value = trackRun.call(this, session, ...rest);
-      Reflect.get(manager, 'runPromises')?.get(session.id)?.finally(notify);
+      Reflect.get(manager, 'runPromises')?.get(session.id)?.finally(() => notify(session.id));
       return value;
     });
   }
@@ -130,14 +134,18 @@ function watchWorkers(ctx, mail, notify) {
   try {
     const box = path.dirname(mailbox('any'));
     fs.mkdirSync(box, { recursive: true, mode: 0o700 });
-    const watcher = fs.watch(box, { recursive: true }, (_event, name) => { if (name === null || name.endsWith('.ask')) notify(); });
+    const watcher = fs.watch(box, { recursive: true }, (_event, name) => { if (name === null || name.endsWith('.ask')) notify(name ?? ''); });
     // The look of every second still finds the messages.
     watcher.on('error', () => watcher.close());
     return () => watcher.close();
   } catch { return () => {}; }
 }
 
-/** @param {Rack} ctx @param {Authority} authority @param {(point:string)=>void} [boundary] */
+/**
+ * Each ensemble advances at its own pace: a slow one does not hold back the others, and what happens to one
+ * wakes only that one.
+ * @param {Rack} ctx @param {Authority} authority @param {(point:string, session?:string)=>void} [boundary]
+ */
 export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
   const grants = authority.grants.filter(g => g.coordinator);
   if (!grants.length) return () => {};
@@ -146,27 +154,74 @@ export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
   if (!claim.ok) {
     throw Error(`Another hub (pid ${claim.owner.pid}) already coordinates this Silka configuration directory. Stop it or give this hub its own SILKA_CONFIG_DIR.`);
   }
-  const watch = createStoreWatchWake({ directory: path.join(silkaConfigDir(), 'persistent-runs') });
-  const stop = new AbortController();
-  const notify = () => watch.wake.notify();
-  const unwatch = watchWorkers(ctx, grants.some(g => g.allowCodexCommits), notify);
-  /** Nobody waits for it: a check takes minutes. @type {(ctx:Rack, authority:Authority, grant:Grant)=>void} */
-  const checkNext = (_ctx, own, grant) => { void startCheck(own, grant)?.finally(notify); };
-  const loop = async () => {
-    while (!stop.signal.aborted) {
-      for (const g of grants) {
-        if (stop.signal.aborted) break;
-        // Somebody waits for an answer to a message. Deliveries come next, so that this wake reads them, and new workers last:
-        // the coordinator has first call on a free session.
-        for (const step of [answerWorkers, reportWorkers, wakeOnce, startWorkers, checkNext]) {
-          try { await step(ctx, authority, g, boundary); }
-          catch (e) { console.error('Coordinator pass failed', step.name, g.id, e instanceof Error ? e.name + ': ' + e.message.slice(0, 120) : 'error'); }
-        }
-      }
-      await watch.wake.wait({ timeoutMs: 1000, signal: stop.signal });
+  const { runs } = authority;
+  const each = grants.map(grant => ({ grant, wake: createCoalescingWake(), seen: /** @type {unknown[]} */ ([]), waking: /** @type {Promise<void>|undefined} */ (undefined) }));
+  /** One at a time for each ensemble. @param {(typeof each)[number]} one */
+  const wakeNow = one => one.waking ??= wakeOnce(ctx, authority, one.grant, boundary).finally(() => { one.waking = undefined; });
+  const look = () => {
+    const { ensembles = {}, coordinators = {}, runs: all } = runs.peek();
+    return { ensembles: /** @type {Record<string, Ensemble|undefined>} */ (ensembles), coordinators: /** @type {Record<string, Known|undefined>} */ (coordinators), all };
+  };
+  /** Wakes the ensembles whose part of the journal is not what it was. */
+  const journalChanged = () => {
+    const db = look();
+    for (const one of each) {
+      const row = db.ensembles[one.grant.project];
+      const now = row ? [row, db.coordinators[row.id], db.all[row.rootRunId]] : [];
+      if (now.length === one.seen.length && now.every((part, i) => part === one.seen[i])) continue;
+      one.seen = now;
+      one.wake.notify();
     }
   };
-  // Hold the lease until a pass in flight ends, or the next hub would overlap it.
-  void loop().finally(() => releaseHubOwnership(LEASE));
-  return () => { stop.abort(); unwatch(); watch.close(); };
+  /** @param {string} about */
+  const outside = about => {
+    const db = look();
+    const mine = each.filter(({ grant }) => {
+      const state = db.coordinators[db.ensembles[grant.project]?.id ?? ''];
+      return state?.active?.sessionId === about || state?.workers?.[about] || about.startsWith('shared-' + grant.project.replaceAll('-', '').slice(0, 12));
+    });
+    for (const one of mine.length ? mine : each) {
+      if (mine.length) lookNow(ctx, one.grant, about, boundary);
+      // Its decision is ready, and this ensemble may be in the middle of a launch.
+      if (db.coordinators[db.ensembles[one.grant.project]?.id ?? '']?.active?.sessionId === about) wakeNow(one).catch(() => { /* Its own round tries again and says why. */ });
+      one.wake.notify();
+    }
+  };
+  const watch = createStoreWatchWake({ directory: path.join(silkaConfigDir(), 'persistent-runs') });
+  const stop = new AbortController();
+  // What this hub writes is known at once. The files tell what other processes write.
+  const unsubscribe = runs.subscribe?.(journalChanged);
+  void (async () => {
+    while (!stop.signal.aborted) {
+      await watch.wake.wait({ timeoutMs: 1000, signal: stop.signal });
+      try { journalChanged(); } catch { /* The look of every second reads it again and says what is wrong. */ }
+    }
+  })();
+  const unwatch = watchWorkers(ctx, grants.some(g => g.allowCodexCommits), outside);
+  /** @param {Grant} grant */
+  const again = grant => each.find(one => one.grant === grant)?.wake.notify();
+  if (authority.hooks) authority.hooks.again = again;
+  /** Nobody waits for it: a check takes minutes. @type {(ctx:Rack, authority:Authority, grant:Grant)=>void} */
+  const checkNext = (_ctx, own, grant) => {
+    // Its place may also serve another ensemble.
+    for (let check; (check = startCheck(own, grant));) void check.finally(() => { for (const { wake } of each) wake.notify(); });
+  };
+  /** @param {(typeof each)[number]} one */
+  const loop = async one => {
+    const { grant, wake } = one;
+    const wakeInTurn = async () => { await one.waking?.catch(() => {}); await wakeNow(one); };
+    while (!stop.signal.aborted) {
+      // Somebody waits for an answer to a message. Deliveries come next, so that this wake reads them, and new workers last:
+      // the coordinator has first call on a free session.
+      for (const step of [answerWorkers, reportWorkers, wakeInTurn, startWorkers, checkNext]) {
+        if (stop.signal.aborted) break;
+        try { await step(ctx, authority, grant, boundary); }
+        catch (e) { console.error('Coordinator pass failed', step.name, grant.id, e instanceof Error ? e.name + ': ' + e.message.slice(0, 120) : 'error'); }
+      }
+      await wake.wait({ timeoutMs: 1000, signal: stop.signal });
+    }
+  };
+  // Hold the lease until every pass in flight ends, or the next hub would overlap it.
+  void Promise.all(each.map(loop)).finally(() => releaseHubOwnership(LEASE));
+  return () => { stop.abort(); unsubscribe?.(); unwatch(); watch.close(); };
 }

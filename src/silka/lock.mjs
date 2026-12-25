@@ -166,7 +166,6 @@ export function lockHolderDead(lockPath) {
  * @returns {T}
  */
 export function withFileLock(lockPath, fn, { timeoutMs = 20_000 } = {}) {
-  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
   const start = Date.now();
   /** @type {number | undefined} */
   let fd;
@@ -174,6 +173,7 @@ export function withFileLock(lockPath, fn, { timeoutMs = 20_000 } = {}) {
     try {
       fd = fs.openSync(lockPath, 'wx');
     } catch (err) {
+      if ((/** @type {{ code?: string }} */ (err)).code === 'ENOENT') { fs.mkdirSync(path.dirname(lockPath), { recursive: true }); continue; }
       // In Windows, a newly deleted lock while another read it is "pending to delete"
       // and create a new EPERM/EBUSY da for an instant: it is transitory, it is retried.
       if ((/** @type {{ code?: string }} */ (err)).code === 'EPERM' || (/** @type {{ code?: string }} */ (err)).code === 'EBUSY') { sleepMs(15); continue; }
@@ -203,7 +203,10 @@ export function withFileLock(lockPath, fn, { timeoutMs = 20_000 } = {}) {
     // Release with reattempts: if a reader has it open in Windows, the deletion may fail
     // for an instant; leaving it on would force others to wait for it to expire (8 s).
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      try { fs.rmSync(lockPath, { force: true }); break; } catch { sleepMs(10 * (attempt + 1)); }
+      try { fs.unlinkSync(lockPath); break; } catch (err) {
+        if ((/** @type {{ code?: string }} */ (err)).code === 'ENOENT') break;
+        sleepMs(10 * (attempt + 1));
+      }
     }
   }
 }
@@ -270,5 +273,8 @@ export function writeDurableJson(file, data) {
     try { fs.writeFileSync(fd, JSON.stringify(data)); fs.fsyncSync(fd); }
     finally { fs.closeSync(fd); }
     fs.renameSync(tmp, file);
-  } finally { fs.rmSync(tmp, { force: true }); }
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
 }

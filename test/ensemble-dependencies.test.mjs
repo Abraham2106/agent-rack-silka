@@ -88,10 +88,11 @@ test('names and waits are checked before anything is asked for', () => {
   const says = more => { let reason = 'accepted'; parseDecision(JSON.stringify({ epoch: 1, context: 'x', ...more }), 1, 1, why => { reason = why; }, offer); return reason; };
   const ask = (...workers) => says({ workers: workers.map(w => ({ task: 'a', ...w })) });
   assert.equal(ask({ name: 'one' }, { name: 'two', after: ['one', 'done', 'busy'] }), 'accepted');
+  assert.equal(ask(...Array.from({ length: 9 }, (_, i) => ({ name: 'p' + i, ...(i === 8 ? { after: ['p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'done'] } : {}) }))), 'accepted', 'one task can join all the others');
   assert.equal(ask({ name: 'done' }), 'accepted', 'a finished task may be asked for again');
   assert.match(ask({ name: 'busy' }), /belongs to an open task/);
   assert.match(ask({ name: 'one', after: ['two'] }, { name: 'two', after: ['one'] }), /earlier tasks/);
-  for (const after of [['nobody'], [], 'done', [1], Array(9).fill('done')]) assert.match(ask({ after }), /earlier tasks/);
+  for (const after of [['nobody'], [], 'done', [1], Array(2).fill('done')]) assert.match(ask({ after }), /earlier tasks/);
   for (const name of ['', 'Two', 'a b', '-a', 'a'.repeat(41), 'coordinator', 'worker', 5]) assert.match(ask({ name }), /name must be/);
   assert.match(ask({ name: 'one' }, { name: 'one' }), /once in the list/);
   assert.equal(says({ drop: ['later'], note: 'x' }), 'accepted');

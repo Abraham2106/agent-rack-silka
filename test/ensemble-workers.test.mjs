@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import test from 'node:test';
 import { MAX_LAUNCHES, reportWorkers, startWorkers } from '../src/silka/ensemble-workers.mjs';
+import { makeRoom } from '../src/silka/hub-authority.mjs';
 import { parseDecision } from '../src/silka/runs/wake-store.mjs';
 import { bad, fixture, good } from './worker-fixture.mjs';
 
@@ -82,6 +83,28 @@ for (const point of ['worker-prepared', 'receipt', 'worker-launched', 'worker-re
     assert.equal(f.turns(), 2 + finished.length);
   });
 }
+
+test('a copy that Git cannot read for a moment still delivers its commit', async t => {
+  const f = fixture(t);
+  f.post('work');
+  await f.answer({ workers: [{ task: 'one' }] });
+  const [worker] = f.running();
+  const commit = f.deliver(worker, good);
+  const copy = worker.args.workspace;
+  const branch = f.git(copy, 'symbolic-ref', '--short', 'HEAD');
+  f.git(copy, 'checkout', '-q', '--detach');
+  setTimeout(() => f.git(copy, 'checkout', '-q', branch), 200);
+  await f.pass();
+  assert.deepEqual(f.events('worker-finished').map(f.delivery).map(d => d.commit), [commit]);
+});
+
+test('the hub makes room for its grants, unless the operator chose a number', () => {
+  const room = (max, grants) => { const ctx = { config: { security: { maxConcurrentSessions: max } } }; makeRoom(ctx, grants); return ctx.config.security.maxConcurrentSessions; };
+  const team = maxActive => ({ coordinator: { workers: { maxActive } } });
+  assert.equal(room(5, [team(15), team(undefined), { coordinator: {} }, {}]), 33);
+  assert.equal(room(5, [team(1)]), 5);
+  assert.equal(room(8, [team(15)]), 8);
+});
 
 test('a paused ensemble starts nobody, still records what ended, and goes on after the resume', async t => {
   const f = fixture(t, { workers: { maxActive: 1 } });
@@ -272,7 +295,7 @@ test('a finished or scheduled work may stay quiet, and so may a coordinator with
 });
 
 test('the hub refuses limits with a mistake and an unsandboxed writer nobody accepted', t => {
-  for (const workers of [{ maxActive: 0 }, { maxTotal: 10001 }, { timeoutMs: 10 }, { maxTotl: 3 }, { acceptUnsandboxedAgentWorkspaceWriteRisk: 'yes' }]) {
+  for (const workers of [{ maxActive: 0 }, { maxActive: 1.5 }, { maxTotal: 1000001 }, { timeoutMs: 10 }, { maxTotl: 3 }, { acceptUnsandboxedAgentWorkspaceWriteRisk: 'yes' }]) {
     assert.throws(() => fixture(t, { workers }), /Invalid coordinator worker limits/);
     t.mock.timers.reset();
   }

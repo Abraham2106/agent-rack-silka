@@ -96,13 +96,20 @@ export function createTaskWorktree(repoRoot, taskId, baseCommit, { denylist = DE
   const branch = branchName(taskId);
   fs.mkdirSync(path.dirname(wt), { recursive: true });
   if (fs.existsSync(wt)) throw new Error(`El worktree ya existe: ${wt}`);
-  const r = gitRun(repoRoot, ['worktree', 'add', '-b', branch, wt, baseCommit], { repoRoot });
+  const r = gitRun(repoRoot, addWorktree(branch, wt, baseCommit), { repoRoot });
   if (!r.ok) throw new Error(r.stderr || r.stdout || 'git worktree add failed');
   if (excludeState) excludeSilkaDir(repoRoot);
+  return { worktreePath: wt, branch, baseCommit, hiddenSecrets: hideNew(repoRoot, wt, baseCommit, denylist) };
+}
+
+/** @param {string} branch @param {string} wt @param {string} baseCommit */
+const addWorktree = (branch, wt, baseCommit) => ['-c', 'checkout.workers=0', 'worktree', 'add', '-b', branch, wt, baseCommit];
+
+/** Hides the secrets of a copy that nobody used yet. @param {string} repoRoot @param {string} wt @param {string} baseCommit @param {readonly string[]} [denylist] */
+function hideNew(repoRoot, wt, baseCommit, denylist = DEFAULT_SECRET_DENYLIST) {
   // A new copy has exactly the files of its commit, so one look at each commit is enough.
   const key = JSON.stringify([repoRoot, baseCommit, denylist]);
-  const hiddenSecrets = clean.has(key) ? [] : hideDeniedFiles(wt, denylist, () => clean.add(key));
-  return { worktreePath: wt, branch, baseCommit, hiddenSecrets };
+  return clean.has(key) ? [] : hideDeniedFiles(wt, denylist, () => clean.add(key));
 }
 
 /**

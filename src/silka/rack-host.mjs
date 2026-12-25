@@ -11,8 +11,9 @@ installLaunchReceipts(ctx, path.join(silkaConfigDir(), 'launch-receipts', proces
 /** @type {(() => () => void) | undefined} */
 let startCoordinator;
 if (process.env.SILKA_AUTHORITY_POLICY) {
-  const { installAuthority } = await import('./hub-authority.mjs');
+  const { installAuthority, makeRoom } = await import('./hub-authority.mjs');
   const authority = installAuthority(ctx, process.env.SILKA_AUTHORITY_POLICY);
+  makeRoom(ctx, authority.grants);
   const { startEnsembleSupervisor } = await import('./ensemble-supervisor.mjs');
   startCoordinator = () => startEnsembleSupervisor(ctx, authority);
 }

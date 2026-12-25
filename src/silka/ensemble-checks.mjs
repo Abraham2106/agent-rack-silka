@@ -1,6 +1,7 @@
 // The checks that the operator wrote in the grant, run by the hub when the coordinator submits a commit
 // (ADR-0035, "Checks that start by themselves"). Without them, a person runs `silka verify` for each one.
 import { spawn } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 import { ensembleProject } from './ensemble-workers.mjs';
 import { checkable, fittingTests } from './verifier.mjs';
@@ -17,7 +18,12 @@ const TRIES = 2;
 // The verdict of the last one reaches the journal in a second or two. Until then it looks as if there was none.
 const AGAIN = 30000;
 const cli = path.join(import.meta.dirname, 'cli.mjs');
-/** @type {Map<string, { busy:boolean, tried:Map<string, { times:number, ended:number }> }>} one check at a time for each grant */
+// Tests need the processor, and too many at once would run out of their time.
+const AT_ONCE = Math.max(1, Math.floor(os.availableParallelism() / 4));
+/** The checks that run now, of all the ensembles of this hub. */
+let running = 0;
+/** @typedef {{ times:number, ended:number }} Tried `ended` is Infinity while it runs */
+/** @type {Map<string, Map<string, Tried>>} what each grant tried */
 const known = new Map();
 
 /** @param {unknown} value @returns {value is string[]} */
@@ -45,15 +51,14 @@ const runCheck = args => new Promise(resolve => {
 
 /**
  * Starts the next check that is due and does not wait for it: its verdict arrives like any other one.
- * @param {import('./ensemble-supervisor.mjs').Authority} authority @param {import('./hub-authority.mjs').Grant} grant @param {RunCheck} [run]
+ * @param {import('./ensemble-supervisor.mjs').Authority} authority @param {import('./hub-authority.mjs').Grant} grant @param {RunCheck} [run] @param {number} [atOnce]
  * @returns {Promise<unknown>|undefined} the check, for a test that waits for it
  */
-export function startCheck(authority, grant, run = runCheck) {
+export function startCheck(authority, grant, run = runCheck, atOnce = AT_ONCE) {
   const plan = grant.coordinator?.workers?.check;
-  if (!plan) return undefined;
-  const mine = known.get(grant.id) ?? { busy: false, tried: new Map() };
-  known.set(grant.id, mine);
-  if (mine.busy) return undefined;
+  if (!plan || running >= atOnce) return undefined;
+  const tried = known.get(grant.id) ?? new Map();
+  known.set(grant.id, tried);
   const { workers } = authority.runs.wakes;
   const row = authority.ensemble(grant);
   const { sessions, unverified } = workers.summary(row);
@@ -61,15 +66,15 @@ export function startCheck(authority, grant, run = runCheck) {
   for (const { sessionId, turn, status, commit } of root ? sessions : []) {
     if (!commit || status === 'running' || !unverified.includes(commit)) continue;
     const key = [sessionId, turn, commit].join();
-    const { times, ended } = mine.tried.get(key) ?? { times: 0, ended: 0 };
+    const { times, ended } = /** @type {Tried} */ (tried.get(key) ?? { times: 0, ended: 0 });
     if (Date.now() - ended < AGAIN) continue;
     if (times >= TRIES) { workers.unchecked(row, sessionId); continue; }
-    mine.tried.set(key, { times: times + 1, ended: Date.now() });
     const tests = fittingTests(plan, String(root), commit);
+    tried.set(key, { times: times + 1, ended: tests.length ? Infinity : Date.now() });
     if (!tests.length) { console.error('No check of the grant fits', commit.slice(0, 8), 'and the operator has to run it'); continue; }
-    mine.busy = true;
+    running += 1;
     return run([grant.project, sessionId, commit, ...tests, ...(plan.protect ?? []).flatMap(file => ['--protect', file]), '--minutes', String(plan.minutes ?? 2)])
-      .finally(() => { mine.busy = false; mine.tried.set(key, { times: times + 1, ended: Date.now() }); });
+      .finally(() => { running -= 1; tried.set(key, { times: times + 1, ended: Date.now() }); });
   }
   return undefined;
 }

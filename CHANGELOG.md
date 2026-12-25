@@ -32,6 +32,15 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   to ask for the check and another to read it, and a task that waits for that part starts as soon as it passes (ADR-0035).
 - The hub starts and collects workers in about half the time: it reads what Git keeps in small files instead of starting
   Git (21 processes became 4 for three workers), and it reacts when a turn, a check or a message ends, not a second later.
+- One hub holds large teams. `workers.maxActive` had a ceiling of 10 and is now 15 by default without a fixed one: the grant, the
+  memory of the machine and `maxTurns` decide. The hub makes room for what its grants allow, unless `maxConcurrentSessions` has a
+  number of the operator. With 20 ensembles of 15 simulated agents (`npm run e2e:scale`) it notices an end in 3 ms and decides
+  in 14 ms (p95), and nothing is lost or started twice, also when the hub dies halfway.
+- Each ensemble advances at its own pace. Copies, looks at deliveries and checks run several at once in threads of their
+  own: three workers start in 0.8 s and a delivery is collected in 0.3 s.
+- A delivery is no longer recorded without its commit when Windows denies Git a file for an instant: the hub looks again.
+- The run journal appends each change to a log instead of rewriting one file: with 10,000 events a change takes 6 ms and
+  not 422. A directory that only has `runs.json` keeps that format, and `SILKA_RUN_STORE=file|log` still decides (ADR-0038).
 - Workers whose account runs out of usage wait and go on by themselves, in the same conversation and copy. It used to be
   a failed delivery: a coordinator spent seven workers in two minutes on an account that was empty, and gave up.
 - `coordinator.persist` keeps an ensemble going until one commit passes every check of the grant. Failures that time can

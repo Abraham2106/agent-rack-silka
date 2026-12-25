@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { silkaConfigDir } from '../paths.mjs';
@@ -41,6 +41,17 @@ export function gitRun(cwd, args, { timeoutMs, repoRoot: _repoRoot, env } = {}) 
     stderr,
     signal: r.signal,
   };
+}
+
+/**
+ * The same without waiting for it. Starting it still stops this thread for 40 to 80 ms on Windows.
+ * @param {string} cwd @param {readonly string[]} args @returns {Promise<ReturnType<typeof gitRun>>}
+ */
+export function gitSoon(cwd, args) {
+  return new Promise(resolve => {
+    execFile('git', ['-c', `core.hooksPath=${emptyHooksDir()}`, ...args], { cwd, encoding: 'utf8', timeout: 120_000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout, stderr) => resolve({ ok: !error, status: error ? Number(error.code) || 1 : 0, stdout, stderr: stderr || (error?.message ?? ''), signal: error?.signal ?? null }));
+  });
 }
 
 /** @param {string} start @returns {string | null} */

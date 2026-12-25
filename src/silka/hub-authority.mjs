@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
+import { readShared, wroteShared } from './json-cache.mjs';
 import { withFileLock, writeDurableJson } from './lock.mjs';
 import { silkaConfigDir, pathsEqual } from './paths.mjs';
 import { projectWorktreeExists } from './project-sessions.mjs';
@@ -8,7 +9,7 @@ import { createPersistentRuns } from './persistent-runs.mjs';
 import { commitAccess, hasWorktreeConfig, installCommitAccess } from './codex-commits.mjs';
 import { prepareEnvironment } from './worker-environment.mjs';
 import { validPlan } from './ensemble-checks.mjs';
-import { coordinatorAgent, ensembleProject, hubIsFull } from './ensemble-workers.mjs';
+import { coordinatorAgent, DEFAULT_ACTIVE, ensembleProject, hubIsFull } from './ensemble-workers.mjs';
 import { followUp } from './rack-conversations.mjs';
 import { continueTool, conversationTool, launchTool, nativePolicy } from './rack-launch-receipts.mjs';
 import { evaluateSafetyPolicy } from './safety-policy.mjs';
@@ -54,14 +55,14 @@ export function createAuthority(dir, grants, launched = () => false) {
   const credentials = new Map();
   /** @returns {Ledger} */
   const load = () => {
-    const db = read(file);
+    const db = readShared(file);
     if (db.version !== 1 || !db.parents || typeof db.parents !== 'object' || Array.isArray(db.parents)
       || !db.reservations || typeof db.reservations !== 'object' || Array.isArray(db.reservations)) throw Error('Invalid authority ledger.');
     return db;
   };
   withFileLock(file + '.lock', () => {
     /** @type {Ledger} */
-    const db = fs.existsSync(file) ? load() : { version: 1, reservations: {}, parents: {} };
+    const db = fs.existsSync(file) ? structuredClone(load()) : { version: 1, reservations: {}, parents: {} };
     for (const g of grants) {
       if (!uuid.test(g.id) || !uuid.test(g.project) || !Number.isSafeInteger(g.maxTurns) || g.maxTurns < 0
         || !Number.isFinite(Date.parse(g.expiresAt)) || !['workspace-write', 'read-only'].includes(g.mode)
@@ -85,17 +86,25 @@ export function createAuthority(dir, grants, launched = () => false) {
     fs.appendFileSync(path.join(dir, 'audit.jsonl'), JSON.stringify({ at: new Date().toISOString(), tool, code, id }) + '\n', { mode: 0o600 });
     return { code };
   }
+  /** The turns of each owner, counted once for each state of the ledger. @type {WeakMap<Ledger, Map<string, number>>} */
+  const counted = new WeakMap();
   /** @param {Ledger} db @param {Grant} g */
   function usage(db, g) {
-    let turns = 0, own = 0;
-    for (const r of Object.values(db.reservations)) {
-      if (r.owner === g.id) own++;
-      let node = r.owner;
+    let owners = counted.get(db);
+    if (!owners) {
+      owners = new Map();
+      for (const { owner } of Object.values(db.reservations)) owners.set(owner, (owners.get(owner) ?? 0) + 1);
+      counted.set(db, owners);
+    }
+    let turns = 0;
+    const own = owners.get(g.id) ?? 0;
+    for (const [owner, count] of owners) {
+      let node = owner;
       const seen = new Set();
       while (node) {
         if (seen.has(node) || !Object.hasOwn(db.parents, node)) throw Error('Invalid stored ancestry.');
         seen.add(node);
-        if (node === g.id) { turns++; break; }
+        if (node === g.id) { turns += count; break; }
         node = db.parents[node] ?? '';
       }
     }
@@ -135,8 +144,9 @@ export function createAuthority(dir, grants, launched = () => false) {
           return expired && !launched(operation) ? deny('reserve', 'E_BUDGET_EXHAUSTED', g.id) : null;
         }
         if (expired || chain.some(a => usage(db, a).turns >= a.maxTurns)) return deny('reserve', 'E_BUDGET_EXHAUSTED', g.id);
-        db.reservations[operation] = { owner: g.id, digest, at: new Date().toISOString() };
-        writeDurableJson(file, db);
+        const next = { ...db, reservations: { ...db.reservations, [operation]: { owner: g.id, digest, at: new Date().toISOString() } } };
+        writeDurableJson(file, next);
+        wroteShared(file, next);
         return null;
       });
     },
@@ -146,7 +156,7 @@ export function createAuthority(dir, grants, launched = () => false) {
 /** A typo must not leave a limit at its default. @param {WorkerGrant} workers */
 function assertWorkerLimits(workers) {
   /** @type {Record<string, [number, number]>} */
-  const ranges = { maxActive: [1, 10], maxTotal: [1, 10000], timeoutMs: [1000, 86400000] };
+  const ranges = { maxActive: [1, 100000], maxTotal: [1, 1000000], timeoutMs: [1000, 86400000] };
   if (!workers || typeof workers !== 'object' || Array.isArray(workers) || Object.entries(workers).some(([key, value]) => {
     if (key === 'checker') return typeof value !== 'string' || !value;
     if (key === 'check') {
@@ -272,11 +282,11 @@ export function installAuthority(ctx, policy) {
    */
   const admit = async (g, name, { operation, ...payload }, timeoutSeconds, request) => {
     if (typeof operation !== 'string' || !uuid.test(operation)) return reply(guard.deny(name));
-    const ledger = read(path.join(shared, g.project + '.json'));
+    const ledger = readShared(path.join(shared, g.project + '.json'));
     const sending = name === 'silka_internal_send';
     const entry = Object.values(ledger.entries).find(e => sending
       ? typeof payload.sessionId === 'string' && e.sessionId === payload.sessionId : e.launchOperation === operation);
-    const projectRow = read(path.join(shared, 'projects.json')).projects.find(/** @param {{id:string}} p */ p => p.id === g.project);
+    const projectRow = readShared(path.join(shared, 'projects.json')).projects.find(/** @param {{id:string}} p */ p => p.id === g.project);
     if (!entry || !projectRow || !projectWorktreeExists(projectRow, entry)
       // Another agent than the one of the grant may only look.
       || (entry.agent !== g.agent && !(entry.agent === g.coordinator?.workers?.checker && entry.access === 'read-only' && !sending))
@@ -324,5 +334,21 @@ export function installAuthority(ctx, policy) {
       return admit(g, name, payload);
     } });
   }
-  return { runs, guard, grants, launch, launched, admit, ensemble, safetyProfile };
+  /** Asks for another look at an ensemble now. @type {{ again?: (grant:Grant) => void }} */
+  const hooks = {};
+  return { runs, guard, grants, launch, launched, admit, ensemble, safetyProfile, hooks };
+}
+
+// What the example configuration of Rack writes. It says nothing about these ensembles.
+const RACK_DEFAULT_SESSIONS = 5;
+
+/**
+ * The places that the grants need at once. A number that the operator chose for the whole hub still wins.
+ * @param {import('agent-rack').AgentMCPServerContext} ctx @param {Grant[]} grants
+ */
+export function makeRoom(ctx, grants) {
+  const { security } = ctx.config;
+  if (security.maxConcurrentSessions !== RACK_DEFAULT_SESSIONS) return;
+  const places = grants.reduce((sum, { coordinator }) => sum + (coordinator ? 1 + (coordinator.workers ? coordinator.workers.maxActive ?? DEFAULT_ACTIVE : 0) : 0), 0);
+  security.maxConcurrentSessions = Math.max(RACK_DEFAULT_SESSIONS, places);
 }

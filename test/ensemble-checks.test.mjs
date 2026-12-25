@@ -8,7 +8,7 @@ import { bad, fixture, good } from './worker-fixture.mjs';
 
 const plan = { tests: ['accept.mjs', { file: 'page.test.mjs', needs: ['feature.mjs', 'page.mjs'] }], protect: ['accept.mjs'], minutes: 3 };
 
-test('the hub checks each delivery when it arrives, with the tests of the operator, one at a time', async t => {
+test('the hub checks each delivery when it arrives, with the tests of the operator, and as many at once as there is room for', async t => {
   const f = fixture(t, { workers: { maxActive: 2, check: plan } });
   f.post('build it');
   await f.answer({ workers: [{ name: 'a', task: 'A' }, { name: 'b', task: 'B' }] });
@@ -19,14 +19,16 @@ test('the hub checks each delivery when it arrives, with the tests of the operat
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   const run = async args => { asked.push(args); await gate; return f.verify(f.sessions.get(args[1]), args[2]); };
-  const next = () => startCheck(f.auth, f.grant, run);
+  const next = () => startCheck(f.auth, f.grant, run, 2);
   assert.equal(f.launches.filter(l => l.mode === 'read-only').length, 1, 'no turn only to ask for the check or to read half of the news');
   assert.deepEqual(f.events('verification-request').map(e => [e.source, e.text]), [[ 'hub', one], ['hub', two]]);
   const first = next();
-  assert.equal(next(), undefined, 'one at a time');
+  assert.equal(startCheck(f.auth, f.grant, run, 1), undefined, 'no room for another one');
+  const second = next();
+  assert.ok(second, 'the other delivery does not wait for the first');
+  assert.equal(startCheck(f.auth, f.grant, run, 3), undefined, 'none twice');
   release();
-  await first;
-  await next();
+  await Promise.all([first, second]);
   await f.pass();
   assert.deepEqual(asked.map(args => args.slice(1)), [[a.id, one], [b.id, two]].map(of => [...of, 'accept.mjs', '--protect', 'accept.mjs', '--minutes', '3']), 'the page does not exist yet');
   assert.deepEqual(f.events('verdict').map(f.delivery).map(v => [v.commit, v.outcome]), [[one, 'failed'], [two, 'passed']]);

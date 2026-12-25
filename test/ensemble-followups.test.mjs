@@ -19,7 +19,7 @@ async function rejected(t, options) {
 }
 
 test('after a failed check the same worker corrects its own work', async t => {
-  const { f, id, cwd, commit } = await rejected(t);
+  const { f, id, cwd, commit } = await rejected(t, { workers: { maxTotal: 10 } });
   const turns = f.turns();
   const wake = await f.answer({ workers: [{ session: id, task: 'Negative numbers must give 0.', doneWhen: 'accept.mjs passes' }] });
   assert.deepEqual(wake.workers.canContinue, [id]);

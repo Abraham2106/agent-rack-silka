@@ -8,7 +8,7 @@ import { belongs, readTrustedVerification } from './evidence.mjs';
 import { stampPrompt } from './mark.mjs';
 import { createPersistentRuns } from './persistent-runs.mjs';
 import { silkaConfigDir } from './paths.mjs';
-import { prepareProjectWorktree, projectChanges, projectWorktreeExists } from './project-sessions.mjs';
+import { prepareProjectWorktree, projectState, projectWorktreeExists, warmProjectWorktree } from './project-sessions.mjs';
 import { followUp } from './rack-conversations.mjs';
 import { launchTool } from './rack-launch-receipts.mjs';
 import { redactSecrets } from './redact.mjs';
@@ -16,9 +16,10 @@ import { clip } from './runs/wake-store.mjs';
 import { CLI, requestKey } from './runs/worker-messages.mjs';
 import { hasUsage, named, waitsFor } from './runs/worker-store.mjs';
 import { createSafetyAssertion } from './safety-policy.mjs';
-import { currentCommit, gitRun } from './tasks/git.mjs';
+import { gitRun } from './tasks/git.mjs';
+import { readShared } from './json-cache.mjs';
 import { answerWorker } from './worker-context.mjs';
-import { fittingTests, plannedFiles } from './verifier.mjs';
+import { fittingTests, plannedFiles, readTree } from './verifier.mjs';
 import { workerBrowser } from './worker-environment.mjs';
 import { answerMail, mailbox } from './worker-mail.mjs';
 
@@ -28,11 +29,16 @@ import { answerMail, mailbox } from './worker-mail.mjs';
  * @typedef {import('./hub-authority.mjs').Grant} Grant
  * @typedef {import('./delegation.mjs').DelegationEntry} DelegationEntry
  * @typedef {import('./project-sessions.mjs').ProjectRecord} ProjectRecord
+ * @typedef {Awaited<ReturnType<typeof projectState>>} Look
  */
 
 // About two and a half minutes of backoff before a request is reported as not started.
 export const MAX_LAUNCHES = 10;
 const WORKER_TIMEOUT = 3600000;
+// What one agent and its tests may need. Below it, a new one waits until another ends.
+const LEAST_MEMORY = 512 * 2 ** 20;
+/** The operator limits the spending with `maxTurns`, and the machine has its own limit. */
+export const DEFAULT_ACTIVE = 15;
 // What a check found is read whole, unlike the words of who did the work.
 const OPINION = 6000;
 // Asking again would get the same answer.
@@ -67,26 +73,34 @@ export function outOfUsage(text) {
   return line.length < 400 && /\b(?:hit|reached|exceeded)\b.{0,40}\blimit\b|\b(?:usage|rate)[ -]limit|\bquota\b|\btoo many requests\b/i.test(line);
 }
 
+let turn = Promise.resolve();
+/**
+ * A launch takes tens of milliseconds of the hub. Of all the ensembles only one goes in each round of its loop,
+ * so that a turn that ended or an answer never waits for more than one.
+ */
+export const others = () => turn = turn.then(() => new Promise(resolve => { setImmediate(resolve); }));
+
 /** @param {string} code @param {string} message */
 const error = (code, message) => Object.assign(new Error(message), { code });
 
 /** Counts like Rack's own limit: a settled session holds its slot until the process exits. @param {Rack} ctx */
 export function hubIsFull(ctx) {
   const live = ctx.sessionManager.listSessions().filter(s => isLive(s.status) || s.controller.isProcessLive());
-  return live.length >= ctx.config.security.maxConcurrentSessions;
+  // One more agent on a machine without memory slows down all the others.
+  return live.length >= ctx.config.security.maxConcurrentSessions || (live.length > 0 && os.freemem() < LEAST_MEMORY);
 }
 
 /** @param {string} id @returns {ProjectRecord|undefined} */
 export function ensembleProject(id) {
   const file = path.join(silkaConfigDir(), 'delegation', 'shared', 'projects.json');
-  const project = JSON.parse(fs.readFileSync(file, 'utf8')).projects.find(/** @param {ProjectRecord} p */ p => p.id === id);
+  const project = readShared(file).projects.find(/** @param {ProjectRecord} p */ p => p.id === id);
   return project?.origin === 'silka-ensemble' ? project : undefined;
 }
 
 /** @param {string} id @returns {[string, DelegationEntry][]} */
 function ledgerEntries(id) {
   const file = path.join(silkaConfigDir(), 'delegation', 'shared', id + '.json');
-  return fs.existsSync(file) ? Object.entries(JSON.parse(fs.readFileSync(file, 'utf8')).entries) : [];
+  return fs.existsSync(file) ? Object.entries(readShared(file).entries) : [];
 }
 
 /**
@@ -94,9 +108,9 @@ function ledgerEntries(id) {
  * @param {Rack} ctx @param {Authority} authority @param {Grant} grant @param {ProjectRecord} project
  * @param {string} [request] the follow-up to send, which is also its operation
  * @param {string} [agent] who starts, when it is not the agent of the grant
- * @param {(changes:ReturnType<typeof projectChanges>)=>void} [looked] gets the changes that a status found
+ * @param {(entry:DelegationEntry)=>unknown} [taskChanges] what a status says that changed
  */
-function workerDelegation(ctx, authority, grant, project, request, agent = grant.agent, looked = undefined) {
+function workerDelegation(ctx, authority, grant, project, request, agent = grant.agent, taskChanges = undefined) {
   const directory = path.join(silkaConfigDir(), 'delegation', 'shared');
   return createDelegation({
     file: path.join(directory, project.id + '.json'),
@@ -106,7 +120,7 @@ function workerDelegation(ctx, authority, grant, project, request, agent = grant
     selectAgent: () => ({ agent }),
     stamp: prompt => stampPrompt(prompt, Math.max(1, Number(process.env.SILKA_MAX_DEPTH) || 1), 'silka-ensemble'),
     prepareTask: key => prepareProjectWorktree(project, key),
-    taskChanges: entry => { const changes = projectChanges(project, entry); looked?.(changes); return changes; },
+    taskChanges,
     validateTask: entry => projectWorktreeExists(project, entry),
     assertSafetyAllowed: createSafetyAssertion({ projectSessionId: project.id, profile: authority.safetyProfile(grant, agent) }),
     // One that already left its receipt only has to be recorded, even if nothing could continue it now.
@@ -123,6 +137,7 @@ function workerDelegation(ctx, authority, grant, project, request, agent = grant
       return { ...session.getInfo() };
     },
     async durableLaunch(operation, payload) {
+      await others();
       const timeout = rackTimeout(grant.coordinator?.workers?.timeoutMs ?? WORKER_TIMEOUT);
       const info = JSON.parse((await authority.admit(grant, launchTool, { ...payload, operation }, timeout)).content[0]?.text ?? '{}');
       if (info.code) throw error(info.code, 'The hub did not admit this worker.');
@@ -171,21 +186,49 @@ function keepWork(cwd, session) {
 
 /**
  * What the hub can see in the worktree, whatever the worker says about it.
- * @param {ProjectRecord} project @param {DelegationEntry} entry @param {ReturnType<typeof projectChanges>} [changes] when somebody looked just now
+ * @param {DelegationEntry} entry @param {Look} look
  */
-function observedDelivery(project, entry, changes = projectChanges(project, entry)) {
+function observedDelivery(entry, { changes, dirty, commit: found }) {
+  const commit = found ?? null;
   if (!changes.available || typeof entry.worktreePath !== 'string') return { commit: null };
-  const status = gitRun(entry.worktreePath, ['status', '--porcelain', '--untracked-files=all']);
-  let commit = null;
-  try { commit = currentCommit(entry.worktreePath); } catch { /* The report says that there is no commit. */ }
-  const kept = status.ok && status.stdout.trim() && entry.sessionId ? keepWork(entry.worktreePath, entry.sessionId) : undefined;
-  return { commit: commit !== changes.baseCommit ? commit : null, uncommitted: !status.ok || status.stdout.trim() !== '', ...(kept ? { kept } : {}),
+  const kept = dirty && entry.sessionId ? keepWork(entry.worktreePath, entry.sessionId) : undefined;
+  return { commit: commit !== changes.baseCommit ? commit : null, uncommitted: dirty, ...(kept ? { kept } : {}),
     files: changes.files.slice(0, 10), fileCount: changes.fileCount };
 }
 
 /**
+ * A copy that Git cannot read for a moment would look like a worker that delivered nothing, for ever.
+ * @param {ProjectRecord} project @param {DelegationEntry} entry @returns {Promise<Look>}
+ */
+async function lookTwice(project, entry) {
+  let look = await projectState(project, entry);
+  for (let wait = 50; look.failed && wait <= 800; wait *= 2) {
+    console.error('Git could not look at a delivery', entry.sessionId, look.failed);
+    await new Promise(resolve => { setTimeout(resolve, wait); });
+    look = await projectState(project, entry);
+  }
+  return look;
+}
+
+/** @type {Map<string, Promise<Look>>} what was seen of the turns that ended and nobody reported yet */
+const looks = new Map();
+
+/**
+ * Looks at a delivery at the moment its turn ends, whatever its ensemble is doing.
+ * @param {Rack} ctx @param {Grant} grant @param {string} sessionId @param {(point:string, session?:string)=>void} boundary
+ */
+export function lookNow(ctx, grant, sessionId, boundary) {
+  const session = ctx.sessionManager.getSession(sessionId);
+  const entry = session && !isLive(session.status) ? ledgerEntries(grant.project).find(([, e]) => e.sessionId === sessionId)?.[1] : undefined;
+  const project = entry && ensembleProject(grant.project);
+  if (!project) return;
+  boundary('worker-ended', sessionId);
+  looks.set(sessionId, lookTwice(project, entry));
+}
+
+/**
  * Journals every worker turn that ended and every verdict of the operator. Both wake the coordinator.
- * @param {Rack} ctx @param {Authority} authority @param {Grant} grant @param {(point:string)=>void} boundary
+ * @param {Rack} ctx @param {Authority} authority @param {Grant} grant @param {(point:string, session?:string)=>void} boundary
  */
 export async function reportWorkers(ctx, authority, grant, boundary) {
   const row = authority.ensemble(grant);
@@ -198,9 +241,20 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
   const links = new Map((state.requests ?? []).map(r => [delegationKey(requestKey(r.id)), r.id]));
   const project = entries.length ? ensembleProject(grant.project) : undefined;
   if (!project) return;
-  /** @type {ReturnType<typeof projectChanges>|undefined} */
-  let seen;
-  const delegation = workerDelegation(ctx, authority, grant, project, undefined, undefined, changes => { seen = changes; });
+  const ended = entries.filter(([, entry]) => {
+    const [info, known] = [session(entry)?.getInfo(), state.workers?.[/** @type {string} */ (entry.sessionId)]];
+    return !(info && isLive(info.status)) && !(known?.done && known.turn === (info?.turnCount ?? known.turn ?? 1));
+  });
+  const plannedCheck = grant.coordinator?.workers?.check;
+  // Git looks at everything that ended at the same time, and nobody waits for it.
+  const seen = new Map(await Promise.all(ended.map(async ([, entry]) => {
+    const early = looks.get(String(entry.sessionId));
+    looks.delete(String(entry.sessionId));
+    const look = await (early ?? lookTwice(project, entry));
+    try { if (plannedCheck && look.commit && look.commit !== project.baseCommit) await readTree(project.root, look.commit); } catch { /* Who needs the files asks again. */ }
+    return /** @type {const} */ ([entry.sessionId, look]);
+  })));
+  const delegation = workerDelegation(ctx, authority, grant, project, undefined, undefined, entry => seen.get(entry.sessionId)?.changes);
   const { timeoutMs = WORKER_TIMEOUT, check: plan } = grant.coordinator?.workers ?? {};
   for (const [key, entry] of entries) {
     const sessionId = /** @type {string} */ (entry.sessionId);
@@ -222,10 +276,12 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
       continue;
     }
     if (!known?.done || known.turn !== turn) {
-      seen = undefined;
+      const look = seen.get(sessionId);
+      // It ended while Git looked at the others.
+      if (!look) { authority.hooks?.again?.(grant); continue; }
       const { status, result, finalText } = await delegation.status({ sessionId });
       /** @type {{commit:string|null, uncommitted?:boolean, kept?:string, files?:string[], fileCount?:number}} */
-      const delivery = looked ? { commit: null } : observedDelivery(project, entry, seen);
+      const delivery = looked ? { commit: null } : observedDelivery(entry, look);
       // Rack failed the turn itself, so what it still holds are the words of an earlier one.
       const broken = info?.status === 'failed';
       const reason = known?.late ? 'timeout' : broken ? redactSecrets(session(entry)?.error ?? 'unknown').slice(0, 200)
@@ -245,6 +301,7 @@ export async function reportWorkers(ctx, authority, grant, boundary) {
         ...(result && !broken ? { claims: looked ? { summary: clip(opinion(finalText ?? result.summary), OPINION, 'the rest was cut') }
           : { summary: result.summary, tests: result.tests.slice(0, 4), blockers: result.blockers.slice(0, 4) } } : {}) }) });
       boundary('worker-reported');
+      await new Promise(resolve => { setImmediate(resolve); });
       continue;
     }
     reportVerdict(sessionId, entry, known);
@@ -378,6 +435,10 @@ export async function startWorkers(ctx, authority, grant, boundary) {
   if (!project) return;
   const delegation = workerDelegation(ctx, authority, grant, project);
   let active = Object.values(workers).filter(w => !w.done).length;
+  // All the copies that have a place now are made at the same time, before the first launch.
+  const free = (limits.maxActive ?? DEFAULT_ACTIVE) - active;
+  if (free > 0 && !hubIsFull(ctx)) await Promise.all(due.filter(r => !r.session).slice(0, free).map(r => warmProjectWorktree(project, delegationKey(requestKey(r.id)))));
+  if (wakes.halted(row)) return;
   /** @type {Set<string>} agents that already got their one try after a wait */
   const tried = new Set();
   const workerAgent = (/** @type {import('./runs/worker-store.mjs').WorkerRow} */ w) => agentOf(grant, requests.find(r => r.id === w.request));
@@ -385,7 +446,7 @@ export async function startWorkers(ctx, authority, grant, boundary) {
     const request = shown(whole);
     const agent = agentOf(grant, whole);
     if (tried.has(agent) || !hasUsage(state, agent, workerAgent, Date.now())) continue;
-    if (active >= (limits.maxActive ?? 2) || hubIsFull(ctx)) return;
+    if (active >= (limits.maxActive ?? DEFAULT_ACTIVE) || hubIsFull(ctx)) return;
     const budget = authority.guard.budget(grant);
     if (request.state === 'waiting' && budget.remaining < 2) {
       // Nobody could read what it delivers.
@@ -397,6 +458,8 @@ export async function startWorkers(ctx, authority, grant, boundary) {
     const { prompt, given } = request.check ? { prompt: [prefix, ...checkTask(row, state, request)].join('\n'), given: [] }
       : wakes.messages.brief(row, request, [...(request.session ? [nextMessage(request, grant.mode)] : [prefix, ...workerTask(row, request.task, grant.mode, grant.allowCodexCommits === true && workerBrowser() !== undefined)]),
         ...passedParts(state, request)].join('\n'));
+    await others();
+    if (wakes.halted(row)) return;
     const task = wakes.workers.launching(row, request.id, prompt, given);
     boundary('worker-prepared');
     try {

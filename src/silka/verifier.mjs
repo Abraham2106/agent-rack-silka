@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { MAX_VERIFICATION_BYTES } from './evidence.mjs';
 import { withFileLock, writeAtomic } from './lock.mjs';
 import { projectArtifactIdentity } from './project-sessions.mjs';
+import { aside } from './aside.mjs';
 import { gitRun } from './tasks/git.mjs';
 import { runNodeChecks } from './tasks/verify.mjs';
 
@@ -30,18 +31,28 @@ export const plannedFiles = plan => (plan?.tests ?? []).map(test => typeof test 
 /** @type {Map<string, Set<string>>} the files of a commit never change */
 const trees = new Map();
 
+/** @param {string} commit */
+const listTree = commit => ['ls-tree', '-r', '--name-only', '-z', commit];
+
+/** @param {string} commit @param {{ok:boolean, stdout:string}} listed */
+function keepTree(commit, listed) {
+  const files = new Set(listed.ok ? listed.stdout.split('\0') : []);
+  if (trees.size > 500) trees.clear();
+  if (files.size) trees.set(commit, files);
+  return files;
+}
+
+/** Reads the files of a commit before `fittingTests` needs them, without stopping the hub. @param {string} root @param {string} commit */
+export async function readTree(root, commit) {
+  if (!trees.has(commit)) keepTree(commit, await aside(new URL('./tasks/git.mjs', import.meta.url).href, 'gitRun', root, listTree(commit)));
+}
+
 /**
  * The tests of the plan that this commit has all the files for. None when Git cannot read it.
  * @param {import('./ensemble-checks.mjs').CheckPlan} plan @param {string} root @param {string} commit
  */
 export function fittingTests(plan, root, commit) {
-  let files = trees.get(commit);
-  if (!files) {
-    const listed = gitRun(root, ['ls-tree', '-r', '--name-only', '-z', commit]);
-    files = new Set(listed.ok ? listed.stdout.split('\0') : []);
-    if (trees.size > 50) trees.clear();
-    if (files.size) trees.set(commit, files);
-  }
+  const files = trees.get(commit) ?? keepTree(commit, gitRun(root, listTree(commit)));
   return files.size ? plan.tests.flatMap(test => typeof test === 'string' ? test : test.needs.every(file => files.has(file)) ? test.file : []) : [];
 }
 
