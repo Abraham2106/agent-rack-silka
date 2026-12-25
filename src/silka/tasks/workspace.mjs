@@ -241,7 +241,7 @@ exit 0`;
 function killTree(pid) {
   if (process.platform === 'win32') {
     const { status } = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', closeTree(pid)], { windowsHide: true, timeout: 15_000, stdio: 'ignore' });
-    if (status !== 0) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 15_000 });
+    if (status !== 0) spawnSync('taskkill', ['/PID', String(pid), '/F'], { windowsHide: true, timeout: 15_000 });
     return;
   }
   try { process.kill(-pid, 'SIGKILL'); } catch {

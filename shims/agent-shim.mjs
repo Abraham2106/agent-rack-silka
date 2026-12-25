@@ -1478,7 +1478,7 @@ function listenStop(child, gate, turnId) {
   if (gate) watchInterrupt(child, gate, turnId);
   const stop = () => {
     signalProcessTree(child.pid);
-    const force = setTimeout(() => { signalProcessTree(child.pid, { force: true }); killTracked(trackerFor(child)); }, 2000);
+    const force = setTimeout(() => { if (!IS_WIN || child.exitCode === null) signalProcessTree(child.pid, { force: true }); killTracked(trackerFor(child)); }, 2000);
     force.unref?.();
   };
   process.on('SIGINT', stop);
@@ -1499,8 +1499,9 @@ function whenAgentExits(child, after) {
     if (armed) return;
     armed = true;
     setTimeout(() => {
-      signalProcessTree(child.pid, { force: true });
-      killTracked(trackerFor(child)); // `start /b` orphans that taskkill / T no longer sees
+      // In Windows the number of the finished CLI may already belong to another program.
+      if (!IS_WIN) signalProcessTree(child.pid, { force: true });
+      killTracked(trackerFor(child)); // what it left running
       setTimeout(() => after(code ?? 1), 50);
     }, 400);
   };
