@@ -173,6 +173,8 @@ Stabilisation of the platform and closure of gaps against similar tools (gentile
 - Notes per session, paid and volatile; conflicts become a state of work and not repeated notes.
 
 ### Models and revision
+- With OpenCode 2, `silka models` and the selector show and search the name OpenCode gives a model, not only its id. Hy4.1 flash
+  is served as `opencode/hy4-flash-free`, so it looked missing.
 - Rating of models by role and task size (`.silka/routing.json`, `silka routing show`) with registration of
   model that ran each task. Without the file the cycle does not change.
 - Automatic review (off by default): independent reviewer, read-only; a serious finding

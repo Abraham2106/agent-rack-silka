@@ -1,6 +1,6 @@
 // Model catalogue per agent, read from each provider (nothing handwritten).
 //   cursor → `cursor-agent --list-models` (lines "id - Name")
-//   opencode → `opencode models` (lines "provider/model")
+//   opencode → `opencode models` (lines "provider/model"), names from `opencode api model.list` (v2)
 //   codex → ~ /.codex/models_cache.json (no list command)
 // It is saved in ~ /.config/silka/models.json with 6 h TTL. The models that fail with
 // "unsupported" are remembered as not available for your account.
@@ -82,6 +82,18 @@ export function parseOpencodeModels(text) {
   return out;
 }
 
+/**
+ * OpenCode can put a newer model behind an id that already exists, so only the name tells which one runs.
+ * @param {readonly ModelEntry[]} models @param {unknown} text output of `opencode api model.list` @returns {ModelEntry[]}
+ */
+export function nameOpencodeModels(models, text) {
+  /** @type {Array<{ id?: string, providerID?: string, name?: string }>} */
+  let listed = [];
+  try { listed = JSON.parse(String(text)).data ?? []; } catch { /* the ids are enough to choose a model */ }
+  const names = new Map(listed.map((m) => [`${m.providerID}/${m.id}`, m.name]));
+  return models.map((m) => ({ ...m, name: names.get(m.id) || m.name }));
+}
+
 /** @typedef {{ slug?: string, visibility?: string, priority?: number, display_name?: string, description?: unknown, [key: string]: unknown }} CodexCacheEntry */
 
 /** @param {unknown} json @returns {ModelEntry[]} */
@@ -127,6 +139,21 @@ function runCli(cmd, args, timeout = 30_000) {
   });
 }
 
+/** @param {ModelEntry[]} models @returns {Promise<ModelEntry[]>} */
+async function withOpencodeNames(models) {
+  // OpenCode 1 has no `api` command: it would take the word as a folder and open its interface.
+  if (!models.length || !/^(?:opencode )?v?[2-9]\./.test((await runCli('opencode', ['--version'])).stdout.trim())) return models;
+  // Its service answers with an empty list while it is still loading the catalogue.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const r = await runCli('opencode', ['api', 'model.list'], 10_000);
+    if (!r.ok) break;
+    const named = nameOpencodeModels(models, r.stdout);
+    if (named.some((m, i) => m.name !== models[i]?.name)) return named;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return models;
+}
+
 /** @type {Record<string, () => Promise<{ models: ModelEntry[], error: string }>>} */
 const SOURCES = {
   async cursor() {
@@ -136,7 +163,7 @@ const SOURCES = {
   },
   async opencode() {
     const r = await runCli('opencode', ['models'], 60_000);
-    const models = parseOpencodeModels(r.stdout);
+    const models = await withOpencodeNames(parseOpencodeModels(r.stdout));
     return { models, error: models.length ? '' : (r.error || 'opencode returned no models') };
   },
   async codex() {

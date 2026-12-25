@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  applyFilter, fuzzyScore, parseCodexCache, parseCursorModels, parseOpencodeModels, pickerItems,
+  applyFilter, fuzzyScore, nameOpencodeModels, parseCodexCache, parseCursorModels, parseOpencodeModels, pickerItems,
 } from '../src/silka/models.mjs';
 import { gradientSegments, logoRows, mix, shimmerSegments } from '../src/silka/ui/theme.mjs';
 
@@ -20,6 +20,18 @@ test('opencode: provider/model and free', () => {
   assert.equal(models[0].free, true);
   assert.equal(models[1].free, true);
   assert.equal(models[2].free, false);
+});
+
+test('opencode: a model is found by its name when its id is older', () => {
+  const ids = parseOpencodeModels('opencode/hy4-flash-free\nopenrouter/tencent/hy4\n');
+  const listed = JSON.stringify({ data: [
+    { id: 'hy4-flash-free', providerID: 'opencode', name: 'Hy4.1 flash Free' },
+    { id: 'tencent/hy4', providerID: 'openrouter', name: 'Hy4' },
+  ] });
+  const models = nameOpencodeModels(ids, listed);
+  assert.deepEqual(models.map((m) => m.name), ['Hy4.1 flash Free', 'Hy4']);
+  assert.deepEqual(pickerItems({ models }, { query: 'hy4.1' }).map((m) => m.id), ['opencode/hy4-flash-free']);
+  for (const nothing of ['', '{"data":[]}', 'Error: no server']) assert.deepEqual(nameOpencodeModels(ids, nothing), ids);
 });
 
 test('codex: cache ordered by priority and unhidden', () => {

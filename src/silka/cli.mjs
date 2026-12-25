@@ -255,7 +255,7 @@ async function main() {
     const asJson = argv.includes('--json');
     const only = argv.slice(1).find((arg) => !arg.startsWith('--'));
     const agents = only ? [only] : Object.keys(config.agents ?? {});
-    /** @type {Record<string, { models: Array<{ id: string, free?: boolean, available?: boolean }>, total: number, error?: string }>} */
+    /** @type {Record<string, { models: Array<{ id: string, name?: string, free?: boolean, available?: boolean }>, total: number, error?: string }>} */
     const out = {};
     for (const agent of agents) out[agent] = await loadModels(agent, { refresh, all: argv.includes('--all') });
     if (asJson) { console.log(JSON.stringify(out, null, 2)); return; }
@@ -265,7 +265,8 @@ async function main() {
 ${agent}  (${cat.models.length}${cat.total > cat.models.length ? ` of ${cat.total}` : ''} models${def ? `, default: ${def}` : ''})${cat.error ? `  ! ${cat.error}` : ''}`);
       for (const m of cat.models.slice(0, only ? 400 : 8)) {
         const marks = [m.id === def ? '★' : ' ', m.free ? 'free' : '', m.available ? '' : '✗ unavailable'].filter(Boolean).join(' ');
-        console.log(`  ${m.id.padEnd(42)} ${marks}`);
+        const name = m.name && !m.id.endsWith(m.name) ? `  ${m.name}` : '';
+        console.log(`  ${m.id.padEnd(42)} ${marks}${name}`);
       }
       if (!only && cat.models.length > 8) console.log(`  … ${cat.models.length - 8} more (silka models ${agent})`);
     }

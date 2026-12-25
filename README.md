@@ -62,7 +62,7 @@ You need **Node.js** (22 recommended) and at least one CLI from the table. To us
 | Agent | Install | Sign in |
 |---|---|---|
 | Codex | `npm i -g @openai/codex` | `codex login` |
-| OpenCode | `npm i -g opencode-ai` | `opencode auth login` |
+| OpenCode | `npm i -g @opencode/cli` (on Windows, version 1 first needs `npm rm -g opencode-ai`) | `opencode auth login` |
 | Cursor | [cursor.com/cli](https://cursor.com/cli) | `cursor-agent login` |
 
 ```bash
@@ -417,7 +417,8 @@ See [the eval docs](docs/evals.md) for what's implemented and what's planned. Fo
 |---|---|
 | `The 'X' model is not supported when using Codex with a ChatGPT account` | `npm run setup -- --codex-model <supported model>` (for example, `gpt-6.1-sol`). |
 | OpenCode: `API key has expired` or `requires more credits` | Run `opencode auth login` or choose a different model with `--opencode-model`. |
-| OpenCode: `OpenCode X or newer is required to use the free tier` | Run `npm i -g opencode-ai@latest`. |
+| OpenCode: `OpenCode X or newer is required to use the free tier` | Run `npm i -g @opencode/cli@latest`. |
+| OpenCode 2 writes outside the worktree | Version 2 allows it by default and version 1 did not. Put `"*": "ask"` first in `permission.external_directory` of your `opencode.json`. |
 | Cursor: `Authentication required` | Run `cursor-agent login`. |
 | A task stalls because the model is rate-limited | Lower `timeoutSeconds` or switch models. Check `~/.config/silka/logs/`. |
 | `workspace ... not allowed` | Add the folder with `npm run setup -- --workspace <dir>`. |
