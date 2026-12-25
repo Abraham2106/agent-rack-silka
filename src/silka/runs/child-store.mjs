@@ -16,7 +16,7 @@
 import { randomUUID } from 'node:crypto';
 
 // The board already uses the excluded words for who speaks.
-export const NAME = /^(?!(?:coordinator|operator|human|verifier|workers?)$)[a-z][a-z0-9-]{0,39}$/;
+export const NAME = /^(?!(?:coordinator|operator|human|verifier|workers?)$)[a-z0-9][a-z0-9-]{0,39}$/;
 
 // One to ask for work, one for the worker and one to read what it did.
 const LEAST_TURNS = 3;

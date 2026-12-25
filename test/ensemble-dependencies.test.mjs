@@ -90,6 +90,7 @@ test('names and waits are checked before anything is asked for', () => {
   assert.equal(ask({ name: 'one' }, { name: 'two', after: ['one', 'done', 'busy'] }), 'accepted');
   assert.equal(ask(...Array.from({ length: 9 }, (_, i) => ({ name: 'p' + i, ...(i === 8 ? { after: ['p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'done'] } : {}) }))), 'accepted', 'one task can join all the others');
   assert.equal(ask({ name: 'done' }), 'accepted', 'a finished task may be asked for again');
+  assert.equal(ask({ name: '01-invoices' }), 'accepted', 'a folder of the task is a good name');
   assert.match(ask({ name: 'busy' }), /belongs to an open task/);
   assert.match(ask({ name: 'one', after: ['two'] }, { name: 'two', after: ['one'] }), /earlier tasks/);
   for (const after of [['nobody'], [], 'done', [1], Array(2).fill('done')]) assert.match(ask({ after }), /earlier tasks/);
