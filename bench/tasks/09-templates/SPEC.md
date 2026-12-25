@@ -1,0 +1,17 @@
+# Templates
+
+Write it in plain JavaScript modules for Node 24, without dependencies and without using the network beyond 127.0.0.1. Every file below is an ES module with named exports. A wrong input means `throw` with an `Error`, unless the text says something else. `accept/` has a few examples: the text decides, also in what they do not cover.
+
+## src/template.mjs
+`compile(source, { filters = {}, partials = {}, name = "template" } = {})` returns a function `data => text`. It never uses `eval` or `new Function`.
+
+- `{{ expression }}` writes the value with `&`, `<`, `>`, `"` and `'` as `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&#39;`. `{{{ expression }}}` writes it as it is. `null` and `undefined` write nothing, and lists and objects are written as JSON.
+- An expression is a value and then filters: `user.name | upper | cut 10 "..."`. A value is a path (`a.b.0`, `a.length`), a text between `"` or `'` with `\\` before any character, a number, `true`, `false` or `null`. The arguments of a filter are values, separated by spaces. A path that does not exist is `undefined`, also when its middle does not exist. Only own properties are seen, and `length` of lists and texts: `constructor` is always `undefined`.
+- Built-in filters: `upper`, `lower`, `trim`, `json`, `default x` (for `undefined`, `null` and `""`), `join separator`, `length`, `cut n end` (when longer than n characters, the first n and then `end`, or `…`), `date` (ISO `YYYY-MM-DD` of a Date, a number or a text). The ones of `filters` win over these. A filter gets the value and the arguments.
+- `{{#if a}}...{{else if b}}...{{else}}...{{/if}}`. False are `false`, `null`, `undefined`, `0`, `""`, `NaN` and the empty list. Conditions admit `not`, `and`, `or` (from stronger to weaker), parentheses, and `== != < <= > >=` between two expressions; filters go inside parentheses there: `(a | length) > 2`. `==` is strict.
+- `{{#each list as item, index}}...{{else}}...{{/each}}`: `, index` is optional. It accepts lists, and objects, where the index is the key. The `else` is for what is empty or does not exist; anything else is an error. Inside there is `loop.first`, `loop.last`, `loop.index` (from 0), `loop.length` and `loop.parent`, the `loop` outside. Names of the loop hide those of the data only inside.
+- `{{#set name = expression}}` creates a name that lives until the end of the block where it is.
+- `{{> name}}` puts a partial with the same data and names, and `{{> name a=expression b=expression}}` also with those. A partial is a source text, compiled the first time it is used. It may use itself up to 100 levels; more is an error.
+- `{{! comment }}`. `{{{{raw}}}}` to `{{{{/raw}}}}` writes what is inside without looking at it.
+- `~` at the inner side of a mark (`{{~ a ~}}`, also in blocks) removes all the white space of the text at that side. Also, a line that only has one mark of a block (`#`, `/`, `else`, `set`), of a comment or of a partial, and white space, disappears whole with its line break. For a partial, the white space before it is added to each line of the partial that is not empty.
+- Errors are `TemplateError` (exported) with `line`, `column` (of the mark, from 1), and `template` (the name, or that of the partial), and a message that begins with `name:line:column: `. `compile` finds everything about the form, unknown filters and unknown partials written in the main source; the errors of a filter while writing have the same form, with `cause`.

@@ -1,0 +1,12 @@
+const fail = (m, line) => { throw Object.assign(Error(`line ${line}: ${m}`), { line }); }, make = () => Object.create(null), plain = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+export function parseIni(text) {
+  const root = make(); let here = root;
+  text.split(/\r?\n/).forEach((raw, i) => {
+    const no = m => fail(m, i + 1), rest = t => { if (!/^(?:\s*$|\s*[;#])/.test(t)) no('Text after the end'); }; let s = raw.trim(); if (!s || s[0] === ';' || s[0] === '#') return;
+    if (s[0] === '[') { const e = s.indexOf(']'); if (e < 0) no('The section does not close'); rest(s.slice(e + 1)); here = root; for (const k of s.slice(1, e).split('.').map(x => x.trim())) { if (!k) no('Empty name'); if (here[k] === undefined) here[k] = make(); else if (!plain(here[k])) no(k + ' is a value'); here = here[k]; } return; }
+    const eq = s.indexOf('='), cut = /\s[;#]/.exec(s); let key, value = true; if (eq < 0 || (cut && cut.index < eq)) key = (cut ? s.slice(0, cut.index) : s).trim(); else { key = s.slice(0, eq).trim(); s = s.slice(eq + 1).trimStart(); if (s[0] === '"') { let k = 1; value = ''; for (; s[k] !== '"'; k++) { if (k >= s.length) no('The text does not close'); if (s[k] !== '\\') { value += s[k]; continue; } const c = { n: '\n', t: '\t', '"': '"', '\\': '\\' }[s[++k]]; if (c === undefined) no('Unknown escape'); value += c; } rest(s.slice(k + 1)); } else value = (/^[;#]/.test(s) && /\s$/.test(raw.slice(0, raw.length - s.length)) ? '' : s.split(/\s[;#]/)[0]).trim(); }
+    const list = key.endsWith('[]'); if (list) key = key.slice(0, -2).trim(); if (!key) no('No name'); if (plain(here[key])) no(key + ' is a section'); if (list) { if (!Array.isArray(here[key])) here[key] = []; here[key].push(value); } else here[key] = value;
+  }); return root;
+}
+const put = v => typeof v !== 'string' ? String(v) : v === '' || v !== v.trim() || /["\\\r\n\t]|(?:^|\s)[;#]/.test(v) ? '"' + v.replace(/["\\\n\t]/g, c => ({ '"': '\\"', '\\': '\\\\', '\n': '\\n', '\t': '\\t' })[c]) + '"' : v;
+export function formatIni(object) { let out = ''; const section = (o, path) => { const own = Object.entries(o).filter(([, v]) => !plain(v)), inner = Object.entries(o).filter(([, v]) => plain(v)); if (path && (own.length || !inner.length)) out += (out ? '\n' : '') + `[${path}]\n`; for (const [k, v] of own) for (const x of Array.isArray(v) ? v : [v]) out += (Array.isArray(v) ? k + '[]' : k) + (x === true ? '\n' : ` = ${put(x)}\n`); for (const [k, v] of inner) section(v, path ? path + '.' + k : k); }; section(object, ''); return out; }

@@ -1,0 +1,26 @@
+# Inventory service
+
+Write it in plain JavaScript modules for Node 24, without dependencies and without using the network beyond 127.0.0.1. Every file below is an ES module with named exports. A wrong input means `throw` with an `Error`, unless the text says something else. `accept/` has a few examples: the text decides, also in what they do not cover.
+
+## src/validate.mjs
+- `check(schema, value)` returns a list of `{ path, message }`, empty when it is right. Schema: `{ type: "string", min, max, pattern }` (length, and `pattern` is the text of a regular expression), `{ type: "integer", min, max }`, `{ type: "boolean" }`, `{ type: "list", of, max }`, `{ type: "object", fields, optional: [names] }` and `{ type: "one", values }`. Messages: `required`, `unknown field`, `must be a string` (`an integer`, `a boolean`, `a list`, `an object`), `too short`, `too long`, `too small`, `too large`, `has a wrong format`, `must be one of a, b`. Only the first problem of each value counts. Paths are `items[0].name`, and `""` for the whole. The order is that of the fields of the schema, and then the unknown ones in the order of the value. A field of the prototype does not count as given.
+
+## src/inventory.mjs
+`createInventory({ now = () => new Date() } = {})` keeps everything in memory:
+- `addProduct({ sku, name, price, stock })` with `sku` from 1 to 20 characters `A-Z0-9-`, `name` from 1 to 100, `price` and `stock` integers of at least 0. A repeated sku is an error with `code` `E_EXISTS`. Wrong data is `E_INVALID`, with `problems` from `check`.
+- `getProduct(sku)`: `{ sku, name, price, stock, reserved, available, version }` or `E_NOT_FOUND`. What it returns is a copy.
+- `updateProduct(sku, changes, version)`: changes of `name`, `price` or `stock`. Another version than the current one is `E_VERSION`. It begins at 1 and rises by one with each change of the product, also of its reservations. A stock below what is reserved is `E_STOCK`.
+- `reserve({ items: [{ sku, quantity }], minutes = 15 })` reserves everything or nothing, and returns `{ id, items, expiresAt, state: "open" }` with `expiresAt` in ISO. `minutes` is from 1 to 1440, items from 1 to 50, quantity at least 1. The same sku twice adds up into one item, in the place of the first. When something is missing, `E_STOCK` with `missing: [{ sku, requested, available }]` for all that are missing. Unknown products are `E_NOT_FOUND`.
+- `confirm(id)` takes the units out of the stock and `release(id)` gives them back. Repeating the same is right and changes nothing; the other one after it is `E_STATE`. An open one is released by itself when its time comes: state `expired`, and `confirm` is `E_EXPIRED`. No timer: what is expired counts as such in every call.
+- `getReservation(id)`, `list({ after, limit = 20, text })`: products sorted by sku, from the one after `after`, whose name or sku contains `text` without counting case, as `{ items, next }` with `next` the sku for the next page or `null`. `limit` is from 1 to 100.
+- `events(since = 0)`: `[{ id, at, type, sku or reservation }]` with `id` from 1: `product-added`, `product-updated`, `reserved`, `confirmed`, `released`, `expired`.
+
+## src/server.mjs
+`startServer({ inventory, port = 0, token })` listens on 127.0.0.1 and resolves to `{ port, close() }`. JSON in both directions.
+- `POST /products` 201, `GET /products?after=&limit=&text=`, `GET /products/:sku` with `ETag: "version"`, and 304 without a body when `If-None-Match` has it; `PATCH /products/:sku` needs `If-Match: "version"`, and without it 428. `POST /reservations` 201 with `Location: /reservations/id`, `GET /reservations/:id`, `POST /reservations/:id/confirm` and `/release`. `GET /events?since=0`.
+- With `token`, everything but `GET` needs `Authorization: Bearer token`, or 401. The comparison does not stop at the first different character.
+- `Idempotency-Key` in `POST /reservations`: the same key and body return the same answer, status included, without reserving again. With another body 422. Also when both arrive at the same time. Only answers below 500 are kept.
+- Errors are `{ error: { code, message, ... } }` with `problems` or `missing` when there are: `E_INVALID` 400, `E_NOT_FOUND` 404, `E_EXISTS`, `E_STOCK` and `E_STATE` 409, `E_EXPIRED` 410, `E_VERSION` 412. JSON that cannot be read 400 `E_INVALID`, more than 64 KB 413 `E_TOO_LARGE`, an unknown path 404, a wrong method 405 `E_METHOD` with `Allow`, no `If-Match` 428 `E_PRECONDITION`, no permission 401 `E_AUTH`, another body for a key 422 `E_KEY`. Anything else is 500 `E_INTERNAL` without details.
+
+## src/client.mjs
+`createClient({ base, token, retries = 3, wait = ms => new Promise(r => setTimeout(r, ms)) })` with `addProduct`, `getProduct`, `updateProduct(sku, changes, version)`, `reserve(order)`, `confirm(id)`, `release(id)`, `getReservation(id)`, `events(since)`, and `products({ text } = {})`, an async iterator over all the pages. An answer with an error is thrown with its `code`, `status`, `problems` and `missing`. A connection that fails or a 503 is tried again up to `retries` times after 100, 200, 400 ms... `reserve` sends a new `Idempotency-Key` for each call and the same one in its retries. `addProduct` and `updateProduct` are not tried again after a connection that fails.

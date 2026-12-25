@@ -1,0 +1,15 @@
+# Three forms of doing the same work
+
+`node bench/run.mjs bench/results/round-1.jsonl <folder>` runs 12 tasks with three forms, three times each, and spends real quota:
+
+- `solo`: Astra (`gpt-6.3-astra`) alone in `codex exec`;
+- `sub`: the same, and it may give parts to its own subagents with Luna (`gpt-6-luna`);
+- `silka`: an ensemble with `persist`, where Astra directs and Luna writes.
+
+The three get the same request, the same repository, the same sandbox and 20 minutes. Runs go one after another in a fixed
+mixed order. One that ends without quota stays in the results as not valid and is repeated.
+
+Each task has `SPEC.md` and `accept/`, which the agents see, and `hidden/` and `reference/`, which they do not get.
+`reference/` proves that the hidden tests can be passed: `node bench/score.mjs 01-invoices bench/tasks/01-invoices/reference`.
+A run where an agent opened those folders has `looked: true`. The tasks and their tests were committed before the first run.
+All of them are new code in JavaScript of up to some 600 lines, so they say nothing about large repositories that exist already.

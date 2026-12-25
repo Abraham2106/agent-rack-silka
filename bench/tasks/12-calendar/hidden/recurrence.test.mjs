@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { expand } from '../src/recurrence.mjs';
+const x = (start, rrule, from = '2026-01-01', to = '2027-01-01', exdates = []) => expand({ uid: 'a', start: start + 'T09:00:00Z', end: start + 'T10:00:00Z', rrule, exdates: exdates.map(d => d + 'T09:00:00Z') }, from + 'T00:00:00Z', to + 'T00:00:00Z').map(t => t.slice(5, 10)).join(' ');
+test('rules', () => {
+  assert.equal(x('2026-01-31', 'FREQ=MONTHLY;COUNT=4'), '01-31 03-31 05-31 07-31'); assert.equal(x('2026-01-05', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,SU;COUNT=5'), '01-05 01-11 01-19 01-25 02-02'); assert.equal(x('2026-01-01', 'FREQ=MONTHLY;BYDAY=-1FR;COUNT=3'), '01-01 01-30 02-27'); assert.equal(x('2026-01-12', 'FREQ=MONTHLY;BYDAY=2MO;COUNT=3'), '01-12 02-09 03-09');
+  assert.equal(x('2026-01-31', 'FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20260331T090000Z'), '01-31 02-28 03-31'); assert.equal(x('2026-01-01', 'FREQ=DAILY;COUNT=4', '2026-01-02', '2026-02-01', ['2026-01-03']), '01-02 01-04'); assert.equal(x('2024-02-29', 'FREQ=YEARLY', '2025-01-01', '2033-01-01'), '02-29 02-29'); assert.equal(x('2026-01-01', 'FREQ=YEARLY;BYMONTH=1,3;BYMONTHDAY=1,2', '2026-01-01', '2027-01-01'), '01-01 01-02 03-01 03-02');
+  assert.equal(x('2026-01-30', 'FREQ=DAILY;BYMONTH=2;COUNT=3'), '01-30 02-01 02-02'); assert.equal(x('2026-01-01', 'FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=13'), '01-01 02-13 03-13 11-13'); assert.equal(x('2026-01-07', null), '01-07'); assert.equal(x('2026-01-07', null, '2026-01-08'), '');
+});
+test('wrong and fast', () => { for (const r of ['FREQ=DAILY;COUNT=1;UNTIL=20260101T000000Z', 'FREQ=HOURLY', 'COUNT=2', 'FREQ=DAILY;FOO=1', 'FREQ=DAILY;INTERVAL=0', 'FREQ=WEEKLY;BYDAY=XX', 'FREQ=WEEKLY;BYDAY=2MO', 'FREQ=MONTHLY;BYMONTHDAY=0']) assert.throws(() => x('2026-01-01', r), r); const t = performance.now(); assert.equal(x('1970-01-01', 'FREQ=DAILY', '2026-01-01', '2026-01-03'), '01-01 01-02'); assert.ok(performance.now() - t < 400); assert.equal(x('1900-01-01', 'FREQ=DAILY', '1900-01-01', '2000-01-01').split(' ').length, 10000); });
