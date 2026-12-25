@@ -13,6 +13,26 @@ import { observedDiff, observedState, worktreeArtifactIdentity } from './project
 const projectIdPattern = /^[0-9a-f-]{36}$/;
 const sourcePattern = /^[a-z0-9_.:-]{1,100}$/i;
 /**
+ * A project for a child ensemble, on the repository and base of its parent. The request names it, so asking again finds it.
+ * @param {string} directory @param {ProjectRecord} parent @param {string} request @param {string} name
+ * @returns {{projectSessionId:string, name:string}}
+ */
+export function openChildProject(directory, parent, request, name) {
+  const file = path.join(directory, 'projects.json');
+  return withFileLock(file + '.lock', () => {
+    /** @type {{version:number, projects:ProjectRecord[]}} */
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const sourceSessionId = 'child:' + request;
+    const old = data.projects.find(p => p.origin === parent.origin && p.sourceSessionId === sourceSessionId);
+    if (old) return { projectSessionId: old.id, name: old.name };
+    const { root, origin, baseCommit } = parent;
+    const project = { id: randomUUID(), name: parent.name.slice(0, 80 - name.length - 3) + ' · ' + name, root, origin, sourceSessionId, baseCommit, openedAt: new Date().toISOString() };
+    writeAtomic(file, JSON.stringify({ version: 1, projects: [...data.projects, project] }) + '\n');
+    return { projectSessionId: project.id, name: project.name };
+  });
+}
+
+/**
  * @typedef {Error & { code: string }} ProjectError
  * @typedef {{ id: string, name: string, root: string, origin: string, baseCommit: string, baseHistory?: {from:string,to:string,reason:string,at:string}[], openedAt: string, sourceSessionId?: string, [key: string]: unknown }} ProjectRecord
  * @typedef {{ projectSessionId: string, name: string, workspace: string | undefined, origin: string, baseCommit: string, openedAt: string }} ProjectView
@@ -172,7 +192,7 @@ const copyOf = (project, key) => {
 export async function warmProjectWorktree(project, key) {
   const { taskId, wt } = copyOf(project, key);
   if (whole.has(wt) || fs.existsSync(wt)) return;
-  const made = await aside(import.meta.url, 'makeCopy', project, taskId).catch(() => undefined);
+  const made = await aside('makeCopy', project, taskId).catch(() => undefined);
   if (made) whole.set(wt, made);
 }
 
@@ -302,7 +322,7 @@ export async function lookAtProject(project, task) {
 }
 
 /** @param {ProjectRecord} project @param {ProjectTaskInput} task @returns {ReturnType<typeof lookAtProject>} */
-export const projectState = (project, task) => aside(import.meta.url, 'lookAtProject', project, task)
+export const projectState = (project, task) => aside('lookAtProject', project, task)
   .catch(e => ({ changes: { available: false }, dirty: true, failed: String(e?.message) }));
 
 /** @param {string} branch @param {string} baseCommit @param {ReturnType<typeof observedDiff>} diff @returns {ReturnType<typeof projectChanges>} */

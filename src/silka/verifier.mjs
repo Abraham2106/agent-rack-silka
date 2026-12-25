@@ -44,7 +44,7 @@ function keepTree(commit, listed) {
 
 /** Reads the files of a commit before `fittingTests` needs them, without stopping the hub. @param {string} root @param {string} commit */
 export async function readTree(root, commit) {
-  if (!trees.has(commit)) keepTree(commit, await aside(new URL('./tasks/git.mjs', import.meta.url).href, 'gitRun', root, listTree(commit)));
+  if (!trees.has(commit)) keepTree(commit, await aside('gitRun', root, listTree(commit)));
 }
 
 /**

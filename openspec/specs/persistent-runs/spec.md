@@ -221,7 +221,7 @@ An enabled strict hub SHALL retain a frozen journal range and a unique epoch per
 - **THEN** the reason is recorded and included in the next attempt, while one surrounding code fence or a `null` optional field is accepted
 
 ### Requirement: FR-PR-19 Coordinator shadow decisions
-The hub SHALL bind a coordinator's shadow decisions to distinct messages within its current wake and persist them with the cursor. A child request SHALL be denied without dispatch. Missing scores SHALL remain unknown. Child boards requested by command SHALL be counted apart from graded decisions.
+The hub SHALL bind a coordinator's shadow decisions to distinct messages within its current wake and persist them with the cursor. Unless the grant has `coordinator.children`, a child request SHALL be denied without dispatch. Missing scores SHALL remain unknown. Child boards requested by command SHALL be counted apart from graded decisions.
 
 #### Scenario: Shadow requests survive replay (ensemble-supervisor.test.mjs)
 - **WHEN** a turn requests independent help for one task and retains another, then restarts before commit
@@ -275,7 +275,7 @@ Only for a grant that opts in, a coordinator decision MAY request workers. The h
 
 #### Scenario: The hub runs the checks of the operator (ensemble-checks.test.mjs)
 - **WHEN** the grant has `workers.check` and a worker of the coordinator delivers a commit, or the coordinator submits one
-- **THEN** the hub runs `silka verify` for it with the tests that the operator listed and whose `needs` are in the commit, one at a time and at most twice without a result, the coordinator reads a delivery that is being checked together with its verdict or with the news that there is none, and without that list only a person starts a check
+- **THEN** the hub runs `silka verify` for it with the tests that the operator listed and whose `needs` are in the commit, a few at a time according to the processors and at most twice without a result, the coordinator reads a delivery that is being checked together with its verdict or with the news that there is none, and without that list only a person starts a check
 
 #### Scenario: Another agent checks a delivery (ensemble-checker.test.mjs)
 - **WHEN** the grant names a checker and the coordinator asks it about a finished worker
@@ -369,3 +369,33 @@ A coordinator decision MAY name one of the idle workers the prompt offered inste
 #### Scenario: The worker cannot take it (ensemble-followups.test.mjs)
 - **WHEN** the hub is full, or somebody else is using the worker
 - **THEN** the request waits under its reservation, or is reported as not started
+
+### Requirement: FR-PR-25 An ensemble asks for another one
+Only for a grant with `coordinator.children`, a coordinator decision MAY request child ensembles. The hub SHALL give each one the whole original request and a part of the turns and agents of its parent, never more access, time or checks than the parent has, and SHALL charge each turn to all its ancestors. It SHALL start each child once, report its end to the parent once, and pass on a commit only after a verdict. A pause of the operator SHALL reach every descendant.
+
+#### Scenario: A checked part comes back (ensemble-children.test.mjs)
+- **WHEN** one commit of a child passes every check that its parent gave it
+- **THEN** the child ends, what it did not spend returns to its parent, the parent receives the commit with its verdict, and a task that waited for that name starts
+
+#### Scenario: The hub dies at any step (ensemble-children.test.mjs)
+- **WHEN** the hub stops before the child is written, after it, while it launches or before its end is reported
+- **THEN** there is one child, one project and one report, and every turn is charged once
+
+#### Scenario: A child asks for too much (ensemble-children.test.mjs)
+- **WHEN** the children of an answer need more turns or agents than their parent has left, or the depth of the grant is used up
+- **THEN** the answer is rejected with the reason, and the tree never spends more than the grant of its root
+
+#### Scenario: Pause, resume and close (ensemble-children.test.mjs)
+- **WHEN** a parent pauses a child and the operator stops and resumes the whole tree
+- **THEN** no session of the tree runs while stopped, the child stays paused until its parent resumes it, and a closed child reports what it left
+
+### Requirement: FR-PR-26 The hub keeps its pace with many agents
+The number of agents SHALL be limited by the grant, the free memory and the processors, not by the code. Each ensemble SHALL advance without waiting for the others, and no program SHALL block the hub while it looks at a delivery.
+
+#### Scenario: Three hundred agents (scripts/e2e-scale.mjs)
+- **WHEN** 20 ensembles of 15 simulated agents work in one hub, and in another run that hub is replaced halfway
+- **THEN** every part is delivered, no request is launched twice and no commit is missing from its report
+
+#### Scenario: The journal has two formats (run-snapshots.test.mjs, run-draft.test.mjs)
+- **WHEN** a directory has only `runs.json`
+- **THEN** it stays in that format, a new directory uses the log, and `SILKA_RUN_STORE` decides otherwise

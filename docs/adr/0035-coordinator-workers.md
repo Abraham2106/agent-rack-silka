@@ -355,7 +355,7 @@ worker. The grant admits this other agent only for read-only sessions.
 - A worker cannot see another worker's files, only commits it is told about.
 - Merging and advancing the base stay with the operator.
 - Preparing a worktree blocks the hub while Git copies files.
-- Child ensembles stay in shadow mode.
+- Child ensembles need `coordinator.children` (ADR-0039).
 
 ## Reproduction
 

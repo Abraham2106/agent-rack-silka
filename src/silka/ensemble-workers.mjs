@@ -73,12 +73,12 @@ export function outOfUsage(text) {
   return line.length < 400 && /\b(?:hit|reached|exceeded)\b.{0,40}\blimit\b|\b(?:usage|rate)[ -]limit|\bquota\b|\btoo many requests\b/i.test(line);
 }
 
-let turn = Promise.resolve();
+let queue = Promise.resolve();
 /**
  * A launch takes tens of milliseconds of the hub. Of all the ensembles only one goes in each round of its loop,
  * so that a turn that ended or an answer never waits for more than one.
  */
-export const others = () => turn = turn.then(() => new Promise(resolve => { setImmediate(resolve); }));
+export const others = () => queue = queue.then(() => new Promise(resolve => { setImmediate(resolve); }));
 
 /** @param {string} code @param {string} message */
 const error = (code, message) => Object.assign(new Error(message), { code });
@@ -429,12 +429,12 @@ export async function startWorkers(ctx, authority, grant, boundary) {
   const { requests = [], workers = {}, active: turn, retryAt = 0 } = state;
   // The same agent uses the account that the coordinator waits for.
   if (coordinatorAgent(grant) === grant.agent && turn?.waits && retryAt > Date.now()) return;
-  const due = requests.filter(r => (r.state === 'waiting' || r.state === 'launching') && (r.retryAt ?? 0) <= Date.now() && !waitsFor(state, r).length);
+  const due = requests.filter(r => !r.ensemble && (r.state === 'waiting' || r.state === 'launching') && (r.retryAt ?? 0) <= Date.now() && !waitsFor(state, r).length);
   if (!due.length) return;
   const project = ensembleProject(grant.project);
   if (!project) return;
   const delegation = workerDelegation(ctx, authority, grant, project);
-  let active = Object.values(workers).filter(w => !w.done).length;
+  let active = Object.values(workers).reduce((sum, w) => sum + (w.done ? 0 : w.agents ?? 1), 0);
   // All the copies that have a place now are made at the same time, before the first launch.
   const free = (limits.maxActive ?? DEFAULT_ACTIVE) - active;
   if (free > 0 && !hubIsFull(ctx)) await Promise.all(due.filter(r => !r.session).slice(0, free).map(r => warmProjectWorktree(project, delegationKey(requestKey(r.id)))));
@@ -470,7 +470,7 @@ export async function startWorkers(ctx, authority, grant, boundary) {
       } else await delegation.delegate({ workspace: 'shared-project', role: 'implement', access: grant.mode, idempotencyKey: requestKey(request.id),
         task, acceptance: request.doneWhen ?? row.charter.doneWhen });
       active++;
-      if (state.dry?.[agent] && !Object.values(workers).some(w => !w.done && w.since >= (state.dry?.[agent]?.until ?? 0) && workerAgent(w) === agent)) tried.add(agent);
+      if (state.dry?.[agent] && !Object.values(workers).some(w => !w.done && !w.agents && w.since >= (state.dry?.[agent]?.until ?? 0) && workerAgent(w) === agent)) tried.add(agent);
     } catch (e) {
       const { code = '', message = '' } = /** @type {{code?:string,message?:string}} */ (e);
       if (code === 'E_HALTED') return;

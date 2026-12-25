@@ -80,7 +80,7 @@ function request(raw) {
 /** @param {string} file @returns {LedgerState} */
 function readLedger(file) {
   try {
-    const data = structuredClone(readShared(file));
+    const data = globalThis.structuredClone(readShared(file));
     if (data.version !== 1 || !data.entries || Array.isArray(data.entries) || typeof data.entries !== 'object') {
       throw fail('E_STATE', 'The delegation register is not valid.');
     }

@@ -5,7 +5,7 @@ import { SHARE_ENV, Worker } from 'node:worker_threads';
 
 // More programs at once than this only make each one slower.
 const AT_ONCE = Math.max(2, Math.min(12, os.availableParallelism()));
-/** @typedef {{ work:{ module:string, name:string, args:unknown[] }, resolve:(value:any)=>void, reject:(error:Error)=>void }} Job */
+/** @typedef {{ work:{ name:string, args:unknown[] }, resolve:(value:any)=>void, reject:(error:Error)=>void }} Job */
 /** @type {Map<Worker, Job|undefined>} what each thread does now */
 const threads = new Map();
 /** @type {Job[]} */
@@ -38,12 +38,12 @@ function addThread() {
 }
 
 /**
- * Calls an exported function of a module in another thread. Only data goes in and out.
- * @param {string} module its URL @param {string} name @param {unknown[]} args @returns {Promise<any>}
+ * Calls one of the functions that `aside-thread.mjs` lists, in another thread. Only data goes in and out.
+ * @param {string} name @param {unknown[]} args @returns {Promise<any>}
  */
-export function aside(module, name, ...args) {
+export function aside(name, ...args) {
   return new Promise((resolve, reject) => {
-    queue.push({ work: { module, name, args }, resolve, reject });
+    queue.push({ work: { name, args }, resolve, reject });
     const idle = [...threads].find(([, job]) => !job);
     if (idle) takeJob(idle[0]);
     else if (threads.size < AT_ONCE) addThread();

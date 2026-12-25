@@ -9,6 +9,7 @@ import { createPersistentRuns } from './persistent-runs.mjs';
 import { commitAccess, hasWorktreeConfig, installCommitAccess } from './codex-commits.mjs';
 import { prepareEnvironment } from './worker-environment.mjs';
 import { validPlan } from './ensemble-checks.mjs';
+import { childGrant } from './ensemble-children.mjs';
 import { coordinatorAgent, DEFAULT_ACTIVE, ensembleProject, hubIsFull } from './ensemble-workers.mjs';
 import { followUp } from './rack-conversations.mjs';
 import { continueTool, conversationTool, launchTool, nativePolicy } from './rack-launch-receipts.mjs';
@@ -16,7 +17,7 @@ import { evaluateSafetyPolicy } from './safety-policy.mjs';
 import { stripSilkaMark } from './mark.mjs';
 
 /**
- * @typedef {{ id:string, project:string, parentId?:string, maxTurns:number, expiresAt:string, agent:string, mode:string, allowCodexCommits?:boolean, coordinator?:{agent?:string,maxAttempts?:number,timeoutMs?:number,persist?:boolean,workers?:WorkerGrant} }} Grant
+ * @typedef {{ id:string, project:string, parentId?:string, maxTurns:number, expiresAt:string, agent:string, mode:string, allowCodexCommits?:boolean, asked?:boolean, coordinator?:{children?:{generations:number},agent?:string,maxAttempts?:number,timeoutMs?:number,persist?:boolean,workers?:WorkerGrant} }} Grant
  * @typedef {{ checker?:string, check?:import('./ensemble-checks.mjs').CheckPlan, maxActive?:number, maxTotal?:number, timeoutMs?:number, acceptUnsandboxedAgentWorkspaceWriteRisk?:boolean }} WorkerGrant
  * @typedef {{ owner:string, digest:string, at:string, sessionId?:string }} Reservation
  * @typedef {{ version:1, reservations:Record<string,Reservation>, parents:Record<string,string|null> }} Ledger
@@ -32,8 +33,9 @@ const reply = data => ({ content: [{ type: 'text', text: JSON.stringify(data) }]
 /**
  * @param {string} dir @param {Grant[]} grants
  * @param {(operation:string)=>boolean} [launched] whether an operation already left a launch receipt
+ * @param {(id:string)=>boolean} [ended] whether a child that a coordinator asked for spends nothing more
  */
-export function createAuthority(dir, grants, launched = () => false) {
+export function createAuthority(dir, grants, launched = () => false, ended = () => false) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, 'ledger.json');
   const byId = new Map(grants.map(g => [g.id, g]));
@@ -60,17 +62,19 @@ export function createAuthority(dir, grants, launched = () => false) {
       || !db.reservations || typeof db.reservations !== 'object' || Array.isArray(db.reservations)) throw Error('Invalid authority ledger.');
     return db;
   };
-  withFileLock(file + '.lock', () => {
+  /** @param {Grant[]} added */
+  const register = added => withFileLock(file + '.lock', () => {
     /** @type {Ledger} */
-    const db = fs.existsSync(file) ? structuredClone(load()) : { version: 1, reservations: {}, parents: {} };
-    for (const g of grants) {
+    const db = fs.existsSync(file) ? globalThis.structuredClone(load()) : { version: 1, reservations: {}, parents: {} };
+    for (const g of added) {
       if (!uuid.test(g.id) || !uuid.test(g.project) || !Number.isSafeInteger(g.maxTurns) || g.maxTurns < 0
         || !Number.isFinite(Date.parse(g.expiresAt)) || !['workspace-write', 'read-only'].includes(g.mode)
         || !g.agent || ![undefined, true, false].includes(g.allowCodexCommits) || (Object.hasOwn(db.parents, g.id) && db.parents[g.id] !== (g.parentId ?? null))) {
         throw Error('Invalid or reparented authority grant.');
       }
       const chain = ancestors(g);
-      if (chain.length > 2) throw Error('Ensembles allow one generation of children.');
+      // One that a coordinator asked for is limited by the generations of its grant.
+      if (chain.length > 2 && !g.asked) throw Error('Ensembles allow one generation of children.');
       if (chain.some(parent => (parent.mode === 'read-only' && g.mode !== 'read-only') || (g.allowCodexCommits && !parent.allowCodexCommits))) throw Error('Child access exceeds parent.');
       db.parents[g.id] = g.parentId ?? null;
       const key = path.join(dir, g.id + '.key');
@@ -81,6 +85,7 @@ export function createAuthority(dir, grants, launched = () => false) {
     }
     writeDurableJson(file, db);
   });
+  register(grants);
   /** @param {string} tool @param {string} [code] @param {string} [id] */
   function deny(tool, code = 'E_POLICY', id = '') {
     fs.appendFileSync(path.join(dir, 'audit.jsonl'), JSON.stringify({ at: new Date().toISOString(), tool, code, id }) + '\n', { mode: 0o600 });
@@ -110,8 +115,20 @@ export function createAuthority(dir, grants, launched = () => false) {
     }
     return { id: g.id, turns, own, children: turns - own, maxTurns: g.maxTurns, expiresAt: g.expiresAt };
   }
+  /**
+   * What the open children of this grant were given and did not spend yet: nobody else can.
+   * @param {Ledger} db @param {Grant} g @param {Grant[]} chain who asks; its own branch spends that part
+   */
+  const promised = (db, g, chain) => grants.reduce((sum, child) => sum + (child.asked && child.parentId === g.id && !chain.includes(child) && !ended(child.id)
+    ? Math.max(0, child.maxTurns - usage(db, child).turns) : 0), 0);
   return {
     deny,
+    /** A child that a coordinator asked for, while the hub runs. @param {Grant} g */
+    add(g) {
+      grants.push(g);
+      byId.set(g.id, g);
+      register([g]);
+    },
     /** @param {unknown} secret @param {unknown} project */
     authenticate(secret, project) {
       const g = typeof secret === 'string' && byId.get(credentials.get(secret) ?? '');
@@ -120,9 +137,9 @@ export function createAuthority(dir, grants, launched = () => false) {
     /** @param {Grant} g */
     budget(g) {
       const db = load();
-      const chain = ancestors(g).map(a => usage(db, a));
-      return { tree: chain, mode: g.mode, remaining: Math.max(0, Math.min(...chain.map(a =>
-        Date.parse(a.expiresAt) <= Date.now() ? 0 : a.maxTurns - a.turns))) };
+      const line = ancestors(g);
+      return { tree: line.map(a => usage(db, a)), mode: g.mode, remaining: Math.max(0, Math.min(...line.map(a =>
+        Date.parse(a.expiresAt) <= Date.now() ? 0 : a.maxTurns - usage(db, a).turns - promised(db, a, line)))) };
     },
     /** The grant and its descendants, with every operation they reserved. @param {Grant} g */
     family(g) {
@@ -143,7 +160,7 @@ export function createAuthority(dir, grants, launched = () => false) {
           // Already charged. After expiry a replay may recover a worker, not start one.
           return expired && !launched(operation) ? deny('reserve', 'E_BUDGET_EXHAUSTED', g.id) : null;
         }
-        if (expired || chain.some(a => usage(db, a).turns >= a.maxTurns)) return deny('reserve', 'E_BUDGET_EXHAUSTED', g.id);
+        if (expired || chain.some(a => usage(db, a).turns + promised(db, a, chain) >= a.maxTurns)) return deny('reserve', 'E_BUDGET_EXHAUSTED', g.id);
         const next = { ...db, reservations: { ...db.reservations, [operation]: { owner: g.id, digest, at: new Date().toISOString() } } };
         writeDurableJson(file, next);
         wroteShared(file, next);
@@ -175,6 +192,7 @@ export function installAuthority(ctx, policy) {
   const shared = path.join(base, 'delegation', 'shared');
   /** @type {Grant[]} */
   const grants = read(policy).grants;
+  if (grants.some(grant => grant.asked !== undefined)) throw Error('Only the hub marks the grants that a coordinator asked for.');
   const runs = createPersistentRuns({ directory: path.join(base, 'persistent-runs'), authorize: () => {} });
   /** @param {Grant} grant */
   const ensemble = grant => {
@@ -202,7 +220,10 @@ export function installAuthority(ctx, policy) {
         || maxAttempts < 1 || maxAttempts > 10 || !Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 3600000) {
         throw Error('Invalid coordinator limits.');
       }
-      const { persist = false, workers } = grant.coordinator;
+      const { persist = false, workers, children } = grant.coordinator;
+      if (children !== undefined && (!children || Object.keys(children).join() !== 'generations' || !Number.isInteger(children.generations) || children.generations < 1 || children.generations > 10 || !persist)) {
+        throw Error('coordinator.children needs generations (1 to 10) and persist: a child ends when its checks pass. See ADR-0039.');
+      }
       // Without checks nobody could say that the goal was reached, and it would never rest.
       if (typeof persist !== 'boolean' || (persist && !workers?.check)) throw Error('coordinator.persist needs workers.check, which says when the goal is reached. See ADR-0035.');
       if (!Object.hasOwn(ctx.config.agents, coordinatorAgent(grant))) throw Error('The hub has no such coordinator agent.');
@@ -220,11 +241,33 @@ export function installAuthority(ctx, policy) {
     }
     ensemble(grant);
   }
+  // What the coordinators asked for before this hub started. One that ended stays only until its parent heard it.
+  const journal = () => /** @type {import('./persistent-runs.mjs').PersistentDb} */ (runs.peek());
+  const { ensembles = {}, coordinators = {} } = journal();
+  for (const parent of grants) for (const row of Object.values(ensembles)) {
+    if (row.part && row.parentId === parent.id && parent.coordinator && (!coordinators[row.id]?.closed || coordinators[parent.id]?.workers?.[row.id]?.done === false)) grants.push(childGrant(parent, row));
+  }
   /** @param {string} operation */
   const receipt = operation => path.join(base, 'launch-receipts', 'authority', operation + '.json');
   /** @param {string} operation */
   const launched = operation => fs.existsSync(receipt(operation));
-  const guard = createAuthority(path.join(base, 'authority'), grants, launched);
+  const guard = createAuthority(path.join(base, 'authority'), grants, launched, id => Boolean(journal().coordinators?.[id]?.closed));
+  /** Every session that a family started. @param {Grant} g */
+  function sessionsOf(g) {
+    const { members, operations } = guard.family(g);
+    /** @type {Set<string>} */
+    const owned = new Set(operations.filter(launched).map(operation => read(receipt(operation)).sessionId));
+    for (const { project } of members) {
+      const file = path.join(shared, project + '.json');
+      if (!fs.existsSync(file)) continue;
+      for (const entry of Object.values(read(file).entries)) if (entry.sessionId) owned.add(entry.sessionId);
+    }
+    return { members, owned };
+  }
+  /** Stops what an ensemble that ended still runs. Its journal goes on until each one is reported. @param {Grant} g */
+  function quiet(g) {
+    for (const id of sessionsOf(g).owned) if (ctx.sessionManager.getSession(id)?.status === 'running') ctx.sessionManager.cancelSession(id);
+  }
   /**
    * An operator action, so it costs no turn and outlives the grant. Without a session
    * it pauses the family first, or the coordinator would start its turn again. The delegation
@@ -234,14 +277,7 @@ export function installAuthority(ctx, policy) {
    */
   function cancel(g, sessionId) {
     if (sessionId !== undefined && typeof sessionId !== 'string') return guard.deny(cancelTool, 'E_INPUT', g.id);
-    const { members, operations } = guard.family(g);
-    /** @type {Set<string>} */
-    const owned = new Set(operations.filter(launched).map(operation => read(receipt(operation)).sessionId));
-    for (const { project } of members) {
-      const file = path.join(shared, project + '.json');
-      if (!fs.existsSync(file)) continue;
-      for (const entry of Object.values(read(file).entries)) if (entry.sessionId) owned.add(entry.sessionId);
-    }
+    const { members, owned } = sessionsOf(g);
     if (sessionId !== undefined && !owned.has(sessionId)) return guard.deny(cancelTool, 'E_POLICY', g.id);
     if (sessionId === undefined) for (const member of members) runs.wakes.pause(ensemble(member), g.id, true);
     const cancelling = (sessionId === undefined ? [...owned] : [sessionId])
@@ -334,13 +370,21 @@ export function installAuthority(ctx, policy) {
       return admit(g, name, payload);
     } });
   }
-  /** Asks for another look at an ensemble now. @type {{ again?: (grant:Grant) => void }} */
+  /** Asks for another look at an ensemble now. @type {{ again?: (grant:Grant) => void, adopt?: (grant:Grant) => void }} */
   const hooks = {};
-  return { runs, guard, grants, launch, launched, admit, ensemble, safetyProfile, hooks };
+  /** A child that was just written to the journal starts to live. @param {Grant} grant */
+  const adopt = grant => {
+    guard.add(grant);
+    if (made.has(ctx.config.security)) makeRoom(ctx, grants);
+    hooks.adopt?.(grant);
+  };
+  return { adopt, quiet, runs, guard, grants, launch, launched, admit, ensemble, safetyProfile, hooks };
 }
 
 // What the example configuration of Rack writes. It says nothing about these ensembles.
 const RACK_DEFAULT_SESSIONS = 5;
+/** The configurations whose number is the one of `makeRoom` and not of the operator. @type {WeakSet<object>} */
+const made = new WeakSet();
 
 /**
  * The places that the grants need at once. A number that the operator chose for the whole hub still wins.
@@ -348,7 +392,9 @@ const RACK_DEFAULT_SESSIONS = 5;
  */
 export function makeRoom(ctx, grants) {
   const { security } = ctx.config;
-  if (security.maxConcurrentSessions !== RACK_DEFAULT_SESSIONS) return;
-  const places = grants.reduce((sum, { coordinator }) => sum + (coordinator ? 1 + (coordinator.workers ? coordinator.workers.maxActive ?? DEFAULT_ACTIVE : 0) : 0), 0);
+  if (security.maxConcurrentSessions !== RACK_DEFAULT_SESSIONS && !made.has(security)) return;
+  made.add(security);
+  // The workers of a child are places of its parent.
+  const places = grants.reduce((sum, { coordinator, asked }) => sum + (coordinator ? 1 + (coordinator.workers && !asked ? coordinator.workers.maxActive ?? DEFAULT_ACTIVE : 0) : 0), 0);
   security.maxConcurrentSessions = Math.max(RACK_DEFAULT_SESSIONS, places);
 }

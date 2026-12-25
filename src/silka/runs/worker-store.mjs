@@ -1,3 +1,5 @@
+import { childFacts, NAME } from './child-store.mjs';
+
 /**
  * What the coordinator asked for and what the hub saw of every worker. A request
  * is waiting until its prompt is frozen, launching until the delegation ledger
@@ -13,10 +15,10 @@
  * spend it. `from` is what the earlier try left, when nobody can continue that conversation.
  *
  * @typedef {{ task:string, name?:string, after?:string[], doneWhen?:string, session?:string, check?:string }} WorkerAsk
- * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', commit?:string, worker?:string, prompt?:string, given?:string[], launches?:number, retryAt?:number, startedAt?:number, again?:boolean, from?:string }} WorkerRequest
- * @typedef {{ turn:number, done:boolean, since:number, request?:string, late?:boolean, status?:string, commit?:string|null, ref?:string, outcome?:string, judged?:string|null, checking?:string, unheard?:string }} WorkerRow
- * @typedef {{ maxTotal:number, turns:()=>number, canContinue:(sessionId:string)=>boolean, checker?:boolean }} WorkerLimits
- * @typedef {{ available:number, open:{request:string,name?:string,task:string,waitsFor?:string[]}[], more?:number, canContinue?:string[], canCheck?:string[], canSubmit?:string[], checking?:string[], outOfUsageUntil?:string, named?:Record<string,string> }} WorkerFacts
+ * @typedef {WorkerAsk & { id:string, state:'waiting'|'launching'|'launched'|'refused', commit?:string, worker?:string, prompt?:string, given?:string[], launches?:number, retryAt?:number, startedAt?:number, again?:boolean, from?:string, ensemble?:import('./child-store.mjs').ChildPart }} WorkerRequest `ensemble` asks for a child and not for a worker
+ * @typedef {{ turn:number, done:boolean, since:number, request?:string, late?:boolean, status?:string, commit?:string|null, ref?:string, outcome?:string, judged?:string|null, checking?:string, unheard?:string, agents?:number, paused?:boolean }} WorkerRow a row with `agents` is a child ensemble that holds those places
+ * @typedef {{ maxTotal:number, turns:()=>number, canContinue:(sessionId:string)=>boolean, checker?:boolean, children?:import('./child-store.mjs').ChildLimits }} WorkerLimits
+ * @typedef {{ available:number, open:{request:string,name?:string,task:string,waitsFor?:string[]}[], more?:number, canContinue?:string[], canCheck?:string[], canSubmit?:string[], checking?:string[], outOfUsageUntil?:string, named?:Record<string,string>, ensembles?:import('./child-store.mjs').ChildFacts }} WorkerFacts
  * @typedef {Record<string, { waits:number, until:number }>} Dry the agents whose account has nothing left, and when to try again
  * @typedef {import('./wake-store.mjs').WakeState} WakeState
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
@@ -25,8 +27,6 @@
 // Enough to recognize a request. The prompt has other things to carry.
 const TITLE = 80;
 const LISTED = 20;
-// The board already uses the excluded words for who speaks.
-const NAME = /^(?!(?:coordinator|operator|human|verifier|workers?)$)[a-z][a-z0-9-]{0,39}$/;
 
 /** @param {WorkerRequest} r */
 const unstarted = r => r.state === 'waiting' || r.state === 'launching';
@@ -53,7 +53,7 @@ export const waitsFor = (state, r) => r.state === 'waiting' ? (r.after ?? []).fi
  * A task that waits for others does not count: nothing brings its delivery by itself.
  * @param {WakeState} state
  */
-export const awaitsWorkers = state => Boolean(state.requests?.some(r => unstarted(r) && !waitsFor(state, r).length)) || Object.values(state.workers ?? {}).some(w => !w.done);
+export const awaitsWorkers = state => Boolean(state.requests?.some(r => unstarted(r) && !waitsFor(state, r).length)) || Object.values(state.workers ?? {}).some(w => !w.done && !w.paused);
 
 // An account that has nothing left says so in seconds. A turn that lasts longer than this is working.
 const ALIVE = 90000;
@@ -69,12 +69,12 @@ export function hasUsage(state, agent, agentOf, now) {
   const dry = state.dry?.[agent];
   if (!dry) return true;
   if (now < dry.until) return false;
-  const first = Object.values(state.workers ?? {}).filter(w => !w.done && w.since >= dry.until && agentOf(w) === agent);
+  const first = Object.values(state.workers ?? {}).filter(w => !w.done && !w.agents && w.since >= dry.until && agentOf(w) === agent);
   return !first.length || first.some(w => now - w.since >= ALIVE);
 }
 
 /** @type {Map<string, {seen:number, last:string|undefined, commits:Set<string>}>} */
-const asked = new Map();
+const seen = new Map();
 
 /**
  * Commits somebody asked the operator to check. A run only grows, so each look reads what is new.
@@ -82,7 +82,7 @@ const asked = new Map();
  */
 export function submittedCommits(db, events) {
   const run = events[0] ?? '';
-  let known = asked.get(run);
+  let known = seen.get(run);
   // The last event can be another one: a transaction that ran again, or another copy of the journal.
   if (!known || known.seen > events.length || events[known.seen - 1] !== known.last) known = { seen: 0, last: undefined, commits: new Set() };
   const commits = new Set(known.commits);
@@ -90,8 +90,8 @@ export function submittedCommits(db, events) {
     const view = db.events[id]?.view;
     if (view?.kind === 'verification-request') commits.add(view.text ?? '');
   }
-  if (asked.size > 1000) asked.clear();
-  asked.set(run, { seen: events.length, last: events.at(-1), commits });
+  if (seen.size > 1000) seen.clear();
+  seen.set(run, { seen: events.length, last: events.at(-1), commits });
   return new Set(commits);
 }
 
@@ -109,7 +109,7 @@ export function workerFacts(state, limits, submitted = new Set()) {
   const running = new Set(Object.values(state.workers ?? {}).filter(w => !w.done).map(w => w.request));
   const open = requests.filter(r => unstarted(r) || running.has(r.id));
   // One turn is about to be charged for this wake and one is kept to read the results.
-  const turns = limits.turns() - 2 - requests.filter(unstarted).length;
+  const turns = limits.turns() - 2 - requests.filter(unstarted).reduce((sum, r) => sum + (r.ensemble?.turns ?? 1), 0);
   // Only workers the coordinator asked for: the others belong to the operator.
   const checks = new Set(requests.filter(r => r.check).map(r => r.id));
   const done = Object.entries(state.workers ?? {}).filter(([, w]) => w.done && w.request && !checks.has(w.request));
@@ -127,7 +127,8 @@ export function workerFacts(state, limits, submitted = new Set()) {
     }),
     ...(open.length > LISTED ? { more: open.length - LISTED } : {}), ...(idle.length ? { canContinue: idle } : {}), ...(delivered.length ? { canCheck: delivered } : {}), ...(canSubmit.length ? { canSubmit } : {}), ...(checking.length ? { checking } : {}),
     ...(until ? { outOfUsageUntil: new Date(until).toISOString() } : {}),
-    ...(names.length ? { named: Object.fromEntries(names.map(name => [name, named(state, name).state])) } : {}) };
+    ...(names.length ? { named: Object.fromEntries(names.map(name => [name, named(state, name).state])) } : {}),
+    ...(limits.children ? { ensembles: childFacts(state, limits.children, turns) } : {}) };
 }
 
 /** @param {unknown} asks @param {Pick<WorkerFacts,'available'|'open'|'canContinue'|'canCheck'|'named'>} offer @returns {string|undefined} why the list is not valid */

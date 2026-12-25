@@ -32,6 +32,9 @@ Format: the most recent first. The why of each decision is in `docs/adr/` and re
   to ask for the check and another to read it, and a task that waits for that part starts as soon as it passes (ADR-0035).
 - The hub starts and collects workers in about half the time: it reads what Git keeps in small files instead of starting
   Git (21 processes became 4 for three workers), and it reacts when a turn, a check or a message ends, not a second later.
+- An ensemble can ask for other ensembles, with `coordinator.children` in the grant. A child gets the whole request of the
+  operator and a part of the turns and agents of its parent, never more, and its parent receives the commit that passed its
+  checks. A parent can tell, pause, resume or close it, and stopping the parent stops the whole tree (ADR-0039).
 - One hub holds large teams. `workers.maxActive` had a ceiling of 10 and is now 15 by default without a fixed one: the grant, the
   memory of the machine and `maxTurns` decide. The hub makes room for what its grants allow, unless `maxConcurrentSessions` has a
   number of the operator. With 20 ensembles of 15 simulated agents (`npm run e2e:scale`) it notices an end in 3 ms and decides

@@ -2,14 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { redactSecrets } from '../redact.mjs';
 import { validRoutes } from './shadow.mjs';
 import { queueDotMessage } from './store-core.mjs';
+import { childAskProblem, childAsks, createChildStore, orderChildren, pauseEnsemble } from './child-store.mjs';
 import { addQuiet, createWorkerMessages, decideProblem, isQuiet } from './worker-messages.mjs';
 import { awaitsWorkers, createWorkerStore, submittedCommits, waitsFor, usageWait, workerAskProblem, workerFacts } from './worker-store.mjs';
 import { assertWriter } from './writer-lineage.mjs';
 
 /**
- * @typedef {{ epoch:number, context:string, routes?:import('./shadow.mjs').Route[], workers?:import('./worker-store.mjs').WorkerAsk[], decide?:string|string[], note?:string, submit?:string|string[], drop?:string[], wakeAt?:string }} Decision
+ * @typedef {{ epoch:number, context:string, routes?:import('./shadow.mjs').Route[], workers?:import('./worker-store.mjs').WorkerAsk[], decide?:string|string[], note?:string, submit?:string|string[], drop?:string[], wakeAt?:string, ensembles?:(import('./child-store.mjs').ChildAsk|import('./child-store.mjs').ChildOrder)[] }} Decision
  * @typedef {{ epoch:number, operation:string, from:number, end:number, held?:string[], attempt:number, messages:import('../persistent-runs.mjs').PersistentEventView[], started:number, alarm?:number, goal?:Goal, workers?:import('./worker-store.mjs').WorkerFacts, launches?:number, waits?:number, sessionId?:string, decision?:Decision }} Batch
- * @typedef {{ epoch:number, cursor:number, held?:string[], context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, failing?:string, dry?:import('./worker-store.mjs').Dry, reached?:string, idle?:{ times:number, at:number }, paused?:string[], rejected?:string, answer?:string, agent?:string, history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
+ * @typedef {{ epoch:number, cursor:number, held?:string[], context:string, retryAt?:number, wakeAt?:number, active?:Batch, requests?:import('./worker-store.mjs').WorkerRequest[], workers?:Record<string,import('./worker-store.mjs').WorkerRow>, blocked?:string, failing?:string, dry?:import('./worker-store.mjs').Dry, reached?:string, idle?:{ times:number, at:number }, paused?:string[], closed?:string, rejected?:string, answer?:string, agent?:string, history:{operation:string,epoch:number,sessionId?:string,from:number,end:number,result:string,reason?:string}[] }} WakeState
  * @typedef {{ reached:string|false, tests:string[] }} Goal what the operator checks, all of it on one commit
  * @typedef {import('./ensemble-methods.mjs').Ensemble} Ensemble
  */
@@ -33,8 +34,12 @@ const INSTRUCTIONS = [
   'For work items you may include routes: [{message:1,request:false,reason:"brief rationale"}]. Message numbers are one-based in this batch. Decide independently whether a child ensemble would help. A separate repository, narrower permissions, longer lifecycle or independent review may justify one. Same-scope work can stay local. Requests are recorded and denied in shadow mode. Continue locally. Never assume a child ran.',
   'When present: rejected says why your previousAnswer could not be used: correct that and return the whole answer again instead of starting over, firedAlarm is the alarm that caused this turn, and pendingAlarm is still set unless you return a new wakeAt.',
 ];
+// The place of the shadow requests in that list.
+const ROUTES = 2;
 // Only for a grant that lets its coordinator ask for workers.
 const WORKER_INSTRUCTIONS = 'You may ask the hub for workers with optional workers: [{name:"short-name",task:"complete instructions",doneWhen:"acceptance, or omit it to use the charter\'s"}], at most workers.available. Each one starts from the base commit in its own copy and sees only its task, not this conversation or other workers\' files. workers.open is already requested. A worker-finished message tells you what the hub observed: commit, files and status. Its claims are the worker\'s own words, not facts. kept is a commit with what it left uncommitted: nobody checked it, but do not ask for that work again. Let a worker start with git merge <kept>. Only a verdict message says that a commit was checked, and passed means that the operator\'s tests ran and passed. Nobody has read that code for what they do not cover, or for a case written only to pass one of them. Read a commit with git show. To correct or finish the work of one worker, add session:"id" with an id of workers.canContinue: your task is then its next message, and it keeps its conversation and its copy. When a task needs the work of others, add after:["name"]: it starts by itself once those tasks passed and is told their commits. Such a task shows waitsFor in workers.open; if that will never pass, end it with drop:["name"]. workers.named is what the hub knows of each name. If workers.canCheck is present, check:"id" with one of those ids asks an independent agent that cannot change files what is wrong with that delivery, and task says what to look at. Its answer is an opinion. submit takes only a commit that a worker delivered, never kept or one of your own: workers.canSubmit lists those that wait for it. With several commits, submit may be a list. Your context is only your own words: a worker exists only if workers.open lists it or a message reports it. workers.checking lists what is being checked, because you submitted it or because the hub checks deliveries by itself: its verdict will wake you, so do not submit it. While workers.open and workers.checking are empty, an answer without workers, submit, note or wakeAt is discarded, because nothing would continue the work. If nothing is left to do, say so in a note. What the operator writes to you reaches no worker: use it to decide and to instruct them, but do not repeat it or say that it came from the operator unless the operator asks you to pass it on. Workers can write to you: a question waits for your answer. Optional decide (one short text or a list) reaches every worker, running or later. workers.outOfUsageUntil means that the account of the workers has nothing left: the hub starts their open tasks again by itself, so do not ask for them again.';
+// Only for a grant with `children`. It takes the place of the routes.
+const CHILD_INSTRUCTIONS = 'You may also ask for child ensembles with optional ensembles: [{name:"short-name",purpose:"what it has to achieve and all it needs to know",turns:20,agents:3,tests:["file"]}]. Each has a coordinator like you and its own workers. It gets the whole request of the operator and your purpose, but not this conversation. Its turns and agents come out of yours: workers.ensembles says how many you can give, and what it does not spend comes back. It ends when one commit passes its tests, which are files of workers.ensembles.tests (all of them if you name none). That commit comes to you like the one of a worker, and after works with its name in both directions. doneWhen, limits (added to yours) and after are optional. To a child of workers.ensembles.open you can also send {name:"its-name",do:"tell",text:"..."}, or do:"pause", "resume" or "close". A child costs more turns than a worker for the same work. It can pay off for a part that needs its own division and corrections, a narrower scope or independence on purpose.';
 // Only for a grant with `persist`.
 const GOAL_INSTRUCTIONS = 'goal.tests are the checks of the operator. goal.reached is the commit that passed all of them, or false. While it is false the work is not finished, and the hub wakes you again when nothing is running.';
 
@@ -52,13 +57,12 @@ export function clip(text, keep, where) {
   return text.slice(0, end) + ` [truncated: ${end} of ${text.length} characters shown; ${where}]`;
 }
 
-const PAUSE = 'silka stop';
 /** The account of the agent has nothing left for now. Time solves it, so it is not a failed attempt. */
 export const OUT_OF_USAGE = 'out-of-usage';
 /** @returns {WakeState} */
 const fresh = () => ({ epoch: 0, cursor: 0, context: '', history: [] });
 /** @param {WakeState} state @param {import('../persistent-runs.mjs').PersistentRun} run */
-const isStopped = (state, run) => Boolean(run.halted || state.paused?.length);
+const isStopped = (state, run) => Boolean(run.halted || state.closed || state.paused?.length);
 
 /** @template T @param {T} value @param {number} keep @param {string} where @returns {T} A copy with every long string cut. */
 const clipAll = (value, keep, where) =>
@@ -87,7 +91,7 @@ export function wakePrompt(row, state, { epoch, messages, alarm, workers, goal }
   const { answer } = state;
   const previousAnswer = answer && shrink(answer.length, keep => clip(answer, keep, 'the rest did not fit'), text => size(JSON.stringify(text)) < ANSWER_ROOM);
   /** @param {Ensemble['charter']} charter @param {string} context @param {Batch['messages']} sent */
-  const render = (charter, context, sent) => [...INSTRUCTIONS, ...(workers ? [WORKER_INSTRUCTIONS] : []), ...(goal ? [GOAL_INSTRUCTIONS] : []), JSON.stringify({ epoch, charter, context, workers, goal,
+  const render = (charter, context, sent) => [...INSTRUCTIONS.filter((_, i) => i !== ROUTES || !workers?.ensembles), ...(workers ? [WORKER_INSTRUCTIONS] : []), ...(workers?.ensembles ? [CHILD_INSTRUCTIONS] : []), ...(goal ? [GOAL_INSTRUCTIONS] : []), JSON.stringify({ epoch, charter, context, workers, goal,
     rejected: state.rejected, previousAnswer,
     firedAlarm: alarm && new Date(alarm).toISOString(),
     pendingAlarm: state.wakeAt && new Date(state.wakeAt).toISOString(),
@@ -122,9 +126,9 @@ export function parseDecision(text, epoch, count = 0, explain = () => {}, offer 
   // One fence around the whole answer is formatting. Anything else around it is prose.
   try { d = JSON.parse(/^```(?:json)?([\s\S]*)```$/i.exec(text.trim())?.[1] ?? text); } catch { d = null; }
   if (!d || typeof d !== 'object' || Array.isArray(d)) return reject('the answer is not a single JSON object');
-  const unknown = Object.keys(d).find(key => !['epoch','context','note','submit','wakeAt','routes', ...(offer ? ['workers', 'drop', 'decide'] : [])].includes(key));
+  const unknown = Object.keys(d).find(key => !['epoch','context','note','submit','wakeAt','routes', ...(offer ? ['workers', 'drop', 'decide'] : []), ...(offer?.ensembles ? ['ensembles'] : [])].includes(key));
   if (unknown !== undefined) return reject('unknown field' + (/^\w{1,40}$/.test(unknown) ? ` "${unknown}"` : ''));
-  for (const key of ['note','submit','wakeAt','routes','workers','drop','decide']) if (d[key] === null) delete d[key];
+  for (const key of ['note','submit','wakeAt','routes','workers','drop','decide','ensembles']) if (d[key] === null) delete d[key];
   if (d.epoch !== epoch) return reject('epoch is not the number in the prompt');
   if (typeof d.context !== 'string' || !d.context.trim()) return reject('context must be nonempty text');
   if (!validRoutes(d.routes, count)) return reject('routes must name distinct messages of this batch with message, request and reason');
@@ -139,12 +143,17 @@ export function parseDecision(text, epoch, count = 0, explain = () => {}, offer 
   const open = offer?.open ?? [];
   const idle = open.filter(r => r.waitsFor);
   if (d.drop !== undefined && !(Array.isArray(d.drop) && d.drop.every(/** @param {unknown} key */ key => idle.some(r => key === r.name || key === r.request)))) return reject('drop must list tasks of workers.open that show waitsFor');
-  const problem = (d.workers === undefined ? undefined : workerAskProblem(d.workers, offer ?? { available: 0, open: [] }))
+  const childProblem = d.ensembles === undefined || !offer ? undefined : childAskProblem(d.ensembles, offer);
+  if (childProblem) return reject(childProblem);
+  const children = childAsks(d.ensembles);
+  if (children.length && d.workers?.some?.(/** @param {{name?:unknown}|null} ask */ ask => children.some(child => child.name === ask?.name))) return reject('a worker and a child ensemble cannot have the same name');
+  const known = { ...offer?.named, ...Object.fromEntries(children.map(child => [child.name, 'waiting'])) };
+  const problem = (d.workers === undefined ? undefined : workerAskProblem(d.workers, offer ? { ...offer, named: known } : { available: 0, open: [] }))
     ?? (d.decide === undefined ? undefined : decideProblem(d.decide));
   if (problem) return reject(problem);
   // A model can write that it asked for a worker and not ask. With nothing open, no later message would show it.
   // A commit that already had its verdict gets no other one, so sending it again brings nothing.
-  const acts = d.workers?.length || d.note || d.wakeAt || (d.submit !== undefined && submitted.some(/** @param {string} v */ v => canSubmit.has(v) || delivered?.get(v)));
+  const acts = d.workers?.length || d.ensembles?.length || d.note || d.wakeAt || (d.submit !== undefined && submitted.some(/** @param {string} v */ v => canSubmit.has(v) || delivered?.get(v)));
   // A verdict that is still to come wakes it too, like the report of a worker.
   if (offer && open.length === idle.length && !offer.checking?.length && !alarm && !acts) return reject('no worker is open and the answer asks for nothing, ' + (idle.length ? 'and a task with waitsFor does not start alone, ' : '') + 'so the work would stop: use workers, submit or wakeAt, or say in a note that nothing is left to do');
   return d;
@@ -179,6 +188,7 @@ export function createWakeStore(core, completionTarget) {
   return {
     workers: createWorkerStore(core, update),
     messages: createWorkerMessages(core, update),
+    children: createChildStore(core, update),
     /**
      * @param {Ensemble} row @param {import('./worker-store.mjs').WorkerLimits} [limits] present when it may ask for workers
      * @param {string[]} [tests] the checks that one commit has to pass before the work can rest; only with `persist`
@@ -290,6 +300,11 @@ export function createWakeStore(core, completionTarget) {
             r.state = 'refused';
             core.append(db, run, { source: 'coordinator', kind: 'dropped', replyTo: r.id, text: r.name ?? r.id });
           }
+          orderChildren(core, db, row, s, d.ensembles);
+          for (const { name, purpose, doneWhen, after, ...part } of childAsks(d.ensembles)) {
+            const id = core.append(db, run, { source: 'coordinator', kind: 'worker-request', text: 'Child ensemble: ' + purpose });
+            (s.requests ??= []).push({ id, task: purpose, name, ...(after ? { after } : {}), ...(doneWhen ? { doneWhen } : {}), ensemble: part, state: 'waiting' });
+          }
           for (const ask of d.workers ?? []) {
             const id = core.append(db, run, { source: 'coordinator', kind: 'worker-request',
               text: ask.task + (ask.doneWhen ? '\nAccept when: ' + ask.doneWhen : '') });
@@ -301,7 +316,7 @@ export function createWakeStore(core, completionTarget) {
           s.context = d.context;
           s.cursor = b.end;
           s.held = b.held;
-          if (d.workers?.length) delete s.idle;
+          if (d.workers?.length || d.ensembles?.length) delete s.idle;
           delete s.failing;
           delete s.retryAt;
           delete s.rejected;
@@ -369,26 +384,17 @@ export function createWakeStore(core, completionTarget) {
      */
     pause(row, by, paused) {
       return update(row, (s, run, db) => {
-        const others = (s.paused ?? []).filter(id => id !== by);
-        const already = others.length !== (s.paused ?? []).length;
-        // A pause used to be only a halt of the run with this reason.
-        const old = !already && !others.length && run.halted?.reason === PAUSE;
-        if (paused ? already : !already && !old) return false;
-        s.paused = paused ? [...others, by] : others;
-        if (paused) run.halted ??= { at: core.now(), by: 'operator', reason: PAUSE };
-        else if (!others.length && run.halted?.reason === PAUSE) delete run.halted;
-        core.append(db, run, { source: 'coordinator', kind: paused ? 'paused' : 'resumed', text: by });
-        return true;
+        return pauseEnsemble(core, db, run, s, by, paused);
       });
     },
     /** What the operator has to know when nothing advances. @param {Ensemble} row */
     state(row) {
       return core.tx(/** @returns {{value:string}} */ db => {
-        const { blocked, paused, active, failing, dry = {}, retryAt = 0 } = db.coordinators?.[row.id] ?? {};
+        const { closed, blocked, paused, active, failing, dry = {}, retryAt = 0 } = db.coordinators?.[row.id] ?? {};
         const now = Date.parse(core.now());
         const until = Math.max(0, ...Object.values(dry).map(d => d.until));
         const at = (/** @type {number} */ time) => ', next try at ' + new Date(time).toISOString();
-        return { value: paused?.length ? 'paused' : core.runOf(db, row.rootRunId).halted ? 'halted'
+        return { value: closed ? 'ended: ' + closed : paused?.length ? 'paused' : core.runOf(db, row.rootRunId).halted ? 'halted'
           : blocked ? 'blocked: ' + blocked
             : active?.waits && retryAt > now ? 'out of usage' + at(retryAt)
               : failing && retryAt > now ? 'failing: ' + failing + at(retryAt)

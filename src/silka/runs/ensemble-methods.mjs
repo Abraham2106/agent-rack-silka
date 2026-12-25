@@ -5,7 +5,7 @@ import { ensembleParts } from './ensemble-parts.mjs';
 
 /**
  * @typedef {{ originalRequest: string, purpose: string, doneWhen: string, limits: string }} Charter
- * @typedef {{ id: string, name: string, projectSessionId: string, rootRunId: string, generation: number, parentId: null, charter: Charter & {version:number, requestHash:string}, createdAt:string }} Ensemble
+ * @typedef {{ id: string, name: string, projectSessionId: string, rootRunId: string, generation: number, parentId: string|null, part?: import('./child-store.mjs').ChildPart, charter: Charter & {version:number, requestHash:string}, createdAt:string }} Ensemble
  */
 
 /** @param {Record<string, unknown>} args */

@@ -49,7 +49,7 @@ function read(node, key) {
   if (!isBox(value) || value !== node.base[key]) return value;
   const known = node.kids?.get(key);
   if (known) return known;
-  const kid = wrap(/** @type {Bag} */ (value), node, key);
+  const kid = wrap(value, node, key);
   if (node.copy) node.copy[key] = kid;
   else (node.kids ??= new Map()).set(key, kid);
   return kid;
@@ -102,17 +102,18 @@ const traps = {
 /** The target of a list has to be a list. @param {object} target @returns {Node} */
 const nodeOf = target => Array.isArray(target) ? /** @type {Node} */ (draftOf(target)) : /** @type {Node} */ (target);
 
-/** @param {Bag} base @param {Node|null} parent @param {string} key @returns {object} */
+/** @param {object} base @param {Node|null} parent @param {string} key @returns {object} */
 function wrap(base, parent, key) {
-  /** @type {Node} */
-  const node = { base, copy: null, kids: null, touched: null, dirty: false, parent, key };
-  if (!Array.isArray(base)) return new Proxy(/** @type {Bag} */ (/** @type {unknown} */ (node)), traps);
+  /** @type {Node & Bag} */
+  const node = { base: /** @type {Bag} */ (base), copy: null, kids: null, touched: null, dirty: false, parent, key };
+  if (!Array.isArray(base)) return new Proxy(node, traps);
+  /** @type {object} */
   const target = Object.assign([], { [NODE]: node });
-  return new Proxy(/** @type {Bag} */ (/** @type {unknown} */ (target)), traps);
+  return new Proxy(/** @type {Bag} */ (target), traps);
 }
 
 /** @template {object} T @param {T} state @returns {T} */
-export const createDraft = state => /** @type {T} */ (wrap(/** @type {Bag} */ (/** @type {unknown} */ (state)), null, ''));
+export const createDraft = state => /** @type {T} */ (wrap(state, null, ''));
 
 /** What changed between two JSON values. @param {unknown} a @param {unknown} b @param {Array<string|number>} at @param {Op[]} ops */
 function diff(a, b, at, ops) {
@@ -148,7 +149,9 @@ function collect(node, at, ops) {
   if (!node.dirty) return;
   const { base } = node;
   if (Array.isArray(base)) {
-    const now = /** @type {unknown[]} */ (/** @type {unknown} */ (node.copy));
+    /** @type {object|null} */
+    const copy = node.copy;
+    const now = /** @type {unknown[]} */ (copy);
     if (!now) {
       for (const key of node.touched ?? []) changed(base[Number(key)], node.kids?.get(key), [...at, Number(key)], ops);
       return;

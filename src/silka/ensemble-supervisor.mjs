@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { answerWorkers, coordinatorAgent, ensembleProject, hubIsFull, lookNow, MAX_LAUNCHES, others, outOfUsage, rackTimeout, reportWorkers, startWorkers } from './ensemble-workers.mjs';
+import { answerWorkers, coordinatorAgent, DEFAULT_ACTIVE, ensembleProject, hubIsFull, lookNow, MAX_LAUNCHES, others, outOfUsage, rackTimeout, reportWorkers, startWorkers } from './ensemble-workers.mjs';
+import { reportChildren, startChildren } from './ensemble-children.mjs';
 import { startCheck } from './ensemble-checks.mjs';
 import { createCoalescingWake, createStoreWatchWake } from './watch-wake.mjs';
 import { claimHubOwnership, releaseHubOwnership } from './hub-owner.mjs';
@@ -18,20 +19,27 @@ import { plannedFiles } from './verifier.mjs';
  * @typedef {import('./hub-authority.mjs').Grant} Grant
  * @typedef {import('agent-rack').AgentMCPServerContext} Rack
  * @typedef {import('./runs/wake-store.mjs').Ensemble} Ensemble
- * @typedef {{ active?: { sessionId?: string }, workers?: Record<string, unknown> }} Known what this module compares of a coordinator
+ * @typedef {{ active?: { sessionId?: string }, workers?: Record<string, {done:boolean}>, reached?: string, closed?: string, blocked?: string }} Known what this module compares of a coordinator
  */
 
 // Hub ownership is per port. This record covers the whole configuration directory.
 const LEASE = 'coordinator';
+
+/** What a child spent of its part. @param {Authority} authority @param {string} id */
+function turnsOf({ grants, guard }, id) {
+  const child = grants.find(g => g.id === id);
+  return child ? `${guard.budget(child).tree[0]?.turns} of ${child.maxTurns}` : 'unknown';
+}
 
 /** @param {Rack} ctx @param {Authority} authority @param {Grant} grant @param {(point:string)=>void} boundary */
 export async function wakeOnce(ctx, authority, grant, boundary) {
   const { runs, launch, guard } = authority;
   const row = runs.findEnsemble(grant.project);
   if (!row || row.id !== grant.id || !grant.coordinator) throw Error('Invalid coordinator registration.');
-  const { maxAttempts = 3, timeoutMs = 900000, persist = false, workers } = grant.coordinator;
+  const { maxAttempts = 3, timeoutMs = 900000, persist = false, workers, children } = grant.coordinator;
   const store = runs.wakes;
   const state = store.prepare(row, workers && { maxTotal: workers.maxTotal ?? 10000, checker: Boolean(workers.checker), turns: () => guard.budget(grant).remaining,
+    ...(children ? { children: { agents: workers.maxActive ?? DEFAULT_ACTIVE, tests: plannedFiles(workers.check), used: id => turnsOf(authority, id) } } : {}),
     canContinue: id => Boolean(followUp(ctx.sessionManager, id)) }, persist ? plannedFiles(workers?.check) : undefined);
   const b = state.active;
   if (!b || (state.retryAt ?? 0) > Date.now()) return;
@@ -155,7 +163,9 @@ export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
     throw Error(`Another hub (pid ${claim.owner.pid}) already coordinates this Silka configuration directory. Stop it or give this hub its own SILKA_CONFIG_DIR.`);
   }
   const { runs } = authority;
-  const each = grants.map(grant => ({ grant, wake: createCoalescingWake(), seen: /** @type {unknown[]} */ ([]), waking: /** @type {Promise<void>|undefined} */ (undefined) }));
+  /** @param {Grant} grant */
+  const member = grant => ({ grant, wake: createCoalescingWake(), seen: /** @type {unknown[]} */ ([]), waking: /** @type {Promise<void>|undefined} */ (undefined) });
+  const each = grants.map(member);
   /** One at a time for each ensemble. @param {(typeof each)[number]} one */
   const wakeNow = one => one.waking ??= wakeOnce(ctx, authority, one.grant, boundary).finally(() => { one.waking = undefined; });
   const look = () => {
@@ -171,6 +181,9 @@ export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
       if (now.length === one.seen.length && now.every((part, i) => part === one.seen[i])) continue;
       one.seen = now;
       one.wake.notify();
+      const state = row && db.coordinators[row.id];
+      // Its parent may have something to hear.
+      if (one.grant.parentId && (state?.reached || state?.closed || state?.blocked || !state?.active)) each.find(({ grant }) => grant.id === one.grant.parentId)?.wake.notify();
     }
   };
   /** @param {string} about */
@@ -213,15 +226,31 @@ export function startEnsembleSupervisor(ctx, authority, boundary = () => {}) {
     while (!stop.signal.aborted) {
       // Somebody waits for an answer to a message. Deliveries come next, so that this wake reads them, and new workers last:
       // the coordinator has first call on a free session.
-      for (const step of [answerWorkers, reportWorkers, wakeInTurn, startWorkers, checkNext]) {
+      for (const step of [answerWorkers, reportWorkers, reportChildren, wakeInTurn, startChildren, startWorkers, checkNext]) {
         if (stop.signal.aborted) break;
         try { await step(ctx, authority, grant, boundary); }
         catch (e) { console.error('Coordinator pass failed', step.name, grant.id, e instanceof Error ? e.name + ': ' + e.message.slice(0, 120) : 'error'); }
       }
+      if (grant.asked && ended(grant)) { each.splice(each.indexOf(one), 1); return; }
       await wake.wait({ timeoutMs: 1000, signal: stop.signal });
     }
   };
+  /** A child that ended, with everything it had running already told. @param {Grant} grant */
+  const ended = grant => {
+    const state = look().coordinators[grant.id];
+    return Boolean(state?.closed && !state.active && Object.values(state.workers ?? {}).every(w => w.done));
+  };
+  const going = each.map(loop);
+  if (authority.hooks) authority.hooks.adopt = grant => {
+    const one = member(grant);
+    each.push(one);
+    going.push(loop(one));
+  };
   // Hold the lease until every pass in flight ends, or the next hub would overlap it.
-  void Promise.all(each.map(loop)).finally(() => releaseHubOwnership(LEASE));
+  void (async () => {
+    // A child can start while the others end.
+    for (let i = 0; i < going.length; i++) await going[i];
+    releaseHubOwnership(LEASE);
+  })();
   return () => { stop.abort(); unsubscribe?.(); unwatch(); watch.close(); };
 }
