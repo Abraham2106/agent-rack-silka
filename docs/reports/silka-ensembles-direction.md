@@ -469,7 +469,7 @@ El **escritor de verificaciones**. Es pequeño, sirve aunque se abandone la idea
 
 ## 15. Estado de lo aplicado
 
-24 de diciembre de 2026. Las fases 0 a 4 están construidas, y la 5 no se ha empezado. Cuatro revisores compararon el código con este informe y con sus propias pruebas de fallo. Los defectos que encontraron están corregidos, salvo los de «Lo que falta».
+25 de diciembre de 2026. Las fases 0 a 5 están construidas. Cuatro revisores compararon el código con este informe y con sus propias pruebas de fallo. Los defectos que encontraron están corregidos, salvo los de «Lo que falta».
 
 ### Puertas
 
@@ -480,7 +480,7 @@ El **escritor de verificaciones**. Es pequeño, sirve aunque se abandone la idea
 | 2. Presupuesto y autoridad | Cumplida | La misma prueba: dos lanzamientos por un turno admiten uno, y el intento directo se rechaza y se registra |
 | 3. Ocho comandos | Cumplida en parte | Las dos vías coinciden y el prefijo ocupa 267 bytes. No se sabe si la terminal aislada de Codex alcanza el hub |
 | 4. Coordinador | Casi cumplida | `npm run e2e:coordinator` y `npm run e2e:workers` matan el hub sin duplicar lanzamientos. `scripts/e2e-ensemble-night.mjs` repite eso con un modelo real y sin nadie delante, y al final compara lo dicho con el disco. Con ventanas de 2 a 5 minutos, Codex y OpenCode entregaron tres módulos verificados cada vez, con tres a cinco caídas. Una ventana más larga se paró a los 28 minutos, después de mostrar un fallo que ya está corregido: el coordinador decía haber repartido un pedido y no lo había hecho (ADR-0035). Nadie ha corrido la noche entera |
-| 5. Ensembles hijos | Sin empezar | Las solicitudes en sombra se guardan, pero no hay datos para decidir |
+| 5. Ensembles hijos | Construida, con pruebas simuladas | Un ensemble pide otro con parte de su presupuesto (ADR-0039). Un padre con hijos y tres niveles pasan sus pruebas, también si el hub muere en cualquiera de siete momentos. El experimento B de la sección 9 no se ha hecho: el dueño del proyecto decidió construirla sin esperar esos datos |
 
 El coordinador ya puede continuar a un trabajador, por ejemplo para corregir una entrega rechazada. Las conversaciones sobreviven a un reinicio y cada seguimiento deja recibo (ADR-0036). `npm run e2e:workers` lo prueba con un hub real que se mata a mitad de un turno, con agentes deterministas.
 
@@ -498,16 +498,18 @@ El mismo encargo (un robot de formularios con siete partes y 40 pruebas), en la 
 
 En la última, Silka ocupó unos 2 minutos y medio: 33 s para repartir, 91 s para las pruebas y 28 s para decidir. Luna tenía casi todo escrito a los 5 minutos y medio. Gastó los 8 siguientes en un detalle del CSV y lo cerró con un caso especial que solo servía para la prueba. En una tarea de este tamaño, un ensemble no ahorra tiempo. Lo que decide el resultado es quién escribe y qué cubren las pruebas.
 
-### Lo que falta, por importancia
+### Lo que faltaba
 
-1. **Una prueba aprobada no dice que el trabajo esté bien.** El hub ya puede comprobar solo cada entrega con las pruebas que el operador escribe en el permiso (`workers.check`, apagado por defecto, ADR-0035). Lo que esas pruebas no cubren solo lo ve quien lea el código: el coordinador, un revisor con `checker` o el operador.
-2. **Un agente que da su identificador al final no se puede continuar si el hub muere en su primer turno.** Le pasa a Claude Code con salida `json`. Codex, OpenCode y Cursor lo dan al empezar (ADR-0036).
-3. **Un trabajador de Codex solo puede hacer commits si el operador lo permite.** Sin commit no hay nada que verificar. La opción `allowCodexCommits` abre lo justo dentro de `.git` y viene apagada, porque un trabajador podría dañar los objetos guardados del repositorio (ADR-0035).
-4. **Un aviso de «necesita una persona» no sale de la máquina.** Queda en el diario, en el registro del hub y en `silka budget`.
-5. **Los turnos no se reparten por hijo.** Un hijo puede gastar los de otro. Los agentes activos y el total solo se limitan para los trabajadores que pide un coordinador (6.5).
-6. **Los mensajes sin prueba no se marcan** y las reglas no empiezan como propuestas (6.7).
-7. **No hay medidas diarias** (sección 9) ni resumen del diario fuera de la máquina (sección 8).
-8. **Una misión a la espera ocupa su plaza** hasta que alguien actúe. No hay un comando para registrar una aprobación humana.
-9. **Las pruebas de extremo a extremo no corren en CI.** Se lanzan a mano.
+La lista del 24 de diciembre tenía nueve puntos. Así quedó cada uno.
 
-La fase 5 sigue sin justificarse. El modo sombra ya puede reunir datos, porque el coordinador reparte trabajo real. Antes conviene usar la fase 4 en trabajo de verdad.
+| Punto | Estado | Cómo |
+|---|---|---|
+| 1. Una prueba aprobada no dice que el trabajo esté bien | Se queda como límite | Ningún programa puede saber lo que sus pruebas no cubren. Lo que sí se corrigió: el ensemble se detenía al pasar las pruebas visibles, antes de que el coordinador pudiera leer el código. Ahora termina cuando él oye el veredicto y no pide nada más (ADR-0035) |
+| 2. Claude Code no se podía continuar si el hub moría en su primer turno | Resuelto | El hub le da el identificador al empezar. Comprobado con Claude Code 2.1.358 de verdad (ADR-0036) |
+| 3. Codex solo hace commits si el operador lo permite | Descartado a propósito | Es una decisión de seguridad: abrir `.git` deja que un trabajador dañe los objetos guardados. Quien quiera commits escribe `allowCodexCommits` una vez (ADR-0035) |
+| 4. Un aviso no salía de la máquina | Resuelto | `notify` es una orden del operador que recibe cada aviso hasta que funciona (ADR-0040) |
+| 5. Los turnos no se repartían por hijo | Resuelto para los hijos que pide un coordinador | Su parte queda reservada y nadie más la gasta (ADR-0039) |
+| 6. Los mensajes sin prueba no se marcaban | Resuelto | El tablón los muestra como `unchecked note`, `unchecked decision` y `proposed rule`. Una regla vale cuando el operador la escribe en el encargo (ADR-0040) |
+| 7. No había medidas diarias | Resuelto en parte | `silka ensembles stats` cuenta entregas que fallaron, turnos por commit aceptado y veces que hizo falta una persona. Los minutos de atención no están en el diario y no se inventan. La huella del diario fuera de la máquina se descarta: sin una segunda cuenta de Windows, quien pueda cambiar el diario puede cambiar también la huella que se envía (sección 8) |
+| 8. Una misión a la espera ocupaba su plaza | Resuelto | Deja la plaza libre, y `silka approve` registra la aprobación de una persona sobre un commit exacto (ADR-0040) |
+| 9. Las pruebas de extremo a extremo no corrían en CI | Escrito, sin estrenar | `.github/workflows/ensembles-windows.yml` corre las cinco en Windows. Solo se estrena cuando alguien publique la rama |

@@ -41,9 +41,9 @@ export async function codex({ repo, place, prompt, minutes, sub = false, resume 
 
 /**
  * An ensemble where Astra directs and Luna writes, in a hub of its own. With `check` it goes on until one commit passes
- * and its coordinator wants nothing else. Without it, until the coordinator asks for nothing.
+ * and its coordinator wants nothing else. Without it, until the coordinator asks for nothing. `codexBin` stands before the real Codex.
  */
-export async function ensemble({ repo, place, name, request, purpose, doneWhen, limits, minutes, check }) {
+export async function ensemble({ repo, place, name, request, purpose, doneWhen, limits, minutes, check, agents = 6, turns = 100, children, workerMinutes = minutes, codexBin }) {
   const started = Date.now(), until = started + minutes * 60000, conf = path.join(place, 'conf'), data = path.join(place, 'wt');
   fs.mkdirSync(path.join(conf, 'AppData', 'Local'), { recursive: true });
   const projects = createProjectSessions({ directory: path.join(conf, 'delegation/shared'), roots: () => [{ alias: 'bench', root: repo }], resolveWorkspace: () => repo, ensureReady: async () => {} });
@@ -52,27 +52,36 @@ export async function ensemble({ repo, place, name, request, purpose, doneWhen, 
   runs.setup({ projectSessionId: project.projectSessionId });
   const row = runs.openEnsemble(project, { workspace: 'bench', name: project.name, originalRequest: request, purpose, doneWhen, limits });
   const socket = net.createServer(); await new Promise(resolve => { socket.listen(0, '127.0.0.1', resolve); }); const { port } = socket.address(); await new Promise(resolve => { socket.close(resolve); });
-  const home = { HOME: process.env.USERPROFILE, USERPROFILE: process.env.USERPROFILE }, args = [path.join(root, 'shims/agent-shim.mjs'), 'codex', 'exec', '--json', '--skip-git-repo-check'];
+  const home = { HOME: process.env.USERPROFILE, USERPROFILE: process.env.USERPROFILE, ...(codexBin ? { CODEX_BIN: codexBin } : {}) }, args = [path.join(root, 'shims/agent-shim.mjs'), 'codex', 'exec', '--json', '--skip-git-repo-check'];
   const agent = (title, model) => ({ command: 'node', transport: 'codex_exec_json', env: home, name: title, model, args });
   const config = path.join(conf, 'rack.json'), policy = path.join(conf, 'policy.json');
-  writeDurableJson(config, { port, transport: 'sse', allowedWorkspaces: [repo], agents: { astra: agent('Astra', DIRECTOR), codex: agent('Luna', WRITER) }, security: { executionPolicy: 'workspace-write', sanitizeEnv: true, requireSseAuth: true, maxConcurrentSessions: 8 } });
-  writeDurableJson(policy, { grants: [{ id: row.id, project: row.projectSessionId, maxTurns: 100, agent: 'codex', mode: 'workspace-write', allowCodexCommits: true, expiresAt: new Date(until + 10 * 60000).toISOString(),
-    coordinator: { agent: 'astra', persist: Boolean(check), timeoutMs: 600000, workers: { maxActive: 6, timeoutMs: minutes * 60000, ...(check ? { check } : {}) } } }] });
+  writeDurableJson(config, { port, transport: 'sse', allowedWorkspaces: [repo], agents: { astra: agent('Astra', DIRECTOR), codex: agent('Luna', WRITER) }, security: { executionPolicy: 'workspace-write', sanitizeEnv: true, requireSseAuth: true, maxConcurrentSessions: agents + 2 + (children ? agents : 0) } });
+  writeDurableJson(policy, { grants: [{ id: row.id, project: row.projectSessionId, maxTurns: turns, agent: 'codex', mode: 'workspace-write', allowCodexCommits: true, expiresAt: new Date(until + 10 * 60000).toISOString(),
+    coordinator: { agent: 'astra', persist: Boolean(check), timeoutMs: 600000, ...(children ? { children: { generations: 1 } } : {}), workers: { maxActive: agents, timeoutMs: workerMinutes * 60000, ...(check ? { check } : {}) } } }] });
   const post = text => runs.ensembleBoard(row, ['post', 'request-' + Date.now(), 'note', text], { tree: [{ id: row.id }], remaining: 1 });
   post('Request: ' + request);
   const log = fs.openSync(path.join(place, 'hub.log'), 'a');
-  const hub = spawn(process.execPath, [path.join(root, 'src/silka/cli.mjs'), 'hub'], { cwd: root, stdio: ['ignore', log, log], windowsHide: true,
+  const start = () => spawn(process.execPath, [path.join(root, 'src/silka/cli.mjs'), 'hub'], { cwd: root, stdio: ['ignore', log, log], windowsHide: true,
     env: { ...clean(), HOME: conf, USERPROFILE: conf, SILKA_CONFIG: config, SILKA_CONFIG_DIR: conf, SILKA_DATA_DIR: data, SILKA_AUTHORITY_POLICY: policy } });
+  let hub = start();
   let state, events = [], views = [], dry = false;
   const idle = () => state?.epoch > 0 && !state.active && !state.wakeAt && !state.requests?.some(r => ['waiting', 'launching'].includes(r.state)) && Object.values(state.workers ?? {}).every(w => w.done)
     && events.slice(state.cursor).every(({ view }) => ['coordinator', 'hub'].includes(view.source));
-  return { post,
-    /** Until it ends, its time does or it cannot go on. */
-    async wait() {
+  return { post, row, conf, data,
+    /** The hub dies without a warning, with everything it runs or alone, and another one starts. */
+    async crash(all) {
+      const gone = new Promise(resolve => { hub.once('exit', resolve); });
+      if (all) signalProcessTree(hub.pid, { force: true }); else hub.kill('SIGKILL');
+      await gone;
+      hub = start();
+    },
+    /** Until it ends, its time does or it cannot go on. @param {(db:object, state:object)=>Promise<void>|void} [look] on each look at the journal */
+    async wait(look) {
       for (; Date.now() < until; await delay(300)) {
         if (hub.exitCode !== null) return 'failed';
         let db; try { db = journalState(path.join(conf, 'persistent-runs')); } catch { continue; }
         state = db.coordinators?.[row.id]; events = db.runs[row.rootRunId].events.map(id => db.events[id]); views = events.map(e => e.view); dry ||= Boolean(state?.dry);
+        await look?.(db, state);
         if (check ? state?.settled : idle()) return 'done';
         if (state?.blocked) return state.reached ? 'done' : 'failed';
       }

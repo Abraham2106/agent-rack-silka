@@ -7,6 +7,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import { DIRECTOR, WRITER, codex, ensemble, git, repository } from './forms.mjs';
+import { plan } from './plan.mjs';
 import { score } from './score.mjs';
 import { covered, quota, sessions } from './usage.mjs';
 
@@ -20,12 +21,6 @@ const REQUEST = 'Build everything that SPEC.md describes, in src/. The tests of 
 const home = os.homedir(), withoutHome = text => [home.replaceAll('\\', '\\\\'), home.replaceAll('\\', '/'), home].reduce((t, h) => t.replaceAll(h, '~'), text);
 const say = text => console.log(new Date().toTimeString().slice(0, 8) + '  ' + text);
 
-/** The files of the text that an example needs: a commit without them cannot pass it. */
-function plan(task) {
-  const from = path.join(here, 'tasks', task), spec = new Set([...fs.readFileSync(path.join(from, 'SPEC.md'), 'utf8').matchAll(/^## (src\/\S+)/gm)].map(m => m[1]));
-  const visit = (file, seen) => { for (const [, f] of fs.readFileSync(file, 'utf8').matchAll(/from '(\.[^']+)'/g)) { const name = path.posix.join('src', path.basename(f)); if (!seen.has(name)) { seen.add(name); visit(path.join(from, 'reference', name), seen); } } return seen; };
-  return fs.readdirSync(path.join(from, 'accept')).sort().map(f => ({ file: 'accept/' + f, needs: [...visit(path.join(from, 'accept', f), new Set())].filter(n => spec.has(n)) }));
-}
 const prepare = (task, place) => repository(place, repo => {
   const from = path.join(here, 'tasks', task);
   fs.cpSync(path.join(from, 'accept'), path.join(repo, 'accept'), { recursive: true });
