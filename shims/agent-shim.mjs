@@ -7,7 +7,9 @@
 //   node agent-shim.mjs cursor   [--model m] [--resume id] [--permission-mode m] <prompt>
 //
 // OpenCode and Cursor are translated into JSON protocol of Claude Code (transport)
-// `claude_stream_json` by agent-rack). stdout is in one final line:
+// `claude_stream_json` by agent-rack). stdout is one line when the
+// CLI says its conversation and a final one:
+//   {"type":"assistant","session_id":"...","content":[]}
 //   {"type":"result","is_error":bool,"result":"...","session_id":"..."}
 // Each step is written at the moment in stderr, in a short line (`→ read a.ts`,
 // `→ $ npm test`, `✎ texto`). agent-rack save that stderr as an event
@@ -1552,6 +1554,7 @@ function runTranslated(spec) {
     pause = setTimeout(() => publish(state, flushText(state)), 450);
     pause.unref?.();
   };
+  let said = '';
   /** @type {(line: string) => void} */
   const feed = (line) => {
     if (!line.trim()) return;
@@ -1564,6 +1567,12 @@ function runTranslated(spec) {
     for (const outLine of lines) noteActivity(outLine);
     if (state.session_id) {
       turnLog.conversation(spec.kind === 'cursor' ? 'chat' : 'session', state.session_id);
+      if (said !== state.session_id) {
+        said = state.session_id;
+        // The hub can only continue a turn that dies halfway if it already knows the conversation.
+        // A message without content adds nothing to the answer.
+        process.stdout.write(JSON.stringify({ type: 'assistant', session_id: said, content: [] }) + '\n');
+      }
       try {
         const linkArg = { sessionId: state.session_id, turnId: spec.turnId, workspace: process.cwd() };
         writeSessionTurnLink(linkArg);

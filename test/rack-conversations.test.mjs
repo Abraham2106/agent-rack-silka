@@ -81,6 +81,30 @@ test('a finished conversation goes on after a restart, in the same place and wit
   for (const secret of ['private-value', 'answer to', '"one"', '"two"']) assert.equal(text.includes(secret), false, secret);
 });
 
+test('OpenCode and Cursor say their conversation while the first turn runs, and the answer stays clean', async t => {
+  const f = await fixture(t);
+  const cli = path.join(f.dir, 'cli.mjs');
+  fs.writeFileSync(cli, `
+if (process.argv.includes('--help')) process.exit(0);
+const say = event => console.log(JSON.stringify(event));
+const opencode = process.argv.includes('run');
+say(opencode ? { type: 'step_start', sessionID: 'ses_early', part: {} } : { type: 'system', session_id: 'ses_early' });
+await new Promise(resolve => setTimeout(resolve, 3000));
+say(opencode ? { type: 'text', sessionID: 'ses_early', part: { text: 'done' } } : { type: 'result', subtype: 'success', result: 'done', session_id: 'ses_early' });`);
+  const shim = path.resolve('shims/agent-shim.mjs');
+  const agent = (target, bin) => ({ name: target, command: process.execPath, args: [shim, target], transport: 'claude_stream_json',
+    env: { [bin]: cli, AGENT_SHIM_NO_LOG: '1', SILKA_CONFIG_DIR: process.env.SILKA_CONFIG_DIR } });
+  const ctx = await f.hub({ agents: { opencode: agent('opencode', 'OPENCODE_BIN'), cursor: agent('cursor', 'CURSOR_AGENT_BIN') } });
+  await Promise.all(['opencode', 'cursor'].map(async target => {
+    const { id } = ctx.sessionManager.createSession(target, 'one', f.dir);
+    await until(() => fs.existsSync(f.saved(id)));
+    assert.equal(info(ctx, id).status, 'running', target);
+    assert.equal(f.record(id).conversation, 'ses_early');
+    await settled(ctx, id);
+    assert.equal(info(ctx, id).summary, 'done', target);
+  }));
+});
+
 test('Codex conversations and the model of the session also survive', async t => {
   const f = await fixture(t);
   const first = await f.hub();

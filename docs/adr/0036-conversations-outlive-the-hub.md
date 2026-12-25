@@ -71,8 +71,8 @@ after 15 minutes.
 ## Limits
 
 - An agent that says its id only when it ends, such as Claude Code with
-  `--output-format json`, or OpenCode and Cursor through the Silka shim, cannot be
-  continued if the hub dies during its first turn. Codex says it at the start.
+  `--output-format json`, cannot be continued if the hub dies during its first turn.
+  Codex says it at the start, and so do OpenCode and Cursor through the Silka shim.
 - Continuing needs the CLI to still have the conversation.
 - The final answer of a forgotten session is not recovered.
 - A receipt comes before its process. If the hub dies between the two, that turn never
